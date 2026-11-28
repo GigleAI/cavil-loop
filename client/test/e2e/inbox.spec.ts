@@ -152,6 +152,9 @@ test('GitHub#752: 「收件箱」 lists my pending items open and closed plus my
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="group-count"]')).toHaveText(String(pendingWant.length));
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:notified"] [data-testid="group-count"]')).toHaveCount(0);
   expect(await groupKeys(page, 'flat:inbox:notified')).toEqual([mineKey]);
+  // GitHub#765's row number counts from 1 in each group
+  expect(await page.$$eval('[data-testid="group"][data-key="flat:inbox:notified"] [data-testid="row-no"]', (cs) => cs.map((c) => c.textContent))).toEqual(['1']);
+  expect(await page.$$eval('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="row-no"]', (cs) => cs.map((c) => c.textContent))).toEqual(pendingWant.map((_, i) => String(i + 1)));
   await expect(page.locator(`[data-testid="row"][data-key="${mineKey}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'mention');
   await expect(page.locator(`[data-testid="row"][data-key="${othersKey}"]`)).toHaveCount(0);
   await expect(page.locator('[data-testid="cell"][data-col="repo"]').first()).toBeVisible();
@@ -351,5 +354,80 @@ test('GitHub#768: a read refused (403) or failed (500) after a successful one ke
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:notified"]')).toHaveCount(0);
   await expect(page.getByTestId('slice-inbox-dot')).toHaveCount(0);
   await expect(page.getByTestId('inbox-note')).toContainText('设置里关掉了');
+  await app.close();
+});
+
+test('GitHub#765: the two flat lists number their rows 1, 2, 3… as shown (after a search too); a click on the number opens the item; the ordinary table has no number', async () => {
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  const all = await items(page);
+  const nos = () => page.$$eval('[data-testid="row"] [data-testid="row-no"]', (cs) => cs.map((c) => c.textContent));
+  const count = (n: number) => Array.from({ length: n }, (_, i) => String(i + 1));
+  const heads = () => page.$$eval('table.items thead th', (hs) => hs.map((h) => h.getAttribute('data-testid') + ':' + (h.getAttribute('data-col') ?? '')));
+  // the ordinary table first: no number anywhere, the title the first heading
+  await expect.poll(async () => (await rowKeys(page)).length).toBeGreaterThan(0);
+  await expect(page.getByTestId('row-no')).toHaveCount(0);
+  await expect(page.getByTestId('row-no-head')).toHaveCount(0);
+  expect((await heads())[0]).toBe('col-head:title');
+
+  // 「最近完成」 over 30 days: one number per row, 1 to the last, in the first cell; the heading says 「序号」
+  await page.getByTestId('slice-done').click();
+  await page.getByTestId('done-days').selectOption('30');
+  const want = all.filter((i) => mine(i) && done(i) && Date.parse(i.updatedAt) >= Date.now() - 30 * DAY).sort(newest);
+  expect(want.length).toBeGreaterThan(2);
+  await expect.poll(() => rowKeys(page)).toEqual(want.map((i) => i.key));
+  expect(await nos()).toEqual(count(want.length));
+  expect(await page.$$eval('[data-testid="row"]', (rs) => rs.every((r) => r.firstElementChild?.getAttribute('data-testid') === 'row-no'))).toBe(true);
+  await expect(page.getByTestId('row-no-head')).toHaveText('序号');
+  const h = await heads();
+  expect(h[0]).toBe('row-no-head:');
+  expect(h[1]).toBe('col-head:title');
+  // the number is not a column of the view: the column headings are the ones the ordinary table has, plus the repository
+  expect(h.filter((x) => x.startsWith('col-head:')).length).toBe(h.length - 1);
+  await shot(page, '765-done-numbered');
+
+  // a search leaves some rows: they are numbered again from 1, with no gap
+  const pick = want[1];
+  await page.getByTestId('search').fill(pick.title);
+  await expect.poll(async () => (await rowKeys(page)).includes(pick.key)).toBe(true);
+  await expect.poll(async () => (await rowKeys(page)).length).toBeLessThan(want.length);
+  const left = await rowKeys(page);
+  expect(await nos()).toEqual(count(left.length));
+  await page.getByTestId('search').fill('');
+  await expect.poll(() => rowKeys(page)).toEqual(want.map((i) => i.key));
+  expect(await nos()).toEqual(count(want.length));
+
+  // a click on a row's number opens that item, the same as its title
+  const third = want[2].key;
+  await page.locator(`[data-testid="row"][data-key="${third}"] [data-testid="row-no"]`).click();
+  await expect(page.getByTestId('detail')).toHaveAttribute('data-key', third);
+  await page.keyboard.press('Escape');
+
+  // a column width set: the number keeps a cell of its own in the table's width list, the headings still line up
+  const repoHead = page.locator('thead [data-testid="col-head"][data-col="repo"]');
+  const handle = repoHead.locator('[data-testid="col-resize"]');
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator('table.items.sized')).toHaveCount(1);
+  await expect(page.locator('table.items colgroup col')).toHaveCount(h.length);
+  const noBox = (await page.getByTestId('row-no-head').boundingBox())!;
+  const firstNo = (await page.locator('[data-testid="row"] [data-testid="row-no"]').first().boundingBox())!;
+  expect(Math.abs(noBox.width - firstNo.width)).toBeLessThan(1.5);
+
+  // 「收件箱」: the same numbering
+  await page.getByTestId('slice-inbox').click();
+  await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
+  await expect.poll(async () => (await rowKeys(page)).length).toBeGreaterThan(0);
+  expect(await nos()).toEqual(count((await rowKeys(page)).length));
+  await shot(page, '765-inbox-numbered');
+
+  // back to every item: the number goes
+  await page.getByTestId('slice-inbox').click();
+  await expect(page.getByTestId('row-no')).toHaveCount(0);
+  expect((await heads())[0]).toBe('col-head:title');
   await app.close();
 });
