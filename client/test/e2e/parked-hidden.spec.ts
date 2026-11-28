@@ -491,6 +491,76 @@ test.describe('relations board', () => {
     await expect(tally(page, 'later').getByTestId('tally-count')).toHaveText('0');
     await expect(tip(page)).toHaveAttribute('title', HIDDEN_TIP(1));
   });
+
+  // GitHub#762: 「显示已关闭」 and 「显示稍后处理」 sat side by side with the second switch about as near to the first
+  // switch's words as to its own, so it could be read as belonging to 「显示已关闭」. The same thin line that follows
+  // 「只看我的」 now sits between them, drawn only while 「显示稍后处理」 is there. Checked on the drawn window in every
+  // layout, in Chinese and in English: the line is drawn between the two, all on one row, and the second switch is
+  // clearly nearer its own words than the words before it; the board's bar still fits one line in Chinese at 1280.
+  test('GitHub#762: a thin line keeps 「显示稍后处理」 apart from 「显示已关闭」, and goes with the switch', async () => {
+    const { page } = await launchApp(env);
+    await signIn(page, [PROJECT_URL, REPO]);
+    const box = async (testid: string) => (await page.getByTestId(testid).boundingBox())!;
+    const mid = (r: { y: number; height: number }) => r.y + r.height / 2;
+    const gaps: Record<string, { before: number; own: number }> = {};
+    const apart = async (where: string) => {
+      const closed = await box('show-closed-toggle');
+      const sep = await box('show-parked-sep');
+      const sw = await box('show-parked');
+      // where the switch's own words start (the text after the switch inside its label)
+      const words = await parkedToggle(page).evaluate((l) => {
+        const t = [...l.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())!;
+        const r = document.createRange();
+        r.selectNodeContents(t);
+        return r.getBoundingClientRect().left;
+      });
+      expect(sep.width, where).toBeGreaterThan(0);
+      expect(sep.height, where).toBeGreaterThan(10);
+      expect(sep.x, where).toBeGreaterThanOrEqual(closed.x + closed.width);
+      expect(sep.x + sep.width, where).toBeLessThanOrEqual(sw.x);
+      expect(Math.abs(mid(sep) - mid(closed)), where).toBeLessThan(4);
+      expect(Math.abs(mid(sw) - mid(closed)), where).toBeLessThan(4);
+      const before = sw.x - (closed.x + closed.width);
+      const own = words - (sw.x + sw.width);
+      gaps[where] = { before: Math.round(before), own: Math.round(own) };
+      // the switch reads as part of its own words: the gap to the words before it is at least twice the gap to its own
+      expect(own, where).toBeGreaterThan(0);
+      expect(before, where).toBeGreaterThanOrEqual(2 * own);
+    };
+    for (const l of ['table', 'board', 'graph'] as const) {
+      await layout(page, l);
+      await apart(l);
+    }
+    // the board's bar (its widest) still on one line in Chinese, 「快捷键」 included
+    await layout(page, 'board');
+    const tops = await page.locator('.vbar > *').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => r.top + r.height / 2));
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(8);
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(screens, 'parked-762-board.png'), clip: { x: 0, y: 0, width: 1280, height: 130 } });
+    await layout(page, 'table');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(screens, 'parked-762-table.png'), clip: { x: 0, y: 0, width: 1280, height: 130 } });
+
+    // English: the same
+    await page.getByTestId('open-settings').click();
+    await page.getByTestId('lang-en').check();
+    await expect(page.getByTestId('back')).toContainText('Back to board');
+    await page.getByTestId('back').click();
+    await expect(parkedToggle(page)).toHaveText('Show later');
+    for (const l of ['table', 'board'] as const) {
+      await layout(page, l);
+      await apart(`${l}, English`);
+    }
+    console.log(`GitHub#762 gaps (px, before = words of 显示已关闭 → switch, own = switch → its words): ${JSON.stringify(gaps)}`);
+
+    // the parked label left empty: no switch, and no line with it; the line after 「只看我的」 stays
+    await page.evaluate(() => (window as any).cavil.setHandBack({ later: '' }));
+    await expect(parkedToggle(page)).toHaveCount(0);
+    await expect(page.getByTestId('show-parked-sep')).toHaveCount(0);
+    await expect(page.getByTestId('show-closed-toggle')).toBeVisible();
+    await expect(page.getByTestId('mine-filter-sep')).toBeVisible();
+    await expect(page.locator('.vbar .vbar-sep')).toHaveCount(1);
+  });
 });
 
 test.describe('only mine', () => {
