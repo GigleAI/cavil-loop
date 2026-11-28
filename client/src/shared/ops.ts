@@ -313,9 +313,25 @@ function commentText(s: OpStep): string {
   }
 }
 
-/** a step of a hand-over / autopilot: its comment (GitHub#451) or one of its labels */
+/** GitHub#760: how the reopen of a closed issue a hand-over / autopilot makes before its labels reads */
+function reopenStepText(s: OpStep): string {
+  switch (s.state) {
+    case 'ok':
+      return t('已重新打开');
+    case 'refused':
+      return t('重新打开没有成功：{reason}', { reason: s.reason ?? '' });
+    case 'unknown':
+      return t('不确定有没有重新打开');
+    case 'pending':
+      return t('正在重新打开…');
+    case 'unsent':
+      return s.reason ? t('还没重新打开：{reason}', { reason: s.reason }) : t('还没重新打开');
+  }
+}
+
+/** a step of a hand-over / autopilot: its comment (GitHub#451), the reopen (GitHub#760) or one of its labels */
 function handStepText(s: OpStep, checks = 0): string {
-  return s.name === 'comment' ? commentText(s) : labelText(s, checks);
+  return s.name === 'comment' ? commentText(s) : s.name === 'reopen' ? reopenStepText(s) : labelText(s, checks);
 }
 
 /** The notice of a record: every step that did not simply succeed is named, nothing is left out. */
@@ -369,18 +385,37 @@ export function opText(r: OpRecord): string {
   } else {
     // GitHub#451: a hand-over carrying the reply box's text sends it first ("评论并…")
     const commented = m.name === 'comment';
+    // GitHub#760: a closed issue is reopened before the labels — the operation's name says so
+    const reopens = r.steps.some((s) => s.name === 'reopen');
     // the operation's name, put into the sentences below as one placeholder
-    const op = r.kind === 'autopilot' ? (commented ? t('评论并托管') : t('托管')) : commented ? t('评论并交给 agent') : t('交给 agent');
+    const op =
+      r.kind === 'autopilot'
+        ? reopens
+          ? commented
+            ? t('评论、重新打开并托管')
+            : t('重新打开并托管')
+          : commented
+            ? t('评论并托管')
+            : t('托管')
+        : reopens
+          ? commented
+            ? t('评论、重新打开并交给 agent')
+            : t('重新打开并交给 agent')
+          : commented
+            ? t('评论并交给 agent')
+            : t('交给 agent');
     const allOk = r.steps.every((s) => s.state === 'ok');
     const u = r.steps.find((s) => s.state === 'unknown');
     const nth = (r.checks ?? 0) + 1;
-    if (m.state === 'pending') head = commented ? t('正在{op}：先发评论，发出后再改标签…', { op }) : t('正在{op}…', { op });
+    if (m.state === 'pending') head = commented ? (reopens ? t('正在{op}：先发评论，发出后再重新打开、改标签…', { op }) : t('正在{op}：先发评论，发出后再改标签…', { op })) : t('正在{op}…', { op });
     else if (r.checking && u && !r.steps.some((s) => s.state === 'pending'))
       head = t('正在{op}…{detail}', {
         op,
         detail:
           u.name === 'comment'
             ? t('评论发出后没有收到 GitHub 的应答，正在自动核对有没有发出（第 {nth} 次）；标签还没动', { nth })
+            : u.name === 'reopen'
+              ? t('重新打开发出后没有收到 GitHub 的应答，正在自动核对有没有打开（第 {nth} 次）；标签还没动', { nth })
             : u.name === 'addLabel'
               ? t('「{label}」发出后没有收到 GitHub 的应答，正在自动核对有没有加上（第 {nth} 次）', { label: u.label ?? '', nth })
               : t('「{label}」发出后没有收到 GitHub 的应答，正在自动核对有没有摘掉（第 {nth} 次）', { label: u.label ?? '', nth }),
@@ -661,7 +696,8 @@ export function opRedoAction(r: OpRecord): Extract<WriteAction, { kind: Exclude<
       return d.method && d.headOid ? { kind: 'merge', key: r.key, method: d.method, headOid: d.headOid } : t('不知道上次选的合并方式，请从详情里重新合并');
     case 'autopilot':
     case 'handBack':
-      return { kind: r.kind, key: r.key, ...(comment ? { comment } : {}) };
+      // GitHub#760: one that reopened a closed issue reopens it again (a PATCH to open changes nothing on an open one)
+      return { kind: r.kind, key: r.key, ...(comment ? { comment } : {}), ...(r.steps.some((s) => s.name === 'reopen') ? { reopen: true } : {}) };
     default:
       return t('这次操作现在不能重试');
   }
@@ -672,18 +708,27 @@ export function opRedoAction(r: OpRecord): Extract<WriteAction, { kind: Exclude<
  * worked and that were refused or never sent. A step that succeeded or whose answer
  * never came is never in it (an "agent" label the daemon took away must not be added
  * twice). `labels` = the item's labels from a re-read made just now: an autopilot
- * label already there is skipped, a "human" label no longer there is skipped.
+ * label already there is skipped, a "human" label no longer there is skipped. GitHub#760: `state` = the item's
+ * state from that re-read: a reopen of the hand-over goes (again) first while it reads closed, never while open.
  */
-export function finishSteps(r: OpRecord, labels?: readonly string[]): OpStep[] {
+export function finishSteps(r: OpRecord, labels?: readonly string[], state?: 'open' | 'closed' | 'merged'): OpStep[] {
   if (r.kind !== 'autopilot' && r.kind !== 'handBack') return [];
   if (opPhase(r) !== 'settled' || main(r).state !== 'ok') return [];
   const out: OpStep[] = [];
   for (const s of r.steps.slice(1)) {
     if (s.state !== 'refused' && s.state !== 'unsent') continue;
+    // GitHub#760: a reopen that did not happen goes first again, unless the re-read shows the issue open already
+    // (one that did happen is put back below when the re-read shows it closed again)
+    if (s.name === 'reopen' && state === 'open') continue;
     if (labels && s.name === 'addLabel' && labels.includes(s.label ?? '')) continue;
     if (labels && s.name === 'removeLabel' && !labels.includes(s.label ?? '')) continue;
     out.push({ name: s.name, label: s.label, state: 'unsent', reason: null, sentAt: null, answeredAt: null, ...(s.role ? { role: s.role } : {}) });
   }
+  // GitHub#760 (PR #761 review round 1, problem 1): a hand-over that reopened the issue, read closed again just now
+  // (closed on the web after the reopen worked) — the labels left would go onto a closed issue nobody picks up:
+  // it is reopened again first. The state read decides, never the earlier reopen's own result
+  if (state === 'closed' && out.length && !out.some((s) => s.name === 'reopen') && r.steps.some((s) => s.name === 'reopen'))
+    out.unshift({ name: 'reopen', state: 'unsent', reason: null, sentAt: null, answeredAt: null });
   return out;
 }
 
@@ -717,8 +762,15 @@ export function opApplyRead(r: OpRecord, read: { issuedAt: number; state: 'open'
     next.readAt = read.issuedAt;
     changed = true;
   }
+  // GitHub#760: a hand-over that reopened a closed issue waits for a read showing it open, as a reopen does
   const target =
-    r.kind === 'merge' ? read.state === 'merged' : r.kind === 'closeIssue' || r.kind === 'closePr' ? read.state === 'closed' || read.state === 'merged' : r.kind === 'reopenIssue' ? read.state === 'open' : false;
+    r.kind === 'merge'
+      ? read.state === 'merged'
+      : r.kind === 'closeIssue' || r.kind === 'closePr'
+        ? read.state === 'closed' || read.state === 'merged'
+        : r.kind === 'reopenIssue' || r.steps.some((s) => s.name === 'reopen')
+          ? read.state === 'open'
+          : false;
   if (target && !r.targetSeen) {
     next.targetSeen = true;
     changed = true;
@@ -965,7 +1017,9 @@ export type OpPermit =
  */
 export function opPermit(r: OpRecord, index: number, snap: OpSnapshot | null, opts: { mode: 'auto' | 'resend' | 'follow'; now: number; autoMs?: number }): OpPermit {
   const s = r.steps[index];
-  if (!s || !isLabelStep(s)) return { ok: false, why: 'halt', text: t('这一步不是改标签') };
+  // GitHub#760: the reopen of a closed issue a hand-over makes before its labels is judged the same way
+  const isReopen = s?.name === 'reopen' && (r.kind === 'autopilot' || r.kind === 'handBack') && opts.mode !== 'resend';
+  if (!s || (!isLabelStep(s) && !isReopen)) return { ok: false, why: 'halt', text: t('这一步不是改标签') };
   if (opts.mode === 'auto') {
     if (!r.auto) return { ok: false, why: 'halt', text: t('客户端重启过，剩下的步骤不再自动发') };
     if (opts.now - (r.autoSince ?? r.startedAt) > (opts.autoMs ?? OP_AUTO_MS)) return { ok: false, why: 'halt', text: t('离发起已经超过 10 分钟，剩下的步骤不再自动发') };
@@ -974,8 +1028,10 @@ export function opPermit(r: OpRecord, index: number, snap: OpSnapshot | null, op
   if (news === null || !snap) return { ok: false, why: 'unread', text: t('没能完整读到这一条现在的状态和标签记录') };
   // GitHub#451: after a hand-over's comment, what stops it is a change while the comment was on its way —
   // a hand-over of an item that was already closed is allowed (as without a comment); unknown = must be open
-  const wasState = opts.mode === 'follow' ? r.before?.state : undefined;
-  if (snap.state !== (wasState ?? 'open')) return { ok: false, why: 'halt', text: snap.state === 'open' ? t('这一条被重新打开了') : t('这一条已经关闭'), redo: true };
+  // GitHub#760: once this operation reopened it, it must be open; its reopen step itself takes it closed or open (open = done)
+  const reopened = r.steps.some((d) => d.name === 'reopen' && d.state === 'ok');
+  const wasState = reopened ? 'open' : opts.mode === 'follow' ? r.before?.state : undefined;
+  if (isReopen ? snap.state !== 'open' && snap.state !== 'closed' : snap.state !== (wasState ?? 'open')) return { ok: false, why: 'halt', text: snap.state === 'open' ? t('这一条被重新打开了') : t('这一条已经关闭'), redo: true };
   const allowed = new Map<string, number>();
   for (const d of r.steps) {
     if (d === s || d.state !== 'ok' || !isLabelStep(d)) continue;
@@ -992,6 +1048,7 @@ export function opPermit(r: OpRecord, index: number, snap: OpSnapshot | null, op
     if (left <= 0) return { ok: false, why: 'halt', text: t('这期间「{label}」被人动过', { label: e.label }), redo: r.steps.some((d) => d.label === e.label && d.role === 'autopilot') };
     allowed.set(k, left - 1);
   }
+  if (isReopen) return snap.state === 'open' ? { ok: false, why: 'satisfied', text: t('已经是打开状态') } : { ok: true };
   if (reached(s, snap.labels)) return { ok: false, why: 'satisfied', text: s.name === 'addLabel' ? t('这个标签已经在') : t('这个标签已经不在') };
   return { ok: true };
 }
