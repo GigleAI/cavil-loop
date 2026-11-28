@@ -32,11 +32,13 @@ export type WriteAction =
    * remove the "waiting for a human" label, add the "agent, go" one (names from Settings).
    * GitHub#451: `comment` (the reply box's text) goes out first, and the labels only once it did —
    * the daemon dispatches on the label, so the comment must be there when it looks. Blank / absent =
-   * labels only. `draftOf`: the text carries that earlier operation's kept comment, which moves into this one
+   * labels only. `draftOf`: the text carries that earlier operation's kept comment, which moves into this one.
+   * GitHub#760: `reopen` — the detail read the issue closed: it is reopened after the comment and before any
+   * label (the daemon only picks up open items; a closed one carrying the agent label is handed to nobody)
    */
-  | { kind: 'handBack'; key: string; comment?: string; draftOf?: string }
-  /** GitHub#205: add the autopilot label (name from Settings), then hand to the agent as above (`comment` / `draftOf` likewise) */
-  | { kind: 'autopilot'; key: string; comment?: string; draftOf?: string }
+  | { kind: 'handBack'; key: string; comment?: string; draftOf?: string; reopen?: boolean }
+  /** GitHub#205: add the autopilot label (name from Settings), then hand to the agent as above (`comment` / `draftOf` / `reopen` likewise) */
+  | { kind: 'autopilot'; key: string; comment?: string; draftOf?: string; reopen?: boolean }
   /** headOid: the commit the user saw; GitHub refuses the merge if the PR moved since */
   | { kind: 'merge'; key: string; method: MergeMethod; headOid: string }
   | { kind: 'closePr'; key: string; comment: string }

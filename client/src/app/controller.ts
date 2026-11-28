@@ -4940,7 +4940,8 @@ export class Controller {
     // below, so a 「继续」 just sent from the reply box and still without a result is not sent a second time
     if (action.kind === 'autopilot' || action.kind === 'handBack') {
       const comment = handOffCommentFor(typeof action.comment === 'string' ? action.comment : '', opts.from !== undefined);
-      action = comment ? { ...action, comment } : { kind: action.kind, key: action.key };
+      const reopen = action.reopen === true ? { reopen: true } : {};
+      action = comment ? { ...action, comment } : { kind: action.kind, key: action.key, ...reopen };
     }
     // PR #510 review round 1: the same text sent from the reply box is still without a result (the two could not be told apart)
     const opComment = (action as { comment?: unknown }).comment;
@@ -4985,13 +4986,19 @@ export class Controller {
         const { human, agent, autopilot } = this.hb(item.repo);
         if (!human.trim() || !agent.trim()) return refuse(t('设置里「流程标签」的「等人处理」「交给 agent」两个标签名不能为空'));
         if (action.kind === 'autopilot' && !autopilot.trim()) return refuse(t('设置里没有填托管标签，没有修改'));
+        // GitHub#760: only an issue is reopened here (the client never reopens a PR)
+        const reopen = action.reopen === true;
+        if (reopen && item.kind !== 'issue') return refuse(t('这一条不是 issue'));
         // GitHub#451: the comment first — the steps stop at the first that is not done, so a comment that did
         // not go out (or whose answer never came) leaves every label alone: never handed over without it
         const comment = typeof action.comment === 'string' ? action.comment : '';
         if (comment.trim()) draft = { comment };
-        // the autopilot label first (the daemon must see it when it picks the item up); add before remove
+        // the autopilot label first (the daemon must see it when it picks the item up); add before remove.
+        // GitHub#760: a closed issue is reopened after the comment (the daemon may pick an open issue up at
+        // once) and before the labels (a reopen that did not happen leaves every label alone)
         steps = [
           ...(comment.trim() ? [step('comment')] : []),
+          ...(reopen ? [step('reopen')] : []),
           ...(action.kind === 'autopilot' ? [step('addLabel', autopilot, 'autopilot')] : []),
           step('addLabel', agent, 'agent'),
           step('removeLabel', human, 'human'),
@@ -6230,7 +6237,7 @@ export class Controller {
       if (!seen) return fail(read.problem ? t('重读这一条失败，什么都没发（{why}）', { why: read.problem }) : t('重读这一条失败，什么都没发'));
       const now = this.ops.get(id);
       if (!now) return { ok: false, error: t('这次操作已经不在了') };
-      const steps = finishSteps(now, seen.labels);
+      const steps = finishSteps(now, seen.labels, seen.state);
       const item = this.findItem(r.key);
       if (!item) return fail(t('看板上找不到这一条，请刷新后再试'));
       this.opPreparing.delete(r.key);

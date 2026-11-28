@@ -1140,10 +1140,11 @@ export function TableView({
         <nav className="slices" data-testid="slices">
           {lists && (
             <>
-              <button className={flat === 'inbox' ? 'slice on' : 'slice'} data-testid="slice-inbox" title={t('等人处理的条目，和 GitHub 通知里还没读的、和我有关的条目；只列「只看我的」范围内的')} onClick={() => api().setView({ table: { slice: SLICE_INBOX } })}>
+              {/* GitHub#760: the list already shown, clicked again, goes back to the ordinary table (as 「全部」 does) */}
+              <button className={flat === 'inbox' ? 'slice on' : 'slice'} data-testid="slice-inbox" title={flat === 'inbox' ? t('再点一次回到全部条目') : t('等人处理的条目，和 GitHub 通知里还没读的、和我有关的条目；只列「只看我的」范围内的')} onClick={() => api().setView({ table: { slice: flat === 'inbox' ? null : SLICE_INBOX } })}>
                 <span className="slice-name">{t('收件箱')}</span> <span className={lists.inbox > 0 ? 'count hot' : 'count'} data-testid="slice-inbox-count">{lists.inbox}</span>
               </button>
-              <button className={flat === 'done' ? 'slice on' : 'slice'} data-testid="slice-done" title={t('最近 {n} 天内更新、已完成的条目；只列「只看我的」范围内的', { n: lists.days })} onClick={() => api().setView({ table: { slice: SLICE_DONE } })}>
+              <button className={flat === 'done' ? 'slice on' : 'slice'} data-testid="slice-done" title={flat === 'done' ? t('再点一次回到全部条目') : t('最近 {n} 天内更新、已完成的条目；只列「只看我的」范围内的', { n: lists.days })} onClick={() => api().setView({ table: { slice: flat === 'done' ? null : SLICE_DONE } })}>
                 <span className="slice-name">{t('最近完成')}</span> <span className="count" data-testid="slice-done-count">{lists.done}</span>
               </button>
               {/* the repository list hidden: its 「全部」 goes with it, so the way back to the ordinary table stays here */}

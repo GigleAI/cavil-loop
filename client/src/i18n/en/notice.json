@@ -274,5 +274,18 @@
   "{said}不确定 {what} 有没有重新打开（{reason}）": "{said}not sure whether {what} was reopened ({reason})",
   "{said}还没有重新打开 {what}：{reason}": "{said}{what} not reopened yet: {reason}",
   "重读时已是打开状态": "open when read again",
-  "重新打开": "Reopen again"
+  "重新打开": "Reopen again",
+  "评论、重新打开并交给 agent": "Comment, reopen and hand to agent",
+  "重新打开并交给 agent": "Reopen and hand to agent",
+  "评论、重新打开并托管": "Comment, reopen and autopilot",
+  "重新打开并托管": "Reopen and autopilot",
+  "已重新打开": "reopened",
+  "重新打开没有成功：{reason}": "reopening did not work: {reason}",
+  "不确定有没有重新打开": "not sure whether it was reopened",
+  "正在重新打开…": "reopening…",
+  "还没重新打开：{reason}": "not reopened yet: {reason}",
+  "还没重新打开": "not reopened yet",
+  "正在{op}：先发评论，发出后再重新打开、改标签…": "{op} in progress: posting the comment first, then reopening and changing the labels…",
+  "重新打开发出后没有收到 GitHub 的应答，正在自动核对有没有打开（第 {nth} 次）；标签还没动": "no answer from GitHub to the reopen, checking by itself whether it is open (check {nth}); the labels are not changed yet",
+  "已经是打开状态": "already open"
 }

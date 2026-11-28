@@ -229,3 +229,40 @@ test('GitHub#752: 「收件箱」 lists my pending items open and closed plus my
   await expect(page.getByTestId('list-line')).toHaveCount(0);
   await app.close();
 });
+
+test('GitHub#760: the entry already shown, clicked again, goes back to the ordinary table; clicking the other one still switches', async () => {
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  const all = await items(page);
+  const openKeys = all.filter((i) => i.state === 'open').map((i) => i.key).sort();
+  const tableKeys = async () => (await page.$$eval('[data-testid="row"]:not([data-pulled]):not([data-carried])', (rs) => [...new Set(rs.map((r) => r.getAttribute('data-key')!))])).sort();
+  // the ordinary table to start with: every open item, the repository list's 「全部」 on
+  await expect.poll(tableKeys).toEqual(openKeys);
+  await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveClass(/on/);
+  for (const [entry, other] of [
+    ['slice-inbox', 'slice-done'],
+    ['slice-done', 'slice-inbox'],
+  ] as const) {
+    await page.getByTestId(entry).click();
+    await expect(page.getByTestId(entry)).toHaveClass(/on/);
+    await expect(page.getByTestId('list-line')).toBeVisible();
+    // the other entry: switches, it does not go back
+    await page.getByTestId(other).click();
+    await expect(page.getByTestId(other)).toHaveClass(/on/);
+    await expect(page.getByTestId(entry)).not.toHaveClass(/on/);
+    await expect(page.getByTestId('list-line')).toBeVisible();
+    await page.getByTestId(entry).click();
+    await expect(page.getByTestId(entry)).toHaveClass(/on/);
+    // the same one again: back to every item, nothing picked on the left but 「全部」
+    await expect(page.getByTestId(entry)).toHaveAttribute('title', '再点一次回到全部条目');
+    await page.getByTestId(entry).click();
+    await expect(page.getByTestId(entry)).not.toHaveClass(/on/);
+    await expect(page.getByTestId(other)).not.toHaveClass(/on/);
+    await expect(page.getByTestId('list-line')).toHaveCount(0);
+    await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveClass(/on/);
+    await expect.poll(tableKeys).toEqual(openKeys);
+  }
+  await shot(page, '760-back-to-all');
+  await app.close();
+});

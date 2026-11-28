@@ -150,3 +150,51 @@ test('GitHub#753: a PR never offers 「重新打开 issue…」, not even closed
   await expect(detail(page).getByTestId('close-issue')).toHaveCount(0);
   await app.close();
 });
+
+/** every write to the item, labels included, in the order GitHub got them */
+const handOverWrites = (n: number) =>
+  env.fake.log
+    .filter((l) => l.status < 300 && ['POST', 'PATCH', 'DELETE'].includes(l.method) && new RegExp(`/repos/${REPO}/issues/${n}(/|$)`).test(l.path))
+    .map((l) =>
+      l.path.endsWith('/comments')
+        ? `comment ${(l.body as any)?.body}`
+        : l.method === 'PATCH'
+          ? `state ${(l.body as any)?.state}`
+          : l.method === 'POST'
+            ? `add ${((l.body as any)?.labels ?? []).join(',')}`
+            : `remove ${decodeURIComponent(l.path.split('/labels/')[1] ?? '')}`,
+    );
+
+test('GitHub#760: 「交给 agent」 on a closed issue says it reopens, and GitHub gets the comment, the reopen, then the labels', async () => {
+  set(SHUT, 'closed', ['pending/human']);
+  const app = await launchApp(env);
+  const page = app.page;
+  await signIn(page);
+  // an open issue keeps the old words
+  await row(page, OPEN).click();
+  await expect(detail(page).getByTestId('close-issue')).toBeEnabled({ timeout: 15_000 });
+  await expect(detail(page).getByTestId('hand-back')).toHaveText(/^交给 agent/);
+  await expect(detail(page).getByTestId('hand-back')).toHaveAttribute('data-reopen', 'no');
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('search').fill('is:closed');
+  await row(page, SHUT).click();
+  await expect(detail(page)).toHaveAttribute('data-key', K(SHUT));
+  await expect(detail(page).getByTestId('reopen-issue')).toBeEnabled({ timeout: 15_000 });
+  const hand = detail(page).getByTestId('hand-back');
+  await expect(hand).toHaveText(/^重新打开并交给 agent/);
+  await expect(hand).toHaveAttribute('data-reopen', 'yes');
+  await expect(hand).toHaveAttribute('title', /重新打开这个已关闭的 issue/);
+  await expect(detail(page).getByTestId('autopilot')).toHaveText(/^重新打开并托管（自动合并）/);
+  // text in the reply box: the words say it goes first
+  await detail(page).getByTestId('reply').locator('textarea').first().fill('还差一点，接着做');
+  await expect(hand).toHaveText(/^评论、重新打开并交给 agent/);
+  await shot(page, '760-01-closed-hand-back');
+  await hand.click();
+  await expect
+    .poll(() => handOverWrites(SHUT), { timeout: 15_000 })
+    .toEqual(['comment 还差一点，接着做', 'state open', 'add pending/agent', 'remove pending/human']);
+  const c = findCopies(env.fake.state, REPO, SHUT)!;
+  expect(c.rest.every((r: any) => r.state === 'open' && r.labels.some((l: any) => l.name === 'pending/agent') && !r.labels.some((l: any) => l.name === 'pending/human'))).toBe(true);
+  await app.close();
+});

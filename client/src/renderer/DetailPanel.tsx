@@ -765,7 +765,9 @@ export function DetailPanel({
     const withComment = comment.trim() ? { comment, ...(fromBox && replyFromOp ? { draftOf: replyFromOp } : {}) } : {};
     // GitHub#633: the reply box's draft that goes with it, by its number (the box may change during the await)
     const boxSent = fromBox && comment.trim() ? replyVer.current!.n : null;
-    const ok = await startOp({ kind, key: item!.key, ...withComment }, inDialog, handOffStarted(kind, boxSent));
+    // GitHub#760: a closed issue (by the same read as 「重新打开 issue…」) is reopened before its labels change
+    const reopen = item!.kind === 'issue' && detail?.state === 'closed' ? { reopen: true } : {};
+    const ok = await startOp({ kind, key: item!.key, ...withComment, ...reopen }, inDialog, handOffStarted(kind, boxSent));
     // the text now lives in the operation (kept until it went out, or dropped by hand), like a close's comment
     if (ok && boxSent !== null) dropSentReplyHere(boxSent);
     return ok;
@@ -2182,13 +2184,18 @@ export function DetailPanel({
                   lockWhy ??
                   renameWhy ??
                   (boxComment
-                    ? t('先把回复框里的字作为评论发出，发成功后再加上「{agent}」、去掉「{human}」（标签名在设置里改，{key}）', { agent: hb.agent, human: hb.human, key: keyText('handBack') })
-                    : t('先发一条评论「{comment}」，发成功后再加上「{agent}」、去掉「{human}」（回复框里写了字就改发那段字；标签名在设置里改，{key}）', { comment: autoComment, agent: hb.agent, human: hb.human, key: keyText('handBack') }))
+                    ? issueClosed
+                      ? t('先把回复框里的字作为评论发出，发成功后重新打开这个已关闭的 issue，再加上「{agent}」、去掉「{human}」（标签名在设置里改，{key}）', { agent: hb.agent, human: hb.human, key: keyText('handBack') })
+                      : t('先把回复框里的字作为评论发出，发成功后再加上「{agent}」、去掉「{human}」（标签名在设置里改，{key}）', { agent: hb.agent, human: hb.human, key: keyText('handBack') })
+                    : issueClosed
+                      ? t('先发一条评论「{comment}」，发成功后重新打开这个已关闭的 issue，再加上「{agent}」、去掉「{human}」（回复框里写了字就改发那段字；标签名在设置里改，{key}）', { comment: autoComment, agent: hb.agent, human: hb.human, key: keyText('handBack') })
+                      : t('先发一条评论「{comment}」，发成功后再加上「{agent}」、去掉「{human}」（回复框里写了字就改发那段字；标签名在设置里改，{key}）', { comment: autoComment, agent: hb.agent, human: hb.human, key: keyText('handBack') }))
                 }
                 {...verbatimParts('github', offlineWhy || lockWhy || renameWhy ? [] : [hb.agent, hb.human])}
+                data-reopen={issueClosed ? 'yes' : 'no'}
                 onClick={pressHandBack}
               >
-                {boxComment ? t('评论并交给 agent') : t('交给 agent')}
+                {issueClosed ? (boxComment ? t('评论、重新打开并交给 agent') : t('重新打开并交给 agent')) : boxComment ? t('评论并交给 agent') : t('交给 agent')}
                 <kbd>{keyText('handBack')}</kbd>
               </button>
               {hb.autopilot && (
@@ -2200,7 +2207,9 @@ export function DetailPanel({
                     offlineWhy ??
                     lockWhy ??
                     renameWhy ??
-                    (boxComment
+                    // GitHub#760: said first on a closed issue
+                    (issueClosed ? t('这个 issue 已关闭，评论发出后、改标签前会先重新打开。') : '') +
+                      (boxComment
                       ? state.autopilotConfirm
                         ? t('先把回复框里的字作为评论发出，发成功后再加上「{label}」再交给 agent：复审通过、检查通过后由 daemon 自动合并（标签名在设置里改）（{key}）', { label: hb.autopilot, key: keyText('autopilot') })
                         : t('先把回复框里的字作为评论发出，发成功后再加上「{label}」再交给 agent：复审通过、检查通过后由 daemon 自动合并（标签名在设置里改）；已设为不再提示，点了直接托管（设置里可改回）（{key}）', { label: hb.autopilot, key: keyText('autopilot') })
@@ -2209,9 +2218,10 @@ export function DetailPanel({
                         : t('先发一条评论「{comment}」，发成功后再加上「{label}」再交给 agent：复审通过、检查通过后由 daemon 自动合并（回复框里写了字就改发那段字；标签名在设置里改）；已设为不再提示，点了直接托管（设置里可改回）（{key}）', { comment: autoComment, label: hb.autopilot, key: keyText('autopilot') }))
                   }
                   {...verbatimParts('github', offlineWhy || lockWhy || renameWhy ? [] : [hb.autopilot])}
+                  data-reopen={issueClosed ? 'yes' : 'no'}
                   onClick={pressAutopilot}
                 >
-                  {`${boxComment ? t('评论并托管（自动合并）') : t('托管（自动合并）')}${state.autopilotConfirm ? '…' : ''}`}
+                  {`${issueClosed ? (boxComment ? t('评论、重新打开并托管（自动合并）') : t('重新打开并托管（自动合并）')) : boxComment ? t('评论并托管（自动合并）') : t('托管（自动合并）')}${state.autopilotConfirm ? '…' : ''}`}
                   <kbd>{keyText('autopilot')}</kbd>
                 </button>
               )}
@@ -2257,8 +2267,12 @@ export function DetailPanel({
         <ConfirmDialog
           title={
             dialogComment
-              ? t('评论并托管 {kind} #{number}？', { kind: item.kind === 'pr' ? 'PR' : 'issue', number: item.number })
-              : t('托管 {kind} #{number}？', { kind: item.kind === 'pr' ? 'PR' : 'issue', number: item.number })
+              ? issueClosed
+                ? t('评论、重新打开并托管 issue #{number}？', { number: item.number })
+                : t('评论并托管 {kind} #{number}？', { kind: item.kind === 'pr' ? 'PR' : 'issue', number: item.number })
+              : issueClosed
+                ? t('重新打开并托管 issue #{number}？', { number: item.number })
+                : t('托管 {kind} #{number}？', { kind: item.kind === 'pr' ? 'PR' : 'issue', number: item.number })
           }
           confirmLabel={t('确认托管')}
           busy={busy}
@@ -2286,6 +2300,7 @@ export function DetailPanel({
                 {tNode('会加上标签 {autopilot} 和 {agent}、去掉 {human}。', labelCodes)}
               </p>
             )}
+            {issueClosed && <p data-testid="autopilot-explain-reopen">{dialogComment ? t('这个 issue 已关闭：评论发成功后先重新打开，再改标签；没能重新打开就什么标签都不动。') : t('这个 issue 已关闭：先重新打开，再改标签；没能重新打开就什么标签都不动。')}</p>}
             <p data-testid="autopilot-explain-then">{t('agent 接手，从方案到合并不再等你确认；独立复审通过、检查通过后由 daemon 自动合并。')}</p>
             <p data-testid="autopilot-explain-stop">
               {tNode('要叫停，在网页上去掉 {autopilot} 标签。只有维护者亲手加的托管标签才算数。', labelCodes)}

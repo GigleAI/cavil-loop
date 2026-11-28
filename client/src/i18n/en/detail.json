@@ -319,5 +319,14 @@
   "重新打开 issue #{number}？": "Reopen issue #{number}?",
   "确认重新打开": "Confirm reopen",
   "在 GitHub 上把它改回「开」，标签不动。附了评论就先发评论，评论发出后再重新打开。": "Sets it back to open on GitHub; labels stay as they are. With a comment, the comment goes out first and the issue is reopened once it did.",
-  "可选：附一句评论（先发出，再重新打开）": "Optional: add a comment (sent first, then the issue is reopened)"
+  "可选：附一句评论（先发出，再重新打开）": "Optional: add a comment (sent first, then the issue is reopened)",
+  "先把回复框里的字作为评论发出，发成功后重新打开这个已关闭的 issue，再加上「{agent}」、去掉「{human}」（标签名在设置里改，{key}）": "Posts the reply box's text as a comment first; once it went out, reopens this closed issue, then adds \"{agent}\" and removes \"{human}\" (label names are set in Settings, {key})",
+  "先发一条评论「{comment}」，发成功后重新打开这个已关闭的 issue，再加上「{agent}」、去掉「{human}」（回复框里写了字就改发那段字；标签名在设置里改，{key}）": "Posts the comment \"{comment}\" first; once it went out, reopens this closed issue, then adds \"{agent}\" and removes \"{human}\" (text in the reply box is sent instead; label names are set in Settings, {key})",
+  "这个 issue 已关闭，评论发出后、改标签前会先重新打开。": "This issue is closed: it is reopened after the comment went out and before the labels change. ",
+  "评论、重新打开并托管（自动合并）": "Comment, reopen and autopilot (auto-merge)",
+  "重新打开并托管（自动合并）": "Reopen and autopilot (auto-merge)",
+  "评论、重新打开并托管 issue #{number}？": "Comment, reopen and put issue #{number} on autopilot?",
+  "重新打开并托管 issue #{number}？": "Reopen and put issue #{number} on autopilot?",
+  "这个 issue 已关闭：评论发成功后先重新打开，再改标签；没能重新打开就什么标签都不动。": "This issue is closed: once the comment went out it is reopened, then the labels change; if it cannot be reopened, no label is touched.",
+  "这个 issue 已关闭：先重新打开，再改标签；没能重新打开就什么标签都不动。": "This issue is closed: it is reopened first, then the labels change; if it cannot be reopened, no label is touched."
 }
