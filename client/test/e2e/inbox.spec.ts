@@ -30,6 +30,7 @@ const isMineRaw = (c: any) => lc(c.author?.login) === ME || (c.assignees?.nodes 
 const openMine = contents.filter((c: any) => c.state === 'OPEN' && isMineRaw(c));
 const PENDING_OPEN: number = openMine[0]?.number;
 const NOTIFIED: number = openMine[1]?.number;
+const NOTIFIED_2: number = openMine[2]?.number;
 const PENDING_CLOSED: number = contents.find((c: any) => c.state === 'CLOSED' && isMineRaw(c))?.number;
 const OTHERS: number = contents.find((c: any) => c.state === 'OPEN' && !isMineRaw(c))?.number;
 function pages() {
@@ -75,6 +76,8 @@ const human = (i: Item) => i.labels.some((l) => l.name.toLowerCase() === 'pendin
 const done = (i: Item) => (i.kind === 'pr' ? i.state === 'merged' : i.state !== 'open' && i.stateReason === 'completed');
 const newest = (a: Item, b: Item) => (a.updatedAt !== b.updatedAt ? (a.updatedAt > b.updatedAt ? -1 : 1) : a.key < b.key ? -1 : 1);
 const items = (page: Page) => page.evaluate(async () => (await (window as any).cavil.get()).data.items as Item[]);
+const groupRows = (page: Page, key: string) => page.locator(`[data-testid="group"][data-key="${key}"] [data-testid="row"]`);
+const groupKeys = (page: Page, key: string) => page.$$eval(`[data-testid="group"][data-key="${key}"] [data-testid="row"]`, (rs) => rs.map((r) => r.getAttribute('data-key')!));
 const rowKeys = (page: Page) => page.$$eval('[data-testid="row"]', (rs) => rs.map((r) => r.getAttribute('data-key')!));
 const shot = async (page: Page, name: string) => {
   await page.waitForTimeout(150);
@@ -125,12 +128,16 @@ test('GitHub#752: 「收件箱」 lists my pending items open and closed plus my
   expect(pendingMine.length).toBeGreaterThan(0);
   expect(pendingMine.some((i) => i.state !== 'open')).toBe(true);
   expect(all.some((i) => human(i) && !mine(i))).toBe(true);
-  const inboxWant = [...pendingMine, all.find((i) => i.key === mineKey)!].sort(newest).map((i) => i.key);
+  // GitHub#768: two groups — 待我处理 (newest first), then GitHub 通知
+  const pendingWant = [...pendingMine].sort(newest).map((i) => i.key);
+  const inboxWant = [...pendingWant, mineKey];
 
   // ---- the two entries are there, above the repositories, with their counts; 「显示已关闭」 is off ----
   await expect(page.getByTestId('slice-inbox')).toBeVisible();
   await expect(page.getByTestId('slice-done')).toBeVisible();
-  await expect.poll(() => page.getByTestId('slice-inbox-count').textContent(), { timeout: 15_000 }).toBe(String(inboxWant.length));
+  // GitHub#768: the number counts only the pending ones; the notification lights the dot
+  await expect.poll(() => page.getByTestId('slice-inbox-count').textContent(), { timeout: 15_000 }).toBe(String(pendingWant.length));
+  await expect(page.getByTestId('slice-inbox-dot')).toBeVisible();
   const before = await rowKeys(page);
   expect(before).not.toEqual(inboxWant);
 
@@ -139,18 +146,34 @@ test('GitHub#752: 「收件箱」 lists my pending items open and closed plus my
   await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
   await expect.poll(() => rowKeys(page)).toEqual(inboxWant);
   await expect(page.locator('[data-testid="row"]:not([data-depth="0"])')).toHaveCount(0);
-  await expect(page.getByTestId('group-head')).toHaveCount(0);
+  await expect(page.getByTestId('group-head')).toHaveCount(2);
+  expect(await page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-title')))).toEqual(['待我处理', 'GitHub 通知']);
+  await expect(groupRows(page, 'flat:inbox:pending')).toHaveCount(pendingWant.length);
+  await expect(page.locator('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="group-count"]')).toHaveText(String(pendingWant.length));
+  await expect(page.locator('[data-testid="group"][data-key="flat:inbox:notified"] [data-testid="group-count"]')).toHaveCount(0);
+  expect(await groupKeys(page, 'flat:inbox:notified')).toEqual([mineKey]);
   await expect(page.locator(`[data-testid="row"][data-key="${mineKey}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'mention');
   await expect(page.locator(`[data-testid="row"][data-key="${othersKey}"]`)).toHaveCount(0);
   await expect(page.locator('[data-testid="cell"][data-col="repo"]').first()).toBeVisible();
-  await expect(page.getByTestId('list-line')).toContainText(`${inboxWant.length}`);
+  await expect(page.getByTestId('list-line')).toContainText(`待我处理 ${pendingWant.length} 条、GitHub 通知 1 条`);
   await expect(page.getByTestId('inbox-note')).toHaveCount(0);
+  await expect(page.getByTestId('inbox-stale')).toHaveCount(0);
+  // a group folds by a click on its head, and unfolds again
+  await page.locator('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="group-head"]').click();
+  await expect(groupRows(page, 'flat:inbox:pending')).toHaveCount(0);
+  await expect(groupRows(page, 'flat:inbox:notified')).toHaveCount(1);
+  await page.locator('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="group-head"]').click();
+  await expect(groupRows(page, 'flat:inbox:pending')).toHaveCount(pendingWant.length);
   await shot(page, 'inbox-01-inbox');
 
   // ---- opened in the app: the notified one leaves; the pending ones stay ----
   await page.locator(`[data-testid="row"][data-key="${mineKey}"] [data-testid="title-cell"]`).click();
   await expect.poll(() => rowKeys(page)).toEqual(inboxWant.filter((k) => k !== mineKey));
   await page.keyboard.press('Escape');
+  // GitHub#768: no notification left — the group goes, the dot goes out, the number stays
+  await expect(page.getByTestId('slice-inbox-dot')).toHaveCount(0);
+  await expect(page.locator('[data-testid="group"][data-key="flat:inbox:notified"]')).toHaveCount(0);
+  await expect(page.getByTestId('slice-inbox-count')).toHaveText(String(pendingWant.length));
 
   // ---- 最近完成: my done items updated in the last 7 days, newest first; 30 days widens it ----
   const doneWant = (days: number) =>
@@ -264,5 +287,69 @@ test('GitHub#760: the entry already shown, clicked again, goes back to the ordin
     await expect.poll(tableKeys).toEqual(openKeys);
   }
   await shot(page, '760-back-to-all');
+  await app.close();
+});
+
+test('GitHub#768: a read refused (403) or failed (500) after a successful one keeps the notifications and the dot; only the refusal is said; switched off in Settings, they go', async () => {
+  expect([NOTIFIED, NOTIFIED_2].every((n) => typeof n === 'number')).toBe(true);
+  notify(NOTIFIED, '9101', 'mention');
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  app.desktop.push({ kind: 'active' });
+  // a successful read is a 200, or a 304 when nothing changed since the last one
+  const OK = [200, 304];
+  const reads = (status: number[]) => env.fake.log.filter((e) => e.operation === 'notifications' && status.includes(e.status)).length;
+  /** tick until GitHub has really answered one more inbox read with one of `status` */
+  const readOnce = async (status: number[]) => {
+    const before = reads(status);
+    await expect.poll(() => (app.desktop.push({ kind: 'tick' }), reads(status)), { timeout: 30_000 }).toBeGreaterThan(before);
+  };
+  await expect.poll(() => (app.desktop.push({ kind: 'tick' }), reads([200])), { timeout: 15_000 }).toBeGreaterThan(0);
+  const k1 = `${lc(REPO)}#${NOTIFIED}`;
+  const k2 = `${lc(REPO)}#${NOTIFIED_2}`;
+  await page.getByTestId('slice-inbox').click();
+  await expect.poll(() => groupKeys(page, 'flat:inbox:notified'), { timeout: 15_000 }).toEqual([k1]);
+  await expect(page.getByTestId('slice-inbox-dot')).toBeVisible();
+  await expect(page.getByTestId('inbox-stale')).toHaveCount(0);
+
+  // ---- refused: the last read's notification stays, the dot stays lit, the line says the latest read was refused ----
+  env.fake.state.inbox.refuse = 403;
+  await readOnce([403]);
+  await expect(page.getByTestId('inbox-stale')).toContainText('GitHub 拒绝了最新一次读取通知', { timeout: 15_000 });
+  await expect(page.getByTestId('inbox-stale')).toContainText('下面的通知是上次成功读到的');
+  await expect(page.getByTestId('inbox-note')).toHaveCount(0);
+  expect(await groupKeys(page, 'flat:inbox:notified')).toEqual([k1]);
+  await expect(page.getByTestId('slice-inbox-dot')).toBeVisible();
+  await shot(page, 'inbox-768-refused');
+
+  // ---- allowed again, one more notification: both listed, the refusal no longer said ----
+  env.fake.state.inbox.refuse = null;
+  notify(NOTIFIED_2, '9102', 'assign');
+  await readOnce([200]);
+  await expect.poll(() => groupKeys(page, 'flat:inbox:notified').then((k) => k.sort()), { timeout: 15_000 }).toEqual([k1, k2].sort());
+  await expect(page.getByTestId('inbox-stale')).toHaveCount(0);
+
+  // ---- a passing failure (500): both stay, the dot stays, nothing is said; back, still both ----
+  env.fake.state.inbox.refuse = 500;
+  await readOnce([500]);
+  await page.waitForTimeout(300);
+  expect((await groupKeys(page, 'flat:inbox:notified')).sort()).toEqual([k1, k2].sort());
+  await expect(page.getByTestId('slice-inbox-dot')).toBeVisible();
+  await expect(page.getByTestId('inbox-stale')).toHaveCount(0);
+  await expect(page.getByTestId('inbox-note')).toHaveCount(0);
+  env.fake.state.inbox.refuse = null;
+  await readOnce(OK);
+  expect((await groupKeys(page, 'flat:inbox:notified')).sort()).toEqual([k1, k2].sort());
+
+  // ---- switched off in Settings: the group and the dot go, the line says why ----
+  await page.getByTestId('open-settings').click();
+  await unfoldSettings(page);
+  await page.getByTestId('github-activity-toggle').uncheck();
+  await page.getByTestId('back').click();
+  await expect(page.getByTestId('table')).toBeVisible();
+  await expect(page.locator('[data-testid="group"][data-key="flat:inbox:notified"]')).toHaveCount(0);
+  await expect(page.getByTestId('slice-inbox-dot')).toHaveCount(0);
+  await expect(page.getByTestId('inbox-note')).toContainText('设置里关掉了');
   await app.close();
 });

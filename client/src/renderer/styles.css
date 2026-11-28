@@ -399,6 +399,9 @@ table.items .fold-run-group.drop-over { outline: 2px dashed var(--accent); outli
 .slice .count { background: transparent; }
 /* GitHub#752: 「收件箱」 / 「最近完成」 above the repositories; the inbox's count is red while it holds something */
 .slice .count.hot { background: var(--state-closed-bg); color: #ffffff; }
+/* GitHub#768: GitHub notifications in the inbox — a dot next to its number, not counted */
+.slice .slice-end { display: inline-flex; align-items: center; gap: 6px; }
+.slice .inbox-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
 .slices-sep { border: none; border-top: 1px solid var(--border-muted); margin: 6px 8px; }
 .list-line { padding: 8px 12px; border-bottom: 1px solid var(--border-muted); }
 .list-line select { font-size: 12px; }

@@ -20,7 +20,7 @@ import { itemSorter } from './sort';
 import { repoComparator } from '../shared/repoOrder';
 import { t, tKey, zhKey } from '../shared/i18n';
 import { carryIssues, listHosts, nestPrs, orderUnits, prFollow, PR_ORDER, unitUpdated } from './prNest';
-import { SLICE_DONE, SLICE_INBOX, specialSlice, type Listed, type SpecialSlice } from './inbox';
+import { inboxParts, SLICE_DONE, SLICE_INBOX, specialSlice, type Listed, type SpecialSlice } from './inbox';
 
 export const GROUP_NONE_KEY = 'none';
 
@@ -67,6 +67,8 @@ export interface Group {
    * rows. `unread`: that source was never read, so nothing is known about its items (no "+" then).
    */
   unread?: true;
+  /** GitHub#768: 收件箱's GitHub 通知 group — its head shows no count (notifications are not counted) */
+  countless?: true;
 }
 
 export interface Slice {
@@ -511,17 +513,35 @@ export function buildTable(
 
 const repoKey = (repo: string) => `repo:${repo.toLowerCase()}`;
 
-/** GitHub#752: one of the two flat lists as a table: one group, every row at the top level, the list's order kept. */
+/**
+ * GitHub#752: one of the two flat lists as a table: every row at the top level, the list's order kept. 最近完成 is
+ * one group; 收件箱 is two titled groups (GitHub#768): 待我处理, then GitHub 通知 (no count on its head), an empty
+ * one left out.
+ */
 function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] | null, matchCount: number): Table {
-  const key = `flat:${kind}`;
-  const rows: Row[] = list.map((l) => {
-    const r: Row = { id: `${l.item.key}@${key}`, item: l.item, depth: 0, pulled: false, carried: false, under: null, projectKeys: [], projectTitles: [] };
-    if (l.why !== null && l.why !== 'pending') r.why = l.why;
-    return r;
+  const group = (key: string, title: string, part: readonly Listed[]): Group => ({
+    key,
+    title,
+    subtitle: null,
+    current: false,
+    empty: false,
+    preset: { by: 'none' },
+    column: null,
+    section: null,
+    rows: part.map((l) => {
+      const r: Row = { id: `${l.item.key}@${key}`, item: l.item, depth: 0, pulled: false, carried: false, under: null, projectKeys: [], projectTitles: [] };
+      if (l.why !== null && l.why !== 'pending') r.why = l.why;
+      return r;
+    }),
   });
-  const title = kind === 'inbox' ? zhKey('收件箱') : zhKey('最近完成');
-  const group: Group = { key, title, subtitle: null, current: false, empty: false, preset: { by: 'none' }, column: null, section: null, rows };
-  return { groups: [group], repos: null, slices, slice: kind === 'inbox' ? SLICE_INBOX : SLICE_DONE, itemCount: rows.length, matchCount, pulledCount: 0, carriedCount: 0, flat: kind };
+  let groups: Group[];
+  if (kind === 'inbox') {
+    const parts = inboxParts(list);
+    groups = [];
+    if (parts.pending.length) groups.push(group('flat:inbox:pending', zhKey('待我处理'), parts.pending));
+    if (parts.notified.length) groups.push({ ...group('flat:inbox:notified', zhKey('GitHub 通知'), parts.notified), countless: true });
+  } else groups = [group('flat:done', zhKey('最近完成'), list)];
+  return { groups, repos: null, slices, slice: kind === 'inbox' ? SLICE_INBOX : SLICE_DONE, itemCount: list.length, matchCount, pulledCount: 0, carriedCount: 0, flat: kind };
 }
 
 /** Group `items` by the table's grouping and arrange each group; `prefix` keeps group keys apart across repositories. */

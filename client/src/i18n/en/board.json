@@ -276,7 +276,7 @@
   "随 PR 显示 · 不在筛选结果里": "Shown with its PR · not a search match",
   "收件箱": "Inbox",
   "最近完成": "Recently done",
-  "等人处理的条目，和 GitHub 通知里还没读的、和我有关的条目；只列「只看我的」范围内的": "Items waiting for a human, and items with unread GitHub notifications that concern me; only what “Only mine” covers",
+  "等人处理的条目（数字只数这些），和 GitHub 通知里还没读的、和我有关的条目（有就亮小圆点）；只列「只看我的」范围内的": "Items waiting for a human (the number counts only these), and items with unread GitHub notifications that concern me (a dot when there are any); only what “Only mine” covers",
   "收件箱里没有条目": "Nothing in the inbox",
   "这段时间没有完成的条目": "Nothing done in this period",
   "GitHub 通知里还没读的动态": "Unread activity in GitHub notifications",
@@ -286,11 +286,21 @@
   "我开的 · 有新动态": "Opened by me · new activity",
   "有新回复": "New reply",
   "还没读到登录账号，暂时列不出和我有关的条目": "The signed-in account is not known yet, so the items that concern me cannot be listed",
-  "收件箱 · 和我有关、要处理的 {n} 条，按更新时间从新到旧": {
-    "one": "Inbox · {n} item that concerns me and needs handling, newest update first",
-    "other": "Inbox · {n} items that concern me and need handling, newest update first"
+  "收件箱 · 待我处理 {n} 条": {
+    "one": "Inbox · {n} item waiting for me",
+    "other": "Inbox · {n} items waiting for me"
   },
+  "、GitHub 通知 {n} 条": {
+    "one": ", {n} GitHub notification",
+    "other": ", {n} GitHub notifications"
+  },
+  "，各按更新时间从新到旧": ", each newest update first",
+  "GitHub 拒绝了最新一次读取通知（{why}），下面的通知是上次成功读到的": "GitHub refused the latest read of notifications ({why}); the notifications below are from the last successful read",
+  "GitHub 拒绝了最新一次读取通知（{why}），上次成功读到的通知里没有要列的": "GitHub refused the latest read of notifications ({why}); the last successful read had none to list",
   "GitHub 通知没有列入：{why}": "GitHub notifications not included: {why}",
+  "待我处理": "Waiting for me",
+  "GitHub 通知": "GitHub notifications",
+  "另有 GitHub 通知，不计入数字": "There are GitHub notifications too, not counted in the number",
   "最近完成 · 和我有关、最近": "Recently done · concerning me, in the last",
   "最近几天": "Days",
   "{n} 天": {
