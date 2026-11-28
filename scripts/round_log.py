@@ -46,7 +46,7 @@
 
     <!-- cavil-round-log:v1 -->
     ……一段给人看的说明……
-    <details><summary><h3>当前完整版本</h3></summary>（折叠标题在标记外面，见 TOP_TITLE）
+    <details><summary><h3>当前完整方案</h3></summary>（折叠标题在标记外面，见 TOP_TITLE）
     <!-- cavil-round-log:top sec=<节编号> -->
     ……当前完整版本（这一节交付时的完整方案 / 完整交付说明）……
     <!-- cavil-round-log:top-end -->
@@ -395,11 +395,12 @@ def section_text(sec, role, at, after, of, body):
                       body.strip("\n"), SEC_END, "", "</details>"])
 
 
-# 「当前完整版本」的折叠标题：人真正要读的是这一块，标题用小标题（GitHub 上是正文的 1.25 倍）和下面每一轮的
-# 小字标题分开（GitHub#764）。GitHub 评论里能放大字的只有标题标签；GitHub 和客户端的样式都让折叠标题里的小标题
-# 与三角同一行。旧记录写的是小字那一种：换完整版本时两种都认，换完就是新的这一种
-TOP_TITLE = "<details><summary><h3>当前完整版本</h3></summary>"
-TOP_TITLES = (TOP_TITLE, "<details><summary>当前完整版本</summary>")
+# 顶部「当前完整方案」的折叠标题（方案阶段和 PR 交付说明阶段同一个标题）：人真正要读的是这一块，标题用小标题
+# （GitHub 上是正文的 1.25 倍）和下面每一轮的小字标题分开（GitHub#764）。GitHub 评论里能放大字的只有标题标签；
+# GitHub 和客户端的样式都让折叠标题里的小标题与三角同一行。旧记录写的是后两种（小字「当前完整版本」、小标题
+# 「当前完整版本」）：换完整版本时三种都认，换完就是第一种
+TOP_TITLE = "<details><summary><h3>当前完整方案</h3></summary>"
+TOP_TITLES = (TOP_TITLE, "<details><summary>当前完整版本</summary>", "<details><summary><h3>当前完整版本</h3></summary>")
 
 
 def top_text(sec, text):

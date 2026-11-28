@@ -23,9 +23,9 @@
 #      拆单元 / 统计 / 读取视图与加标题之前的写法逐项相同；旧格式的节照常读
 #  12  开关默认开（GitHub#669）：配置里没写这一行 / 写 true = 开，写 false / 空值 = 关——真实派工脚本写出的
 #      提示词有没有往返记录一段、真实写入命令写不写，四种写法逐一跑
-#  13  「当前完整版本」的折叠标题是小标题（GitHub#764）：新记录渲染后只有它带小标题；改动前写的旧记录（小字标题，
-#      改动前的固定提交 62e4613c 写出）追加 worker 交付 → 整块换成新标题、不留旧标题、不套折叠；追加复审 → 原样不动；
-#      新旧标题的记录拆单元 / 统计 / 读取视图逐项相同
+#  13  顶部「当前完整方案」的折叠标题是小标题（GitHub#764）：新记录渲染后只有它带小标题；两种旧记录（小字
+#      「当前完整版本」，固定提交 62e4613c 写出；小标题「当前完整版本」，固定提交 f8dcc32e 写出）追加 worker 交付 →
+#      整块换成新标题、不留旧标题、不套折叠；追加复审 → 原样不动；新旧标题的记录拆单元 / 统计 / 读取视图逐项相同
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -1028,7 +1028,7 @@ for kind in new-issue review; do
     chk "false 与空值的 $kind 提示词逐字节相同" "$(norm false "$kind")" "$(norm 空值 "$kind")"
 done
 
-echo "── 13. 「当前完整版本」的折叠标题是小标题（GitHub#764）──"
+echo "── 13. 顶部「当前完整方案」的折叠标题是小标题（GitHub#764）──"
 # 渲染：仓库自带的 markdown-it-py（允许 HTML）把整条记录渲染成 HTML，建出折叠树：
 # 输出「最外层折叠数 未关的折叠 | 每个最外层折叠：标题里的小标题 / 标题文字 / 里面套的折叠数 / 正文前 12 字」
 fold_tree() {   # <记录文件>
@@ -1070,12 +1070,12 @@ RL post 7 --role worker --to pending/review --body "$(mk h_b2 '✅ 第 2 版')" 
 chk "新记录：三次交付都在同一条记录里" "$(records)" "1"
 jq -r '.["7"][-1].body' "$GD/comments.json" > "$SANDBOX/h_new.md"
 chk "新记录：完整版本的标题是小标题、只有它带；每一轮的标题照旧是小字；没有套折叠、没有未关的折叠" "$(fold_tree "$SANDBOX/h_new.md")" \
-    "4 0 | h3/当前完整版本/0/新记录全文 V2 | -/⏱️ 耗时未记录/0/✅ 第 1 版 | -/⏱️ 耗时未记录/0/❌ 打回 | -/⏱️ 耗时未记录/0/✅ 第 2 版"
-chk "新记录：原文里新标题恰好一行、没有小字标题" "$(grep -cxF '<details><summary><h3>当前完整版本</h3></summary>' "$SANDBOX/h_new.md") $(grep -cF '<details><summary>当前完整版本</summary>' "$SANDBOX/h_new.md")" "1 0"
-# 旧记录：改动前的固定提交 62e4613c（合并后仍是「改动前」）的真实写入函数写出，放进评论区，作者是 loop 账号
-if git -C "$REPO_DIR" show 62e4613c:scripts/round_log.py > "$SANDBOX/round_log_pre764.py" 2>/dev/null; then
-    old_record() {   # → 评论区换成「人的需求补充 + 一条旧记录（第 1 版）」
-        python3 - "$SANDBOX/round_log_pre764.py" "$GD/comments.json" <<'PY'
+    "4 0 | h3/当前完整方案/0/新记录全文 V2 | -/⏱️ 耗时未记录/0/✅ 第 1 版 | -/⏱️ 耗时未记录/0/❌ 打回 | -/⏱️ 耗时未记录/0/✅ 第 2 版"
+chk "新记录：原文里新标题恰好一行、没有旧标题的字样" "$(grep -cxF '<details><summary><h3>当前完整方案</h3></summary>' "$SANDBOX/h_new.md") $(grep -cF '当前完整版本' "$SANDBOX/h_new.md")" "1 0"
+# 旧记录：改动前的两个固定提交的真实写入函数写出，放进评论区，作者是 loop 账号（合并后它们仍是「改动前」）
+#   62e4613c：小字标题「当前完整版本」；f8dcc32e（#766）：小标题「当前完整版本」
+old_record() {   # <旧版 round_log.py> → 评论区追加一条旧记录（第 1 版）
+    python3 - "$1" "$GD/comments.json" <<'PY'
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("old", sys.argv[1]); old = importlib.util.module_from_spec(spec); spec.loader.exec_module(old)
 body = old.new_record("bbbbbb000001", "旧记录全文 V1", old.section_text("bbbbbb000001", "worker", "2026-01-01T01:00:00Z", 100, None, "✅ 旧记录第 1 版"))
@@ -1083,25 +1083,31 @@ cs = json.load(open(sys.argv[2]))
 cs["7"].append({"id": 200, "body": body, "user": {"login": "loop-bot"}, "created_at": "2026-01-01T01:00:00Z"})
 json.dump(cs, open(sys.argv[2], "w"))
 PY
-    }
-    fresh issue; old_record
+}
+for spec in "62e4613c|-|<details><summary>当前完整版本</summary>" "f8dcc32e|h3|<details><summary><h3>当前完整版本</h3></summary>"; do
+    rev=${spec%%|*}; rest=${spec#*|}; otag=${rest%%|*}; otitle=${rest#*|}
+    oldpy="$SANDBOX/round_log_$rev.py"
+    if ! git -C "$REPO_DIR" show "$rev:scripts/round_log.py" > "$oldpy" 2>/dev/null; then
+        echo "  ❌ 取不到提交 $rev 的 round_log.py，无法对拍"; fail=$((fail+1)); continue
+    fi
+    fresh issue; old_record "$oldpy"
     jq -r '.["7"][-1].body' "$GD/comments.json" > "$SANDBOX/h_old.md"
-    chk "旧记录（前提）：改动前写出的是小字标题" "$(fold_tree "$SANDBOX/h_old.md")" "2 0 | -/当前完整版本/0/旧记录全文 V1 | -/⏱️ 耗时未记录/0/✅ 旧记录第 1 版"
+    chk "旧记录 $rev（前提）：写出的是旧标题" "$(fold_tree "$SANDBOX/h_old.md") $(grep -cxF "$otitle" "$SANDBOX/h_old.md")" "2 0 | $otag/当前完整版本/0/旧记录全文 V1 | -/⏱️ 耗时未记录/0/✅ 旧记录第 1 版 1"
     o=$(RL post 7 --role worker --to pending/review --body "$(mk h_b3 '✅ 旧记录第 2 版')" --full "$(mk h_f3 '旧记录全文 V2')"); rc=$?
-    chk "旧记录追加 worker 交付：追加在原来那条上" "$rc $(printf '%s' "$o" | grep ^MODE=) $(records)" "0 MODE=append 1"
+    chk "旧记录 $rev 追加 worker 交付：追加在原来那条上" "$rc $(printf '%s' "$o" | grep ^MODE=) $(records)" "0 MODE=append 1"
     jq -r '.["7"][-1].body' "$GD/comments.json" > "$SANDBOX/h_old2.md"
-    chk "旧记录追加 worker 交付：完整版本整块换成新标题和新内容，没有留下旧标题、没有套折叠" "$(fold_tree "$SANDBOX/h_old2.md")" \
-        "3 0 | h3/当前完整版本/0/旧记录全文 V2 | -/⏱️ 耗时未记录/0/✅ 旧记录第 1 版 | -/⏱️ 耗时未记录/0/✅ 旧记录第 2 版"
-    chk "旧记录追加 worker 交付：原文里新标题一行、旧标题零行" "$(grep -cxF '<details><summary><h3>当前完整版本</h3></summary>' "$SANDBOX/h_old2.md") $(grep -cF '<details><summary>当前完整版本</summary>' "$SANDBOX/h_old2.md")" "1 0"
-    lacks "旧记录追加 worker 交付：旧版本内容不在了" "$(cat "$SANDBOX/h_old2.md")" "旧记录全文 V1"
-    fresh issue; old_record
+    chk "旧记录 $rev 追加 worker 交付：完整版本整块换成新标题和新内容，没有留下旧标题、没有套折叠" "$(fold_tree "$SANDBOX/h_old2.md")" \
+        "3 0 | h3/当前完整方案/0/旧记录全文 V2 | -/⏱️ 耗时未记录/0/✅ 旧记录第 1 版 | -/⏱️ 耗时未记录/0/✅ 旧记录第 2 版"
+    chk "旧记录 $rev 追加 worker 交付：原文里新标题一行、旧标题字样零处" "$(grep -cxF '<details><summary><h3>当前完整方案</h3></summary>' "$SANDBOX/h_old2.md") $(grep -cF '当前完整版本' "$SANDBOX/h_old2.md")" "1 0"
+    lacks "旧记录 $rev 追加 worker 交付：旧版本内容不在了" "$(cat "$SANDBOX/h_old2.md")" "旧记录全文 V1"
+    fresh issue; old_record "$oldpy"
     o=$(RL post 7 --role review --of "$(ofv 7)" --to pending/agent --body "$(mk h_r2 $'<!-- codex-review-round:1 -->\n## ❌ 打回')"); rc=$?
-    chk "旧记录追加复审：追加在原来那条上" "$rc $(printf '%s' "$o" | grep ^MODE=)" "0 MODE=append"
+    chk "旧记录 $rev 追加复审：追加在原来那条上" "$rc $(printf '%s' "$o" | grep ^MODE=)" "0 MODE=append"
     jq -r '.["7"][-1].body' "$GD/comments.json" > "$SANDBOX/h_old3.md"
-    chk "旧记录追加复审：完整版本不换，旧标题和内容原样（追加前的正文是追加后的开头）" \
+    chk "旧记录 $rev 追加复审：完整版本不换，旧标题和内容原样（追加前的正文是追加后的开头）" \
         "$(python3 -c 'import sys; a=open(sys.argv[1]).read().rstrip("\n"); b=open(sys.argv[2]).read(); print(b.startswith(a + "\n\n"))' "$SANDBOX/h_old.md" "$SANDBOX/h_old3.md")" "True"
-    # 同一批内容用改动前、改动后的写入函数各写一遍：只差标题那一行；拆单元、统计、读取视图、完整版本逐项相同
-    o=$(python3 - "$REPO_DIR/scripts" "$SANDBOX/round_log_pre764.py" <<'PY'
+    # 同一批内容用这个旧版和当前的写入函数各写一遍：只差标题那一行；拆单元、统计、读取视图、完整版本逐项相同
+    o=$(python3 - "$REPO_DIR/scripts" "$oldpy" <<'PY'
 import difflib, importlib.util, sys
 sys.path.insert(0, sys.argv[1])
 import round_log as new
@@ -1120,11 +1126,9 @@ print(len(diff), diff[0][2:], "→", diff[1][2:], ua == ub, new.expand_github_co
       new.render(ua, True) == new.render(ub, True), new.version_of(ua[-1], ua) == new.version_of(ub[-1], ub) == "## 方案\n\n全文")
 PY
 )
-    chk "改动前后写出的记录：只差标题一行；拆单元、统计展开、读取视图、完整版本都相同" "$o" \
-        "2 <details><summary>当前完整版本</summary> → <details><summary><h3>当前完整版本</h3></summary> True True True True"
-else
-    echo "  ❌ 取不到提交 62e4613c 的 round_log.py，无法对拍"; fail=$((fail+1))
-fi
+    chk "旧版 $rev 与当前写出的记录：只差标题一行；拆单元、统计展开、读取视图、完整版本都相同" "$o" \
+        "2 $otitle → <details><summary><h3>当前完整方案</h3></summary> True True True True"
+done
 
 echo
 echo "通过 $pass，失败 $fail"

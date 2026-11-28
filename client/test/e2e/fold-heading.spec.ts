@@ -1,4 +1,4 @@
-// GitHub#764: a heading inside a comment's fold title (the round log's 「当前完整版本」 title is written as
+// GitHub#764: a heading inside a comment's fold title (the round log's 「当前完整方案」 title is written as
 // <summary><h3>…</h3></summary>) stays on the fold triangle's line in the detail frame, as it does on
 // GitHub, and is larger than an ordinary fold title. Measured on the real frame document
 // (timelineDocument) holding GitHub's HTML for such a record, laid out by the real engine.
@@ -9,7 +9,7 @@ import type { ItemDetail } from '../../src/shared/actions';
 /** what GitHub's bodyHTML looks like for a round log: the full-version fold, then one round's fold */
 const RECORD =
   '<p dir="auto"><strong>agent 往返记录</strong>：说明</p>\n' +
-  '<details><summary><h3 dir="auto">当前完整版本</h3></summary>\n<h2 dir="auto">方案</h2>\n<p dir="auto">全文</p>\n</details>\n' +
+  '<details><summary><h3 dir="auto">当前完整方案</h3></summary>\n<h2 dir="auto">方案</h2>\n<p dir="auto">全文</p>\n</details>\n' +
   '<details><summary>⏱️ 1m 5s · worker · ✅ 第 1 版</summary>\n<p dir="auto">这一节</p>\n</details>';
 
 const detail: ItemDetail = {
@@ -43,7 +43,7 @@ for (const dark of [false, true]) {
         roundSize: parseFloat(getComputedStyle(round).fontSize),
       };
     });
-    expect(m.titles).toEqual(['当前完整版本', '⏱️ 1m 5s · worker · ✅ 第 1 版']);
+    expect(m.titles).toEqual(['当前完整方案', '⏱️ 1m 5s · worker · ✅ 第 1 版']);
     // one line: the fold title is no taller than its heading (a heading on its own line would add the triangle's line)
     expect(m.topHeight).toBeLessThanOrEqual(m.headingHeight + 2);
     // after the triangle, not under it
