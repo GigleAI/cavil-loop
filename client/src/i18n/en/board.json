@@ -318,5 +318,6 @@
     "other": "Done items updated in the last {n} days; only what “Only mine” covers"
   },
   "回到普通表格，列出全部条目": "Back to the ordinary table, every item",
-  "再点一次回到全部条目": "Click again to go back to every item"
+  "再点一次回到全部条目": "Click again to go back to every item",
+  "序号": "No."
 }

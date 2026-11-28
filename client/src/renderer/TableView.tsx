@@ -308,6 +308,8 @@ function ListLine({ kind, lists, count }: { kind: SpecialSlice; lists: TableList
 /** GitHub#275: a grouped row's title starts under its group's title (the guide line runs 10px left of it); inside a repository one step further in */
 const ROW_BASE = 34;
 const REPO_ROW_BASE = 52;
+/** GitHub#765: the width of the row-number cell of a flat list; fixed, it is not a column of the view settings */
+const ROW_NO_WIDTH = 52;
 const widthOf = (c: TableColumn, widths: Partial<Record<TableColumn, number>>) => widths[c] ?? DEFAULT_WIDTH[c] ?? 140;
 
 type Editor = {
@@ -647,6 +649,8 @@ export function TableView({
   const grouping: GroupBy = flat ? 'none' : tb.groupBy;
   const saved = tb.columns.filter((c) => c !== 'title');
   const cols: TableColumn[] = flat && !saved.includes('repo') ? [...saved, 'repo'] : saved;
+  // GitHub#765: a flat list numbers its rows in a first cell of its own — only shown, never a column of the view settings
+  const span = cols.length + 1 + (flat ? 1 : 0);
   const folded = new Set(folds[tb.groupBy] ?? []);
   const toggle = (k: string) => void Promise.resolve(api().setTableFold(tb.groupBy, k, !folded.has(k))).catch(() => undefined);
 
@@ -912,7 +916,7 @@ export function TableView({
    */
   const blankLine = (repo: string, unread: boolean, named: boolean, pad: number) => (
     <tr className="repo-blank" data-testid="repo-blank" data-repo={repo} data-unread={unread ? 'yes' : undefined}>
-      <td colSpan={cols.length + 1} style={{ paddingLeft: pad }}>
+      <td colSpan={span} style={{ paddingLeft: pad }}>
         {named && (
           <>
             <b>
@@ -960,7 +964,7 @@ export function TableView({
       {grouping !== 'none' && (
         // GitHub#229: the whole row folds; the arrow stays a button (Tab reaches it) and its click is this same one
         <tr className="group-head" data-testid="group-head" onClick={() => toggle(g.key)} title={folded.has(g.key) ? t('点一下展开这一组') : t('点一下收起这一组')}>
-          <td colSpan={cols.length + 1}>
+          <td colSpan={span}>
             <button className="link" data-testid="group-toggle" aria-label={folded.has(g.key) ? t('展开这一组') : t('收起这一组')}>
               {folded.has(g.key) ? '▸' : '▾'}
             </button>{' '}
@@ -974,7 +978,7 @@ export function TableView({
         </tr>
       )}
       {!folded.has(g.key) &&
-        g.rows.map((r) => (
+        g.rows.map((r, i) => (
           <tr
             key={r.id}
             data-testid="row"
@@ -999,6 +1003,12 @@ export function TableView({
             }}
             onDragEnd={endDrag}
           >
+            {flat && (
+              // GitHub#765: the row's place in the list as shown now (sorted, searched); a click opens the item like the title
+              <td className="row-no" data-testid="row-no" {...{ [OPENS_ITEM]: '' }} onClick={() => onOpen(r.item.key)}>
+                {i + 1}
+              </td>
+            )}
             <td
               className="title-cell"
               data-testid="title-cell"
@@ -1083,7 +1093,7 @@ export function TableView({
       {!folded.has(g.key) && g.rows.length === 0 && g.preset.by === 'repo' && blankLine(g.preset.repo, Boolean(g.unread), false, inRepo ? REPO_ROW_BASE : ROW_BASE)}
       {grouping !== 'none' && onNewInGroup && !folded.has(g.key) && g.rows.length > 0 && (
         <tr className="group-add">
-          <td colSpan={cols.length + 1}>
+          <td colSpan={span}>
             <button className="link" data-testid="group-add" disabled={!canCreate} title={createTitle} onClick={() => onNewInGroup(g)}>
               {t('＋ 新建 issue')}
             </button>
@@ -1099,7 +1109,7 @@ export function TableView({
   const foldedRun = (key: string, groups: Group[], inRepo: boolean) => (
     <tbody key={key} className={inRepo ? 'in-repo grouped' : 'grouped'} data-testid="fold-run" data-keys={groups.map((g) => g.key).join(' ')}>
       <tr className="group-head fold-run">
-        <td colSpan={cols.length + 1}>
+        <td colSpan={span}>
           <span className="fold-run-mark" aria-hidden="true">
             ▸
           </span>{' '}
@@ -1189,9 +1199,10 @@ export function TableView({
       )}
       <div className="table-scroll">
         {flat && lists && <ListLine kind={flat} lists={lists} count={table.itemCount} />}
-        <table className={`items${sized ? ' sized' : ''}`} style={sized ? { width: ['title' as TableColumn, ...cols].reduce((n, c) => n + widthOf(c, shown), 0) } : undefined}>
+        <table className={`items${sized ? ' sized' : ''}`} style={sized ? { width: ['title' as TableColumn, ...cols].reduce((n, c) => n + widthOf(c, shown), flat ? ROW_NO_WIDTH : 0) } : undefined}>
           {sized && (
             <colgroup>
+              {flat && <col key="row-no" style={{ width: ROW_NO_WIDTH }} />}
               {(['title', ...cols] as TableColumn[]).map((c) => (
                 <col key={c} style={{ width: widthOf(c, shown) }} />
               ))}
@@ -1199,6 +1210,11 @@ export function TableView({
           )}
           <thead>
             <tr>
+              {flat && (
+                <th className="row-no" data-testid="row-no-head" style={sized ? undefined : { width: ROW_NO_WIDTH }}>
+                  {t('序号')}
+                </th>
+              )}
               {head('title')}
               {cols.map(head)}
             </tr>
@@ -1208,7 +1224,7 @@ export function TableView({
                 <Fragment key={r.key}>
                   <tbody data-testid="repo-group" data-key={r.key} data-title={r.title}>
                     <tr className="repo-head" data-testid="repo-head" onClick={() => toggle(r.key)} title={folded.has(r.key) ? t('点一下展开这个仓库') : t('点一下收起这个仓库')}>
-                      <td colSpan={cols.length + 1}>
+                      <td colSpan={span}>
                         <button className="link" data-testid="repo-toggle" aria-label={folded.has(r.key) ? t('展开这个仓库') : t('收起这个仓库')}>
                           {folded.has(r.key) ? '▸' : '▾'}
                         </button>{' '}
