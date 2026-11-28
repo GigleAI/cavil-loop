@@ -312,6 +312,9 @@ a{color:${accent}}
 ::highlight(cavil-find-cur){background:#ff9632;color:#1f2328}
 .md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
 .md img{max-width:100%}
+/* GitHub#764: a heading inside a fold title stays on the triangle's line, as GitHub's own comment style has it
+   (the round log's full-version title is one) */
+.md summary>:is(h1,h2,h3,h4,h5,h6){display:inline-block;margin:0}
 ${codeCss(dark, '.md ')}
 ${diagramCss(dark, '.md ')}
 .cb{position:relative;margin:1em 0}
