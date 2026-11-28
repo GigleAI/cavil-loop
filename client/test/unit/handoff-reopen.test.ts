@@ -184,6 +184,53 @@ describe('a closed issue handed over: comment, reopen, then the labels', () => {
       expect(opOf(c, f.id!).steps.map((x) => [x.name, x.state])[0]).toEqual(['reopen', 'ok']);
     });
 
+    it(`${kind}: reopened, the agent label refused, then closed again on the web — 「补做剩下的步骤」 reopens it again before the labels (PR #761 review round 1, problem 1)`, async () => {
+      let refuse = true;
+      let labelPosts = 0;
+      const c = await ready({
+        intercept: (cmd, args) => {
+          if (cmd !== 'request' || args?.method !== 'POST' || !new RegExp(`/issues/${ISSUE}/labels$`).test(String(args?.url))) return undefined;
+          labelPosts++;
+          return refuse ? reply(403, 'Resource not accessible by integration') : undefined;
+        },
+      });
+      const s = c.startOp({ kind, key: K(ISSUE), reopen: true });
+      await idle(c);
+      // the comment and the reopen went out; the first label request reached the GitHub side and was refused
+      expect(writesOn()).toEqual(['comment 继续', 'state open']);
+      expect(labelPosts).toBe(1);
+      expect(stateOnGitHub()).toBe('open');
+      expect(opActions(opOf(c, s.id!)).retry).toBe('finish');
+      fake.actAs('someone', 'PATCH', `/repos/${REPO}/issues/${ISSUE}`, { state: 'closed' });
+      expect(stateOnGitHub()).toBe('closed');
+      refuse = false;
+      const f = await c.opFinish(s.id!);
+      expect(f.ok).toBe(true);
+      await idle(c);
+      // reopened again, then every label; the comment never a second time
+      expect(writesOn()).toEqual(['comment 继续', 'state open', 'state open', ...LABELS[kind]]);
+      expect(stateOnGitHub()).toBe('open');
+      expect(labelsOnGitHub()).toContain('pending/agent');
+      expect(labelsOnGitHub()).not.toContain('pending/human');
+      expect(opOf(c, f.id!).steps.map((x) => [x.name, x.state])).toEqual([['reopen', 'ok'], ...LABELS[kind].map((l) => [l.startsWith('add') ? 'addLabel' : 'removeLabel', 'ok'])]);
+    });
+
+    it(`${kind}: reopened, the agent label refused, still open — 「补做剩下的步骤」 sends no reopen`, async () => {
+      let refuse = true;
+      const c = await ready({
+        intercept: (cmd, args) => (cmd === 'request' && args?.method === 'POST' && new RegExp(`/issues/${ISSUE}/labels$`).test(String(args?.url)) && refuse ? reply(403, 'Resource not accessible by integration') : undefined),
+      });
+      const s = c.startOp({ kind, key: K(ISSUE), reopen: true });
+      await idle(c);
+      expect(writesOn()).toEqual(['comment 继续', 'state open']);
+      refuse = false;
+      const f = await c.opFinish(s.id!);
+      expect(f.ok).toBe(true);
+      await idle(c);
+      expect(writesOn()).toEqual(['comment 继续', 'state open', ...LABELS[kind]]);
+      expect(opOf(c, f.id!).steps.some((x) => x.name === 'reopen')).toBe(false);
+    });
+
     it(`${kind}: the comment refused — nothing else went out; 「重试」 carries the reopen`, async () => {
       fake.state.w.failComment = true;
       const c = await ready();

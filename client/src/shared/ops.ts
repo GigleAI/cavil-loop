@@ -708,7 +708,8 @@ export function opRedoAction(r: OpRecord): Extract<WriteAction, { kind: Exclude<
  * worked and that were refused or never sent. A step that succeeded or whose answer
  * never came is never in it (an "agent" label the daemon took away must not be added
  * twice). `labels` = the item's labels from a re-read made just now: an autopilot
- * label already there is skipped, a "human" label no longer there is skipped.
+ * label already there is skipped, a "human" label no longer there is skipped. GitHub#760: `state` = the item's
+ * state from that re-read: a reopen of the hand-over goes (again) first while it reads closed, never while open.
  */
 export function finishSteps(r: OpRecord, labels?: readonly string[], state?: 'open' | 'closed' | 'merged'): OpStep[] {
   if (r.kind !== 'autopilot' && r.kind !== 'handBack') return [];
@@ -717,11 +718,17 @@ export function finishSteps(r: OpRecord, labels?: readonly string[], state?: 'op
   for (const s of r.steps.slice(1)) {
     if (s.state !== 'refused' && s.state !== 'unsent') continue;
     // GitHub#760: a reopen that did not happen goes first again, unless the re-read shows the issue open already
+    // (one that did happen is put back below when the re-read shows it closed again)
     if (s.name === 'reopen' && state === 'open') continue;
     if (labels && s.name === 'addLabel' && labels.includes(s.label ?? '')) continue;
     if (labels && s.name === 'removeLabel' && !labels.includes(s.label ?? '')) continue;
     out.push({ name: s.name, label: s.label, state: 'unsent', reason: null, sentAt: null, answeredAt: null, ...(s.role ? { role: s.role } : {}) });
   }
+  // GitHub#760 (PR #761 review round 1, problem 1): a hand-over that reopened the issue, read closed again just now
+  // (closed on the web after the reopen worked) — the labels left would go onto a closed issue nobody picks up:
+  // it is reopened again first. The state read decides, never the earlier reopen's own result
+  if (state === 'closed' && out.length && !out.some((s) => s.name === 'reopen') && r.steps.some((s) => s.name === 'reopen'))
+    out.unshift({ name: 'reopen', state: 'unsent', reason: null, sentAt: null, answeredAt: null });
   return out;
 }
 
