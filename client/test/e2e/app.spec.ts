@@ -2334,7 +2334,7 @@ test('GitHub#373: "which items remind" in Settings — every pending item by def
   await app.close();
 });
 
-test('GitHub#713: GitHub activity in Settings — on by default, "mark read" off and under it; a new @ in a data source notifies; a GitHub App sign-in greys both out and reads nothing', async () => {
+test('GitHub#713 / #767: GitHub activity in Settings — off by default and nothing read, "mark read" off and under it; switched on, a new @ in a data source notifies; a GitHub App sign-in greys both out and reads nothing', async () => {
   // the window runs on the real clock: GitHub's gap between inbox reads made short, so each beat may read it
   env.fake.state.inbox.pollSecs = 1;
   env.fake.state.inbox.threads = [];
@@ -2342,8 +2342,19 @@ test('GitHub#713: GitHub activity in Settings — on by default, "mark read" off
   await signInForReminders(page, ['GigleAI/cavil-loop']);
   const toggle = page.getByTestId('github-activity-toggle');
   const markRead = page.getByTestId('github-activity-mark-read');
-  await expect(toggle).toBeChecked();
+  // GitHub#767: never switched on, it is off — "mark read" under it greyed — and the inbox is not read
+  await expect(toggle).not.toBeChecked();
   await expect(toggle).toBeEnabled();
+  await expect(markRead).not.toBeChecked();
+  await expect(markRead).toBeDisabled();
+  const inboxReads = () => env.fake.log.filter((e) => e.operation === 'notifications').length;
+  const syncs = () => env.fake.log.filter((e) => e.operation !== 'notifications').length;
+  const syncsBefore = syncs();
+  // did happen: rounds really ran (other reads went out) while the inbox stayed unread
+  await expect.poll(async () => (app.desktop.push({ kind: 'tick' }), syncs()), { timeout: 15_000 }).toBeGreaterThan(syncsBefore);
+  expect(inboxReads()).toBe(0);
+  await toggle.click();
+  await expect(toggle).toBeChecked();
   await expect(markRead).not.toBeChecked();
   await expect(markRead).toBeEnabled();
   await expect(page.getByTestId('github-activity')).toContainText('只提醒数据来源里的条目');

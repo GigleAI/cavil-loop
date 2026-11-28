@@ -335,7 +335,7 @@ const CLEAR_ALL_ON_ACTIVATE = 'clearAllOnActivate';
 const DELTA_FAILS_MAX = 3;
 /** GitHub#373: which pending items remind ('all' / 'mine'), kept on this machine */
 const NOTIFY_SCOPE = 'notifyScope';
-/** GitHub#713: also remind of GitHub's own "和我有关" activity (the notification inbox); on unless switched off */
+/** GitHub#713: also remind of GitHub's own "和我有关" activity (the notification inbox); off unless switched on (GitHub#767) */
 const GITHUB_ACTIVITY = 'githubActivity';
 /** GitHub#713: opening an item in the app marks its GitHub notification read; off unless switched on */
 const GITHUB_ACTIVITY_MARK_READ = 'githubActivityMarkRead';
@@ -743,7 +743,7 @@ export class Controller {
       ...((r) => ({ shortcutKeys: r.keys as Record<string, ShortcutKeySpec>, shortcutDropped: r.dropped }))(repairKeys(this.cache.getSetting<unknown>(SHORTCUT_KEYS, null))),
       clearAllOnActivate: normalizeClearAllOnActivate(this.cache.getSetting<unknown>(CLEAR_ALL_ON_ACTIVATE, false)),
       notifyScope,
-      githubActivity: normalizeGithubActivity(this.cache.getSetting<unknown>(GITHUB_ACTIVITY, true)),
+      githubActivity: normalizeGithubActivity(this.cache.getSetting<unknown>(GITHUB_ACTIVITY, false)),
       githubActivityMarkRead: normalizeGithubActivityMarkRead(this.cache.getSetting<unknown>(GITHUB_ACTIVITY_MARK_READ, false)),
       githubActivityProblem: null,
       githubMarkReadProblem: null,
@@ -2676,7 +2676,7 @@ export class Controller {
   }
 
   /**
-   * GitHub#713: also remind of GitHub's own activity concerning the account (on by default). Switched
+   * GitHub#713: also remind of GitHub's own activity concerning the account (off by default since GitHub#767). Switched
    * off: nothing more is read, what was remembered goes (switched on again, the first read is a
    * baseline). Anything but a boolean is ignored.
    */

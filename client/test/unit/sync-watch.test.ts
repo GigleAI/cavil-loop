@@ -82,10 +82,11 @@ function quietDesktop(): Desktop {
   };
 }
 
-async function boot(opts: { desktop?: boolean; /** hold this call of the very first round (before any check succeeded) */ holdFirst?: (cmd: string) => boolean } = {}) {
+async function boot(opts: { desktop?: boolean; /** settings saved before the start, as a user's earlier choice */ seed?: Record<string, unknown>; /** hold this call of the very first round (before any check succeeded) */ holdFirst?: (cmd: string) => boolean } = {}) {
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
+  for (const [k, v] of Object.entries(opts.seed ?? {})) cache.setSetting(k, v);
   const credentials = new FileStore(join(dir, 'cred'));
   await credentials.set(FAKE_TOKEN);
   const clock = manualClock(FIXTURE_NOW);
@@ -412,7 +413,8 @@ describe('slow but moving is never reported', () => {
         repository: { full_name: REPO },
       });
     }
-    const { c, clock, backend } = await boot({ desktop: true });
+    // the reminding of GitHub activity is off unless switched on (GitHub#767): this case reads the inbox
+    const { c, clock, backend } = await boot({ desktop: true, seed: { githubActivity: true } });
     const notif = reqTo('/notifications');
     // a later round (the inbox is read once a minute at most), with the inbox changed: every page is read again
     clock.by(61);

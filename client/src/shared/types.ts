@@ -808,7 +808,7 @@ export interface AppState {
   clearAllOnActivate: boolean;
   /** GitHub#373: which pending items remind (notification + badge); 'all' (default) = every one, as before */
   notifyScope: NotifyScope;
-  /** GitHub#713: also remind of GitHub's own activity concerning the account (@, replies, review requests, assignments); on by default */
+  /** GitHub#713: also remind of GitHub's own activity concerning the account (@, replies, review requests, assignments); off by default (GitHub#767) */
   githubActivity: boolean;
   /** GitHub#713: opening an item in the app marks its GitHub notification read; off by default */
   githubActivityMarkRead: boolean;

@@ -185,9 +185,9 @@ describe('the words: specific only when the latest comment is proven new', () =>
 });
 
 describe('the two settings as saved', () => {
-  it('reminding is on unless saved as false; marking read is off unless saved as true', () => {
-    for (const v of [undefined, null, true, 'false', 0, {}]) expect(normalizeGithubActivity(v)).toBe(true);
-    expect(normalizeGithubActivity(false)).toBe(false);
+  it('reminding is off unless saved as true (GitHub#767); marking read is off unless saved as true', () => {
+    for (const v of [undefined, null, false, 'true', 1, {}]) expect(normalizeGithubActivity(v)).toBe(false);
+    expect(normalizeGithubActivity(true)).toBe(true);
     for (const v of [undefined, null, false, 'true', 1, {}]) expect(normalizeGithubActivityMarkRead(v)).toBe(false);
     expect(normalizeGithubActivityMarkRead(true)).toBe(true);
   });
@@ -241,7 +241,9 @@ async function started(opts: { sources: string[]; seed?: Record<string, unknown>
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
-  for (const [k, v] of Object.entries(opts.seed ?? {})) cache.setSetting(k, v);
+  // GitHub#767: the reminding is off unless saved as on — these cases are about it switched on, so it is
+  // saved as on unless a case seeds its own value; `undefined` leaves the setting unsaved (a fresh install)
+  for (const [k, v] of Object.entries({ githubActivity: true, ...opts.seed })) if (v !== undefined) cache.setSetting(k, v);
   const credentials = new FileStore(join(dir, 'cred'));
   await credentials.set(FAKE_TOKEN);
   const clock = { t: FIXTURE_NOW };
@@ -387,6 +389,30 @@ describe('reminding of GitHub activity in real rounds', () => {
     await tick(h);
     expect(reqs('notifications').length).toBeGreaterThanOrEqual(2);
     expect(h.items()).toEqual([]);
+  });
+
+  it('never saved (a fresh install): off — the inbox is not read and nothing reminds; switched on, it is read and reminds (GitHub#767)', async () => {
+    const h = await started({ sources: [REPO], seed: { githubActivity: undefined } });
+    expect(h.c.getState().githubActivity).toBe(false);
+    thread(A, { at: h.clock.t + 30_000 });
+    await tick(h);
+    expect(reqs('notifications')).toEqual([]);
+    expect(h.items()).toEqual([]);
+    h.c.setGithubActivity(true);
+    await tick(h);
+    // did happen: the same harness reads the inbox once it is on, and new activity after that reminds
+    expect(reqs('notifications')).toHaveLength(1);
+    thread(C, { at: h.clock.t + 30_000 });
+    await tick(h);
+    expect(h.items().map((a) => a.key)).toEqual([key(C)]);
+  });
+
+  it('saved as something this build cannot read: off, like never saved (GitHub#767)', async () => {
+    const h = await started({ sources: [REPO], seed: { githubActivity: 'yes' } });
+    expect(h.c.getState().githubActivity).toBe(false);
+    thread(A, { at: h.clock.t + 30_000 });
+    await tick(h);
+    expect(reqs('notifications')).toEqual([]);
   });
 
   it('switched off: the inbox is not read at all; switched on again, its first read is a baseline', async () => {
