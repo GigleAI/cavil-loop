@@ -408,6 +408,9 @@ table.items .fold-run-group.drop-over { outline: 2px dashed var(--accent); outli
 table.items { border-collapse: collapse; width: 100%; }
 table.items th { position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border-muted); padding: 8px 12px; white-space: nowrap; }
 table.items td { border-bottom: 1px solid var(--border-muted); padding: 7px 12px; vertical-align: middle; }
+/* GitHub#765: the row number of a flat list: small, grey, right-aligned, digits of one width */
+table.items th.row-no, table.items td.row-no { text-align: right; padding-left: 8px; padding-right: 4px; }
+table.items td.row-no { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
 table.items tr:not(.group-head):not(.repo-head):hover td { background-color: var(--hover); }
 table.items .group-head td { background: var(--canvas); padding: 6px 12px; }
 table.items .group-head .link { color: var(--muted); }
