@@ -1057,6 +1057,8 @@ export function BoardView({
           {litEntry && tNode('（{name}）', { name: tallyName(litEntry).own ? <Verbatim from="user">{litEntry.name}</Verbatim> : tallyName(litEntry).text })}
         </label>
         {/* GitHub#741: between 「显示已关闭」 and 「视图设置」; one switch for every layout */}
+        {/* GitHub#762: the same thin line as after 「只看我的」, so this switch is not read as belonging to the text before it */}
+        {!parkedOff && <span className="vbar-sep" data-testid="show-parked-sep" aria-hidden="true" />}
         {!parkedOff && (
           <label
             className={`toggle${parkedInSearch ? ' disabled' : ''}`}
