@@ -1,5 +1,5 @@
 // The app's transport to the back end: Tauri's IPC, one command (`backend`,
-// src-tauri/src/main.rs). Only loaded inside the Tauri window.
+// src-tauri/src/lib.rs). Only loaded inside the Tauri window.
 //
 // The desktop side (notifications, Dock badge, launch at login, sync beat) is
 // the shell's, not the back end's: separate commands (src-tauri/src/desktop.rs),
@@ -36,7 +36,16 @@ export const tauriDesktop: Desktop = {
   capabilities: () => invoke('desktop_capabilities'),
 };
 
-/** Tell the shell the window is up. true = this is the packaged-app smoke test: it reports and quits. */
-export function mounted(detail: string): Promise<boolean> {
-  return invoke<boolean>('mounted', { detail });
+/**
+ * Tell the shell the window is up. true = this is the packaged-app smoke test: it reports and quits.
+ * GitHub#778: `{ flow: 'signin', source }` = the simulator check (src/app/smoke.ts): start as usual,
+ * go through the flow, report with `smokeDone`.
+ */
+export function mounted(detail: string): Promise<boolean | { flow: 'signin'; source: string }> {
+  return invoke('mounted', { detail });
+}
+
+/** GitHub#778: the simulator check's flow ended (the shell reports and quits) */
+export function smokeDone(ok: boolean, detail: string): Promise<void> {
+  return invoke('smoke_done', { ok, detail });
 }

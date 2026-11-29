@@ -130,9 +130,12 @@ describe('platform layer (back end)', () => {
     expect((await select('linux', { CAVIL_CLIENT_TEST_MODE: '1', CAVIL_CLIENT_TEST_CREDENTIAL_FILE: '/tmp/x' })).store).toBe('file:/tmp/x');
   });
 
-  it('macOS uses the keychain store, Windows its Credential Manager (GitHub#577); other platforms keep the token for this run only', async () => {
+  it('macOS uses the keychain store, Windows its Credential Manager (GitHub#577), iOS the keychain through its own API (GitHub#778); other platforms keep the token for this run only', async () => {
     expect((await select('macos', {})).store).toBe('keychain');
     expect((await select('windows', {})).store).toBe('windows-credential');
+    expect((await select('ios', {})).store).toBe('ios-keychain');
+    // the simulator check runs in test mode with the fake GitHub, and still keeps the sign-in in the keychain
+    expect((await select('ios', { CAVIL_CLIENT_TEST_MODE: '1', CAVIL_CLIENT_TEST_API: 'http://127.0.0.1:1/api', CAVIL_CLIENT_TEST_WEB: 'http://127.0.0.1:1/web' })).store).toBe('ios-keychain');
     expect((await select('linux', {})).store).toBe('memory');
     // a credential file is a test-mode thing on Windows too
     expect((await select('windows', { CAVIL_CLIENT_TEST_CREDENTIAL_FILE: '/tmp/x' })).store).toBe('windows-credential');

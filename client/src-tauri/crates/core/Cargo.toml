@@ -19,3 +19,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # GitHub#577: the Windows app keeps its credentials in Windows Credential Manager (src/wincred.rs)
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials"] }
+
+# GitHub#778: the iOS app keeps its credential in the keychain through the system's API (src/ioskeychain.rs)
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"

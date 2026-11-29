@@ -1,7 +1,7 @@
 // Page zoom (GitHub#155): ⌘+ / ⌘- / ⌘0 step the whole window — board,
 // detail and its discussion alike — through fixed levels, and the level is
 // kept in the local store so a restart comes back at it. This module only
-// decides the level and keeps it; the app shell (src/main.rs) turns it into
+// decides the level and keeps it; the app shell (src/lib.rs) turns it into
 // the webview's zoom.
 
 use crate::store::Store;

@@ -7,7 +7,7 @@
 // The client's detail tabs (GitHub#397: `client/src/shared/tabs.ts` — the one place that decides a
 // tab's status icon, when an item no complete read carries is checked by itself, and how the list
 // changes — the `tab*` block in `client/src/app/controller.ts`, `App.tsx` / `TabBar.tsx`, the macOS
-// menu's ⌘W in `client/src-tauri/src/main.rs` + `desktop::close_key`; GitHub#442: the floating panel
+// menu's ⌘W in `client/src-tauri/src/lib.rs` + `desktop::close_key`; GitHub#442: the floating panel
 // as the default way to open an item — `openItem` in `App.tsx`, the `float` mode of `DetailPanel.tsx`,
 // `outsideClick.ts`, `panelWidth.ts`, the right-click menu `OpenMenu.tsx`, ⌘1…⌘9 = `tabAt` in
 // `tabs.ts`, the layouts on ⌘⇧1/2/3 in `shortcuts.ts`) → `cd client && npx vitest run

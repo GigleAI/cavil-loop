@@ -185,7 +185,7 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); margi
 .banner-close:hover:not(:disabled), .banner-close:focus-visible { color: var(--fg); background: transparent; }
 
 /* ---- GitHub#467: the window's one top row — logo, tabs (or the name), the board's tools. On macOS it is the
-   title bar: the three window buttons sit at its left (src-tauri/src/main.rs places them centred in 52 px) ---- */
+   title bar: the three window buttons sit at its left (src-tauri/src/lib.rs places them centred in 52 px) ---- */
 .topbar { flex: none; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); min-width: 0; user-select: none; -webkit-user-select: none; }
 /* room for the window buttons (they are hidden in full screen, and so is their room) */
 .topbar.with-lights { padding-left: 84px; }

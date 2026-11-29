@@ -1,5 +1,7 @@
-// macOS: notifications through the system's current notification API
-// (UserNotifications), and keeping the app awake while its window is closed.
+// macOS and iOS: notifications through the system's current notification API
+// (UserNotifications); on macOS also keeping the app awake while its window is closed, on iOS the
+// number on the app's icon (GitHub#778: the same API on both, so one copy of this code; the Tauri
+// plugin's reasons below hold there too, and it has no way to set the icon's number).
 //
 // Why not the Tauri notification plugin (checked against plugins-workspace
 // 4356356d, plugin 2.7.0): on macOS it never asks for permission (it reports
@@ -13,7 +15,9 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread};
-use objc2_foundation::{NSActivityOptions, NSArray, NSBundle, NSError, NSProcessInfo, NSString};
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSActivityOptions, NSProcessInfo};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
     UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
@@ -67,16 +71,19 @@ fn bundled() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-/// Called once at start: clicks go to `on_click`; the app is not put to sleep while its window is closed.
+/// Called once at start: clicks go to `on_click`; on macOS the app is not put to sleep while its window is closed.
 pub fn setup(on_click: impl Fn(String) + Send + Sync + 'static) {
     let _ = ON_CLICK.set(Box::new(on_click));
     // App Nap would suspend a windowless app: the sync beat, and so the reminders, would stop.
-    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-        &NSString::from_str(&cavil_core::i18n::tr("Cavil Loop 在后台同步并提醒待处理条目", &[])),
-    );
-    // kept for the life of the process: ending the activity would let App Nap back in
-    std::mem::forget(activity);
+    #[cfg(target_os = "macos")]
+    {
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str(&cavil_core::i18n::tr("Cavil Loop 在后台同步并提醒待处理条目", &[])),
+        );
+        // kept for the life of the process: ending the activity would let App Nap back in
+        std::mem::forget(activity);
+    }
     if !bundled() {
         return;
     }
@@ -190,4 +197,14 @@ pub async fn notify(id: &str, title: &str, body: &str) -> Result<(), String> {
         Ok(Ok(r)) => r,
         _ => Err(cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[])),
     }
+}
+
+/// GitHub#778, iOS: the number on the app's icon (0 takes it away). Needs the notification permission
+/// (asked with the badge included, `ask_permission`); refused or not decided yet, the system keeps no number.
+#[cfg(target_os = "ios")]
+pub fn set_badge(count: i64) {
+    if !bundled() {
+        return;
+    }
+    UNUserNotificationCenter::currentNotificationCenter().setBadgeCount_withCompletionHandler(count as objc2_foundation::NSInteger, None);
 }

@@ -270,7 +270,7 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
     return route.abort();
   });
   // `<a target="_blank">` in the detail view: the app's shell never opens a window for it,
-  // it hands the address to the back end's open-in-browser rule (src-tauri/src/main.rs,
+  // it hands the address to the back end's open-in-browser rule (src-tauri/src/lib.rs,
   // on_new_window). Same here: close the popup, ask the back end to open its address.
   if (opts.oldEngine) {
     await context.addInitScript((names: string[]) => {

@@ -4,7 +4,7 @@
 // the tools. The tools are the board's (BoardView draws them into `tools` through a portal), so
 // there is one search box and one new-issue button, whatever is in front.
 //
-// On macOS the row is the window's title bar (src-tauri/src/main.rs): the page is drawn under it,
+// On macOS the row is the window's title bar (src-tauri/src/lib.rs): the page is drawn under it,
 // the three window buttons sit at its left, and a press on an empty part of it moves the window, a
 // double click zooms it. Elsewhere the system keeps its own title bar and none of that applies.
 import { useEffect, useState, type ReactNode } from 'react';

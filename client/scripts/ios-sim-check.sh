@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# GitHub#778: the iPhone / iPad app on the simulator. Run on a Mac with Xcode (CI: client.yml's `ios` job):
+#   1. Tauri's Xcode project (src-tauri/gen/apple, generated here and never committed: tauri.conf.json is
+#      its one source) and the app built for the Apple-silicon simulator
+#   2. the built app says it is one app for iPhone and iPad (UIDeviceFamily 1 and 2)
+#   3. one iPhone and one iPad simulator booted, the app installed on both
+#   4. test/device/first-use.test.ts against them: sign in against the fake GitHub, read, 收件箱 shown (the
+#      iPhone in the narrow layout, the full-screen iPad in the wide one); a second start finds the
+#      sign-in in the keychain; the token is in no file of the app's data folder
+# A screenshot of each device is left in test-results/ios/ (best effort).
+#
+#   bash scripts/ios-sim-check.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out="test-results/ios"
+mkdir -p "$out"
+
+echo "== 1. the Xcode project and the simulator build"
+command -v xcodegen >/dev/null || brew install xcodegen
+node scripts/build.mjs
+if [ ! -d src-tauri/gen/apple ]; then
+  npx tauri ios init --ci
+  # the app's own icon on the home screen (the same source as the desktop icons, build/icon.png)
+  npx tauri icon build/icon.png
+fi
+npx tauri ios build --debug --target aarch64-sim --ci
+app="$(find src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n1)"
+[ -n "$app" ] || app="$(find src-tauri/gen/apple/build -type d -name '*.app' | head -n1)"
+[ -n "$app" ] || { echo "❌ no .app under src-tauri/gen/apple/build"; find src-tauri/gen/apple/build -maxdepth 4 | head -50; exit 1; }
+echo "built: $app"
+
+echo "== 2. one app for iPhone and iPad"
+plist="$app/Info.plist"
+bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
+family="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d ' ' | grep -E '^[0-9]+$' | sort | tr '\n' ' ')"
+echo "bundle id: $bundle; device family: $family"
+[ "$family" = "1 2 " ] || { echo "❌ UIDeviceFamily is [$family], expected iPhone (1) and iPad (2)"; exit 1; }
+
+echo "== 3. an iPhone and an iPad simulator"
+pick() {
+  # the newest available iOS runtime's first device whose name starts with $1
+  xcrun simctl list devices available -j | node -e '
+    const want = process.argv[1];
+    const all = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
+    const runtimes = Object.keys(all).filter((r) => /SimRuntime\.iOS-/.test(r)).sort((a, b) => {
+      const v = (r) => r.replace(/.*iOS-/, "").split("-").map(Number);
+      const [x, y] = [v(a), v(b)];
+      return (y[0] - x[0]) || ((y[1] || 0) - (x[1] || 0));
+    });
+    for (const r of runtimes) {
+      const d = all[r].find((d) => d.isAvailable && d.name.startsWith(want));
+      if (d) { console.log(d.udid); process.exit(0); }
+    }
+    process.exit(1);
+  ' "$1"
+}
+iphone="$(pick iPhone)" || { echo "❌ no iPhone simulator"; xcrun simctl list devices available; exit 1; }
+ipad="$(pick iPad)" || { echo "❌ no iPad simulator"; xcrun simctl list devices available; exit 1; }
+for d in "$iphone" "$ipad"; do
+  xcrun simctl boot "$d" 2>/dev/null || true
+  xcrun simctl bootstatus "$d" -b
+  xcrun simctl install "$d" "$app"
+done
+trap 'xcrun simctl shutdown "$iphone" "$ipad" >/dev/null 2>&1 || true' EXIT
+
+echo "== 4. first use on both"
+rc=0
+CAVIL_DEVICE=ios CAVIL_IOS_BUNDLE="$bundle" CAVIL_IOS_DEVICES="$iphone=narrow,$ipad=wide" npx vitest run -c vitest.device.config.ts || rc=$?
+# what each screen shows at the end (the app is started once more for it, in the same test mode)
+for d in "$iphone" "$ipad"; do
+  xcrun simctl launch "$d" "$bundle" >/dev/null 2>&1 || true
+  sleep 5
+  xcrun simctl io "$d" screenshot "$out/$d.png" >/dev/null 2>&1 || true
+  xcrun simctl terminate "$d" "$bundle" >/dev/null 2>&1 || true
+done
+[ "$rc" = 0 ] && echo "✅ iPhone and iPad: signed in, read, 收件箱 shown; sign-in kept in the keychain, token in no file"
+exit "$rc"

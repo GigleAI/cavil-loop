@@ -7,7 +7,7 @@
 // "ios", "android", …). The desktop answers are exactly what the app does today:
 //   - local daemon: every desktop system except Windows (the daemon needs bash, tmux and a scheduler)
 //   - launch at login: macOS and Windows (the autostart plugin, src-tauri/src/desktop.rs)
-//   - updating itself: the systems the app is released for, macOS and Windows (src-tauri/src/main.rs
+//   - updating itself: the systems the app is released for, macOS and Windows (src-tauri/src/lib.rs
 //     reads `self_update` from here for that)
 //   - remote daemon: every desktop system
 //   - background reminder (the phone's system-woken refresh): none of them — a desktop keeps

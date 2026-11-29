@@ -26,10 +26,11 @@ src/
   backend/   窗口到后台的唯一通道：backend.ts 命令约定 + 代发请求；tauri.ts 走 Tauri 的 IPC（也接外壳的桌面命令）；testBridge.ts 只进界面测试的构建
   renderer/  React 界面；main.tsx 启动；narrow.ts 窗口现在是不是窄布局（App 量一次、往下传）、NarrowNav.tsx 窄布局的底部栏、MoveSheet.tsx 卡片的「移到…」（GitHub#777）；App.tsx 窗口外壳（标签栏 + 首页 / 详情标签页，GitHub#397；首页的浮窗和右键菜单，GitHub#442），TabBar.tsx 标签栏，OpenMenu.tsx 条目的右键菜单
 src-tauri/   Tauri 外壳（Rust）
-  src/main.rs           只做接线：一个 IPC 命令 backend、窗口不导航、GitHub 链接交给系统浏览器
+  src/main.rs           桌面程序的入口，只调 lib.rs 的 run
+  src/lib.rs            只做接线：一个 IPC 命令 backend、窗口不导航、GitHub 链接交给系统浏览器；iOS 从同一个 run 启动（#778）
   src/desktop.rs        桌面这一侧（#169）：通知、Dock 角标、开机自启、关窗只隐藏、同步节拍、测试模式记录
   src/window.rs         窗口大小和位置（#333）：什么时候看一眼窗口、读真实窗口和屏幕；记什么、启动用什么由 crates/core 的 window_state.rs 决定
-  src/mac.rs            macOS：用系统现行的通知接口（UserNotifications）发通知、收点击；不让 App 小憩
+  src/apple.rs          macOS、iOS：用系统现行的通知接口（UserNotifications）发通知、收点击；不让 App 小憩
   src/updater.rs        自动更新（#184）：Tauri 官方更新插件读更新说明、下载、验签、换掉 App；哪些构建会查更新
   crates/core/          后台本体：登录（设备授权）、续期、凭据队列、可信名单、退出（engine.rs）、钥匙串（platform.rs）、
                         本地存储（store.rs，SQLite，表结构和 Electron 版相同）、代发请求只放行 GitHub 接口（http.rs）、命令表（api.rs）、
@@ -95,6 +96,8 @@ npm run test:e2e               # 界面测试（WebKit；WebKit 起不来的机�
 npm run test:tauri             # 真实 App（Linux：要 tauri-driver、WebKitWebDriver，CI 用 xvfb-run；约 6 分钟，同步节拍是正式的 60 秒）
 npm start                      # tauri dev：本机跑起来（Linux 要装 libwebkit2gtk-4.1-dev；凭据只在内存里，退出即忘）
 npm run dist:mac               # Mac 上：打 .app 和 dmg（要 dmgbuild：pip install dmgbuild）
+bash scripts/ios-sim-check.sh  # Mac + Xcode 上：iOS 模拟器版，iPhone 和 iPad 各走一遍首次使用（#778，见「iPhone / iPad」）
+npx vitest run -c vitest.device.config.ts   # 同一套首次使用检查，对 Linux 上建好的桌面 App（src-tauri/target/debug）
 ```
 
 ### 测试的临时文件（#469）
@@ -290,7 +293,7 @@ rm -f "$L.open" "$L.all" "$L.list"
 
 - **打开**（GitHub#442）：点看板卡片、表格行的标题格、依赖图的框（双击或摘要里的「打开」）、通知区里每条前面的「仓库#编号」、「放回编辑框」、「等前置…（重新登记）」、系统通知、刚建好的 issue——都在首页的浮窗里打开；这一条已经开着标签页时直接切到那个标签页（同一条不会有两个回复框）。按住 ⌘ / Ctrl 点：开成标签页并切过去；鼠标中键点：开成标签页、留在后台。右键卡片 / 表格行 / 依赖图的框：菜单里有「在浮窗打开 / 在新标签页打开 / 在后台标签页打开 / 在 GitHub 网页上看」。浮窗正开着的那一条被开成标签页时，浮窗收起，没发出的文字带进标签页。浮窗标题栏右上角另有一个「在标签页打开」按钮（GitHub#457；和旁边的按钮同一种普通样式，GitHub#505），和 ⌘ / Ctrl + 单击是同一条路：开成标签页并切过去，浮窗收起、没发出的文字带进去；它旁边是 GitHub 标志的按钮，在浏览器里打开这一条的 GitHub 网页。浮窗拉得比 440 像素窄时，「在标签页打开」只剩图标（悬停提示照旧）。标签页里的详情没有这个按钮，网页按钮仍是原来的外链箭头。
 - **关闭**：标签上的 ×、鼠标中键点标签、⌘W（别的系统 Ctrl+W）。标签页里有没发出的文字时先问一次。
-- **关闭 issue / PR 后自动收起**（GitHub#447）：在标签页或首页浮窗里点「关闭 issue…」/「关闭 PR…」并确认，GitHub 应答关闭成功（或本次运行内后来查证关上了）后，发起关闭的那个标签页自动关掉（和点 × 一样：换到右边，没有就左边，都没有回首页；关的是后面的标签页时前面的不动），浮窗自动收起。关闭结果和其他操作结果一样只在**通知区**（见上文「操作：界面先变、主程序去做、结果统一通知」），在首页、在任何详情页都看得到（全部成功 5 秒后收起，附带评论没发出去的留着）。不收的情况：关闭被拒或不确定有没有关上；这个标签页 / 浮窗里有没发出的文字（回复、正在编辑的评论或标题）——关闭照常发出，详情标题栏多一行说明为什么没收；浮窗在等待应答期间换了条目、重新打开或开成了标签页（只收发起关闭的那一次打开）；条目在 GitHub 网页上、被 daemon 关掉，或合并 PR。判断只在 `src/shared/tabs.ts` 的 `autoCloseVerdict` 一处（标签页和浮窗共用），「从哪里发起」只记在本次运行的窗口里（`App.tsx`），重开 App 不补收。macOS 上 ⌘W 是菜单里的一项（`src-tauri/src/main.rs` 的 `app_menu`，替掉了系统的「关闭窗口」）：外壳把它交给窗口，窗口关掉前面的标签页；前面是首页而浮窗开着时收起浮窗（有没发出的文字时先问）；都没有时再请外壳照旧关窗（隐藏）。
+- **关闭 issue / PR 后自动收起**（GitHub#447）：在标签页或首页浮窗里点「关闭 issue…」/「关闭 PR…」并确认，GitHub 应答关闭成功（或本次运行内后来查证关上了）后，发起关闭的那个标签页自动关掉（和点 × 一样：换到右边，没有就左边，都没有回首页；关的是后面的标签页时前面的不动），浮窗自动收起。关闭结果和其他操作结果一样只在**通知区**（见上文「操作：界面先变、主程序去做、结果统一通知」），在首页、在任何详情页都看得到（全部成功 5 秒后收起，附带评论没发出去的留着）。不收的情况：关闭被拒或不确定有没有关上；这个标签页 / 浮窗里有没发出的文字（回复、正在编辑的评论或标题）——关闭照常发出，详情标题栏多一行说明为什么没收；浮窗在等待应答期间换了条目、重新打开或开成了标签页（只收发起关闭的那一次打开）；条目在 GitHub 网页上、被 daemon 关掉，或合并 PR。判断只在 `src/shared/tabs.ts` 的 `autoCloseVerdict` 一处（标签页和浮窗共用），「从哪里发起」只记在本次运行的窗口里（`App.tsx`），重开 App 不补收。macOS 上 ⌘W 是菜单里的一项（`src-tauri/src/lib.rs` 的 `app_menu`，替掉了系统的「关闭窗口」）：外壳把它交给窗口，窗口关掉前面的标签页；前面是首页而浮窗开着时收起浮窗（有没发出的文字时先问）；都没有时再请外壳照旧关窗（隐藏）。
 - **切换**：点标签；⌘⇧] / ⌘⇧[；⌘1 … ⌘9（GitHub#442，和浏览器一样：⌘1 是首页，⌘2 是第一个标签页……⌘9 永远是最后一个；没有那么多标签页时不做事，讨论区里按也生效）；详情里按 Esc 回首页。拖动标签调整顺序。首页在详情标签页后面保持挂载（只是藏起来），滚动位置和搜索都还在；详情只挂载前面这一个，切回来时先显示本次运行里上一次读到的内容再重读。
 - **状态图标**（`tabStatus`，只此一处）：按顺序——已合并 / 已关闭（GitHub 自己的状态图标和颜色）→ 等待人处理（开着且带「等人处理的标签」，和提醒用的是同一个设置；黄底人像）→ 等前置完成（GitHub#443：开着且带设置页「流程标签」里的「等前置的标签」，默认 `pending/blocked`，和依赖图、「等前置…」用的是同一格；灰底白色暂停图标；留空就不显示这个状态；只认标签，不看 GitHub 侧栏的「Blocked by」——标签页图标表示 loop 的流程走到哪一步）→ 正在运行（GitHub#449：蓝色空心方框，一小段亮边沿框绕圈、一圈 2 秒，中间一个小实心方块；图标本身不转，路径是方形——GitHub#442 之前是转圈，看着像还在加载；系统开了「减少动态效果」时亮边停在左上角不动；开着且带设置页「流程标签」里的「运行中的标签」，默认 `doing/agent`，就是顶栏「运行中」那个数认的同一格，GitHub#404；留空就不显示这个状态）→ 其余开着的用 issue / PR 的打开图标（草稿 PR 灰色）。鼠标停在标签上是完整标题和状态的文字。
 - **自动更新**：
@@ -306,7 +309,7 @@ rm -f "$L.open" "$L.all" "$L.list"
 - **颜色只在一处定**：`src/renderer/styles.css` 顶部的设计变量（浅色一份、深色一份，跟随系统）。issue / PR 的状态色仍只由 `src/shared/stateTone.ts` 决定。图标是 `src/renderer/Icons.tsx` 里自己画的线条图，不引入图标库、不从网络加载。
 - **标签颜色一个函数**：看板卡片、详情、表格的标签都走 `src/renderer/colors.ts` 的 `labelStyle`——浅色下实心底、黑白字里挑对比度高的；深色下 18% 透明底 + 同色边框 + 提亮到 4.5:1 的字。
 - **可读性和窄窗口有测试**：界面测试「GitHub#181 look」在真实窗口里把登录、看板、详情、表格、设置每段可见文字和它实际背后的底色（逐层叠加、算上透明度）比对，浅色和深色都要 ≥ 4.5:1（大字 3:1，变灰的按钮按规范豁免）；深色下三处标签必须是半透明底；1024×700 的窗口里顶行（含工具）和视图栏不重叠、不横向滚动。讨论框（隔离的 iframe）不在这项检查里。
-- **窗口顶行**（GitHub#467，`src/renderer/TopBar.tsx`）：原来的系统标题栏、标签栏、看板顶栏合成一行（52px）：Logo → 标签页（或「Cavil Loop」）→ 搜索框 → 同步状态 → 刷新 → 新建（只有 ➕，悬停 / 读屏名称「新建 issue」）→ 设置 → 头像。这一行属于整个窗口：详情标签页在前时工具照样在（工具由看板经 portal 画进这一行，全窗口只有一个搜索框、一个新建按钮）；在详情标签页里往搜索框打字、点 ➕、点设置，都先切回首页。搜索框平时约 150px，仍显示当前搜索词；点它或按 / 展开到约 420px，Esc、点别处收回，搜索词保留。标签页每个固定 200px，放不下时左右滚动（滚轮、触控板、‹ › 按钮、拖动排序到边缘），被藏住的一侧边缘渐隐，切到的标签页自动滚到看得见。macOS 上这一行就是窗口标题栏（Tauri 的 Overlay 标题栏，标题文字隐藏，红黄绿按钮放在行内左侧垂直居中，`src-tauri/src/main.rs`）：行左留 84px 给按钮，全屏时按钮隐藏、留白跟着去掉；按住这一行的空白处拖动窗口、双击放大 / 还原——窗口只能请外壳做这两件事（`desktop_start_drag` / `desktop_toggle_zoom`），读不到外壳的回答时一律按「系统自带标题栏」处理（不留白、不拖动）。Windows / Linux 保留系统标题栏。登录页、启动中在 macOS 上只有一条空白可拖动的行。
+- **窗口顶行**（GitHub#467，`src/renderer/TopBar.tsx`）：原来的系统标题栏、标签栏、看板顶栏合成一行（52px）：Logo → 标签页（或「Cavil Loop」）→ 搜索框 → 同步状态 → 刷新 → 新建（只有 ➕，悬停 / 读屏名称「新建 issue」）→ 设置 → 头像。这一行属于整个窗口：详情标签页在前时工具照样在（工具由看板经 portal 画进这一行，全窗口只有一个搜索框、一个新建按钮）；在详情标签页里往搜索框打字、点 ➕、点设置，都先切回首页。搜索框平时约 150px，仍显示当前搜索词；点它或按 / 展开到约 420px，Esc、点别处收回，搜索词保留。标签页每个固定 200px，放不下时左右滚动（滚轮、触控板、‹ › 按钮、拖动排序到边缘），被藏住的一侧边缘渐隐，切到的标签页自动滚到看得见。macOS 上这一行就是窗口标题栏（Tauri 的 Overlay 标题栏，标题文字隐藏，红黄绿按钮放在行内左侧垂直居中，`src-tauri/src/lib.rs`）：行左留 84px 给按钮，全屏时按钮隐藏、留白跟着去掉；按住这一行的空白处拖动窗口、双击放大 / 还原——窗口只能请外壳做这两件事（`desktop_start_drag` / `desktop_toggle_zoom`），读不到外壳的回答时一律按「系统自带标题栏」处理（不留白、不拖动）。Windows / Linux 保留系统标题栏。登录页、启动中在 macOS 上只有一条空白可拖动的行。
 - **来源在设置页开关**（GitHub#467）：顶行不再有来源勾选框；设置页「数据来源」每一行有「在看板显示」开关，关掉的来源看板上不显示，设置页里照样列着（变淡、注明「看板上暂不显示」）、照样同步。存的还是原来那份视图选择（`view.selected`），升级前取消勾选的来源升级后照样不显示；开关的计算只在 `src/shared/sources.ts` 的 `shownOnBoard` 一处。界面测试「GitHub#181 / #467 many sources」加 20 个仓库，720 / 1024 / 1280 宽下顶行都放得下，并在设置页真点开关核对看板跟着变。
 
 ## 窄布局和触屏（#777）
@@ -315,7 +318,7 @@ rm -f "$L.open" "$L.all" "$L.list"
 
 - **宽还是窄只看窗口宽度**：`src/shared/layout.ts` 的 `isNarrow`（窄于 `NARROW_BELOW` = 640 点）。App 用 `useWindowNarrow` 量一次，经 `NarrowContext` 往下传，并把根元素标成 `data-layout="narrow|wide"`；`styles.css` 里窄布局的规则全挂在这个标记下，CSS 里没有第二个断点。桌面窗口最小宽度（`crates/core/src/window_state.rs` 的 `MIN_W`，360）必须小于它，`test/unit/layout.test.ts` 核对两者。
 - **手指还是鼠标只看输入方式**：CSS 媒体查询 `(pointer: coarse)` / `(hover: none)`——每个按钮自己的框至少 44 × 44 点，平时悬停才出现的按钮常显。不另写 JS 判断。框只能占自己的地方、不许盖到别的按钮或卡片上（盖上了，手指点到的就是另一个动作）：标签在触屏上加高到 32、×、＋ 各占一个 44 的框，上下各伸出 6，伸进标签行自己的上下留白和行间距里；＋ 的框是方的（点按按圆角形状判断，圆框的四角不归它），小虚线圈画在框里面；表格分组头随 44 的折叠按钮一起变高；颜色圆点用内边距。`mobile.spec.ts` 在 iPhone / iPad 的各页面量屏上每个按钮的实际宽高，并对每个控件取中心和四角各一点按点按的方式判断落到谁身上（`hitConflicts`，被详情浮窗、弹层、对话框、通知区这类有意盖在上面的层挡住的不算），另在 ＋、× 的角上真点一下，核对只做了那一个动作。
-- **这台设备能做什么只听外壳**：`crates/core/src/capabilities.rs` 的 `for_os` 一张表（本机 daemon、开机自启、自我更新、后台提醒、远程 daemon），外壳的 `desktop_capabilities` 按它回答（测试指定的系统也跟着），控制器存进 `state.capabilities`；设置页按它显示 / 隐藏那几块。外壳没回答（旧外壳、测试替身）就是 `null`，各块照这份清单出现之前的样子显示。`main.rs` 的「这个系统发不发自动更新」也读这张表。
+- **这台设备能做什么只听外壳**：`crates/core/src/capabilities.rs` 的 `for_os` 一张表（本机 daemon、开机自启、自我更新、后台提醒、远程 daemon），外壳的 `desktop_capabilities` 按它回答（测试指定的系统也跟着），控制器存进 `state.capabilities`；设置页按它显示 / 隐藏那几块。外壳没回答（旧外壳、测试替身）就是 `null`，各块照这份清单出现之前的样子显示。`lib.rs` 的「这个系统发不发自动更新」也读这张表。
 - 窗口代码里**不许**自己认系统 / 设备（`navigator.userAgent`、`platform` 之类），`tests/client-no-system-branch.test.sh` 守着（`--quick` 里跑）；键盘上是 ⌘ 还是 Ctrl 是唯一豁免，行上写着 `// os-ok:` 和理由。
 
 窄布局里有什么（用户看到的样子写在 `docs/client.md`「Narrow windows and touchscreens」）：
@@ -325,6 +328,19 @@ rm -f "$L.open" "$L.all" "$L.list"
 - 详情（浮窗或标签页）占满窗口，「‹」返回（浮窗：收起；标签页：回首页）；回复框贴底；「交给 agent」「托管」「发送」留在外面，其余进「更多」——和宽布局是同一批按钮、同一个处理函数，只是放的位置不同。
 - 「移到…」（`MoveSheet.tsx`）：手指按住卡片 500 毫秒（期间移动超过 10 点就不算）或右键卡片打开，选的列交给 `dropPlan`，和拖过去完全一样。长按之后那一下点击不打开详情；弹层是在手指还按着时出现的，松手时浏览器把那下点击交给手指下面的遮罩或某一行，所以弹层在自己身上开始一次按下之前不认指针点击（键盘的 Enter / 空格照常），否则松手就会关掉弹层或选中一列。测试用浏览器真实的触摸输入（Chromium）长按。
 - 界面测试：`test/e2e/mobile.spec.ts` 用 `launchApp(env, { device: 'iphone' | 'ipad' })`（390×844 / 1180×820，触屏，假外壳回答手机的能力清单）走一遍，并在桌面窗口改宽度进出窄布局；真窗口的进出和重启恢复在 `test/tauri/window-size.spec.ts`。
+
+## iPhone / iPad（#778）
+
+同一个 Tauri App 出 iOS，iPhone 和 iPad 是一个通用 App（`UIDeviceFamily` 1、2），最低 iOS 16（图标角标用的 `setBadgeCount` 从 16 起有）。界面、后台本体一行不分叉；分叉只在外壳和存凭据，各在一处：
+
+- **App 是一个库**：`src-tauri/src/lib.rs` 的 `run`，桌面的 `main.rs` 调它，iOS 经 `tauri::mobile_entry_point` 从它启动（`Cargo.toml` 的 `[lib]`，`crate-type` 先只有 `staticlib` / `rlib`，安卓要的 `cdylib` 等做安卓时再加）。
+- **桌面专用的只在桌面编译**：单实例、自动更新、选目录（三个插件在 `Cargo.toml` 的非手机依赖里）、开机自启、窗口大小和位置（`window.rs`）、菜单、标题栏、移动 / 放大窗口，用 tauri-build 给的 `cfg(desktop)` / `cfg(mobile)` 分开。手机上不注册更新命令：窗口读更新状态被拒，就当「没有更新状态」（`controller.ts` 的 `readUpdate`），设置页本来也按能力清单不显示。
+- **凭据**：iOS 上 App 不能起子进程，不能像 macOS 那样调 `/usr/bin/security`；`crates/core/src/ioskeychain.rs` 直接调系统钥匙串接口（Security 框架），服务名 / 账号名和 macOS 那一对相同。和 Windows 凭据管理器一样分两层：判断（只有系统说「没有这一项」才算没登录，其余失败都是错误）在各平台都测，系统调用只在 iOS 编译。`platform.rs` 的 `select` 对 `ios` 选它，测试模式也是（模拟器检查要证明凭据真在钥匙串里）。
+- **通知和角标**：和 macOS 是同一份代码（`src/apple.rs`，系统的 UserNotifications）：Tauri 的通知插件只给数字编号（「点哪条收哪条」「打开哪一条收哪一条」要的是 JSON 编号），也没有设图标数字的接口。iOS 上图标数字 = 窗口给的未读数（`desktop_badge` → `setBadgeCount`）。
+- **打开链接**：iOS 上不能起 `open`；交给 Tauri 的打开链接插件，在 App 上面弹出系统的浏览器页（Safari 的视图）。放行规则仍只有后台一处（`engine.rs` 的 `open_external` / `is_allowed_external`）。
+- **Xcode 工程不进仓库**：`src-tauri/gen/apple` 每次由 `tauri ios init` 从 `tauri.conf.json` 生成（已在 `.gitignore`），图标也从 `build/icon.png` 生成。以后要改 Info.plist 的（后台刷新等），加在 `tauri.conf.json` 或它认的 `Info.ios.plist` 里，不去改生成的工程。
+- **检查**：`client.yml` 的 `ios` 任务（和快速测试同时跑，PR 上就有）先把外壳编译到 iOS 真机目标，桌面专用代码漏进手机编译当场变红；再跑 `scripts/ios-sim-check.sh`：建模拟器版、确认是 iPhone + iPad 通用 App、在一台 iPhone 和一台 iPad 模拟器上各跑 `test/device/first-use.test.ts`——App 以 `--smoke-test=signin:GigleAI/cavil-loop` 在测试模式下启动（环境变量经 `SIMCTL_CHILD_` 交给 App，GitHub 指向本机的假 GitHub），窗口照 `src/app/smoke.ts` 走一遍首次使用（用 App 自带的 Client ID 登录，检查替人在假 GitHub 上批准；加来源、读到条目、打开收件箱），报一行 `CAVIL_SMOKE_OK … signin=fresh; items=N; inbox shown, layout=narrow|wide`；iPhone 必须是窄布局、iPad 全屏必须是宽布局。再启动一次必须是 `signin=kept`（凭据从钥匙串读回，假 GitHub 没收到第二个设备码），最后在 App 的数据目录里逐个文件找令牌，一个都不许有。这个流程只在测试模式下走（只能对本机回环地址的假 GitHub 登录），否则外壳直接报失败。同一个检查在 Linux 上对桌面 App 也能跑（`CAVIL_DEVICE=linux`，默认），本机改了这条流程先这样试。
+- 签名、上传 TestFlight / App Store 是 #780，后台刷新提醒是 #779，都不在这里。
 
 ## 快捷键（#192）
 
@@ -497,16 +513,16 @@ rm -f "$L.open" "$L.all" "$L.list"
 **Dock 角标只是未读数**（#185；维护者在 PR #194 上改定：「角标变成未读数，切换到 app 后清空，同时清空之前发的 notification」；#251 去掉历史）：
 
 - **未读** = 窗口不在前台时一轮里新出现的待处理条目，只算其中仍然待处理的（还没看就被摘掉标签或关掉的那条不再算）。第一次读到某来源时已有的条目是历史，不进未读。controller 记一份未读集合（`unread`），角标发 `unreadNow()` = 未读集合里当前仍待处理的条数（`PendingTracker.has()`）；计数时不删记录，所以改标签名再改回来不会把没看过的条目当成看过。窗口在前台时新来的条目照样发通知，但不进未读。
-- **切到 App 就是看过**：外壳在主窗口获得焦点时发 `active`、失去焦点或关窗隐藏时发 `inactive`（`src-tauri/src/main.rs` 的 `WindowEvent::Focused` / 关窗分支，`desktop.rs` 的 `set_active`）。收到 `active`，controller 清空未读、把角标设成 0。点 Dock 图标、点通知都会让窗口获得焦点，走的是同一条路。退出登录清空未读。
-- **通知留在通知中心，点哪条只收哪条**（GitHub#369：「切到客户端时，不消掉所有通知。点通知时，只消掉对应的通知」）：切到 App **不再**收起已发的通知。点一条通知时，外壳（`desktop.rs` 的 `on_click`）先按它的完整编号调 `mac.rs` 的 `clear_delivered_one`（`removeDeliveredNotificationsWithIdentifiers`）只收起这一条，再照旧把窗口带到前面、打开那一条；窗口随后打开那一条时，GitHub#522 的规则再把同一条目的其余通知一并收起（见下一条）。没有条目的打包检查通知也按自己的编号收起。测试模式下每次点击记一行 `{op: "clearNotification", id}`。
-- **打开哪一条，就收起哪一条的通知**（GitHub#522：「在客户端里点开某个 item 时，如果这个 item 在客户端的未读通知里，则去掉这条未读通知，但不要影响其他未读通知」）：一条的详情出现在窗口前面——浮窗打开它（单击、点通知、通知区的「打开」、新建完自动打开，同一条再次打开也算），或它的标签页切到前面——而窗口在前台时，App（`App.tsx`）告诉 controller `showingItem(key)`，没有详情在前面时传 `null`。controller 把它从未读集合里删掉（角标按剩下的重算），再排队调外壳的 `desktop_clear_item_notifications`：macOS 上 `mac.rs` 的 `clear_delivered_for` 先向系统要本 App 还在通知中心的通知（`getDeliveredNotificationsWithCompletionHandler`），用 `desktop.rs` 的 `ids_for_item` 挑出编号里 `key` 等于这一条的（不论哪次启动发的；不是本 App 的 JSON 编号、打包检查那条一律不挑），只按这些编号收回；系统列表拿不到或未打包的开发版什么都不收，绝不退化成全部收起。后台打开的标签页不算看过，切到前面才算；窗口不在前台时打开的那一条，等窗口回到前台再收。测试模式下记一行 `{op: "clearItemNotifications", key}`。非 macOS 只去掉未读。
+- **切到 App 就是看过**：外壳在主窗口获得焦点时发 `active`、失去焦点或关窗隐藏时发 `inactive`（`src-tauri/src/lib.rs` 的 `WindowEvent::Focused` / 关窗分支，`desktop.rs` 的 `set_active`）。收到 `active`，controller 清空未读、把角标设成 0。点 Dock 图标、点通知都会让窗口获得焦点，走的是同一条路。退出登录清空未读。
+- **通知留在通知中心，点哪条只收哪条**（GitHub#369：「切到客户端时，不消掉所有通知。点通知时，只消掉对应的通知」）：切到 App **不再**收起已发的通知。点一条通知时，外壳（`desktop.rs` 的 `on_click`）先按它的完整编号调 `apple.rs` 的 `clear_delivered_one`（`removeDeliveredNotificationsWithIdentifiers`）只收起这一条，再照旧把窗口带到前面、打开那一条；窗口随后打开那一条时，GitHub#522 的规则再把同一条目的其余通知一并收起（见下一条）。没有条目的打包检查通知也按自己的编号收起。测试模式下每次点击记一行 `{op: "clearNotification", id}`。
+- **打开哪一条，就收起哪一条的通知**（GitHub#522：「在客户端里点开某个 item 时，如果这个 item 在客户端的未读通知里，则去掉这条未读通知，但不要影响其他未读通知」）：一条的详情出现在窗口前面——浮窗打开它（单击、点通知、通知区的「打开」、新建完自动打开，同一条再次打开也算），或它的标签页切到前面——而窗口在前台时，App（`App.tsx`）告诉 controller `showingItem(key)`，没有详情在前面时传 `null`。controller 把它从未读集合里删掉（角标按剩下的重算），再排队调外壳的 `desktop_clear_item_notifications`：macOS 上 `apple.rs` 的 `clear_delivered_for` 先向系统要本 App 还在通知中心的通知（`getDeliveredNotificationsWithCompletionHandler`），用 `desktop.rs` 的 `ids_for_item` 挑出编号里 `key` 等于这一条的（不论哪次启动发的；不是本 App 的 JSON 编号、打包检查那条一律不挑），只按这些编号收回；系统列表拿不到或未打包的开发版什么都不收，绝不退化成全部收起。后台打开的标签页不算看过，切到前面才算；窗口不在前台时打开的那一条，等窗口回到前台再收。测试模式下记一行 `{op: "clearItemNotifications", key}`。非 macOS 只去掉未读。
 - **浮窗打开的那一条，看板 / 表格滚到它并标出来**（GitHub#522）：卡片 / 表格行带 `data-open-item="yes"` 和 `open-item` 样式（蓝边浅蓝底 / 左侧蓝条浅蓝底）。每次打开浮窗（`floatOpening` 换一次）只滚一次：`reveal.ts` 先 `scrollIntoView({block: 'nearest', inline: 'nearest'})`，再横着挪出浮窗盖住的部分（`sidewaysShift`）；元素还没画出来（数据没读到、在折叠的泳道里）就等它第一次画出来再滚，之后的同步、人自己滚动都不会再被拉回。不为露出它去展开折叠、清搜索。依赖图不变。
 - **通知编号带「本次启动」标识**（GitHub#369）：编号是 `{key, url, run, n}`（打包检查的是 `{summary, run}`）。`n` 每次启动从 0 数，`run` 是每次启动随机生成的一串，所以重启前留在通知中心的通知和重启后同一条目的新通知编号不同，点一条不会连带收起另一条。旧版本发出的通知没有 `run`，和新编号也不会相同，点它照样能打开条目。
 - **设置里的开关「切到 App 时收起全部系统通知」**（GitHub#369，`AppState.clearAllOnActivate`，本机设置 `clearAllOnActivate`，默认不勾；读出的不是 `true` 一律按不勾）：勾上后，收到 `active` 时 controller 在角标设成 0 之后再排队调 `desktop_clear_notifications`（macOS 上 `removeAllDeliveredNotifications`），即 GitHub#185 的旧行为。它只管切到 App 时要不要全部收起，不改点击本身（外壳照样只按编号收起被点的那一条）、不影响设置页 Esc；但点通知会把窗口带到前台，所以勾上时点一条之后其余通知也会随之全部收起。设置页的说明随开关切换（`notification-keep-rule`），两种状态写的都是实际结果（PR #370 复审第 1 轮）。
 - **设置页不列条目、不显示总数**（#251：「设置里也不用把所有的都列出来」）：「提醒」一节只说明规则（哪个标签、关闭的不提醒、启动时已有的不算、通知怎么收起）、「提醒哪些条目」两个单选和所选那一项的规则说明（GitHub#373）、通知被系统拒绝时的提示、「切到 App 时收起全部系统通知」开关、开机自启开关。#185 的待处理列表和「未读 N · 现在待处理 M」已删；`AppState.pendingCount` 仍在（测试用），界面不显示。
 - 外壳的通知类型里仍保留 `summary`：打包检查（`--notify-check`）发的那条测试通知用它；App 自己不再发。
 
-**桌面这一侧在外壳里**（`src-tauri/src/desktop.rs`、`mac.rs`），窗口经 `src/app/desktop.ts` 的约定调用它，这些命令都不碰凭据：
+**桌面这一侧在外壳里**（`src-tauri/src/desktop.rs`、`apple.rs`），窗口经 `src/app/desktop.ts` 的约定调用它，这些命令都不碰凭据：
 
 - **通知**：macOS 上用系统现行的通知接口（UserNotifications），第一次发之前向系统申请权限，每条的结果（成功 / 系统原话）回报给窗口；拒绝时看板顶部和设置页显示提示，下一条成功后清掉。不用 Tauri 官方通知插件：它在 macOS 上查权限一律回「已允许」、发送失败不回传（按插件仓库提交 `4356356d`、插件 2.7.0 的源码核对），「被拒要让人看见」就做不到。没打包的开发版（`npm start`）不发通知。
 - **角标**：Tauri 窗口的设角标接口（Dock 图标的数字），0 时清掉。数字是未读数（见上）。

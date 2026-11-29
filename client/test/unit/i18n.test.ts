@@ -140,7 +140,7 @@ const results = new Map(sources.map((f) => [f, scan(readFileSync(join(root, f), 
 describe('the source scan over the client', () => {
   it('scans the files it should (the window and both Rust crates of the app)', () => {
     expect(sources).toContain('src/renderer/SettingsView.tsx');
-    expect(sources).toContain('src-tauri/src/main.rs');
+    expect(sources).toContain('src-tauri/src/lib.rs');
     expect(sources).toContain('src-tauri/crates/core/src/api.rs');
     expect(sources.length).toBeGreaterThan(120);
   });

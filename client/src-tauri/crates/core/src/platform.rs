@@ -204,6 +204,8 @@ pub enum StoreKind {
     Keychain,
     /// Windows Credential Manager (GitHub#577, crate::wincred)
     WindowsCredential,
+    /// iOS keychain through the system's own API (GitHub#778, crate::ioskeychain)
+    IosKeychain,
     Memory,
     File(PathBuf),
 }
@@ -237,6 +239,7 @@ pub fn select(os: &str, env: &std::collections::HashMap<String, String>) -> Resu
         Some(f) if test_mode => StoreKind::File(PathBuf::from(f)),
         _ if os == "macos" => StoreKind::Keychain,
         _ if os == "windows" => StoreKind::WindowsCredential,
+        _ if os == "ios" => StoreKind::IosKeychain,
         _ => StoreKind::Memory,
     };
     let opened_file = if test_mode { env.get("CAVIL_CLIENT_TEST_OPENED_FILE").map(PathBuf::from) } else { None };

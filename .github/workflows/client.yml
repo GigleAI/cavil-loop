@@ -6,7 +6,9 @@ name: Client
 # client's release (GitHub#576) and never waits for it.
 #
 # What runs when:
-#   every PR push                 quick tests: typecheck + cargo, vitest in two halves, in parallel (a few minutes)
+#   every PR push                 quick tests: typecheck + cargo, vitest in two halves, in parallel (a few minutes);
+#                                 beside them the iOS job (GitHub#778): the shell compiled for iOS, the app on an
+#                                 iPhone and an iPad simulator (about as long as the rest together)
 #   push to main                  a development build at once (GitHub#665: back to what it did before
 #                                 GitHub#628): the same steps as a night, below — a push only comes when
 #                                 the client changed (the paths above), so it builds and publishes
@@ -289,6 +291,54 @@ jobs:
         run: |
           echo "build mode: $MODE; type check + back end: $RUST; vitest: $VITEST"
           [ "$MODE" = success ] && [ "$RUST" = success ] && [ "$VITEST" = success ]
+
+  # GitHub#778: the same app for iPhone and iPad, wherever the quick tests run. First the shell compiled
+  # for iOS — a desktop-only part that slips into the phone build turns this red on the pull request —
+  # then the app built for the simulator and started on an iPhone and an iPad simulator: sign in against
+  # the fake GitHub, read, 收件箱 shown; the sign-in kept in the keychain, the token in no file
+  # (scripts/ios-sim-check.sh). Nothing is signed or published here.
+  ios:
+    name: client iOS — compile + iPhone / iPad simulator
+    needs: mode
+    if: needs.mode.outputs.quick == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.mode.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - name: Rust toolchain with the iOS targets
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            client/src-tauri/target
+          key: cargo-ios-${{ hashFiles('client/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-ios-
+      - name: npm ci
+        run: npm ci
+      - name: The shell compiles for iOS (device)
+        run: |
+          node scripts/build.mjs
+          (cd src-tauri && cargo build -p cavil-loop-client --lib --target aarch64-apple-ios)
+      - name: iPhone and iPad simulator — first use
+        run: bash scripts/ios-sim-check.sh
+      - name: Upload simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-ios-screens
+          path: client/test-results/ios/
+          if-no-files-found: ignore
 
   # Playwright + the real app on Linux. Each builds the whole app, so only on a release build,
   # the weekly run and a manual run without "publish" — not on pull requests, not on pushes to main,
