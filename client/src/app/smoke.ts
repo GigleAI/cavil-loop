@@ -58,6 +58,8 @@ export async function signInFlow(c: Controller, source: string, probe: PageProbe
 
   if (!(await wait('the start', () => s().phase !== 'loading'))) return fail();
   const kept = s().phase === 'ready';
+  // why the start asked for a sign-in (a credential that could not be read says so here); told at the end
+  const why = kept ? null : s().loginReason;
   steps.push(`signin=${kept ? 'kept' : 'fresh'}`);
   if (!kept) {
     // not awaited: it ends only when the sign-in does; the waits below have the time limit
@@ -78,6 +80,7 @@ export async function signInFlow(c: Controller, source: string, probe: PageProbe
   c.setView({ layout: 'table', table: { slice: SLICE_INBOX } });
   if (!(await wait('the inbox on the page', () => probe.inboxShown()))) return fail();
   steps.push(`inbox shown, layout=${probe.layout() ?? 'none'}`);
+  if (why) steps.push(`login-reason=${why}`);
   return { ok: true, detail: steps.join('; ') };
 }
 

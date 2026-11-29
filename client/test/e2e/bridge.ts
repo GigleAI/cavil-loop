@@ -256,7 +256,7 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  const context: BrowserContext = await (await engine()).newContext({ viewport: opts.device ? DEVICES[opts.device] : { width: 1280, height: 800 }, ...(opts.locale ? { locale: opts.locale } : {}), ...(opts.touch || opts.device ? { hasTouch: true } : {}) });
+  const context: BrowserContext = await (await engine()).newContext({ viewport: opts.device ? DEVICES[opts.device] : { width: 1280, height: 800 }, ...(opts.locale ? { locale: opts.locale } : {}), ...(opts.touch || opts.device ? { hasTouch: true } : {}), ...(opts.device ? { isMobile: true } : {}) });
   // Nothing leaves the machine. Every request the window makes outside the bridge is recorded;
   // the hosts the app may load images from (github.com / api.github.com, and GitHub's avatar
   // host since #155, its image hosts since #205, a repo's raw files since #267) get a 1×1 PNG,
