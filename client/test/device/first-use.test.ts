@@ -9,14 +9,19 @@
 //            there as CAVIL_IOS_BUNDLE (scripts/ios-sim-check.sh does all of that, then runs this). The
 //            credential must be kept in the keychain: after the runs the app's data folder (the cache,
 //            the profile) must not contain the token anywhere.
-//   linux    the desktop app built in src-tauri/target/debug (xvfb-run when there is no display). Linux
-//            keeps the sign-in for one run only (no keychain there), so its second start signs in afresh.
+//   linux    the desktop app built in src-tauri/target/debug (xvfb-run when there is no display), on a
+//            profile in a temporary folder; Linux has no keychain, so test mode's credential file stands in
+//            for it there (the second start then finds the sign-in kept the same way).
+//
+// Both use the app's own profile, not the start-up check's throwaway one: a kept credential is used only
+// when the profile's trust list knows it (crates/core/src/engine.rs `start`).
 //
 // Not part of `npm test` (vitest.device.config.ts; it needs a built app): `npx vitest run -c vitest.device.config.ts`.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeGitHub, type FakeGitHub } from '../fake-github/server';
 import { DEFAULT_OAUTH_CLIENT_ID } from '../../src/shared/config';
@@ -161,15 +166,28 @@ if (device === 'ios') {
 } else {
   const bin = join(__dirname, '../../src-tauri/target/debug/cavil-loop-client');
   describe('the desktop app on Linux', () => {
-    it('signs in, reads, shows 收件箱', async () => {
+    it('signs in, reads, shows 收件箱; a second start finds the sign-in kept', async () => {
       expect(existsSync(bin), `${bin} (build it: cd src-tauri && cargo build -p cavil-loop-client)`).toBe(true);
-      const display = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
-      const [cmd, args] = display ? [bin, []] : ['xvfb-run', ['-a', bin]];
-      const r = await runUntilLine(cmd, [...args, `--smoke-test=signin:${SOURCE}`], { ...process.env, ...testEnv() });
-      expect(r.ok, tail(r)).toBe(true);
-      // the smoke window is never shown, so its width says nothing about a person's window: either layout
-      expect(r.line).toMatch(/signin=fresh; items=\d+; inbox shown, layout=(narrow|wide)$/);
-      expect(fake.state.grants.length).toBe(1);
-    }, LIMIT_MS + 30_000);
+      const dir = mkdtempSync(join(tmpdir(), 'cavil-first-use-'));
+      try {
+        const env = { ...process.env, ...testEnv(), CAVIL_CLIENT_USER_DATA: join(dir, 'profile'), CAVIL_CLIENT_TEST_CREDENTIAL_FILE: join(dir, 'cred') };
+        const display = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+        const [cmd, args] = display ? [bin, []] : ['xvfb-run', ['-a', bin]];
+        const run = () => runUntilLine(cmd, [...args, `--smoke-test=signin:${SOURCE}`], env);
+        // the smoke window is never shown, so its width says nothing about a person's window: either layout
+        const first = await run();
+        expect(first.ok, tail(first)).toBe(true);
+        expect(first.line).toMatch(/signin=fresh; items=\d+; inbox shown, layout=(narrow|wide)$/);
+        expect(fake.state.grants.length).toBe(1);
+        const second = await run();
+        expect(second.ok, tail(second)).toBe(true);
+        expect(second.line).toMatch(/signin=kept; items=\d+; inbox shown, layout=(narrow|wide)$/);
+        expect(fake.state.grants.length).toBe(1);
+        // the credential is in its store only, not in the profile
+        expect(filesContaining(join(dir, 'profile'), fake.state.grants[0].token)).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 2 * LIMIT_MS + 30_000);
   });
 }

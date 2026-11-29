@@ -59,6 +59,8 @@ ipad="$(pick iPad)" || { echo "❌ no iPad simulator"; xcrun simctl list devices
 for d in "$iphone" "$ipad"; do
   xcrun simctl boot "$d" 2>/dev/null || true
   xcrun simctl bootstatus "$d" -b
+  # a fresh install: no profile of an earlier run (a keychain entry may survive; with no profile trusting it the app deletes it)
+  xcrun simctl uninstall "$d" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl install "$d" "$app"
 done
 trap 'xcrun simctl shutdown "$iphone" "$ipad" >/dev/null 2>&1 || true' EXIT

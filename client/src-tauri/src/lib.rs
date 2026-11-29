@@ -384,7 +384,10 @@ pub fn run() {
     let hidden = hidden_start();
     // the smoke test's / notification check's throw-away profile: removed again when the app exits
     // (GitHub#541: left behind, CI's temp-dir check failed the next step)
-    let throwaway = (smoke || notify_check).then(|| std::env::temp_dir().join(format!("cavil-smoke-{}", std::process::id())));
+    // GitHub#778: not for the sign-in check — the profile's trust list is what lets the next start use the
+    // credential kept in the keychain, so that check runs on the app's real profile (on iOS a fresh
+    // install's; elsewhere test mode points it into a temporary folder)
+    let throwaway = ((smoke && smoke_source().is_none()) || notify_check).then(|| std::env::temp_dir().join(format!("cavil-smoke-{}", std::process::id())));
     let throwaway_at_exit = throwaway.clone();
     let hooks = TestHooks::from_env(selection.test_mode, &env);
     // test mode: files the daemon section asked the system to open (GitHub#314)
