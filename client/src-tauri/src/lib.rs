@@ -165,6 +165,7 @@ fn mounted(app: tauri::AppHandle, flow: tauri::State<'_, SmokeFlow>, detail: Str
     if !smoke() {
         return json!(false);
     }
+    smoke_note(&format!("mounted: {detail}"));
     let ok = detail.starts_with("mounted");
     let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     if let (true, Some(source)) = (ok, &flow.source) {
@@ -189,9 +190,24 @@ fn smoke_done(app: tauri::AppHandle, flow: tauri::State<'_, SmokeFlow>, ok: bool
     smoke_result(&app, ok, &format!("{target} tauri {} signin-flow {detail}", tauri::VERSION));
 }
 
+/// GitHub#778, iOS: an app's standard output does not reach `simctl launch --console-pty` reliably, so
+/// the checks' lines also go to `cavil-smoke.log` in the app's own temporary folder, which the simulator
+/// check reads from the app's data container (test/device/first-use.test.ts). Elsewhere: nothing.
+fn smoke_note(line: &str) {
+    #[cfg(mobile)]
+    {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("cavil-smoke.log")) {
+            let _ = f.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+    #[cfg(not(mobile))]
+    let _ = line;
+}
+
 fn smoke_result(app: &tauri::AppHandle, ok: bool, detail: &str) {
     let line = if ok { format!("CAVIL_SMOKE_OK {detail}") } else { format!("CAVIL_SMOKE_FAIL {detail}") };
     println!("{line}");
+    smoke_note(&line);
     if let Some(out) = smoke_out() {
         let _ = std::fs::write(out, format!("{line}\n"));
     }
@@ -375,6 +391,9 @@ pub fn run() {
     let daemon_opened = if selection.test_mode { env.get("CAVIL_CLIENT_TEST_DAEMON_OPENED_FILE").map(PathBuf::from) } else { None };
 
     let flow = SmokeFlow { source: smoke_source(), test_mode: selection.test_mode };
+    if smoke {
+        smoke_note(&format!("start: flow={:?} test_mode={}", flow.source, flow.test_mode));
+    }
     // the sign-in check (GitHub#778) waits for a person's steps against the fake: longer than the start-up check
     let smoke_ms = if flow.source.is_some() { 180_000 } else { 30_000 };
     let mut builder = tauri::Builder::default().manage(Desktop::new(hooks)).manage(flow);

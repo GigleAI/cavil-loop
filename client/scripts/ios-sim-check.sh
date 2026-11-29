@@ -66,6 +66,13 @@ trap 'xcrun simctl shutdown "$iphone" "$ipad" >/dev/null 2>&1 || true' EXIT
 echo "== 4. first use on both"
 rc=0
 CAVIL_DEVICE=ios CAVIL_IOS_BUNDLE="$bundle" CAVIL_IOS_DEVICES="$iphone=narrow,$ipad=wide" npx vitest run -c vitest.device.config.ts || rc=$?
+# on a failure, the system's log of the app (what it said before it stopped; only the fake GitHub's token can appear)
+if [ "$rc" != 0 ]; then
+  for d in "$iphone" "$ipad"; do
+    xcrun simctl spawn "$d" log show --last 15m --style compact --predicate 'process == "Cavil Loop"' > "$out/$d.log" 2>&1 || true
+    tail -n 40 "$out/$d.log" || true
+  done
+fi
 # what each screen shows at the end (the app is started once more for it, in the same test mode)
 for d in "$iphone" "$ipad"; do
   xcrun simctl launch "$d" "$bundle" >/dev/null 2>&1 || true

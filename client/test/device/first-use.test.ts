@@ -16,7 +16,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { startFakeGitHub, type FakeGitHub } from '../fake-github/server';
 import { DEFAULT_OAUTH_CLIENT_ID } from '../../src/shared/config';
@@ -48,8 +48,11 @@ interface Run {
   output: string;
 }
 
-/** start one program, wait for its CAVIL_SMOKE line (or the limit), stop it */
-function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?: () => void): Promise<Run> {
+/**
+ * start one program, wait for its CAVIL_SMOKE line (or the limit), stop it. `note`: another place the
+ * line may appear (iOS: the app's own log file, src-tauri/src/lib.rs `smoke_note`), read every 500 ms.
+ */
+function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?: () => void, note?: () => string): Promise<Run> {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
@@ -62,15 +65,30 @@ function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?
       p.kill();
       resolve(r);
     };
+    const all = () => `${output}${note ? `\n--- the app's own log ---\n${note()}` : ''}`;
+    const check = () => {
+      const text = all();
+      const m = /^(CAVIL_SMOKE_(OK|FAIL)) .*$/m.exec(text);
+      if (m) finish({ ok: m[2] === 'OK', line: m[0], output: text });
+    };
     const look = (chunk: Buffer) => {
       output += chunk.toString();
-      const m = /^(CAVIL_SMOKE_(OK|FAIL)) .*$/m.exec(output);
-      if (m) finish({ ok: m[2] === 'OK', line: m[0], output });
+      check();
     };
+    const poll = note ? setInterval(check, 500) : null;
+    p.on('exit', () => poll && clearInterval(poll));
     p.stdout.on('data', look);
     p.stderr.on('data', look);
-    p.on('exit', () => setTimeout(() => finish({ ok: false, line: '(no CAVIL_SMOKE line: the app exited)', output }), 500));
-    const timer = setTimeout(() => finish({ ok: false, line: '(no CAVIL_SMOKE line within the limit)', output }), LIMIT_MS);
+    p.on('exit', () =>
+      setTimeout(() => {
+        check();
+        finish({ ok: false, line: '(no CAVIL_SMOKE line: the app exited)', output: all() });
+      }, 1500),
+    );
+    const timer = setTimeout(() => {
+      if (poll) clearInterval(poll);
+      finish({ ok: false, line: '(no CAVIL_SMOKE line within the limit)', output: all() });
+    }, LIMIT_MS);
   });
 }
 
@@ -96,14 +114,24 @@ if (device === 'ios') {
   const bundle = process.env.CAVIL_IOS_BUNDLE ?? '';
   const devices = (process.env.CAVIL_IOS_DEVICES ?? '').split(',').filter(Boolean).map((d) => d.split('='));
   const simEnv = () => Object.fromEntries(Object.entries(testEnv()).map(([k, v]) => [`SIMCTL_CHILD_${k}`, v]));
-  const launch = (udid: string) =>
-    runUntilLine('xcrun', ['simctl', 'launch', '--console-pty', '--terminate-running-process', udid, bundle, `--smoke-test=signin:${SOURCE}`], { ...process.env, ...simEnv() }, () => {
-      try {
-        execFileSync('xcrun', ['simctl', 'terminate', udid, bundle], { stdio: 'ignore' });
-      } catch {
-        /* already gone */
-      }
-    });
+  const container = (udid: string) => execFileSync('xcrun', ['simctl', 'get_app_container', udid, bundle, 'data'], { encoding: 'utf8' }).trim();
+  const launch = (udid: string) => {
+    const note = join(container(udid), 'tmp', 'cavil-smoke.log');
+    rmSync(note, { force: true });
+    return runUntilLine(
+      'xcrun',
+      ['simctl', 'launch', '--console-pty', '--terminate-running-process', udid, bundle, `--smoke-test=signin:${SOURCE}`],
+      { ...process.env, ...simEnv() },
+      () => {
+        try {
+          execFileSync('xcrun', ['simctl', 'terminate', udid, bundle], { stdio: 'ignore' });
+        } catch {
+          /* already gone */
+        }
+      },
+      () => (existsSync(note) ? readFileSync(note, 'utf8') : '(none yet)'),
+    );
+  };
 
   describe('the iOS app on the simulator', () => {
     it('is given a bundle id and at least one device', () => {
@@ -124,7 +152,7 @@ if (device === 'ios') {
         expect(second.line).toMatch(new RegExp(`signin=kept; items=\\d+; inbox shown, layout=${layout}$`));
         expect(fake.state.grants.length).toBe(grants + 1);
 
-        const data = execFileSync('xcrun', ['simctl', 'get_app_container', udid, bundle, 'data'], { encoding: 'utf8' }).trim();
+        const data = container(udid);
         expect(existsSync(data), data).toBe(true);
         expect(filesContaining(data, token)).toEqual([]);
       }, 2 * LIMIT_MS + 60_000);
