@@ -20,7 +20,8 @@ mkdir -p "$out"
 echo "== 1. the Xcode project and the simulator build"
 command -v xcodegen >/dev/null || brew install xcodegen
 # permissions on the simulator as a person sets them in Settings (notifications: allowed / not), for the icon-number steps
-command -v applesimutils >/dev/null || { brew tap wix/brew && brew install applesimutils; }
+# (Homebrew 6 loads a third-party formula only once trusted: this one formula, not its whole tap)
+command -v applesimutils >/dev/null || { brew tap wix/brew && brew trust --formula wix/brew/applesimutils && brew install applesimutils; }
 node scripts/build.mjs
 if [ ! -d src-tauri/gen/apple ]; then
   npx tauri ios init --ci
