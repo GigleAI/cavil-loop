@@ -8,7 +8,7 @@ name: Client
 # What runs when:
 #   every PR push                 quick tests: typecheck + cargo, vitest in two halves, in parallel (a few minutes);
 #                                 beside them the iOS job (GitHub#778): the shell compiled for iOS, the app on an
-#                                 iPhone and an iPad simulator (about as long as the rest together)
+#                                 iPhone and an iPad simulator (23 minutes on its first green run, PR #782)
 #   push to main                  a development build at once (GitHub#665: back to what it did before
 #                                 GitHub#628): the same steps as a night, below — a push only comes when
 #                                 the client changed (the paths above), so it builds and publishes
