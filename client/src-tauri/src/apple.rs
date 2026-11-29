@@ -199,51 +199,56 @@ pub async fn notify(id: &str, title: &str, body: &str) -> Result<(), String> {
     }
 }
 
-/// GitHub#778, iOS: how one setting of the app icon's number ended. The window gets `Err` for every kind but `Set`.
+/// GitHub#778, iOS: the system's side of the app icon's number. The rule every write follows — one at a time, the
+/// number wanted now, an ask replaced by a newer one writes nothing — is `crate::icon_badge`; this only talks to iOS.
 #[cfg(target_os = "ios")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BadgeResult {
-    /// the system took the number
-    Set,
-    /// the person has not allowed it (notifications or their "Badges" off, or the question not answered yet)
-    NotAllowed,
-    /// the system did not say what is allowed
-    Unreadable,
-    /// allowed, and the system refused or did not answer the setting (its own words)
-    Failed(String),
-}
+struct Ios;
 
 #[cfg(target_os = "ios")]
-impl BadgeResult {
-    /// a word for the test record
-    pub fn kind(&self) -> &'static str {
-        match self {
-            BadgeResult::Set => "set",
-            BadgeResult::NotAllowed => "not-allowed",
-            BadgeResult::Unreadable => "unreadable",
-            BadgeResult::Failed(_) => "failed",
+#[async_trait::async_trait]
+impl crate::icon_badge::BadgeSystem for Ios {
+    async fn permission(&self) -> Option<crate::icon_badge::Permission> {
+        use crate::icon_badge::Permission;
+        use objc2_user_notifications::{UNAuthorizationStatus as St, UNNotificationSetting as Setting};
+        if !bundled() {
+            return None;
+        }
+        let (status, badge) = tokio::time::timeout(std::time::Duration::from_secs(10), permission_request()).await.ok()?.ok()?;
+        Some(if status == St::NotDetermined {
+            Permission::NotDetermined
+        } else if matches!(status, St::Authorized | St::Provisional | St::Ephemeral) && badge == Setting::Enabled {
+            Permission::Allowed
+        } else {
+            Permission::NotAllowed
+        })
+    }
+    /// the system's question, waited for up to a minute; a "yes" after that still reaches the icon (`ask_with_badge`)
+    async fn ask(&self) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_with_badge()).await;
+    }
+    async fn write(&self, n: i64) -> Result<(), String> {
+        match tokio::time::timeout(std::time::Duration::from_secs(15), badge_request(n)).await {
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(e))) => Err(e),
+            _ => Err(cavil_core::i18n::tr("系统没有回应图标数字的设置（等了 15 秒）", &[])),
         }
     }
-    pub fn message(&self) -> Option<String> {
-        match self {
-            BadgeResult::Set => None,
-            BadgeResult::NotAllowed => Some(cavil_core::i18n::tr("图标数字没有得到系统允许：在系统设置里打开 Cavil Loop 的通知和「标记」", &[])),
-            BadgeResult::Unreadable => Some(cavil_core::i18n::tr("读不到系统的通知权限，图标数字这次没有设", &[])),
-            BadgeResult::Failed(e) => Some(cavil_core::i18n::tr("设置图标数字失败：{e}", &[("e", e)])),
-        }
-    }
 }
 
-/// GitHub#778, iOS: the number the window asked for last — what a permission granted later puts on the icon.
+/// the one gate every write of the icon's number goes through
 #[cfg(target_os = "ios")]
-static LAST_BADGE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static ICON: std::sync::LazyLock<crate::icon_badge::IconBadge<Ios>> = std::sync::LazyLock::new(|| crate::icon_badge::IconBadge::new(Ios));
 
-/// The system's answer on what this app may do: (authorization status, the "Badges" setting); None when it did not answer.
+/// GitHub#778, iOS: where a late "yes" reports how its write ended (desktop.rs records it in test mode)
 #[cfg(target_os = "ios")]
-async fn permission() -> Option<(objc2_user_notifications::UNAuthorizationStatus, objc2_user_notifications::UNNotificationSetting)> {
-    tokio::time::timeout(std::time::Duration::from_secs(10), permission_request()).await.ok().and_then(Result::ok)
+static ON_LATE: OnceLock<Box<dyn Fn(&crate::icon_badge::BadgeResult) + Send + Sync>> = OnceLock::new();
+
+#[cfg(target_os = "ios")]
+pub fn on_late_badge(f: impl Fn(&crate::icon_badge::BadgeResult) + Send + Sync + 'static) {
+    let _ = ON_LATE.set(Box::new(f));
 }
 
+/// The system's answer on what this app may do: (authorization status, the "Badges" setting).
 /// Everything Objective-C stays here: only the receiver crosses an await.
 #[cfg(target_os = "ios")]
 fn permission_request() -> tokio::sync::oneshot::Receiver<(objc2_user_notifications::UNAuthorizationStatus, objc2_user_notifications::UNNotificationSetting)> {
@@ -274,16 +279,23 @@ fn badge_request(count: i64) -> tokio::sync::oneshot::Receiver<Option<String>> {
     rx
 }
 
-/// Ask the person (the system's "allow notifications?" question, badges included). When they allow it — now, or
-/// after this call stopped waiting — the latest number goes on the icon.
+/// Ask the person (the system's "allow notifications?" question, badges included). A "yes" goes through the same
+/// gate as every other write (`IconBadge::granted_later`: the number wanted now, in turn), however late it comes.
 #[cfg(target_os = "ios")]
 fn ask_with_badge() -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let tx = Mutex::new(Some(tx));
     let asked = RcBlock::new(move |granted: Bool, _err: *mut NSError| {
         if granted.as_bool() {
-            let n = LAST_BADGE.load(std::sync::atomic::Ordering::SeqCst);
-            UNUserNotificationCenter::currentNotificationCenter().setBadgeCount_withCompletionHandler(n as objc2_foundation::NSInteger, None);
+            tauri::async_runtime::spawn(async {
+                let r = ICON.granted_later().await;
+                if let Some(f) = ON_LATE.get() {
+                    f(&r);
+                }
+                if let Some(m) = r.message() {
+                    eprintln!("cavil: {m}");
+                }
+            });
         }
         if let Some(tx) = tx.lock().unwrap().take() {
             let _ = tx.send(());
@@ -296,34 +308,11 @@ fn ask_with_badge() -> tokio::sync::oneshot::Receiver<()> {
     rx
 }
 
-/// GitHub#778, iOS: put `count` on the app icon (0 takes it away). An icon number needs the person's permission:
-/// never asked yet, this asks (the system shows its question once) and waits up to a minute for the answer; a "yes"
-/// that comes later still puts the latest number on. Returns whether it asked, and how the setting ended.
+/// GitHub#778, iOS: the window asks for `count` on the app icon (0 takes it away): whether the person was asked, and
+/// how it ended (`crate::icon_badge`).
 #[cfg(target_os = "ios")]
-pub async fn set_badge(count: i64) -> (bool, BadgeResult) {
-    use objc2_user_notifications::{UNAuthorizationStatus as St, UNNotificationSetting as Setting};
-    LAST_BADGE.store(count, std::sync::atomic::Ordering::SeqCst);
-    if !bundled() {
-        return (false, BadgeResult::Failed(cavil_core::i18n::tr("未打包的开发版不能设图标数字", &[])));
-    }
-    let Some(mut now) = permission().await else { return (false, BadgeResult::Unreadable) };
-    let mut asked = false;
-    if now.0 == St::NotDetermined {
-        asked = true;
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_with_badge()).await;
-        let Some(after) = permission().await else { return (true, BadgeResult::Unreadable) };
-        now = after;
-    }
-    let allowed = matches!(now.0, St::Authorized | St::Provisional | St::Ephemeral) && now.1 == Setting::Enabled;
-    if !allowed {
-        return (asked, BadgeResult::NotAllowed);
-    }
-    let result = match tokio::time::timeout(std::time::Duration::from_secs(15), badge_request(count)).await {
-        Ok(Ok(None)) => BadgeResult::Set,
-        Ok(Ok(Some(e))) => BadgeResult::Failed(e),
-        _ => BadgeResult::Failed(cavil_core::i18n::tr("系统没有回应图标数字的设置（等了 15 秒）", &[])),
-    };
-    (asked, result)
+pub async fn set_badge(count: i64) -> (bool, crate::icon_badge::BadgeResult) {
+    ICON.set(count).await
 }
 
 /// GitHub#778, iOS, test mode only: the number the system holds on the app icon now (UIApplication's own

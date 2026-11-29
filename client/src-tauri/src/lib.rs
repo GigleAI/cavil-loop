@@ -20,6 +20,9 @@
 // The GitHub credential exists only in crates/core. Nothing here returns it.
 
 mod desktop;
+// the app icon's number on a phone (GitHub#778); compiled everywhere so its tests run on any system
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod icon_badge;
 #[cfg(desktop)]
 mod updater;
 #[cfg(desktop)]
@@ -590,6 +593,12 @@ pub fn run() {
             {
                 let h = handle.clone();
                 apple::setup(move |id| desktop::on_click(&h, &id));
+            }
+            // GitHub#778: a "yes" that came after the asking call stopped waiting writes the icon too; test mode records how
+            #[cfg(target_os = "ios")]
+            {
+                let h = handle.clone();
+                apple::on_late_badge(move |r| h.state::<Desktop>().record(json!({ "op": "badgeLate", "result": r.kind() })));
             }
             // the icon in the notification area: where the app is while its window is closed (GitHub#577).
             // Not for the packaged-app checks, which quit at once.

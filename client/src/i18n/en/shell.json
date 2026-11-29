@@ -514,6 +514,5 @@
   "图标数字没有得到系统允许：在系统设置里打开 Cavil Loop 的通知和「标记」": "The icon number is not allowed by the system: turn on notifications and Badges for Cavil Loop in Settings",
   "读不到系统的通知权限，图标数字这次没有设": "Could not read the system's notification permission; the icon number was not set this time",
   "设置图标数字失败：{e}": "Setting the icon number failed: {e}",
-  "未打包的开发版不能设图标数字": "An unpackaged development build cannot set the icon number",
   "系统没有回应图标数字的设置（等了 15 秒）": "The system did not answer setting the icon number (waited 15 seconds)"
 }
