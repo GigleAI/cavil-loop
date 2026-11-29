@@ -223,10 +223,13 @@ if (device === 'ios') {
           }
         };
         const env = { ...process.env, ...simEnv(), SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts, SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000' };
+        // the recording's repository has no labelled item: one waits on the account before the start, so the number
+        // proved is not just the 0 every start sets first
+        labelForAccount();
+        const expected = waitingOnAccount();
+        expect(expected).toBeGreaterThan(0);
         execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
         try {
-          const expected = waitingOnAccount();
-          expect(expected).toBeGreaterThan(0);
           await waitFor(`the icon number ${expected}`, () => badges().includes(expected));
           // to the background (another app in front); meanwhile an item gets the label and the account as assignee
           execFileSync('xcrun', ['simctl', 'launch', udid, 'com.apple.Preferences'], { stdio: 'ignore' });
