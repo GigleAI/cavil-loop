@@ -19,7 +19,7 @@
 // Not part of `npm test` (vitest.device.config.ts; it needs a built app): `npx vitest run -c vitest.device.config.ts`.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -211,6 +211,14 @@ if (device === 'ios') {
       // profile the starts above signed in and read on.
       const ui = (udid: string) => {
         const alerts = join(container(udid), 'tmp', 'cavil-alerts.jsonl');
+        const t0 = Date.now();
+        /** one line per step, with the seconds since the step began (a slow simulator shows where its time went) */
+        const step = (what: string) => console.log(`${udid} +${Math.round((Date.now() - t0) / 1000)}s ${what}`);
+        /** an outside command, without blocking the test's own time limit; it is ended after `ms` */
+        const run = (cmd: string, args: string[], ms: number, env?: NodeJS.ProcessEnv) =>
+          new Promise<void>((resolve, reject) => {
+            execFile(cmd, args, { env, timeout: ms }, (err, _out, errText) => (err ? reject(new Error(`${cmd} ${args.join(' ')}: ${err.message} ${errText}`)) : resolve()));
+          });
         const ops = () => (existsSync(alerts) ? readFileSync(alerts, 'utf8') : '');
         const sets = () =>
           ops()
@@ -221,7 +229,10 @@ if (device === 'ios') {
         const waitFor = async (what: string, ok: () => boolean, ms = 60_000) => {
           const until = Date.now() + ms;
           while (!ok()) {
-            if (Date.now() > until) throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}`);
+            if (Date.now() > until) {
+              const api = fake.log.slice(-15).map((l) => `${l.method} ${l.path} ${l.status}`).join('\n');
+              throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}\n--- the fake GitHub's last requests ---\n${api}`);
+            }
             await new Promise((r) => setTimeout(r, 500));
           }
         };
@@ -232,7 +243,8 @@ if (device === 'ios') {
           rmSync(alerts, { force: true });
           for (let i = 0; ; i++) {
             try {
-              execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
+              await run('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], 60_000, env);
+              step('app started');
               return;
             } catch (e) {
               if (i >= 10) throw e;
@@ -240,18 +252,16 @@ if (device === 'ios') {
             }
           }
         };
-        const stop = () => {
-          try {
-            execFileSync('xcrun', ['simctl', 'terminate', udid, bundle], { stdio: 'ignore' });
-          } catch {
-            /* already gone */
-          }
+        const stop = async () => {
+          await run('xcrun', ['simctl', 'terminate', udid, bundle], 30_000).catch(() => undefined);
         };
         // applesimutils restarts the home screen and can take minutes on a busy runner (seen: over 3 on an iPhone):
         // bounded, so a slow one fails this step here instead of running on into the next
-        const permit = (yes: boolean) =>
-          execFileSync('applesimutils', ['--byId', udid, '--bundle', bundle, '--setPermissions', `notifications=${yes ? 'YES' : 'NO'}`], { stdio: 'ignore', timeout: PERMIT_MS });
-        return { ops, sets, waitFor, env, start, stop, permit };
+        const permit = async (yes: boolean) => {
+          await run('applesimutils', ['--byId', udid, '--bundle', bundle, '--setPermissions', `notifications=${yes ? 'YES' : 'NO'}`], PERMIT_MS);
+          step(`notifications ${yes ? 'allowed' : 'not allowed'} in Settings`);
+        };
+        return { ops, sets, waitFor, env, start, stop, permit, run, step };
       };
 
       it(`${udid}: never decided, the icon number asks the person, and claims nothing while unanswered`, async () => {
@@ -264,24 +274,21 @@ if (device === 'ios') {
         try {
           await u.waitFor(`a setting of ${expected} (it waits up to a minute for each answer)`, () => u.sets().some((r) => r.count === expected), 200_000);
           // the system's question is on screen now (kept with the check's screenshots)
-          try {
-            execFileSync('xcrun', ['simctl', 'io', udid, 'screenshot', join('test-results', 'ios', `${udid}-asking.png`)], { stdio: 'ignore' });
-          } catch {
-            /* a picture only */
-          }
+          // a picture only
+          await u.run('xcrun', ['simctl', 'io', udid, 'screenshot', join('test-results', 'ios', `${udid}-asking.png`)], 30_000).catch(() => undefined);
           const sets = u.sets();
           expect(sets.some((r) => r.asked)).toBe(true);
           // nobody answered: no setting says it was set, and the system holds no such number
           expect(sets.every((r) => r.result === 'not-allowed')).toBe(true);
           expect(sets.find((r) => r.count === expected)!.shown).not.toBe(expected);
         } finally {
-          u.stop();
+          await u.stop();
         }
       }, 5 * 60_000);
 
       it(`${udid}: not allowed in Settings, the app says so and does not ask again`, async () => {
         const u = ui(udid);
-        u.permit(false);
+        await u.permit(false);
         const expected = waitingOnAccount();
         await u.start();
         try {
@@ -289,31 +296,36 @@ if (device === 'ios') {
           const r = u.sets().find((x) => x.count === expected)!;
           expect(r).toMatchObject({ asked: false, result: 'not-allowed' });
         } finally {
-          u.stop();
+          await u.stop();
         }
       }, PERMIT_MS + 3 * 60_000);
 
       it(`${udid}: allowed, the system holds what waits on the account; back from the background it reads at once and the number follows`, async () => {
         const u = ui(udid);
-        u.permit(true);
+        await u.permit(true);
         const expected = waitingOnAccount();
         await u.start();
         try {
           await u.waitFor(`the icon showing ${expected}`, () => u.sets().some((r) => r.count === expected && r.result === 'set' && r.shown === expected));
+          u.step(`the icon shows ${expected}`);
           // to the background (another app in front); meanwhile an item gets the label and the account as assignee
-          execFileSync('xcrun', ['simctl', 'launch', udid, 'com.apple.Preferences'], { stdio: 'ignore' });
+          await u.run('xcrun', ['simctl', 'launch', udid, 'com.apple.Preferences'], 60_000);
           await u.waitFor('the app in the background', () => u.ops().includes('"op":"inactive"'), 30_000);
+          u.step('in the background');
           labelForAccount();
           const before = fake.log.length;
           // back in front: the same running app, not a new start
-          execFileSync('xcrun', ['simctl', 'launch', udid, bundle], { env: u.env, stdio: 'ignore' });
+          await u.run('xcrun', ['simctl', 'launch', udid, bundle], 60_000, u.env);
           await u.waitFor('the return reported', () => u.ops().includes('"op":"resumed"'), 30_000);
+          u.step('back in front');
           await u.waitFor('a read after the return', () => fake.log.slice(before).some((l) => l.path.startsWith('/api/')), 20_000);
-          await u.waitFor(`the icon showing ${expected + 1}`, () => u.sets().some((r) => r.count === expected + 1 && r.result === 'set' && r.shown === expected + 1), 30_000);
+          u.step('read after the return');
+          await u.waitFor(`the icon showing ${expected + 1}`, () => u.sets().some((r) => r.count === expected + 1 && r.result === 'set' && r.shown === expected + 1), 60_000);
+          u.step(`the icon shows ${expected + 1}`);
         } finally {
-          u.stop();
+          await u.stop();
         }
-      }, PERMIT_MS + 4 * 60_000);
+      }, PERMIT_MS + 6 * 60_000);
     }
   });
 } else {
