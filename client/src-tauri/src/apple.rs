@@ -226,18 +226,16 @@ impl crate::icon_badge::BadgeSystem for Ios {
     async fn ask(&self) {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_with_badge()).await;
     }
-    async fn write(&self, n: i64) -> Result<(), String> {
-        match tokio::time::timeout(std::time::Duration::from_secs(15), badge_request(n)).await {
-            Ok(Ok(None)) => Ok(()),
-            Ok(Ok(Some(e))) => Err(e),
-            _ => Err(cavil_core::i18n::tr("系统没有回应图标数字的设置（等了 15 秒）", &[])),
-        }
+    /// the system's confirmation whenever it comes; how long to wait for it, and what a late one means, is the gate's
+    fn submit(&self, n: i64) -> tokio::sync::oneshot::Receiver<Option<String>> {
+        badge_request(n)
     }
 }
 
 /// the one gate every write of the icon's number goes through
 #[cfg(target_os = "ios")]
-static ICON: std::sync::LazyLock<crate::icon_badge::IconBadge<Ios>> = std::sync::LazyLock::new(|| crate::icon_badge::IconBadge::new(Ios));
+static ICON: std::sync::LazyLock<std::sync::Arc<crate::icon_badge::IconBadge<Ios>>> =
+    std::sync::LazyLock::new(|| crate::icon_badge::IconBadge::new(Ios, std::time::Duration::from_secs(15)));
 
 /// GitHub#778, iOS: where a late "yes" reports how its write ended (desktop.rs records it in test mode)
 #[cfg(target_os = "ios")]

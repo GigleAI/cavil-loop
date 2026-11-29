@@ -1,18 +1,27 @@
 // GitHub#778: the app icon's number on a phone, and the one rule every write of it follows. The window asks for a
 // number (`set`); the person's permission is read, asked for the first time, and — when they allow it only after the
 // asking call stopped waiting — the later "yes" puts the number on too (`granted_later`). Several asks can be on their
-// way at once: a sign-out clears the icon while an older ask still waits for the system's answer about the permission.
-// So whatever writes the icon:
-//   - writes one at a time (`write`), and writes the number wanted *now* — never the number its own ask began with;
+// way at once: a sign-out clears the icon while an older ask still waits for the system. Every way a write can go is
+// covered here, in one place:
+//   - writes go one at a time (`write`), each with the number wanted *now* — never the number its own ask began with;
 //   - an ask that a newer ask has replaced writes nothing (`Superseded`): the newer one writes;
-//   - reports how it ended in one way (`BadgeResult`), the late "yes" included.
-// With that, after a sign-out cleared the icon, an older ask can never bring the old account's number back.
+//   - a write the system has taken but not confirmed within `wait` is reported as failed, and the next write may go —
+//     but the system may still carry it out later (giving up waiting does not take it back). So the gate keeps
+//     watching it: when it lands and its number is no longer the one wanted, the number wanted now is written again,
+//     through the same gate (`late_landing`). A late failure, or a late landing of the number still wanted, writes
+//     nothing more; a confirmation the system drops without answering counts as a failure;
+//   - every path reports how it ended the same way (`BadgeResult`), the late "yes" included.
+// With that, after a sign-out cleared the icon, nothing an older ask started can leave the old account's number on it.
 //
-// The system's three calls are behind `BadgeSystem`: the real one is iOS's (apple.rs `Ios`); the tests here use one
-// whose answers they hold back and let go in the orders that matter. Compiled everywhere so that they run on Linux.
+// The system's calls are behind `BadgeSystem`: the real one is iOS's (apple.rs `Ios`); the tests here use one whose
+// answers they hold back and let go in the orders that matter — including a write the system completes after the
+// gate stopped waiting for it. Compiled everywhere so that they run on Linux.
 
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// What the person allows for this app's icon number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,13 +35,14 @@ pub enum Permission {
 
 /// The system's calls, as the icon needs them.
 #[async_trait]
-pub trait BadgeSystem: Send + Sync {
+pub trait BadgeSystem: Send + Sync + 'static {
     /// None: the system did not answer
     async fn permission(&self) -> Option<Permission>;
     /// shows the system's question; returns once the person answered or the wait is over
     async fn ask(&self);
-    /// the system's own words when it refused
-    async fn write(&self, n: i64) -> Result<(), String>;
+    /// Hands `n` to the system. The receiver gets the system's own confirmation whenever it comes: None = done, Some =
+    /// its words when it refused. Dropped without an answer = it will not be carried out.
+    fn submit(&self, n: i64) -> oneshot::Receiver<Option<String>>;
 }
 
 /// How one setting of the icon's number ended. The window gets an error for the last three.
@@ -45,7 +55,7 @@ pub enum BadgeResult {
     NotAllowed,
     /// the system did not say what is allowed
     Unreadable,
-    /// allowed, and the system refused or did not answer the setting (its own words)
+    /// allowed, and the system refused, dropped, or did not confirm the setting in time (its own words, or ours)
     Failed(String),
 }
 
@@ -73,6 +83,8 @@ impl BadgeResult {
 
 pub struct IconBadge<S: BadgeSystem> {
     sys: S,
+    /// how long a write waits for the system's confirmation before the next one may go
+    wait: Duration,
     /// the number the window asked for last
     wanted: AtomicI64,
     /// how many asks there have been: an ask is current while this is still its own number
@@ -82,12 +94,12 @@ pub struct IconBadge<S: BadgeSystem> {
 }
 
 impl<S: BadgeSystem> IconBadge<S> {
-    pub fn new(sys: S) -> IconBadge<S> {
-        IconBadge { sys, wanted: AtomicI64::new(0), asks: AtomicU64::new(0), writing: tokio::sync::Mutex::new(()) }
+    pub fn new(sys: S, wait: Duration) -> Arc<IconBadge<S>> {
+        Arc::new(IconBadge { sys, wait, wanted: AtomicI64::new(0), asks: AtomicU64::new(0), writing: tokio::sync::Mutex::new(()) })
     }
 
     /// The window's ask: put `n` on the icon. Returns whether the person was asked, and how it ended.
-    pub async fn set(&self, n: i64) -> (bool, BadgeResult) {
+    pub async fn set(self: &Arc<Self>, n: i64) -> (bool, BadgeResult) {
         self.wanted.store(n.max(0), Ordering::SeqCst);
         let mine = self.asks.fetch_add(1, Ordering::SeqCst) + 1;
         let Some(now) = self.sys.permission().await else { return (false, BadgeResult::Unreadable) };
@@ -99,13 +111,15 @@ impl<S: BadgeSystem> IconBadge<S> {
     }
 
     /// The person allowed it after the asking call stopped waiting: the number wanted now goes on.
-    pub async fn granted_later(&self) -> BadgeResult {
+    pub async fn granted_later(self: &Arc<Self>) -> BadgeResult {
         self.write(None).await
     }
 
-    /// The one write: in turn, still current (`ask`; None = the late "yes", which is always about now), allowed,
-    /// then the number wanted at this moment.
-    async fn write(&self, ask: Option<u64>) -> BadgeResult {
+    /// The one write: in turn, still current (`ask`; None = about now, never replaced), allowed, then the number
+    /// wanted at this moment. A confirmation that does not come within `wait` is watched on (`late_landing`).
+    /// (A boxed future: a late landing writes again through this same function.)
+    fn write(self: &Arc<Self>, ask: Option<u64>) -> std::pin::Pin<Box<dyn std::future::Future<Output = BadgeResult> + Send + '_>> {
+        Box::pin(async move {
         let _turn = self.writing.lock().await;
         if ask.is_some_and(|a| a != self.asks.load(Ordering::SeqCst)) {
             return BadgeResult::Superseded;
@@ -115,9 +129,29 @@ impl<S: BadgeSystem> IconBadge<S> {
             Some(Permission::Allowed) => {}
             Some(_) => return BadgeResult::NotAllowed,
         }
-        match self.sys.write(self.wanted.load(Ordering::SeqCst)).await {
-            Ok(()) => BadgeResult::Set,
-            Err(e) => BadgeResult::Failed(e),
+        let n = self.wanted.load(Ordering::SeqCst);
+        let mut done = self.sys.submit(n);
+        match tokio::time::timeout(self.wait, &mut done).await {
+            Ok(Ok(None)) => BadgeResult::Set,
+            Ok(Ok(Some(e))) => BadgeResult::Failed(e),
+            Ok(Err(_)) => BadgeResult::Failed(cavil_core::i18n::tr("系统没有执行图标数字的设置", &[])),
+            Err(_) => {
+                // given up waiting, not taken back: the system may still put `n` on later
+                let me = self.clone();
+                tokio::spawn(async move { me.late_landing(n, done).await });
+                BadgeResult::Failed(cavil_core::i18n::tr("系统没有回应图标数字的设置（等了 {s} 秒）", &[("s", &self.wait.as_secs().to_string())]))
+            }
+        }
+        })
+    }
+
+    /// A write the gate stopped waiting for: once the system carries it out after all, and its number is no longer the
+    /// one wanted, the number wanted now is written again — in turn, like every write. Returns what it did, for tests.
+    async fn late_landing(self: Arc<Self>, n: i64, done: oneshot::Receiver<Option<String>>) -> Option<BadgeResult> {
+        match done.await {
+            Ok(None) if self.wanted.load(Ordering::SeqCst) != n => Some(self.write(None).await),
+            // it failed, never ran, or landed the number still wanted: nothing to put right
+            _ => None,
         }
     }
 }
@@ -125,20 +159,22 @@ impl<S: BadgeSystem> IconBadge<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-    use tokio::sync::oneshot;
+    use std::sync::Mutex;
 
-    /// A system whose answers the test decides, and can hold back: each held call waits on a gate the test opens.
+    /// A system whose answers the test decides, and can hold back. A held write behaves as the real one does: it has
+    /// been handed to the system, and the system carries it out (sets the icon, then confirms) only when the test opens
+    /// its gate — whether or not the gate is still waiting for it.
     #[derive(Default)]
     struct Fake {
         permission: Mutex<Option<Permission>>,
         /// the next permission reads wait on these, one each, in order
         permission_gates: Mutex<Vec<oneshot::Receiver<()>>>,
-        /// the next writes wait on these, one each, in order
+        /// the next writes are carried out only when these open, one each, in order (dropped: never carried out)
         write_gates: Mutex<Vec<oneshot::Receiver<()>>>,
         refuse: Mutex<Option<String>>,
         /// the number on the icon, as the system holds it
         icon: Mutex<i64>,
+        /// the numbers the system put on the icon, in order
         writes: Mutex<Vec<i64>>,
         asked: Mutex<u32>,
     }
@@ -155,24 +191,38 @@ mod tests {
         async fn ask(&self) {
             *self.asked.lock().unwrap() += 1;
         }
-        async fn write(&self, n: i64) -> Result<(), String> {
+        fn submit(&self, n: i64) -> oneshot::Receiver<Option<String>> {
+            let (tx, rx) = oneshot::channel();
             let gate = { let mut g = self.write_gates.lock().unwrap(); if g.is_empty() { None } else { Some(g.remove(0)) } };
-            if let Some(g) = gate {
-                let _ = g.await;
-            }
-            if let Some(e) = self.refuse.lock().unwrap().clone() {
-                return Err(e);
-            }
-            *self.icon.lock().unwrap() = n;
-            self.writes.lock().unwrap().push(n);
-            Ok(())
+            let me = self.clone();
+            tokio::spawn(async move {
+                if let Some(g) = gate {
+                    if g.await.is_err() {
+                        return; // the system never carries it out, and never answers
+                    }
+                }
+                let refused = me.refuse.lock().unwrap().clone();
+                if refused.is_none() {
+                    *me.icon.lock().unwrap() = n;
+                    me.writes.lock().unwrap().push(n);
+                }
+                let _ = tx.send(refused);
+            });
+            rx
         }
     }
 
+    const WAIT: Duration = Duration::from_millis(50);
+
     fn badge(p: Option<Permission>) -> (Arc<Fake>, Arc<IconBadge<Arc<Fake>>>) {
+        badge_waiting(p, WAIT)
+    }
+
+    /// `wait`: a long one where the test must not depend on how fast a busy machine lets it open its gates
+    fn badge_waiting(p: Option<Permission>, wait: Duration) -> (Arc<Fake>, Arc<IconBadge<Arc<Fake>>>) {
         let f = Arc::new(Fake::default());
         *f.permission.lock().unwrap() = p;
-        (f.clone(), Arc::new(IconBadge::new(f)))
+        (f.clone(), IconBadge::new(f, wait))
     }
 
     /// a gate for the next held call; opening it lets that call go on
@@ -183,18 +233,26 @@ mod tests {
     }
 
     async fn settle() {
-        for _ in 0..20 {
+        for _ in 0..50 {
             tokio::task::yield_now().await;
         }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    fn icon(f: &Fake) -> i64 {
+        *f.icon.lock().unwrap()
+    }
+    fn writes(f: &Fake) -> Vec<i64> {
+        f.writes.lock().unwrap().clone()
     }
 
     #[tokio::test]
     async fn allowed_the_number_goes_on() {
         let (f, b) = badge(Some(Permission::Allowed));
         assert_eq!(b.set(2).await, (false, BadgeResult::Set));
-        assert_eq!(*f.icon.lock().unwrap(), 2);
+        assert_eq!(icon(&f), 2);
         assert_eq!(b.set(0).await, (false, BadgeResult::Set));
-        assert_eq!(*f.icon.lock().unwrap(), 0);
+        assert_eq!(icon(&f), 0);
     }
 
     #[tokio::test]
@@ -204,34 +262,81 @@ mod tests {
         let old_answer = hold(&f.permission_gates);
         let old = tokio::spawn({ let b = b.clone(); async move { b.set(2).await } });
         settle().await;
-        assert!(f.writes.lock().unwrap().is_empty());
+        assert!(writes(&f).is_empty());
         // sign-out: 0, which completes first
         assert_eq!(b.set(0).await, (false, BadgeResult::Set));
-        assert_eq!(*f.icon.lock().unwrap(), 0);
+        assert_eq!(icon(&f), 0);
         // the old answer arrives late: the old ask writes nothing
         old_answer.send(()).unwrap();
         assert_eq!(old.await.unwrap(), (false, BadgeResult::Superseded));
-        assert_eq!(*f.icon.lock().unwrap(), 0);
-        assert_eq!(*f.writes.lock().unwrap(), vec![0]);
+        settle().await;
+        assert_eq!(icon(&f), 0);
+        assert_eq!(writes(&f), vec![0]);
     }
 
     #[tokio::test]
-    async fn a_write_already_under_way_is_followed_by_the_newer_one_never_overtaken() {
-        let (f, b) = badge(Some(Permission::Allowed));
-        // the old 2 is being written and the system has not answered yet
+    async fn a_write_confirmed_in_time_is_followed_by_the_newer_one_never_overtaken() {
+        let (f, b) = badge_waiting(Some(Permission::Allowed), Duration::from_secs(10));
+        // the old 2 is with the system, confirmed a moment later (within the wait)
         let old_write = hold(&f.write_gates);
         let old = tokio::spawn({ let b = b.clone(); async move { b.set(2).await } });
         settle().await;
         // sign-out's 0 waits for its turn
         let new = tokio::spawn({ let b = b.clone(); async move { b.set(0).await } });
         settle().await;
-        assert!(f.writes.lock().unwrap().is_empty());
+        assert!(writes(&f).is_empty());
         old_write.send(()).unwrap();
         assert_eq!(old.await.unwrap(), (false, BadgeResult::Set));
         assert_eq!(new.await.unwrap(), (false, BadgeResult::Set));
-        // the 2 landed first, the 0 after it: the icon ends at 0
-        assert_eq!(*f.writes.lock().unwrap(), vec![2, 0]);
-        assert_eq!(*f.icon.lock().unwrap(), 0);
+        assert_eq!(writes(&f), vec![2, 0]);
+        assert_eq!(icon(&f), 0);
+    }
+
+    #[tokio::test]
+    async fn a_write_confirmed_too_late_lands_after_the_sign_out_and_the_number_wanted_now_goes_back_on() {
+        let (f, b) = badge(Some(Permission::Allowed));
+        // the old 2 is handed to the system, which does not confirm it within the wait
+        let old_write = hold(&f.write_gates);
+        let (_, old) = b.set(2).await;
+        assert!(matches!(old, BadgeResult::Failed(_)), "{old:?}");
+        assert!(writes(&f).is_empty());
+        // sign-out: the gate lets the next write go; 0 is set
+        assert_eq!(b.set(0).await, (false, BadgeResult::Set));
+        assert_eq!(icon(&f), 0);
+        // the system carries out the old 2 only now
+        old_write.send(()).unwrap();
+        settle().await;
+        // it landed, and the gate put the number wanted now back on: the icon ends at 0
+        assert_eq!(writes(&f), vec![0, 2, 0]);
+        assert_eq!(icon(&f), 0);
+    }
+
+    #[tokio::test]
+    async fn a_late_landing_of_the_number_still_wanted_a_late_failure_and_a_dropped_one_write_nothing_more() {
+        let (f, b) = badge(Some(Permission::Allowed));
+        // still wanted: lands late, nothing to put right
+        let late = hold(&f.write_gates);
+        assert!(matches!(b.set(4).await.1, BadgeResult::Failed(_)));
+        late.send(()).unwrap();
+        settle().await;
+        assert_eq!(writes(&f), vec![4]);
+        // a late failure: nothing put on, nothing to put right
+        let late = hold(&f.write_gates);
+        assert!(matches!(b.set(5).await.1, BadgeResult::Failed(_)));
+        *f.refuse.lock().unwrap() = Some("busy".into());
+        late.send(()).unwrap();
+        settle().await;
+        *f.refuse.lock().unwrap() = None;
+        assert_eq!(writes(&f), vec![4]);
+        // never carried out (the system drops it): reported as failed, nothing more
+        let dropped = hold(&f.write_gates);
+        drop(dropped);
+        assert!(matches!(b.set(6).await.1, BadgeResult::Failed(_)));
+        settle().await;
+        assert_eq!(writes(&f), vec![4]);
+        // and the gate still works afterwards
+        assert_eq!(b.set(1).await, (false, BadgeResult::Set));
+        assert_eq!(icon(&f), 1);
     }
 
     #[tokio::test]
@@ -242,27 +347,26 @@ mod tests {
         assert_eq!(*f.asked.lock().unwrap(), 1);
         // sign-out meanwhile: 0, still not allowed
         assert_eq!(b.set(0).await, (true, BadgeResult::NotAllowed));
-        assert!(f.writes.lock().unwrap().is_empty());
+        assert!(writes(&f).is_empty());
         // the "yes" comes now
         *f.permission.lock().unwrap() = Some(Permission::Allowed);
         assert_eq!(b.granted_later().await, BadgeResult::Set);
-        assert_eq!(*f.writes.lock().unwrap(), vec![0]);
+        assert_eq!(writes(&f), vec![0]);
     }
 
     #[tokio::test]
-    async fn a_late_yes_and_a_newer_ask_take_turns_and_end_on_the_newest_number() {
+    async fn a_late_yes_whose_write_lands_too_late_is_put_right_the_same_way() {
         let (f, b) = badge(Some(Permission::Allowed));
         b.wanted.store(3, Ordering::SeqCst);
-        // the late "yes" is writing 3, the system holds its answer
+        // the late "yes" hands 3 to the system, which does not confirm it in time
         let late_write = hold(&f.write_gates);
-        let late = tokio::spawn({ let b = b.clone(); async move { b.granted_later().await } });
-        settle().await;
-        let new = tokio::spawn({ let b = b.clone(); async move { b.set(0).await } });
-        settle().await;
+        assert!(matches!(b.granted_later().await, BadgeResult::Failed(_)));
+        // a newer ask: 0
+        assert_eq!(b.set(0).await, (false, BadgeResult::Set));
         late_write.send(()).unwrap();
-        assert_eq!(late.await.unwrap(), BadgeResult::Set);
-        assert_eq!(new.await.unwrap(), (false, BadgeResult::Set));
-        assert_eq!(*f.icon.lock().unwrap(), 0);
+        settle().await;
+        assert_eq!(writes(&f), vec![0, 3, 0]);
+        assert_eq!(icon(&f), 0);
     }
 
     #[tokio::test]
@@ -273,7 +377,7 @@ mod tests {
         *f.permission.lock().unwrap() = None;
         assert_eq!(b.set(2).await, (false, BadgeResult::Unreadable));
         assert_eq!(b.granted_later().await, BadgeResult::Unreadable);
-        assert!(f.writes.lock().unwrap().is_empty());
+        assert!(writes(&f).is_empty());
         // allowed, and the system refuses: its own words, on both paths
         *f.permission.lock().unwrap() = Some(Permission::Allowed);
         *f.refuse.lock().unwrap() = Some("badge denied".into());
