@@ -224,9 +224,19 @@ if (device === 'ios') {
           }
         };
         const env = { ...process.env, ...simEnv(), SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts, SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000' };
-        const start = () => {
+        // a permission change restarts the simulator's home screen (applesimutils): a launch meanwhile is refused,
+        // so it is tried again for up to about 30 s
+        const start = async () => {
           rmSync(alerts, { force: true });
-          execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
+          for (let i = 0; ; i++) {
+            try {
+              execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
+              return;
+            } catch (e) {
+              if (i >= 10) throw e;
+              await new Promise((r) => setTimeout(r, 3000));
+            }
+          }
         };
         const stop = () => {
           try {
@@ -245,7 +255,7 @@ if (device === 'ios') {
         labelForAccount();
         const expected = waitingOnAccount();
         expect(expected).toBeGreaterThan(0);
-        u.start();
+        await u.start();
         try {
           await u.waitFor(`a setting of ${expected} (it waits up to a minute for each answer)`, () => u.sets().some((r) => r.count === expected), 200_000);
           // the system's question is on screen now (kept with the check's screenshots)
@@ -268,7 +278,7 @@ if (device === 'ios') {
         const u = ui(udid);
         u.permit(false);
         const expected = waitingOnAccount();
-        u.start();
+        await u.start();
         try {
           await u.waitFor(`a setting of ${expected}`, () => u.sets().some((r) => r.count === expected));
           const r = u.sets().find((x) => x.count === expected)!;
@@ -282,7 +292,7 @@ if (device === 'ios') {
         const u = ui(udid);
         u.permit(true);
         const expected = waitingOnAccount();
-        u.start();
+        await u.start();
         try {
           await u.waitFor(`the icon showing ${expected}`, () => u.sets().some((r) => r.count === expected && r.result === 'set' && r.shown === expected));
           // to the background (another app in front); meanwhile an item gets the label and the account as assignee
