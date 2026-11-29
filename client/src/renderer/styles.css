@@ -1249,3 +1249,110 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .mine-people-list li.disabled { opacity: 0.5; cursor: not-allowed; }
 .mine-people-foot { border-top: 1px solid var(--border); padding: 4px 10px; display: flex; gap: 10px; color: var(--muted); font-size: 12px; }
 .mine-filter-hint { color: var(--muted); font-size: 12px; white-space: normal; width: 280px; }
+
+/* ---- GitHub#777: the narrow (phone) layout ----
+   Every rule here hangs off the app root's data-layout, which App sets from `isNarrow` (src/shared/layout.ts):
+   the window's width is decided in that one place, so there is no breakpoint of its own in this file. */
+.narrow-nav, .column-chips, .narrow-back { display: none; }
+.app[data-layout='narrow'] .topbar { gap: 6px; padding: 0 8px 0 12px; }
+.app[data-layout='narrow'] .topbar.with-lights { padding-left: 84px; }
+.app[data-layout='narrow'] .narrow-title { font-size: 16px; overflow: hidden; text-overflow: ellipsis; }
+.app[data-layout='narrow'] .topbar-tools { gap: 4px; flex: 0 1 auto; }
+.app[data-layout='narrow'] .hdr-right { gap: 4px; }
+/* the bottom bar has 设置; the account is on the settings page; the sync state is in the refresh button's hover */
+.app[data-layout='narrow'] .hdr-right [data-testid='open-settings'], .app[data-layout='narrow'] .hdr-right .viewer, .app[data-layout='narrow'] .sync-status .sync-text { display: none; }
+.app[data-layout='narrow'] .search.mini { width: 36px; padding: 0 9px; }
+.app[data-layout='narrow'] .search.mini input { width: 0; }
+/* opened, the search box takes the row (the logo and the title make room) */
+.app[data-layout='narrow'] .search.open { position: absolute; left: 8px; right: 8px; width: auto; z-index: 3; }
+.app[data-layout='narrow'] .topbar { position: relative; }
+/* the view bar folds away behind 「⋯」 */
+.app[data-layout='narrow'] .vbar[data-open='no'] { display: none; }
+.app[data-layout='narrow'] .vbar { padding: 8px 12px; border-bottom: 1px solid var(--border-muted); background: var(--surface); }
+.app[data-layout='narrow'] .vbar .vbar-count { margin-left: 0; flex-basis: 100%; white-space: normal; }
+.app[data-layout='narrow'] [data-testid='open-shortcuts'] { display: none; }
+/* the bottom bar */
+.app[data-layout='narrow'] .narrow-nav { flex: none; display: flex; border-top: 1px solid var(--border); background: var(--surface); padding-bottom: env(safe-area-inset-bottom, 0); }
+.narrow-nav button { flex: 1; flex-direction: column; gap: 2px; height: 52px; border: none; border-radius: 0; background: transparent; color: var(--muted); font-size: 11px; font-weight: 500; }
+.narrow-nav button.on { color: var(--accent); background: transparent; }
+.narrow-nav-name { display: inline-flex; align-items: center; gap: 4px; }
+.narrow-nav-count { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--state-closed-bg); color: #ffffff; font-size: 10.5px; line-height: 16px; text-align: center; }
+/* the board: one column at a time — the row snaps a whole column per swipe; the chips name the columns */
+.app[data-layout='narrow'] .column-chips { display: flex; gap: 6px; overflow-x: auto; padding: 8px 12px 4px; flex: none; scrollbar-width: none; }
+.column-chips .chip { flex: none; border-radius: 999px; min-height: 30px; padding: 0 12px; font-weight: 500; }
+.column-chips .chip.on { background: var(--primary-bg); border-color: var(--primary-bg); color: #ffffff; }
+.column-chips .chip .count { background: transparent; color: inherit; }
+.app[data-layout='narrow'] .board-area { flex-direction: column; }
+.app[data-layout='narrow'] .board { padding: 4px 0 12px; overflow-x: hidden; }
+.app[data-layout='narrow'] .columns { position: relative; overflow-x: auto; scroll-snap-type: x mandatory; gap: 0; scrollbar-width: none; }
+.app[data-layout='narrow'] .columns::-webkit-scrollbar, .app[data-layout='narrow'] .column-chips::-webkit-scrollbar { display: none; }
+.app[data-layout='narrow'] .column, .app[data-layout='narrow'] .ended-group { flex: 0 0 100%; box-sizing: border-box; scroll-snap-align: start; border: none; border-radius: 0; background: transparent; max-height: none; }
+.app[data-layout='narrow'] .column-head { padding: 4px 12px; }
+.app[data-layout='narrow'] .column-body { overflow: visible; padding: 0 12px 8px; }
+.app[data-layout='narrow'] .detail-spacer { display: none; }
+/* the table: the slices a row of their own that scrolls sideways; every row a card */
+.app[data-layout='narrow'] .table-layout { flex-direction: column; padding: 4px 0 0; gap: 4px; }
+.app[data-layout='narrow'] .slices { flex: none; flex-direction: row; overflow-x: auto; padding: 0 12px; gap: 4px; scrollbar-width: none; }
+.app[data-layout='narrow'] .slices > .small, .app[data-layout='narrow'] .slices-sep, .app[data-layout='narrow'] .slice-reset { display: none; }
+.app[data-layout='narrow'] .slice, .app[data-layout='narrow'] .slice-row { flex: none; }
+.app[data-layout='narrow'] .slice { border: 1px solid var(--border); border-radius: 999px; gap: 6px; padding-right: 10px; }
+.app[data-layout='narrow'] .slice-row .repo-web { display: none; }
+.app[data-layout='narrow'] .table-scroll { border: none; border-radius: 0; background: transparent; }
+.app[data-layout='narrow'] table.items { width: auto !important; }
+.app[data-layout='narrow'] table.items thead, .app[data-layout='narrow'] table.items colgroup { display: none; }
+.app[data-layout='narrow'] table.items, .app[data-layout='narrow'] table.items tbody, .app[data-layout='narrow'] table.items tr, .app[data-layout='narrow'] table.items td { display: block; width: auto !important; max-width: none !important; }
+.app[data-layout='narrow'] table.items tr:not(.group-head):not(.repo-head) { position: relative; margin: 0 12px 8px; padding: 8px 12px; background: var(--raised); border: 1px solid var(--border-muted); border-radius: 8px; box-shadow: var(--shadow-sm); }
+.app[data-layout='narrow'] table.items td { border: none; padding: 2px 0; background: transparent !important; overflow-wrap: anywhere; white-space: normal; }
+.app[data-layout='narrow'] table.items td:empty { display: none; }
+.app[data-layout='narrow'] table.items td.row-no { position: absolute; left: 0; top: 10px; width: 26px !important; padding: 0 6px 0 0; }
+.app[data-layout='narrow'] table.items tr:has(> td.row-no) { padding-left: 30px; }
+.app[data-layout='narrow'] table.items .group-head td, .app[data-layout='narrow'] table.items .repo-head td { padding: 12px 12px 6px; background: transparent; }
+.app[data-layout='narrow'] .list-line { padding: 6px 12px; border: none; }
+/* a detail covers the window; 「‹」 goes back; no width to drag, no way into a tab */
+.app[data-layout='narrow'] .narrow-back { display: inline-flex; flex: none; }
+.app[data-layout='narrow'] .detail.floating { left: 0; width: auto !important; border-left: none; box-shadow: none; }
+.app[data-layout='narrow'] .detail-resize, .app[data-layout='narrow'] [data-testid='detail-open-tab'], .app[data-layout='narrow'] [data-testid='detail-close'] { display: none; }
+.app[data-layout='narrow'] .detail-head { padding: 6px 8px 4px; }
+.app[data-layout='narrow'] .detail-title-row { margin: 0 12px 8px; }
+/* the reply box stays at the bottom of the screen while the discussion scrolls above it */
+.app[data-layout='narrow'] .reply { position: sticky; bottom: 0; z-index: 4; margin: 8px 0 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
+.app[data-layout='narrow'] .reply textarea { min-height: 44px; max-height: 30vh; }
+.app[data-layout='narrow'] .reply .row.end { flex-wrap: wrap; gap: 6px; }
+.app[data-layout='narrow'] .reply .row.end > .spacer { display: none; }
+.app[data-layout='narrow'] .reply .quick-actions { flex: 1 1 100%; display: flex; gap: 6px; }
+.app[data-layout='narrow'] .reply .quick-actions > button { flex: 1 1 0; }
+.app[data-layout='narrow'] .reply .row.end > button { flex: 1 1 0; }
+.app[data-layout='narrow'] kbd { display: none; }
+/* the settings page: one column, no contents list */
+.app[data-layout='narrow'] .settings-nav { display: none; }
+.app[data-layout='narrow'] .settings-main { padding: 12px 12px 32px; }
+.app[data-layout='narrow'] .settings-main .row label { min-width: 0; }
+.app[data-layout='narrow'] .settings-main .row.label-grid { grid-template-columns: 1fr; }
+/* the top row already says 设置; the bottom bar is the way back */
+.app[data-layout='narrow'] .settings > .toolbar { display: none; }
+.app[data-layout='narrow'] .modal { padding: 16px; }
+
+/* a sheet: 「移到…」, the detail's 「更多」 — a small dialog in the wide layout, rising from the bottom in the narrow one */
+.sheet-backdrop { position: fixed; inset: 0; z-index: 20; background: var(--overlay); display: flex; align-items: center; justify-content: center; }
+.sheet { display: flex; flex-direction: column; gap: 6px; width: 320px; max-width: calc(100% - 24px); max-height: calc(100% - 48px); overflow: auto; padding: 12px; box-sizing: border-box; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); }
+.sheet-title { font-weight: 650; padding: 2px 4px 4px; }
+.sheet > button { justify-content: space-between; min-height: 40px; }
+.sheet > button.sheet-cancel { justify-content: center; }
+.sheet > button kbd { display: none; }
+.app[data-layout='narrow'] .sheet-backdrop { align-items: flex-end; }
+.app[data-layout='narrow'] .sheet { width: 100%; max-width: none; border-radius: 14px 14px 0 0; padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0)); }
+
+/* ---- GitHub#777: a finger instead of a mouse — decided by the input, never the device (any layout) ---- */
+@media (pointer: coarse) {
+  /* every button at least 44 px tall (Apple's minimum touch target), except the small marks inside a label chip */
+  .app button:not(.label-x):not(.label-plus):not(.tally-swatch):not(.info-tip) { min-height: 44px; }
+  .app button.icon-btn:not(.repo-web), .hdr-right button.icon-only { width: 44px; }
+  .search { height: 44px; }
+  .card { -webkit-touch-callout: none; }
+  .slice { min-height: 44px; }
+}
+@media (hover: none) {
+  /* what shows only under a hovering mouse is always there */
+  .slice-row .repo-web { opacity: 1; }
+  .card .label-x, .card .label-plus { visibility: visible; }
+}

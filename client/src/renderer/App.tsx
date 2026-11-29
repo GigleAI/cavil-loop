@@ -4,7 +4,7 @@ import type { CreateJob, Layout } from '../shared/types';
 import { parseFilter } from '../shared/filter';
 import { api } from './api';
 import { LoginView } from './LoginView';
-import { BoardView, type BoardWarnings, type OpenIntent } from './BoardView';
+import { BoardView, type BoardMove, type BoardWarnings, type OpenIntent } from './BoardView';
 import { DetailPanel, draftDirty, type HandOffStart, type ResultNote, type TabDraft } from './DetailPanel';
 import { TabBar } from './TabBar';
 import { TopBar, useWindowFrame } from './TopBar';
@@ -26,6 +26,9 @@ import { setCustomKeys, type CustomKeys } from './shortcuts';
 import type { SettingsIntent } from './EmptyGuide';
 import { t } from '../shared/i18n';
 import { handBackFor } from '../shared/repoLabels';
+import { NarrowContext, useWindowNarrow } from './narrow';
+import { NarrowNav, narrowPlace, narrowTitle, narrowView } from './NarrowNav';
+import type { NarrowPlace } from '../shared/layout';
 
 /** GitHub#442: the "tab" the close question / ⌘W is about when it is the floating panel (never an item key) */
 const FLOAT = '\u0000float';
@@ -158,6 +161,8 @@ export function App() {
   /** GitHub#633: reply draft numbers that went with an accepted hand-over (numbers are never reused: safe for every detail) */
   const [droppedReplies, setDroppedReplies] = useState<number[]>([]);
   const [menu, setMenu] = useState<OpenMenuAt | null>(null);
+  /** GitHub#777: the board's 「移到…」, for the right-click menu of a card */
+  const moveRef = useRef<BoardMove | null>(null);
   const [leftNote, setLeftNote] = useState<{ note: ResultNote; about?: WriteAction; seq: number } | null>(null);
   /** `keepFocus` (GitHub#467): the keys are being typed into the window's top row, which does not go behind — leave its focus */
   const show = (key: string, intent: OpenIntent | null = null, keepFocus = false) => {
@@ -456,6 +461,29 @@ export function App() {
   };
 
   const ready = snap?.state.phase === 'ready' && !help;
+  // GitHub#777: the narrow (phone) layout — the window's width alone decides (src/shared/layout.ts)
+  const narrow = useWindowNarrow();
+  /** 收件箱's 待我处理 number, as the board last counted it (it unmounts on the settings page: the last count stays) */
+  const [inboxCount, setInboxCount] = useState<number | null>(null);
+  // GitHub#777: a start in the narrow layout opens on 收件箱 — once a run, never when the window is narrowed later
+  const homeTaken = useRef(false);
+  useEffect(() => {
+    if (!ready || homeTaken.current) return;
+    homeTaken.current = true;
+    const v = snapRef.current?.state.view;
+    const patch = narrow && v ? narrowView('inbox', v) : null;
+    if (patch) void Promise.resolve(api().setView(patch)).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+  const place: NarrowPlace | null = snap ? narrowPlace(snap.state.view, page === 'settings') : null;
+  const pickPlace = (to: NarrowPlace) => {
+    setHelp(false);
+    show(HOME);
+    if (to === 'settings') return setPage('settings');
+    setPage('board');
+    const patch = snap ? narrowView(to, snap.state.view) : null;
+    if (patch) void Promise.resolve(api().setView(patch)).catch(() => undefined);
+  };
   // GitHub#467: the window's one top row; the board draws its tools into it (`tools`)
   const frame = useWindowFrame();
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
@@ -473,7 +501,8 @@ export function App() {
       .catch(() => {});
   }, [shownKey, shownOpening]);
   return (
-    <div data-testid="app-root" className="app" data-phase={snap?.state.phase ?? 'loading'}>
+    <NarrowContext.Provider value={narrow}>
+    <div data-testid="app-root" className="app" data-phase={snap?.state.phase ?? 'loading'} data-layout={narrow ? 'narrow' : 'wide'}>
       {/* GitHub#467: one top row for the whole window (on macOS it is the title bar). The tabs show in it
           only once a tab is open; the last one closed, they go (GitHub#442). Signed out, starting, or on the
           app-kind page: only the empty row the window is moved by, and only where the row is the title bar. */}
@@ -482,7 +511,12 @@ export function App() {
           frame={frame}
           onTools={setTools}
           tabs={
-            tabs.length > 0 ? (
+            narrow && place ? (
+              // GitHub#777: no tab strip in the narrow layout (a detail opens over the whole window); the page's name instead
+              <span className="topbar-name narrow-title" data-testid="narrow-title">
+                {front !== HOME || (page === 'board' && float) ? t('详情') : narrowTitle(place, snap!.state.view.layout)}
+              </span>
+            ) : tabs.length > 0 ? (
               <TabBar
                 tabs={tabs}
                 active={front}
@@ -561,6 +595,8 @@ export function App() {
                 onFront={(keepFocus) => show(HOME, null, keepFocus)}
                 tallyPick={tallyPick}
                 onTallyPick={setTallyPick}
+                onInboxCount={setInboxCount}
+                moveRef={moveRef}
               />
             )}
           </div>
@@ -599,6 +635,14 @@ export function App() {
             setMenu(null);
             void Promise.resolve(api().openExternal(menu.url)).catch(() => undefined);
           }}
+          onMove={
+            front === HOME && page === 'board' && moveRef.current?.can(menu.key)
+              ? () => {
+                  setMenu(null);
+                  moveRef.current?.start(menu.key);
+                }
+              : undefined
+          }
           onClose={() => setMenu(null)}
         />
       )}
@@ -607,6 +651,8 @@ export function App() {
           <p data-testid="tab-close-question">{t('这个标签页里还有没发出的文字（回复、正在编辑的评论或标题）。关掉后这些文字就没有了。')}</p>
         </ConfirmDialog>
       )}
+      {/* GitHub#777: the narrow layout's bottom bar; a detail (a tab, or the panel over the board) covers it */}
+      {ready && narrow && place && front === HOME && !(page === 'board' && float) && <NarrowNav place={place} inboxCount={inboxCount} onPick={pickPlace} />}
       {ready && <FindBar />}
       {keysOn && keysHelp && (
         <ShortcutHelp
@@ -621,6 +667,7 @@ export function App() {
         />
       )}
     </div>
+    </NarrowContext.Provider>
   );
 }
 

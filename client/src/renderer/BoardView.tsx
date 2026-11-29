@@ -1,6 +1,6 @@
 import { badgeText, stateTone } from '../shared/stateTone';
 import { UpdateInstalledBar, UpdateReadyBar } from './UpdateViews';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppState, BoardData, ColumnMode, CreateJob, Layout } from '../shared/types';
 import type { RepoOptions, WriteAction } from '../shared/actions';
@@ -47,6 +47,8 @@ import { getLang, t, tKey } from '../shared/i18n';
 import { SaidText, SourceName, Verbatim, verbatimParts } from './Verbatim';
 import { tNode } from './tNode';
 import { isShown, revealBeside } from './reveal';
+import { useNarrow } from './narrow';
+import { MoveSheet } from './MoveSheet';
 
 function useNow(ms = 15_000) {
   const [now, setNow] = useState(Date.now());
@@ -70,11 +72,23 @@ interface CardOps {
   /** repository labels, loaded on demand */
   labelsOf: (repo: string) => Promise<RepoOptions>;
   dragStart: (card: Card, from: string) => void;
+  /** GitHub#777: 「移到…」 for this card (a long press with a finger) */
+  moveStart: (card: Card, from: string) => void;
   /** the "本列来自 …" line: only when two or more Projects are picked (only then can it be either) */
   showProjects: boolean;
   dark: boolean;
   /** GitHub#522: the item the floating detail shows: its card is marked */
   openKey: string | null;
+}
+
+/** GitHub#777: how long a finger rests on a card before 「移到…」 opens, and how far it may wander meanwhile (CSS px) */
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_SLOP = 10;
+
+/** GitHub#777: the board's 「移到…」 as the window's right-click menu reaches it (only while the board shows and can be changed) */
+export interface BoardMove {
+  can: (key: string) => boolean;
+  start: (key: string) => void;
 }
 
 function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col: string; ops: CardOps }) {
@@ -83,6 +97,24 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
   const tone = stateTone(it.kind, it.state, it.stateReason, it.isDraft ?? null);
   const iterations = it.projects.filter((m) => m.iteration).map((m) => m.iteration!.title);
   const [adding, setAdding] = useState<RepoOptions | null>(null);
+  // GitHub#777: a finger held still on the card opens 「移到…」 (a finger cannot drag); the click that ends that press opens nothing
+  const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
+  const movable = ops.canWrite && !card.carried;
+  const pressEnd = () => {
+    const p = press.current;
+    if (p && !p.fired) {
+      window.clearTimeout(p.timer);
+      press.current = null;
+    }
+  };
+  /** the click after a long press: taken, nothing opens */
+  const pressTaken = (e: { preventDefault(): void; stopPropagation(): void }) => {
+    if (!press.current?.fired) return false;
+    press.current = null;
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  };
   return (
     <div
       className={`card${card.under ? ' nested' : ''}${card.carried ? ' carried' : ''}${ops.openKey === it.key ? ' open-item' : ''}`}
@@ -100,7 +132,31 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
         e.dataTransfer.effectAllowed = 'move';
         ops.dragStart(card, col);
       }}
-      onClick={() => ops.open(it.key)}
+      onClick={(e) => {
+        if (!pressTaken(e)) ops.open(it.key);
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch' || !movable) return;
+        const p = { timer: 0, x: e.clientX, y: e.clientY, fired: false };
+        p.timer = window.setTimeout(() => {
+          p.fired = true;
+          ops.moveStart(card, col);
+        }, LONG_PRESS_MS);
+        press.current = p;
+      }}
+      onPointerMove={(e) => {
+        const p = press.current;
+        if (p && !p.fired && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP) pressEnd();
+      }}
+      onPointerUp={pressEnd}
+      onPointerCancel={pressEnd}
+      onContextMenu={(e) => {
+        // a long press that opened 「移到…」 is not also a right click (the window's open menu)
+        if (press.current?.fired) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
     >
       <div className="card-head">
         <span className={`kind ${it.kind} ${tone}`} data-testid="card-state" data-tone={tone}>
@@ -131,7 +187,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
         data-testid="card-title"
         onClick={(e) => {
           e.preventDefault();
-          ops.open(it.key);
+          if (!pressTaken(e)) ops.open(it.key);
         }}
       >
         <Verbatim from="github">{it.title}</Verbatim>
@@ -471,6 +527,8 @@ export function BoardView({
   onFront,
   tallyPick: pickProp,
   onTallyPick,
+  onInboxCount,
+  moveRef,
 }: {
   state: AppState;
   data: BoardData;
@@ -515,8 +573,15 @@ export function BoardView({
   /** GitHub#464: the number last clicked (kept by the window) — tells numbers with the same click text apart */
   tallyPick?: string | null;
   onTallyPick?: (kind: string | null) => void;
+  /** GitHub#777: 收件箱's 待我处理 number, for the narrow layout's bottom bar (told whenever it changes) */
+  onInboxCount?: (n: number) => void;
+  /** GitHub#777: where the board puts its 「移到…」 for the window's right-click menu */
+  moveRef?: MutableRefObject<BoardMove | null>;
 }) {
   const now = useNow();
+  const narrow = useNarrow();
+  // GitHub#777: the narrow layout's 「⋯」 — the view bar folds away behind it
+  const [barOpen, setBarOpen] = useState(false);
   const [showEnded, setShowEnded] = useState(false);
   const [panel, setPanel] = useState(false);
   const { view, sync } = state;
@@ -638,6 +703,10 @@ export function BoardView({
     inboxNote: notes.note,
     inboxStale: notes.stale,
   };
+  useEffect(() => {
+    onInboxCount?.(lists.inbox);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lists.inbox]);
   const table = useMemo(
     () =>
       view.layout === 'table'
@@ -798,9 +867,46 @@ export function BoardView({
       return p;
     },
     dragStart: (card, from) => (dragging.current = { card, from }),
+    moveStart: (card, from) => {
+      if (canWrite && !card.carried) setMoving({ card, from });
+    },
     showProjects: pickedProjects >= 2,
     dark,
     openKey: floatKey,
+  };
+  // GitHub#777: 「移到…」 — the card and the column it is in; picking a column is a drop there
+  const [moving, setMoving] = useState<{ card: Card; from: string } | null>(null);
+  const cardAt = (key: string): { card: Card; from: string } | null => {
+    for (const c of board.columns) {
+      const card = c.cards.find((x) => x.item.key === key && !x.carried);
+      if (card) return { card, from: c.key };
+    }
+    return null;
+  };
+  if (moveRef)
+    moveRef.current =
+      view.layout === 'board' && canWrite
+        ? {
+            can: (key) => cardAt(key) !== null,
+            start: (key) => {
+              const m = cardAt(key);
+              if (m) setMoving(m);
+            },
+          }
+        : null;
+  // the board leaves (the settings page): the right-click menu no longer offers its 「移到…」
+  useEffect(
+    () => () => {
+      if (moveRef) moveRef.current = null;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const moveTo = (key: string) => {
+    const m = moving;
+    setMoving(null);
+    const col = board.columns.find((c) => c.key === key);
+    if (m && col && canWrite) applyPlan(dropPlan(m.card, m.from, col, board.mode, data.projects));
   };
   const onDrop = (col: Column) => {
     const d = dragging.current;
@@ -859,14 +965,32 @@ export function BoardView({
     const panel = area.closest('[data-testid="board"]')?.querySelector('.detail.floating');
     revealBeside(el, panel ? panel.getBoundingClientRect().left : null);
   });
+  // GitHub#777: the narrow layout shows one column at a time — the row scrolls sideways a whole column at a
+  // time (a swipe), and the chips above the board name the columns and jump to one
+  const [colShown, setColShown] = useState<string | null>(null);
+  const trackColumn = (row: HTMLElement) => {
+    const cols = [...row.querySelectorAll<HTMLElement>(':scope > [data-testid="column"]')];
+    let best: HTMLElement | null = null;
+    for (const c of cols) if (!best || Math.abs(c.offsetLeft - row.scrollLeft) < Math.abs(best.offsetLeft - row.scrollLeft)) best = c;
+    const key = best?.dataset.key ?? null;
+    if (key !== colShown) setColShown(key);
+  };
+  const showColumn = (key: string) => {
+    setColShown(key);
+    for (const row of boardRef.current?.querySelectorAll<HTMLElement>('.columns') ?? []) {
+      const c = row.querySelector<HTMLElement>(`:scope > [data-testid="column"][data-key="${CSS.escape(key)}"]`);
+      if (c) row.scrollTo({ left: c.offsetLeft, behavior: 'auto' });
+    }
+  };
   const renderRow = (lane: string | null) => {
     const pick = (c: Column) => (lane ? c.cards.filter((x) => x.lane === lane) : c.cards);
     return (
-      <div className="columns">
+      <div className="columns" onScroll={narrow ? (e) => trackColumn(e.currentTarget) : undefined}>
         {ended.length > 0 &&
+          // GitHub#777: in the narrow layout the ended iterations open from their chip instead
           (showEnded ? (
             ended.map((c) => <ColumnView key={c.key} col={c} cards={pick(c)} mode={board.mode} ops={ops} onDrop={onDrop} />)
-          ) : (
+          ) : narrow ? null : (
             <button className="column ended-group" data-testid="ended-group" onClick={() => setShowEnded(true)}>
               {t('已结束的迭代（{n} 个 · {cards} 张）', { n: ended.length, cards: ended.reduce((n, c) => n + pick(c).length, 0) })}
               <div className="small muted">{t('点开展开')}</div>
@@ -992,6 +1116,11 @@ export function BoardView({
               >
                 <Icon name="gear" />
               </button>
+              {narrow && (
+                <button className={`icon-btn${barOpen ? ' on' : ''}`} data-testid="narrow-more" aria-expanded={barOpen} aria-label={t('视图选项')} title={t('视图选项')} onClick={() => setBarOpen(!barOpen)}>
+                  <Icon name="more" />
+                </button>
+              )}
               {state.viewer && (
                 <span className="viewer" title={t('已登录 {viewer}', { viewer: state.viewer })} {...verbatimParts('github', [state.viewer])}>
                   <Avatar login={state.viewer} size={28} />
@@ -1003,7 +1132,7 @@ export function BoardView({
         )}
 
       {/* second row: how this view is laid out */}
-      <div className={`vbar${compactBar ? ' compact' : ''}`}>
+      <div className={`vbar${compactBar ? ' compact' : ''}`} data-testid="vbar" data-open={!narrow || barOpen ? 'yes' : 'no'}>
         <div className="seg" data-testid="layout">
           {(['board', 'table', 'graph'] as Layout[]).map((l) => (
             <button key={l} className={view.layout === l ? 'on' : ''} data-value={l} title={t('{label}（{key}）', { label: layoutLabel(l), key: keyText(LAYOUT_KEY[l]) })} onClick={() => api().setView({ layout: l })}>
@@ -1224,6 +1353,25 @@ export function BoardView({
           lists={lists}
         />
       ) : (
+      <>
+      {narrow && board.columns.length > 0 && (
+        <div className="column-chips" data-testid="column-chips" role="tablist" aria-label={t('看板的列')}>
+          {ended.length > 0 && !showEnded && (
+            <button type="button" className="chip" data-testid="ended-chip" onClick={() => setShowEnded(true)}>
+              {t('已结束的迭代（{n} 个 · {cards} 张）', { n: ended.length, cards: ended.reduce((n, c) => n + c.cards.length, 0) })}
+            </button>
+          )}
+          {(showEnded ? [...ended, ...shown] : shown).map((c, i, all) => {
+            // the row starts at its first column; a column gone since (the board changed) is no longer the one shown
+            const on = (all.some((x) => x.key === colShown) ? colShown : all[0].key) === c.key;
+            return (
+              <button key={c.key} type="button" role="tab" aria-selected={on} className={on ? 'chip on' : 'chip'} data-testid="column-chip" data-key={c.key} onClick={() => showColumn(c.key)}>
+                {isOwnColumn(c.key) ? tKey(c.title) : <Verbatim from="github">{c.title}</Verbatim>} <span className="count">{c.cards.length}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className={`board${board.lanes ? ' with-lanes' : ''}`} ref={boardRef} style={laneMax ? ({ '--lane-col-max': `${laneMax}px` } as CSSProperties) : undefined}>
         {board.lanes
           ? board.lanes.map((lane) => {
@@ -1259,10 +1407,20 @@ export function BoardView({
             })
           : renderRow(null)}
       </div>
+      </>
       )}
       </div>
       {floatPanel}
       </div>
+      {moving && (
+        <MoveSheet
+          item={moving.card.item.key}
+          from={moving.from}
+          columns={board.columns.map((c) => ({ key: c.key, title: c.title, own: isOwnColumn(c.key), count: c.cards.length }))}
+          onPick={moveTo}
+          onClose={() => setMoving(null)}
+        />
+      )}
       {newIssue && (
         <NewIssueDialog
           state={state}

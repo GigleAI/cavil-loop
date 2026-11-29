@@ -11,7 +11,7 @@ export type OpenHow = 'float' | 'front' | 'back';
 
 export type OpenMenuAt = { key: string; url: string; x: number; y: number };
 
-export function OpenMenu({ at, onPick, onWeb, onClose }: { at: OpenMenuAt; onPick: (how: OpenHow) => void; onWeb: () => void; onClose: () => void }) {
+export function OpenMenu({ at, onPick, onWeb, onMove, onClose }: { at: OpenMenuAt; onPick: (how: OpenHow) => void; onWeb: () => void; /** GitHub#777: 「移到…」, for a card the board can move (absent: not offered) */ onMove?: () => void; onClose: () => void }) {
   // a layer: Esc closes it, and no other shortcut acts while it is open
   useLayer('dialog');
   useShortcuts({ cancel: onClose });
@@ -39,7 +39,7 @@ export function OpenMenu({ at, onPick, onWeb, onClose }: { at: OpenMenuAt; onPic
   }, []);
   // kept inside the window
   const W = 240;
-  const H = 150;
+  const H = onMove ? 190 : 150;
   const left = Math.max(4, Math.min(at.x, window.innerWidth - W - 4));
   const top = Math.max(4, Math.min(at.y, window.innerHeight - H - 4));
   const mod = isMac() ? t('⌘ 单击') : t('Ctrl+单击');
@@ -67,6 +67,14 @@ export function OpenMenu({ at, onPick, onWeb, onClose }: { at: OpenMenuAt; onPic
       <button role="menuitem" data-testid="open-menu-web" onClick={onWeb}>
         <span>{t('在 GitHub 网页上看')}</span>
       </button>
+      {onMove && (
+        <>
+          <hr />
+          <button role="menuitem" data-testid="open-menu-move" onClick={onMove}>
+            <span>{t('移到…')}</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

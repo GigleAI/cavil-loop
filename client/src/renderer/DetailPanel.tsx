@@ -27,6 +27,7 @@ import { pinnedLabels } from '../shared/pickOrder';
 import { blockedLabelsFor, handBackFor } from '../shared/repoLabels';
 import { renameLockOf, renameLockText } from '../shared/labelRename';
 import { frameForward, isMac, keyText } from './shortcuts';
+import { useNarrow } from './narrow';
 import { copyText, isImageOnlyPaste, pasteImageNote } from './pasteImage';
 import { freshMark, sameDetail, shouldAutoRefresh } from './autoRefresh';
 import { IterationOptions, localToday } from './iterationOptions';
@@ -1307,6 +1308,9 @@ export function DetailPanel({
   const closeRef = useRef(float?.onClose ?? null);
   closeRef.current = float?.onClose ?? null;
   const floating = float !== null;
+  // GitHub#777: the narrow layout — the detail covers the window, 「‹」 goes back, the less used reply buttons sit in 「更多」
+  const narrow = useNarrow();
+  const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
     if (!floating) return;
     let press: Press | null = null;
@@ -1487,6 +1491,11 @@ export function DetailPanel({
       undefined,
       <>
         <div className="detail-head">
+          {narrow && (
+            <button className="icon-btn narrow-back" data-testid="narrow-back" aria-label={t('返回')} title={t('返回')} onClick={() => (float ? float.onClose() : onHome())}>
+              <Icon name="chevron-left" />
+            </button>
+          )}
           <span className="muted" data-testid="detail-gone">
             {floating ? t('这一条已不在当前视图里') : t('这一条现在读不到（来源里没有它，单独读取也还没有结果）。下一轮同步会再读；也可以关掉这个标签页。')}
           </span>
@@ -1585,10 +1594,58 @@ export function DetailPanel({
   // GitHub#357: the button follows the same facts as the notices behind it
   const noticeTone: NoticeTone = loadErrIn || note?.kind === 'error' ? 'error' : note?.kind === 'warn' || draftOps.length > 0 ? 'warn' : 'ok';
 
+  // GitHub#777: the reply row's less used buttons — in a row of their own in the wide layout, in the 「更多」 sheet in the narrow one
+  const closeIssueBtn = issueOpen && (
+    <button
+      className="danger"
+      data-testid="close-issue"
+      disabled={opBlocked}
+      title={offlineWhy ?? lockWhy ?? t('在 GitHub 上关闭这个 issue（先选原因，{key}）', { key: keyText('closeIssue') })}
+      onClick={pressCloseIssue}
+    >
+      {t('关闭 issue…')}
+      <kbd>{keyText('closeIssue')}</kbd>
+    </button>
+  );
+  const reopenIssueBtn = issueClosed && (
+    <button
+      data-testid="reopen-issue"
+      disabled={opBlocked}
+      title={offlineWhy ?? lockWhy ?? t('在 GitHub 上重新打开这个 issue（先确认，可附一句评论；标签不动）')}
+      onClick={pressReopenIssue}
+    >
+      {t('重新打开 issue…')}
+    </button>
+  );
+  // GitHub#433: every button with a key carries it itself, the same way
+  const previewBtn = (
+    <button data-testid="reply-preview-toggle" disabled={previewBlocked} title={t('预览（{key}）', { key: keyText('preview') })} onClick={() => void togglePreview()}>
+      {preview !== null ? t('继续编辑') : t('预览')}
+      <kbd>{keyText('preview')}</kbd>
+    </button>
+  );
+  const blockedBtn = blockedLabel && (
+    <button
+      data-testid="blocked-open"
+      disabled={labelBlocked || Boolean(blockedWhy)}
+      title={offlineWhy ?? lockWhy ?? renameWhy ?? blockedWhy ?? t('选这一条要等的 issue / PR，登记后挂上「{label}」；前置全部完成后 daemon 自动翻回「{agent}」（{key}）', { label: blockedLabel, agent: hb.agent, key: keyText('blocked') })}
+      {...verbatimParts('github', offlineWhy || lockWhy || renameWhy ? [] : blockedWhy ? blockedWhyParts : [blockedLabel, hb.agent])}
+      onClick={pressBlocked}
+    >
+      {t('等前置…')}
+      <kbd>{keyText('blocked')}</kbd>
+    </button>
+  );
+
   return shell(
     item.key,
     <>
       <div className="detail-head">
+        {narrow && (
+          <button className="icon-btn narrow-back" data-testid="narrow-back" aria-label={t('返回')} title={t('返回')} onClick={() => (float ? float.onClose() : onHome())}>
+            <Icon name="chevron-left" />
+          </button>
+        )}
         {/* a detail shown from this run's memory (GitHub#229) is older than the board: the board's draft mark wins until it is read again */}
         <span className="head-info">
         <KindBadge kind={item.kind} state={item.state} reason={item.stateReason} isDraft={detail?.pr && fromCache === null ? detail.pr.isDraft : (item.isDraft ?? detail?.pr?.isDraft ?? null)} />
@@ -2133,48 +2190,13 @@ export function DetailPanel({
           </div>
         )}
         <div className="row end">
-          {issueOpen && (
-            <button
-              className="danger"
-              data-testid="close-issue"
-              disabled={opBlocked}
-              title={offlineWhy ?? lockWhy ?? t('在 GitHub 上关闭这个 issue（先选原因，{key}）', { key: keyText('closeIssue') })}
-              onClick={pressCloseIssue}
-            >
-              {t('关闭 issue…')}
-              <kbd>{keyText('closeIssue')}</kbd>
-            </button>
-          )}
-          {issueClosed && (
-            <button
-              data-testid="reopen-issue"
-              disabled={opBlocked}
-              title={offlineWhy ?? lockWhy ?? t('在 GitHub 上重新打开这个 issue（先确认，可附一句评论；标签不动）')}
-              onClick={pressReopenIssue}
-            >
-              {t('重新打开 issue…')}
-            </button>
-          )}
+          {!narrow && closeIssueBtn}
+          {!narrow && reopenIssueBtn}
           <div className="spacer" />
-          {/* GitHub#433: every button with a key carries it itself, the same way */}
-          <button data-testid="reply-preview-toggle" disabled={previewBlocked} title={t('预览（{key}）', { key: keyText('preview') })} onClick={() => void togglePreview()}>
-            {preview !== null ? t('继续编辑') : t('预览')}
-            <kbd>{keyText('preview')}</kbd>
-          </button>
+          {!narrow && previewBtn}
           {detailRead && (
             <span className="quick-actions" data-testid="quick-actions">
-              {blockedLabel && (
-                <button
-                  data-testid="blocked-open"
-                  disabled={labelBlocked || Boolean(blockedWhy)}
-                  title={offlineWhy ?? lockWhy ?? renameWhy ?? blockedWhy ?? t('选这一条要等的 issue / PR，登记后挂上「{label}」；前置全部完成后 daemon 自动翻回「{agent}」（{key}）', { label: blockedLabel, agent: hb.agent, key: keyText('blocked') })}
-                  {...verbatimParts('github', offlineWhy || lockWhy || renameWhy ? [] : blockedWhy ? blockedWhyParts : [blockedLabel, hb.agent])}
-                  onClick={pressBlocked}
-                >
-                  {t('等前置…')}
-                  <kbd>{keyText('blocked')}</kbd>
-                </button>
-              )}
+              {!narrow && blockedBtn}
               <button
                 data-testid="hand-back"
                 disabled={labelBlocked}
@@ -2227,11 +2249,33 @@ export function DetailPanel({
               )}
             </span>
           )}
+          {narrow && (
+            <button data-testid="detail-more" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)}>
+              {t('更多')}
+            </button>
+          )}
           <button className="primary" data-testid="reply-send" disabled={sendBlocked} title={t('发送（{key}）', { key: keyText('send') })} onClick={() => void send()}>
             {t('发送')}
             <kbd>{keyText('send')}</kbd>
           </button>
         </div>
+      {narrow && moreOpen && (
+        <div className="sheet-backdrop" data-testid="detail-more-backdrop" onClick={() => setMoreOpen(false)}>
+          {/* any press inside does its button's work and puts the sheet away */}
+          <div className="sheet" role="dialog" aria-label={t('更多')} data-testid="detail-more-sheet" onClick={() => setMoreOpen(false)}>
+            {previewBtn}
+            {detailRead && blockedBtn}
+            <button data-testid="detail-more-web" onClick={() => void api().openExternal(item.url)}>
+              {t('在 GitHub 网页上看')}
+            </button>
+            {closeIssueBtn}
+            {reopenIssueBtn}
+            <button className="sheet-cancel" data-testid="detail-more-cancel">
+              {t('取消')}
+            </button>
+          </div>
+        </div>
+      )}
       </section>
 
       {ask === 'merge' && pr && method && (

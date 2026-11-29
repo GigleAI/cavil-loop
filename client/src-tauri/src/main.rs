@@ -484,7 +484,7 @@ fn main() {
             desktop::spawn_background(handle.clone());
             // the app updating itself: at start, then every 6 hours (when this build does at all)
             let mode = updater::mode(&updater::Facts {
-                released_os: cfg!(any(target_os = "macos", windows)),
+                released_os: cavil_core::capabilities::for_os(std::env::consts::OS).self_update,
                 debug: cfg!(debug_assertions),
                 test_feature: cfg!(feature = "update-test"),
                 test_mode: selection.test_mode,
@@ -565,6 +565,7 @@ fn main() {
             desktop::desktop_start_drag,
             desktop::desktop_toggle_zoom,
             desktop::desktop_system,
+            desktop::desktop_capabilities,
             updater::desktop_update_status,
             updater::desktop_update_check,
             updater::desktop_update_set_auto,

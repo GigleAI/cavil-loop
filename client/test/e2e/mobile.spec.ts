@@ -1,0 +1,296 @@
+// GigleAI/cavil-loop#777: the same window at an iPhone's size (390×844) and an iPad's (1180×820), both with a
+// touchscreen, and a desktop window made narrow. The real window (built with --test-bridge), the real back end
+// behind the loopback bridge, the fake GitHub serving the cavil project recording; the fake shell says what an
+// iOS shell says this device can do (bridge.ts `PHONE_CAPABILITIES`).
+//
+// What is checked is what a person does with a finger: every write is read back from the fake GitHub, never
+// only from the window. The layout is told apart by the width alone (src/shared/layout.ts): the iPhone and a
+// narrowed desktop window get the narrow layout, the iPad the wide one with the finger-sized controls.
+
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startFakeGitHub } from '../fake-github/server';
+import { launchApp, closeEngine, type AppEnv } from './bridge';
+import { unfoldSettings } from './unfold';
+import { NARROW_BELOW } from '../../src/shared/layout';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const screens = join(root, 'test-results', 'screens');
+mkdirSync(screens, { recursive: true });
+
+const ME = 'user-6';
+const PROJECT_URL = 'https://github.com/orgs/GigleAI/projects/11';
+/** two open issues of ME in the recording; they get the pending label so 收件箱 lists them */
+const PENDING = [137, 139];
+const keyOf = (n: number) => `gigleai/cavil-loop#${n}`;
+
+let env: AppEnv;
+test.beforeEach(async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cavil-e2e-mobile-'));
+  env = { fake: await startFakeGitHub({ viewer: ME }), userData: join(dir, 'userData'), cred: join(dir, 'cred'), opened: join(dir, 'opened.txt'), requests: join(dir, 'requests.txt') };
+  for (const n of PENDING) {
+    for (const r of env.fake.state.repos.get('gigleai/cavil-loop')!) if (r.number === n) r.labels = [{ name: 'pending/human', color: 'ededed' }];
+    for (const p of env.fake.state.projects.get('org/gigleai/11')!) for (const node of p.items.nodes) if (node.content?.number === n) node.content.labels.nodes = [{ name: 'pending/human', color: 'ededed' }];
+  }
+});
+test.afterEach(async () => {
+  await env.fake.close();
+});
+test.afterAll(async () => {
+  await closeEngine();
+});
+
+const shot = async (page: Page, name: string) => {
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: join(screens, `${name}.png`) });
+};
+const writes = () => env.fake.writes().map((w) => [w.method === 'POST' && w.path === '/api/graphql' ? w.operation : w.method, w.path, w.body ?? w.variables] as const);
+const layout = (page: Page) => page.getByTestId('app-root').getAttribute('data-layout');
+const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+/** a finger resting on the element (what a long press sends: a touch pointer going down, nothing else for a while) */
+async function longPress(page: Page, el: Locator) {
+  const box = (await el.boundingBox())!;
+  const at = { clientX: box.x + box.width / 2, clientY: box.y + 12, pointerType: 'touch', isPrimary: true, pointerId: 7, bubbles: true };
+  await el.dispatchEvent('pointerdown', at);
+  await page.waitForTimeout(700);
+  await el.dispatchEvent('pointerup', at);
+  await el.dispatchEvent('click', { bubbles: true });
+}
+
+/** sign in and add the two sources; `nav`: the narrow layout's bottom bar instead of the top row's ⚙ and 返回看板 */
+async function signIn(page: Page, nav: boolean, touch = true) {
+  const press = (l: Locator) => (touch ? l.tap() : l.click());
+  await page.getByTestId('oauth-settings-toggle').click();
+  await page.getByTestId('client-id').fill(env.fake.state.oauthClientId);
+  await page.getByTestId('save-client-id').click();
+  await page.getByTestId('start-login').click();
+  await expect(page.getByTestId('user-code')).toBeVisible();
+  env.fake.resolveGrant('approved');
+  await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 });
+  await press(nav ? page.getByTestId('narrow-nav-settings') : page.getByTestId('open-settings'));
+  await unfoldSettings(page);
+  for (const s of [PROJECT_URL, 'GigleAI/cavil-loop']) {
+    await page.getByTestId('source-input').fill(s);
+    await press(page.getByTestId('source-add'));
+  }
+}
+
+test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → 看板换列 → 长按移列, the narrow layout throughout; Settings leave out what a phone cannot do', async () => {
+  const app = await launchApp(env, { device: 'iphone' });
+  const page = app.page;
+  expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([390, 844]);
+  await expect.poll(() => layout(page)).toBe('narrow');
+  await signIn(page, true);
+
+  // ---- Settings on a phone: no local daemon, no remote daemon, no updates, no launch at login; the rest is there ----
+  await expect(page.getByTestId('settings')).toBeVisible();
+  await expect(page.getByTestId('language-settings')).toBeVisible();
+  await expect(page.getByTestId('pending-settings')).toBeVisible();
+  for (const id of ['set-daemon', 'set-remote', 'set-update']) await expect(page.locator(`#${id}`)).toHaveCount(0);
+  await expect(page.getByTestId('launch-at-login')).toHaveCount(0);
+  await expect(page.getByTestId('narrow-nav-settings')).toHaveAttribute('aria-current', 'page');
+  expect(await noSideScroll(page)).toBe(true);
+  await shot(page, 'mobile-01-iphone-settings');
+
+  // ---- 收件箱: the bottom bar's first entry; its number is what waits on me ----
+  await page.getByTestId('narrow-nav-inbox').tap();
+  await expect(page.getByTestId('narrow-title')).toHaveText('收件箱');
+  for (const n of PENDING) await expect(page.locator(`[data-testid="row"][data-key="${keyOf(n)}"]`)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('narrow-nav-inbox-count')).toHaveText(String(PENDING.length));
+  // a row is a card as wide as the screen, minus the margins (no table running off the side)
+  const rowBox = (await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"]`).boundingBox())!;
+  expect(rowBox.x).toBeGreaterThanOrEqual(0);
+  expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(390);
+  expect(await noSideScroll(page)).toBe(true);
+  await shot(page, 'mobile-02-iphone-inbox');
+
+  // ---- 详情: covers the window, 「‹」 back; the bottom bar steps aside ----
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"] [data-testid="title-cell"]`).tap();
+  const detail = page.getByTestId('detail');
+  await expect(detail).toBeVisible();
+  const dBox = (await detail.boundingBox())!;
+  expect([dBox.x, dBox.width]).toEqual([0, 390]);
+  await expect(page.getByTestId('narrow-nav')).toHaveCount(0);
+  await expect(detail.getByTestId('narrow-back')).toBeVisible();
+  // the less used buttons are in 「更多」, the two hand-overs and 发送 stay
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  await expect(detail.getByTestId('reply-send')).toBeVisible();
+  await expect(detail.getByTestId('close-issue')).toHaveCount(0);
+  await detail.getByTestId('detail-more').tap();
+  const sheet = page.getByTestId('detail-more-sheet');
+  await expect(sheet.getByTestId('close-issue')).toBeVisible();
+  await expect(sheet.getByTestId('reply-preview-toggle')).toBeVisible();
+  await expect(sheet.getByTestId('detail-more-web')).toBeVisible();
+  await shot(page, 'mobile-03-iphone-more');
+  await sheet.getByTestId('detail-more-cancel').tap();
+  await expect(sheet).toHaveCount(0);
+  // the reply box sits at the bottom of the screen
+  const replyBox = (await detail.getByTestId('reply').boundingBox())!;
+  expect(replyBox.y + replyBox.height).toBeGreaterThan(844 - 4);
+  await shot(page, 'mobile-04-iphone-detail');
+
+  // ---- 回复: the comment reaches GitHub ----
+  let from = writes().length;
+  await detail.getByTestId('reply-input').fill('手机上看过了');
+  await detail.getByTestId('reply-send').tap();
+  await expect.poll(() => writes().slice(from)).toContainEqual(['POST', `/api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/comments`, { body: '手机上看过了' }]);
+
+  // ---- 交给 agent: 「继续」 then the labels, on GitHub; the detail puts itself away ----
+  from = writes().length;
+  await detail.getByTestId('hand-back').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toEqual(
+    expect.arrayContaining([`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/comments`, `POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`]),
+  );
+  await expect.poll(() => (env.fake.state.repos.get('gigleai/cavil-loop')!.find((r: any) => r.number === PENDING[0])?.labels ?? []).map((l: any) => l.name)).toContain('pending/agent');
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await expect(page.getByTestId('narrow-nav')).toBeVisible();
+
+  // ---- 「‹」 goes back from a detail ----
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[1])}"] [data-testid="title-cell"]`).tap();
+  await expect(page.getByTestId('detail')).toBeVisible();
+  await page.getByTestId('narrow-back').tap();
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+
+  // ---- 看板: one column at a time; the chips switch columns ----
+  await page.getByTestId('narrow-nav-board').tap();
+  await expect(page.getByTestId('narrow-title')).toHaveText('看板');
+  // by Status: several columns whatever today's date (the recording's iterations may all have ended)
+  await page.getByTestId('narrow-more').tap();
+  await page.getByTestId('mode').selectOption('status');
+  await page.getByTestId('narrow-more').tap();
+  const chips = page.getByTestId('column-chip');
+  await expect(chips.first()).toBeVisible({ timeout: 15_000 });
+  expect(await chips.count()).toBeGreaterThan(1);
+  const firstCol = page.locator('[data-testid="column"]').first();
+  const cBox = (await firstCol.boundingBox())!;
+  expect(Math.round(cBox.width)).toBe(390);
+  // a column other than the first that has cards (its chip says how many)
+  const counts = await chips.locator('.count').allTextContents();
+  const at = counts.findIndex((n, i) => i > 0 && Number(n) > 0);
+  expect(at).toBeGreaterThan(0);
+  const second = chips.nth(at);
+  const secondKey = (await second.getAttribute('data-key'))!;
+  await second.tap();
+  await expect(second).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => Math.round((await page.locator(`[data-testid="column"][data-key="${secondKey}"]`).boundingBox())!.x)).toBe(0);
+  // the view bar is behind 「⋯」
+  await expect(page.getByTestId('vbar')).toBeHidden();
+  await page.getByTestId('narrow-more').tap();
+  await expect(page.getByTestId('vbar')).toBeVisible();
+  await expect(page.getByTestId('mode')).toHaveValue('status');
+  await page.getByTestId('narrow-more').tap();
+  await expect(page.getByTestId('vbar')).toBeHidden();
+  expect(await noSideScroll(page)).toBe(true);
+  await shot(page, 'mobile-05-iphone-board');
+
+  // ---- 长按移列: a finger held on a card opens 「移到…」; picking a column writes it to GitHub ----
+  const card = page.locator(`[data-testid="column"][data-key="${secondKey}"] [data-testid="card"]:not([data-carried])`).first();
+  await expect(card).toBeVisible();
+  const cardKey = (await card.getAttribute('data-key'))!;
+  await longPress(page, card);
+  const move = page.getByTestId('move-sheet');
+  await expect(move).toBeVisible();
+  await expect(move).toHaveAttribute('data-key', cardKey);
+  // the long press opened nothing else
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await expect(move.locator(`[data-testid="move-to"][data-key="${secondKey}"]`)).toBeDisabled();
+  await shot(page, 'mobile-06-iphone-move');
+  const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
+  const targetKey = (await target.getAttribute('data-key'))!;
+  from = writes().length;
+  await target.tap();
+  await expect(move).toHaveCount(0);
+  await expect.poll(() => writes().slice(from).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${cardKey}"]`)).toHaveCount(1);
+  await app.close();
+});
+
+test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 交给 agent writes, a long press moves a card', async () => {
+  const app = await launchApp(env, { device: 'ipad' });
+  const page = app.page;
+  await expect.poll(() => layout(page)).toBe('wide');
+  expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+  await signIn(page, false);
+  await page.getByTestId('back').tap();
+  await expect(page.getByTestId('narrow-nav')).toHaveCount(0);
+  await page.locator('[data-testid="layout"] button[data-value="board"]').tap();
+  await page.getByTestId('mode').selectOption('status');
+  const card = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[0])}"]`).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  // finger-sized: every button of the top row and the view bar at least 44 px tall; the card's label buttons shown without hovering
+  const small = await page.$$eval('[data-testid="topbar"] button:not([disabled]), .vbar button', (bs) => bs.filter((b) => (b as HTMLElement).offsetParent && b.getBoundingClientRect().height < 44).map((b) => b.outerHTML.slice(0, 80)));
+  expect(small).toEqual([]);
+  await expect(card.locator('.label-plus')).toBeVisible();
+  await shot(page, 'mobile-07-ipad-board');
+
+  // a tap opens the panel; 交给 agent reaches GitHub
+  await card.locator('[data-testid="card-title"]').tap();
+  const detail = page.getByTestId('detail');
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  await expect(detail.getByTestId('close-issue')).toBeVisible();
+  const from = writes().length;
+  await detail.getByTestId('hand-back').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`);
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+
+  // a long press moves a card
+  const other = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[1])}"]`).first();
+  const fromCol = (await other.locator('xpath=ancestor::*[@data-testid="column"][1]').getAttribute('data-key'))!;
+  await longPress(page, other);
+  const move = page.getByTestId('move-sheet');
+  await expect(move).toBeVisible();
+  await expect(move.locator(`[data-testid="move-to"][data-key="${fromCol}"]`)).toBeDisabled();
+  await shot(page, 'mobile-08-ipad-move');
+  const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
+  const targetKey = (await target.getAttribute('data-key'))!;
+  const before = writes().length;
+  await target.tap();
+  await expect.poll(() => writes().slice(before).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${keyOf(PENDING[1])}"]`)).toHaveCount(1);
+  await app.close();
+});
+
+test('GitHub#777 desktop: a window made narrower than the narrow layout\'s edge switches to it and back; the right-click menu has 「移到…」 too', async () => {
+  const app = await launchApp(env);
+  const page = app.page;
+  await signIn(page, false, false);
+  await page.getByTestId('back').click();
+  await page.locator('[data-testid="layout"] button[data-value="board"]').click();
+  await page.getByTestId('mode').selectOption('status');
+  await expect(page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[0])}"]`).first()).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => layout(page)).toBe('wide');
+  // one pixel below the edge: narrow; at the edge: wide (the rule's own number, src/shared/layout.ts)
+  await page.setViewportSize({ width: NARROW_BELOW - 1, height: 800 });
+  await expect.poll(() => layout(page)).toBe('narrow');
+  await expect(page.getByTestId('narrow-nav')).toBeVisible();
+  await expect(page.getByTestId('column-chips')).toBeVisible();
+  // the settings page is still a tap away, from the bottom bar
+  await page.getByTestId('narrow-nav-settings').click();
+  await expect(page.getByTestId('settings')).toBeVisible();
+  // the desktop still has its daemon sections (no list from this fake shell: as before)
+  await expect(page.locator('#set-daemon')).toHaveCount(1);
+  await page.getByTestId('narrow-nav-board').click();
+  await page.setViewportSize({ width: NARROW_BELOW, height: 800 });
+  await expect.poll(() => layout(page)).toBe('wide');
+  await expect(page.getByTestId('narrow-nav')).toHaveCount(0);
+  await expect(page.getByTestId('column-chips')).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // 「移到…」 from the right-click menu: the same sheet, the same write as a drop
+  const card = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[1])}"]`).first();
+  await card.click({ button: 'right' });
+  await page.getByTestId('open-menu-move').click();
+  const move = page.getByTestId('move-sheet');
+  await expect(move).toBeVisible();
+  const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
+  const targetKey = (await target.getAttribute('data-key'))!;
+  const before = writes().length;
+  await target.click();
+  await expect.poll(() => writes().slice(before).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${keyOf(PENDING[1])}"]`)).toHaveCount(1);
+  await app.close();
+});

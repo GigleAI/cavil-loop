@@ -24,7 +24,9 @@ use serde_json::{json, Value};
 pub const SETTING: &str = "windowState";
 pub const DEFAULT_W: f64 = 1280.0;
 pub const DEFAULT_H: f64 = 820.0;
-pub const MIN_W: f64 = 720.0;
+/// GitHub#777: below the window's narrow layout (`NARROW_BELOW` in src/shared/layout.ts, 640), so a
+/// desktop window can be made narrow enough to show it; client/test/unit/layout.test.ts checks the two
+pub const MIN_W: f64 = 360.0;
 pub const MIN_H: f64 = 480.0;
 /// Larger than any real screen arrangement: a kept number beyond it is a broken record.
 const LIMIT: f64 = 100_000.0;
@@ -263,15 +265,18 @@ mod tests {
     #[test]
     fn sizes_are_held_between_the_minimum_and_the_screen() {
         let small = Saved { w: 300.0, h: 200.0, pos: Some((100.0, 100.0)), maximized: false };
-        assert_eq!(placement(Some(&small), &[MAIN]), Placement { w: 720.0, h: 480.0, pos: Some((100.0, 100.0)), maximized: false });
+        assert_eq!(placement(Some(&small), &[MAIN]), Placement { w: 360.0, h: 480.0, pos: Some((100.0, 100.0)), maximized: false });
+        // GitHub#777: a window left narrow (the phone layout) comes back that narrow
+        let narrow = Saved { w: 400.0, h: 700.0, pos: Some((100.0, 100.0)), maximized: false };
+        assert_eq!(placement(Some(&narrow), &[MAIN]), Placement { w: 400.0, h: 700.0, pos: Some((100.0, 100.0)), maximized: false });
         let big = Saved { w: 3000.0, h: 2000.0, pos: Some((0.0, 0.0)), maximized: false };
         assert_eq!(placement(Some(&big), &[MAIN]), Placement { w: 1920.0, h: 1080.0, pos: Some((0.0, 0.0)), maximized: false });
         // the limit is the screen the window is on, not the primary one
         let on_side = Saved { w: 2400.0, h: 1300.0, pos: Some((2000.0, 50.0)), maximized: false };
         assert_eq!(placement(Some(&on_side), &[MAIN, SIDE]), Placement { w: 2400.0, h: 1300.0, pos: Some((2000.0, 50.0)), maximized: false });
         // a screen smaller than the minimum: the minimum
-        let tiny = Screen { x: 0.0, y: 0.0, w: 640.0, h: 400.0 };
-        assert_eq!(placement(None, &[tiny]), Placement { w: 720.0, h: 480.0, pos: None, maximized: false });
+        let tiny = Screen { x: 0.0, y: 0.0, w: 300.0, h: 400.0 };
+        assert_eq!(placement(None, &[tiny]), Placement { w: 360.0, h: 480.0, pos: None, maximized: false });
         // the default shrinks to a small screen too
         let laptop = Screen { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 };
         assert_eq!(placement(None, &[laptop]), Placement { w: 1024.0, h: 768.0, pos: None, maximized: false });

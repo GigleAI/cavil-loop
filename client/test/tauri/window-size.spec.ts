@@ -174,6 +174,37 @@ test('real app (GitHub#333): a restart comes back at the window size it was left
   expect(records().slice(from).filter((r) => r.op === 'windowKept' && (r.w !== 1111 || r.h !== 707))).toEqual([]);
 });
 
+test('real app (GitHub#777): the window narrowed to 400 shows the narrow layout, widened to 1000 the wide one, and a restart left at 400 comes back narrow', async () => {
+  const layout = (): Promise<string | null> => wd.exec('return document.querySelector(\'[data-testid="app-root"]\')?.getAttribute("data-layout") ?? null');
+  await startApp();
+  await wd.find('[data-testid="start-login"], [data-testid="oauth-settings-toggle"]');
+  await until(sizeIs(1280, 820), 'default size on screen');
+  expect(await layout()).toBe('wide');
+
+  // below the narrow layout's edge (640): the real window gets that width — the minimum (360) no longer holds it at 720
+  appendFileSync(control, 'resize 400 700\n');
+  await until(sizeIs(400, 700), 'narrowed on screen');
+  await until(async () => (await layout()) === 'narrow', 'the narrow layout');
+  await until(() => records().filter((r) => r.op === 'windowKept').pop()?.w === 400, 'the narrow size kept', 10_000);
+
+  // widened again: the wide layout
+  appendFileSync(control, 'resize 1000 700\n');
+  await until(sizeIs(1000, 700), 'widened on screen');
+  await until(async () => (await layout()) === 'wide', 'the wide layout again');
+
+  // left narrow, then a restart: built 400 wide, and it opens straight in the narrow layout
+  appendFileSync(control, 'resize 400 700\n');
+  await until(sizeIs(400, 700), 'narrowed again');
+  await until(() => records().filter((r) => r.op === 'windowKept').pop()?.w === 400, 'the narrow size kept again', 10_000);
+  await stopApp();
+  const from = records().length;
+  await startApp();
+  await wd.find('[data-testid="start-login"], [data-testid="oauth-settings-toggle"]');
+  expect(records().slice(from).find((r) => r.op === 'window')).toMatchObject({ kept: true, w: 400, h: 700 });
+  await until(sizeIs(400, 700), 'kept narrow size on screen after the restart');
+  expect(await layout()).toBe('narrow');
+});
+
 /** the resize itself keeps nothing for the length of a test: only the moment under test does */
 const NEVER_STILL = { CAVIL_CLIENT_TEST_WINDOW_STILL_MS: '600000' };
 const kept = (from = 0) => records().slice(from).filter((r) => r.op === 'windowKept');
