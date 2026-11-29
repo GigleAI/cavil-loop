@@ -28,6 +28,8 @@ import { DEFAULT_OAUTH_CLIENT_ID } from '../../src/shared/config';
 
 const SOURCE = 'GigleAI/cavil-loop';
 const LIMIT_MS = 240_000;
+/** the longest one permission change on the simulator may take (applesimutils) */
+const PERMIT_MS = 150_000;
 const device = process.env.CAVIL_DEVICE ?? 'linux';
 
 let fake: FakeGitHub;
@@ -245,7 +247,10 @@ if (device === 'ios') {
             /* already gone */
           }
         };
-        const permit = (yes: boolean) => execFileSync('applesimutils', ['--byId', udid, '--bundle', bundle, '--setPermissions', `notifications=${yes ? 'YES' : 'NO'}`], { stdio: 'ignore' });
+        // applesimutils restarts the home screen and can take minutes on a busy runner (seen: over 3 on an iPhone):
+        // bounded, so a slow one fails this step here instead of running on into the next
+        const permit = (yes: boolean) =>
+          execFileSync('applesimutils', ['--byId', udid, '--bundle', bundle, '--setPermissions', `notifications=${yes ? 'YES' : 'NO'}`], { stdio: 'ignore', timeout: PERMIT_MS });
         return { ops, sets, waitFor, env, start, stop, permit };
       };
 
@@ -286,7 +291,7 @@ if (device === 'ios') {
         } finally {
           u.stop();
         }
-      }, 3 * 60_000);
+      }, PERMIT_MS + 3 * 60_000);
 
       it(`${udid}: allowed, the system holds what waits on the account; back from the background it reads at once and the number follows`, async () => {
         const u = ui(udid);
@@ -308,7 +313,7 @@ if (device === 'ios') {
         } finally {
           u.stop();
         }
-      }, 4 * 60_000);
+      }, PERMIT_MS + 4 * 60_000);
     }
   });
 } else {
