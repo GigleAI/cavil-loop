@@ -199,12 +199,147 @@ pub async fn notify(id: &str, title: &str, body: &str) -> Result<(), String> {
     }
 }
 
-/// GitHub#778, iOS: the number on the app's icon (0 takes it away). Needs the notification permission
-/// (asked with the badge included, `ask_permission`); refused or not decided yet, the system keeps no number.
+/// GitHub#778, iOS: how one setting of the app icon's number ended. The window gets `Err` for every kind but `Set`.
 #[cfg(target_os = "ios")]
-pub fn set_badge(count: i64) {
-    if !bundled() {
-        return;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BadgeResult {
+    /// the system took the number
+    Set,
+    /// the person has not allowed it (notifications or their "Badges" off, or the question not answered yet)
+    NotAllowed,
+    /// the system did not say what is allowed
+    Unreadable,
+    /// allowed, and the system refused or did not answer the setting (its own words)
+    Failed(String),
+}
+
+#[cfg(target_os = "ios")]
+impl BadgeResult {
+    /// a word for the test record
+    pub fn kind(&self) -> &'static str {
+        match self {
+            BadgeResult::Set => "set",
+            BadgeResult::NotAllowed => "not-allowed",
+            BadgeResult::Unreadable => "unreadable",
+            BadgeResult::Failed(_) => "failed",
+        }
     }
-    UNUserNotificationCenter::currentNotificationCenter().setBadgeCount_withCompletionHandler(count as objc2_foundation::NSInteger, None);
+    pub fn message(&self) -> Option<String> {
+        match self {
+            BadgeResult::Set => None,
+            BadgeResult::NotAllowed => Some(cavil_core::i18n::tr("图标数字没有得到系统允许：在系统设置里打开 Cavil Loop 的通知和「标记」", &[])),
+            BadgeResult::Unreadable => Some(cavil_core::i18n::tr("读不到系统的通知权限，图标数字这次没有设", &[])),
+            BadgeResult::Failed(e) => Some(cavil_core::i18n::tr("设置图标数字失败：{e}", &[("e", e)])),
+        }
+    }
+}
+
+/// GitHub#778, iOS: the number the window asked for last — what a permission granted later puts on the icon.
+#[cfg(target_os = "ios")]
+static LAST_BADGE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The system's answer on what this app may do: (authorization status, the "Badges" setting); None when it did not answer.
+#[cfg(target_os = "ios")]
+async fn permission() -> Option<(objc2_user_notifications::UNAuthorizationStatus, objc2_user_notifications::UNNotificationSetting)> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), permission_request()).await.ok().and_then(Result::ok)
+}
+
+/// Everything Objective-C stays here: only the receiver crosses an await.
+#[cfg(target_os = "ios")]
+fn permission_request() -> tokio::sync::oneshot::Receiver<(objc2_user_notifications::UNAuthorizationStatus, objc2_user_notifications::UNNotificationSetting)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    let done = RcBlock::new(move |s: std::ptr::NonNull<objc2_user_notifications::UNNotificationSettings>| {
+        // SAFETY: the system hands a valid settings object that lives for the call
+        let s = unsafe { s.as_ref() };
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send((s.authorizationStatus(), s.badgeSetting()));
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&done);
+    rx
+}
+
+/// Hand the number to the system; the receiver gets its error, if any. Objective-C stays here.
+#[cfg(target_os = "ios")]
+fn badge_request(count: i64) -> tokio::sync::oneshot::Receiver<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let tx = Mutex::new(Some(tx));
+    let done = RcBlock::new(move |err: *mut NSError| {
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(describe(err));
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().setBadgeCount_withCompletionHandler(count as objc2_foundation::NSInteger, Some(&done));
+    rx
+}
+
+/// Ask the person (the system's "allow notifications?" question, badges included). When they allow it — now, or
+/// after this call stopped waiting — the latest number goes on the icon.
+#[cfg(target_os = "ios")]
+fn ask_with_badge() -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let tx = Mutex::new(Some(tx));
+    let asked = RcBlock::new(move |granted: Bool, _err: *mut NSError| {
+        if granted.as_bool() {
+            let n = LAST_BADGE.load(std::sync::atomic::Ordering::SeqCst);
+            UNUserNotificationCenter::currentNotificationCenter().setBadgeCount_withCompletionHandler(n as objc2_foundation::NSInteger, None);
+        }
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge,
+        &asked,
+    );
+    rx
+}
+
+/// GitHub#778, iOS: put `count` on the app icon (0 takes it away). An icon number needs the person's permission:
+/// never asked yet, this asks (the system shows its question once) and waits up to a minute for the answer; a "yes"
+/// that comes later still puts the latest number on. Returns whether it asked, and how the setting ended.
+#[cfg(target_os = "ios")]
+pub async fn set_badge(count: i64) -> (bool, BadgeResult) {
+    use objc2_user_notifications::{UNAuthorizationStatus as St, UNNotificationSetting as Setting};
+    LAST_BADGE.store(count, std::sync::atomic::Ordering::SeqCst);
+    if !bundled() {
+        return (false, BadgeResult::Failed(cavil_core::i18n::tr("未打包的开发版不能设图标数字", &[])));
+    }
+    let Some(mut now) = permission().await else { return (false, BadgeResult::Unreadable) };
+    let mut asked = false;
+    if now.0 == St::NotDetermined {
+        asked = true;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_with_badge()).await;
+        let Some(after) = permission().await else { return (true, BadgeResult::Unreadable) };
+        now = after;
+    }
+    let allowed = matches!(now.0, St::Authorized | St::Provisional | St::Ephemeral) && now.1 == Setting::Enabled;
+    if !allowed {
+        return (asked, BadgeResult::NotAllowed);
+    }
+    let result = match tokio::time::timeout(std::time::Duration::from_secs(15), badge_request(count)).await {
+        Ok(Ok(None)) => BadgeResult::Set,
+        Ok(Ok(Some(e))) => BadgeResult::Failed(e),
+        _ => BadgeResult::Failed(cavil_core::i18n::tr("系统没有回应图标数字的设置（等了 15 秒）", &[])),
+    };
+    (asked, result)
+}
+
+/// GitHub#778, iOS, test mode only: the number the system holds on the app icon now (UIApplication's own
+/// `applicationIconBadgeNumber`, read on the main thread) — what the simulator check compares with what was asked.
+#[cfg(target_os = "ios")]
+pub fn shown_badge() -> i64 {
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(cls) = AnyClass::get(c"UIApplication") else { return -1 };
+    // SAFETY: `sharedApplication` and `applicationIconBadgeNumber` are UIApplication's own methods with these
+    // signatures; the caller runs this on the main thread, as UIKit requires
+    unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return -1;
+        }
+        let n: objc2_foundation::NSInteger = msg_send![app, applicationIconBadgeNumber];
+        n as i64
+    }
 }

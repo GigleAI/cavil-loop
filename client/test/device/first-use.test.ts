@@ -201,20 +201,21 @@ if (device === 'ios') {
         expect(filesContaining(data, token)).toEqual([]);
       }, 2 * LIMIT_MS + 60_000);
 
-      // GitHub#778: what the system does when the app leaves the foreground and comes back reaches the window: a read at
-      // once (no timed beat comes for an hour here), and the icon's number is 收件箱's 待我处理 (the shell records every
-      // number it sets in test mode, and still sets it). Runs on the profile the start above signed in and read on.
-      it(`${udid}: back from the background it reads at once; the icon shows what waits on the account`, async () => {
+      // GitHub#778: the app icon's number on a phone is 收件箱's 待我处理, and it needs the person's permission. Judged on
+      // what the shell records in test mode for each setting (src-tauri/src/desktop.rs `badgeSet`): whether it asked
+      // the person, how the setting ended, and the number the system holds on the icon afterwards (UIKit's own read,
+      // not the number the app wished for). Permissions are set on the simulator the way a person sets them in
+      // Settings, with applesimutils (scripts/ios-sim-check.sh installs it). The three steps run in this order on the
+      // profile the starts above signed in and read on.
+      const ui = (udid: string) => {
         const alerts = join(container(udid), 'tmp', 'cavil-alerts.jsonl');
-        rmSync(alerts, { force: true });
-        const badges = () =>
-          (existsSync(alerts) ? readFileSync(alerts, 'utf8') : '')
+        const ops = () => (existsSync(alerts) ? readFileSync(alerts, 'utf8') : '');
+        const sets = () =>
+          ops()
             .split('\n')
             .filter(Boolean)
             .map((l) => JSON.parse(l))
-            .filter((r) => r.op === 'badge')
-            .map((r) => r.count as number);
-        const ops = () => (existsSync(alerts) ? readFileSync(alerts, 'utf8') : '');
+            .filter((r) => r.op === 'badgeSet') as { count: number; asked: boolean; result: string; shown: number }[];
         const waitFor = async (what: string, ok: () => boolean, ms = 60_000) => {
           const until = Date.now() + ms;
           while (!ok()) {
@@ -223,30 +224,79 @@ if (device === 'ios') {
           }
         };
         const env = { ...process.env, ...simEnv(), SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts, SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000' };
-        // the recording's repository has no labelled item: one waits on the account before the start, so the number
-        // proved is not just the 0 every start sets first
-        labelForAccount();
-        const expected = waitingOnAccount();
-        expect(expected).toBeGreaterThan(0);
-        execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
-        try {
-          await waitFor(`the icon number ${expected}`, () => badges().includes(expected));
-          // to the background (another app in front); meanwhile an item gets the label and the account as assignee
-          execFileSync('xcrun', ['simctl', 'launch', udid, 'com.apple.Preferences'], { stdio: 'ignore' });
-          await waitFor('the app in the background', () => ops().includes('"op":"inactive"'), 30_000);
-          labelForAccount();
-          const before = fake.log.length;
-          // back in front: the same running app, not a new start
-          execFileSync('xcrun', ['simctl', 'launch', udid, bundle], { env, stdio: 'ignore' });
-          await waitFor('the return reported', () => ops().includes('"op":"resumed"'), 30_000);
-          await waitFor('a read after the return', () => fake.log.slice(before).some((l) => l.path.startsWith('/api/')), 20_000);
-          await waitFor(`the icon number ${expected + 1}`, () => badges().includes(expected + 1), 30_000);
-        } finally {
+        const start = () => {
+          rmSync(alerts, { force: true });
+          execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
+        };
+        const stop = () => {
           try {
             execFileSync('xcrun', ['simctl', 'terminate', udid, bundle], { stdio: 'ignore' });
           } catch {
             /* already gone */
           }
+        };
+        const permit = (yes: boolean) => execFileSync('applesimutils', ['--byId', udid, '--bundle', bundle, '--setPermissions', `notifications=${yes ? 'YES' : 'NO'}`], { stdio: 'ignore' });
+        return { ops, sets, waitFor, env, start, stop, permit };
+      };
+
+      it(`${udid}: never decided, the icon number asks the person, and claims nothing while unanswered`, async () => {
+        const u = ui(udid);
+        // the recording's repository has no labelled item: one waits on the account, so the number is not just 0
+        labelForAccount();
+        const expected = waitingOnAccount();
+        expect(expected).toBeGreaterThan(0);
+        u.start();
+        try {
+          await u.waitFor(`a setting of ${expected} (it waits up to a minute for each answer)`, () => u.sets().some((r) => r.count === expected), 200_000);
+          // the system's question is on screen now (kept with the check's screenshots)
+          try {
+            execFileSync('xcrun', ['simctl', 'io', udid, 'screenshot', join('test-results', 'ios', `${udid}-asking.png`)], { stdio: 'ignore' });
+          } catch {
+            /* a picture only */
+          }
+          const sets = u.sets();
+          expect(sets.some((r) => r.asked)).toBe(true);
+          // nobody answered: no setting says it was set, and the system holds no such number
+          expect(sets.every((r) => r.result === 'not-allowed')).toBe(true);
+          expect(sets.find((r) => r.count === expected)!.shown).not.toBe(expected);
+        } finally {
+          u.stop();
+        }
+      }, 5 * 60_000);
+
+      it(`${udid}: not allowed in Settings, the app says so and does not ask again`, async () => {
+        const u = ui(udid);
+        u.permit(false);
+        const expected = waitingOnAccount();
+        u.start();
+        try {
+          await u.waitFor(`a setting of ${expected}`, () => u.sets().some((r) => r.count === expected));
+          const r = u.sets().find((x) => x.count === expected)!;
+          expect(r).toMatchObject({ asked: false, result: 'not-allowed' });
+        } finally {
+          u.stop();
+        }
+      }, 3 * 60_000);
+
+      it(`${udid}: allowed, the system holds what waits on the account; back from the background it reads at once and the number follows`, async () => {
+        const u = ui(udid);
+        u.permit(true);
+        const expected = waitingOnAccount();
+        u.start();
+        try {
+          await u.waitFor(`the icon showing ${expected}`, () => u.sets().some((r) => r.count === expected && r.result === 'set' && r.shown === expected));
+          // to the background (another app in front); meanwhile an item gets the label and the account as assignee
+          execFileSync('xcrun', ['simctl', 'launch', udid, 'com.apple.Preferences'], { stdio: 'ignore' });
+          await u.waitFor('the app in the background', () => u.ops().includes('"op":"inactive"'), 30_000);
+          labelForAccount();
+          const before = fake.log.length;
+          // back in front: the same running app, not a new start
+          execFileSync('xcrun', ['simctl', 'launch', udid, bundle], { env: u.env, stdio: 'ignore' });
+          await u.waitFor('the return reported', () => u.ops().includes('"op":"resumed"'), 30_000);
+          await u.waitFor('a read after the return', () => fake.log.slice(before).some((l) => l.path.startsWith('/api/')), 20_000);
+          await u.waitFor(`the icon showing ${expected + 1}`, () => u.sets().some((r) => r.count === expected + 1 && r.result === 'set' && r.shown === expected + 1), 30_000);
+        } finally {
+          u.stop();
         }
       }, 4 * 60_000);
     }

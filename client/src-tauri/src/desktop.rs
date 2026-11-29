@@ -349,9 +349,26 @@ pub async fn desktop_badge<R: Runtime>(app: AppHandle<R>, count: i64) -> Result<
     if let Some(w) = app.get_webview_window("main") {
         w.set_badge_count(if count > 0 { Some(count) } else { None }).map_err(|e| e.to_string())?;
     }
-    // GitHub#778: the number on the app's icon on the home screen (the window has no badge of its own there)
+    // GitHub#778: the number on the app's icon on the home screen (the window has no badge of its own there). It needs
+    // the person's permission (asked the first time); test mode also records how it ended and the number the system
+    // holds afterwards, so a check compares that with what was asked — not this call's own wish.
     #[cfg(target_os = "ios")]
-    crate::apple::set_badge(count.max(0));
+    {
+        let (asked, result) = crate::apple::set_badge(count.max(0)).await;
+        if d.hooks.record.is_some() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let shown = match app.run_on_main_thread(move || {
+                let _ = tx.send(crate::apple::shown_badge());
+            }) {
+                Ok(()) => rx.await.unwrap_or(-1),
+                Err(_) => -1,
+            };
+            d.record(json!({ "op": "badgeSet", "count": count, "asked": asked, "result": result.kind(), "shown": shown }));
+        }
+        if let Some(m) = result.message() {
+            return Err(m);
+        }
+    }
     // Windows has no badge number: a picture of it over the taskbar icon (GitHub#577)
     #[cfg(windows)]
     crate::win::set_badge(&app, count)?;

@@ -6,7 +6,9 @@
 #   3. one iPhone and one iPad simulator booted, the app installed on both
 #   4. test/device/first-use.test.ts against them: sign in against the fake GitHub, read, 收件箱 shown (the
 #      iPhone in the narrow layout, the full-screen iPad in the wide one); a second start finds the
-#      sign-in in the keychain; the token is in no file of the app's data folder
+#      sign-in in the keychain; the token is in no file of the app's data folder; then the icon number: never decided it
+#      asks the person, not allowed it says so, allowed the system holds 收件箱's 待我处理, and a return from the
+#      background reads at once (applesimutils sets the notification permission as a person would in Settings)
 # A screenshot of each device is left in test-results/ios/ (best effort).
 #
 #   bash scripts/ios-sim-check.sh
@@ -17,6 +19,8 @@ mkdir -p "$out"
 
 echo "== 1. the Xcode project and the simulator build"
 command -v xcodegen >/dev/null || brew install xcodegen
+# permissions on the simulator as a person sets them in Settings (notifications: allowed / not), for the icon-number steps
+command -v applesimutils >/dev/null || { brew tap wix/brew && brew install applesimutils; }
 node scripts/build.mjs
 if [ ! -d src-tauri/gen/apple ]; then
   npx tauri ios init --ci
