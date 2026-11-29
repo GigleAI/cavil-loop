@@ -57,7 +57,7 @@ interface Run {
  * start one program, wait for its CAVIL_SMOKE line (or the limit), stop it. `note`: another place the
  * line may appear (iOS: the app's own log file, src-tauri/src/lib.rs `smoke_note`), read every 500 ms.
  */
-function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?: () => void, note?: () => string): Promise<Run> {
+function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?: () => void, note?: () => string, startMs?: number): Promise<Run> {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
@@ -66,6 +66,8 @@ function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (started) clearTimeout(started);
+      if (poll) clearInterval(poll);
       stop?.();
       p.kill();
       resolve(r);
@@ -81,6 +83,12 @@ function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?
       check();
     };
     const poll = note ? setInterval(check, 500) : null;
+    // `startMs`: the app's own log must say it started by then, or this launch never got going
+    const started = startMs
+      ? setTimeout(() => {
+          if (!/^start: /m.test(note?.() ?? '')) finish({ ok: false, line: NOT_STARTED, output: all() });
+        }, startMs)
+      : null;
     p.on('exit', () => poll && clearInterval(poll));
     p.stdout.on('data', look);
     p.stderr.on('data', look);
@@ -96,6 +104,9 @@ function runUntilLine(cmd: string, args: string[], env: NodeJS.ProcessEnv, stop?
     }, LIMIT_MS);
   });
 }
+
+/** the simulator never got the app going (a white screen; seen on CI: the app's own log stays empty) */
+const NOT_STARTED = '(the app did not start: its own log has no start line)';
 
 const tail = (r: Run) => `${r.line}\n--- output (last 40 lines) ---\n${r.output.split('\n').slice(-40).join('\n')}`;
 
@@ -120,7 +131,14 @@ if (device === 'ios') {
   const devices = (process.env.CAVIL_IOS_DEVICES ?? '').split(',').filter(Boolean).map((d) => d.split('='));
   const simEnv = () => Object.fromEntries(Object.entries(testEnv()).map(([k, v]) => [`SIMCTL_CHILD_${k}`, v]));
   const container = (udid: string) => execFileSync('xcrun', ['simctl', 'get_app_container', udid, bundle, 'data'], { encoding: 'utf8' }).trim();
-  const launch = (udid: string) => {
+  /** one start of the app; a start the simulator never got going is tried once more (only that: any line the app wrote counts) */
+  const launch = async (udid: string): Promise<Run> => {
+    const first = await launchOnce(udid);
+    if (first.line !== NOT_STARTED) return first;
+    console.log(`${udid}: the app did not start, launching it once more`);
+    return launchOnce(udid);
+  };
+  const launchOnce = (udid: string) => {
     const note = join(container(udid), 'tmp', 'cavil-smoke.log');
     rmSync(note, { force: true });
     return runUntilLine(
@@ -135,6 +153,7 @@ if (device === 'ios') {
         }
       },
       () => (existsSync(note) ? readFileSync(note, 'utf8') : '(none yet)'),
+      90_000,
     );
   };
 
