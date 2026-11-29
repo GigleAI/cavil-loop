@@ -12,6 +12,8 @@
 //   - remote daemon: every desktop system
 //   - background reminder (the phone's system-woken refresh): none of them — a desktop keeps
 //     syncing with its window closed instead
+//   - the icon's number counts 收件箱's 待我处理 (GitHub#778): a phone's home-screen icon is where a person
+//     sees what waits on them; a desktop's Dock / taskbar number stays the unread count (GitHub#185)
 // A phone or tablet (iOS, Android) runs no daemon, has no login items and is updated by its store:
 // everything is off there until the sub-items that bring each part (background refresh, remote
 // daemon) turn it on.
@@ -26,15 +28,16 @@ pub struct Capabilities {
     pub self_update: bool,
     pub background_refresh: bool,
     pub remote_daemon: bool,
+    pub inbox_badge: bool,
 }
 
 pub fn for_os(os: &str) -> Capabilities {
     match os {
-        "macos" => Capabilities { local_daemon: true, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true },
-        "windows" => Capabilities { local_daemon: false, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true },
-        "ios" | "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false },
+        "macos" => Capabilities { local_daemon: true, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false },
+        "windows" => Capabilities { local_daemon: false, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false },
+        "ios" | "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false, inbox_badge: true },
         // Linux and every other desktop system
-        _ => Capabilities { local_daemon: true, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: true },
+        _ => Capabilities { local_daemon: true, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: true, inbox_badge: false },
     }
 }
 
@@ -46,12 +49,12 @@ mod tests {
     #[test]
     fn every_system_says_what_it_does_today() {
         let row = |os: &str| serde_json::to_value(for_os(os)).unwrap();
-        assert_eq!(row("macos"), json!({ "localDaemon": true, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true }));
-        assert_eq!(row("windows"), json!({ "localDaemon": false, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true }));
-        assert_eq!(row("linux"), json!({ "localDaemon": true, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": true }));
+        assert_eq!(row("macos"), json!({ "localDaemon": true, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
+        assert_eq!(row("windows"), json!({ "localDaemon": false, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
+        assert_eq!(row("linux"), json!({ "localDaemon": true, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
         assert_eq!(row("freebsd"), row("linux"));
         for os in ["ios", "android"] {
-            assert_eq!(row(os), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false }), "{os}");
+            assert_eq!(row(os), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false, "inboxBadge": true }), "{os}");
         }
     }
 }

@@ -21,10 +21,12 @@
 // GitHub#773: the table shows 收件箱's PRs under their issues, an issue not listed itself brought along as context
 // (`inboxNest` in data/table.ts). That is layout only: this list, and so the number and the dot, never holds it.
 
-import type { InboxThread, Item } from '../shared/types';
+import type { HandBackLabels, InboxThread, Item } from '../shared/types';
 import type { MineFilter } from '../shared/uiPrefs';
 import { mineOnly } from '../shared/filter';
-import { isPending } from './pending';
+import { DEFAULT_PENDING_LABEL, isPending } from './pending';
+import { parkedKeys } from './flowTally';
+import { handBackFor, type RepoLabels } from '../shared/repoLabels';
 import { t } from '../shared/i18n';
 
 /** The table's saved slice for each list. A repository's name always has a "/", these never do. */
@@ -95,6 +97,21 @@ export function inboxList(
     }
   }
   return out.sort(newestFirst);
+}
+
+/**
+ * GitHub#778: 收件箱's 待我处理 over everything the board holds — the number a phone's app icon shows (the shell's
+ * list says so, `inboxBadge`). The table's 收件箱 number with the same rules (`inboxList`, `inboxParts`, the parked
+ * switch through `parkedKeys`), only without a search: the icon cannot know what the window searched for.
+ */
+export function waitingOnMe(
+  items: readonly Item[],
+  s: { mineFilter: MineFilter; viewer: string | null; handBack: HandBackLabels; repoLabels: RepoLabels; showParked: boolean },
+): number {
+  const labels = { handBack: s.handBack, repoLabels: s.repoLabels };
+  const parked = s.showParked ? new Set<string>() : parkedKeys(items, s.handBack.later, (repo) => handBackFor(labels, repo).later);
+  const shown = parked.size ? items.filter((it) => !parked.has(it.key)) : items;
+  return inboxParts(inboxList(shown, [], s.mineFilter, s.viewer, (repo) => handBackFor(labels, repo).human.trim() || DEFAULT_PENDING_LABEL)).pending.length;
 }
 
 /** GitHub#768: 收件箱 split by why a row is there, each part in the list's order. */

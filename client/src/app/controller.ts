@@ -123,7 +123,7 @@ import { readProjectChoices } from '../data/projectChoices';
 import { parseReleaseImage, type ImageResult } from '../shared/images';
 import { proxyFetch, type Backend, type BackendInit, type FreshOut, type FreshResult, type GrantInfo } from '../backend/backend';
 import { PendingTracker, itemAlertText } from '../data/pending';
-import { normalizeDoneDays, validDoneDays, type InboxThread } from '../data/inbox';
+import { normalizeDoneDays, validDoneDays, waitingOnMe, type InboxThread } from '../data/inbox';
 import { ActivityTracker, COMMENT_READS_PER_ROUND, activityText, parseComment, parseThreads, threadWebUrl, type CommentFacts, type Covering, type Thread } from '../data/notifications';
 import type { Alert, Delivery, Desktop, DesktopEvent, UpdateStatus } from './desktop';
 import type { WindowFrame } from '../shared/ipc';
@@ -851,6 +851,7 @@ export class Controller {
     this.state = { ...this.state, ...patch };
     this.refreshDerived();
     for (const l of this.listeners) l(this.state);
+    this.badgeFollow();
   }
 
   /**
@@ -1364,7 +1365,36 @@ export class Controller {
 
   private badge(): void {
     // the count as it is when the call goes out; a badge that cannot be set must not break a sync round
-    this.toDesktop((d) => d.setBadge(this.unreadNow()))?.catch(() => {});
+    const n = this.badgeNumber();
+    this.badgeSent = n;
+    this.toDesktop((d) => d.setBadge(n))?.catch(() => {});
+  }
+
+  /** the number last handed to the shell for the app icon (null: none yet) */
+  private badgeSent: number | null = null;
+  private badgeQueued = false;
+
+  /**
+   * GitHub#778: the app icon's number. Where the shell's list says so (`inboxBadge`: a phone's home-screen icon), it is
+   * 收件箱's 待我处理 (`waitingOnMe`, the table's own rules) and follows every change — a read, a label put on or taken
+   * off, the 「只看我的」 conditions, signing out. Elsewhere it stays the unread items (GitHub#185), which only the
+   * calls of `badge` move.
+   */
+  private badgeNumber(): number {
+    if (!this.state.capabilities?.inboxBadge) return this.unreadNow();
+    if (!this.signedIn) return 0;
+    const s = this.state;
+    return waitingOnMe(this.getBoardData().items, { mineFilter: s.mineFilter, viewer: s.viewer, handBack: s.handBack, repoLabels: s.repoLabels, showParked: s.view.showParked });
+  }
+
+  /** GitHub#778: after a change of state, the 待我处理 number goes out when it moved — once for the changes of one moment */
+  private badgeFollow(): void {
+    if (!this.state.capabilities?.inboxBadge || this.badgeQueued) return;
+    this.badgeQueued = true;
+    queueMicrotask(() => {
+      this.badgeQueued = false;
+      if (this.state.capabilities?.inboxBadge && this.badgeNumber() !== this.badgeSent) this.badge();
+    });
   }
 
   /**
@@ -1844,6 +1874,12 @@ export class Controller {
         // GitHub#522: the detail in front is looked at again now that the window is
         if (this.shownItem) this.itemSeen(this.shownItem);
       }
+      return;
+    }
+    if (ev.kind === 'resumed') {
+      // GitHub#778: a phone's app came back to the foreground — what it shows may be old: a round now, not at the next
+      // beat (`syncNow`: a round already running takes it over, as for every other ask)
+      if (this.signedIn) void this.syncNow();
       return;
     }
     if (ev.kind === 'tick') {

@@ -664,6 +664,17 @@ pub fn run() {
                     desktop::set_active(w.app_handle(), false);
                 }
             }
+            // GitHub#778, a phone: the app went to the background / came back to the foreground. Back in front is
+            // "looked at" as a window switched to is, and the window syncs at once (what it shows may be old).
+            #[cfg(mobile)]
+            match ev {
+                WindowEvent::Resumed if w.label() == "main" => {
+                    desktop::set_active(w.app_handle(), true);
+                    desktop::resumed(w.app_handle());
+                }
+                WindowEvent::Suspended if w.label() == "main" => desktop::set_active(w.app_handle(), false),
+                _ => {}
+            }
             // the user switched to the window, or away from it (GitHub#185: the unread badge)
             if let WindowEvent::Focused(focused) = ev {
                 if w.label() == "main" {

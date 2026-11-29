@@ -28,7 +28,7 @@ import { HarnessBackend } from '../support/harness';
 import { PendingTracker } from '../../src/data/pending';
 import { startFakeGitHub, FakeGitHub, loadCavilProjectPages, loadCavilRepoIssues } from '../fake-github/server';
 import { FAKE_TOKEN, FIXTURE_NOW, item, tempDir, trustedList } from './helpers';
-import type { SourceSnapshot } from '../../src/shared/types';
+import type { Capabilities, SourceSnapshot } from '../../src/shared/types';
 import { waitUntil } from '../support/wait';
 
 const PROJECT_URL = 'https://github.com/orgs/GigleAI/projects/11';
@@ -62,7 +62,7 @@ interface Harness {
 }
 
 async function signedIn(
-  opts: { sources?: string[]; seed?: Record<string, unknown>; clock?: { t: number }; delivery?: { refuse: string | null }; loginItem?: boolean | null } = {},
+  opts: { sources?: string[]; seed?: Record<string, unknown>; clock?: { t: number }; delivery?: { refuse: string | null }; loginItem?: boolean | null; /** GitHub#778: what the shell says this device can do */ capabilities?: Capabilities } = {},
 ): Promise<Harness> {
   // a restart reads the files: every earlier app of this test has finished writing its settings
   await Promise.all(controllers.map((c) => c.settled()));
@@ -111,6 +111,7 @@ async function signedIn(
     windowFrame: async () => ({ overlay: false, fullscreen: false }),
     startDrag: async () => {},
     toggleZoom: async () => {},
+    ...(opts.capabilities ? { capabilities: async () => opts.capabilities! } : {}),
   };
   const c = await createController({ backend, endpoints, now: () => clock.t, defaultClientId: '', desktop });
   controllers.push(c);
@@ -1463,5 +1464,145 @@ describe('details read ahead of the click (GitHub#328)', () => {
     await round(h);
     expect(labelledOnBoard(h, OPEN_NEW)).toBe(true);
     expect(detailReads()).toEqual([]);
+  });
+});
+
+// GitHub#778: on a phone the app icon's number is 收件箱's 待我处理, and coming back to the foreground reads GitHub at
+// once. The same controller, real back end and fake GitHub as above; only the shell's list of what the device can do
+// differs (the iOS answer, crates/core/src/capabilities.rs `for_os("ios")`). A desktop keeps the unread badge.
+// 收件箱 holds what concerns the signed-in account (the 「只看我的」 conditions apply whatever its switch: written by
+// it or assigned to it), so the number expected here is counted from the board by that rule, independently of the
+// client's own code; the items these tests label get the account as assignee on the fake, as on GitHub.
+const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: false, remoteDaemon: false, inboxBadge: true };
+const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false };
+
+describe('a phone: the icon counts what waits, a return to the foreground reads at once (GitHub#778)', () => {
+  /** the shell's answers have landed (the badge follows a change one moment later) */
+  const landed = async (h: Harness) => {
+    await settle();
+    await h.c.desktopSettled();
+  };
+  /** the API requests the fake has answered so far */
+  const apiReads = () => fake.log.filter((l) => l.path.startsWith('/api/')).length;
+  const same = (a: string | null, b: string | null) => a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
+  /** labelled items on the board written by or assigned to the signed-in account */
+  const waiting = (h: Harness) => {
+    const me = h.c.getState().viewer;
+    return h.c.getBoardData().items.filter((i) => i.labels.some((l) => l.name === LABEL) && (same(i.author, me) || i.assignees.some((a) => same(a, me)))).length;
+  };
+  /** assign the item to `login` on GitHub (the fake): the Project item and the repository's issue */
+  function assign(number: number, login: string, clock: { t: number }) {
+    const when = new Date(clock.t).toISOString();
+    for (const pg of fake.state.projects.get('org/gigleai/11')!)
+      for (const n of pg.items.nodes)
+        if (n.content?.number === number && n.content.repository?.nameWithOwner === REPO) {
+          n.content.assignees = { nodes: [{ login }] };
+          n.content.updatedAt = when;
+        }
+    for (const i of fake.state.repos.get('gigleai/cavil-loop')!)
+      if (i.number === number) {
+        i.assignees = [{ login }];
+        i.assignee = { login };
+        i.updated_at = when;
+      }
+  }
+  /** a start on the phone, signed in as the fake's account, with OPEN_NEW assigned to it but not labelled yet */
+  async function phone(): Promise<Harness> {
+    assign(OPEN_NEW, fake.state.viewer, { t: FIXTURE_NOW - 3_600_000 });
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    return h;
+  }
+
+  it('the icon shows 收件箱\'s 待我处理 from the first read on, keeps it when the app is looked at, follows labels put on and taken off, and goes to 0 on sign-out', async () => {
+    const h = await phone();
+    expect(h.c.getState().capabilities).toEqual(PHONE);
+    const n = waiting(h);
+    // "did happen": the recording has items that wait on the account, and fewer than all the pending ones
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThan(h.c.getState().pendingCount);
+    expect(h.badge()).toBe(n);
+    // looked at (the app in front): the to-dos are still there, so is the number
+    h.c.onDesktopEvent({ kind: 'active' });
+    await landed(h);
+    expect(h.badge()).toBe(n);
+    // a label put on an item assigned to the account, then a read: one more
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    await h.c.syncNow();
+    await landed(h);
+    expect(labelledOnBoard(h, OPEN_NEW)).toBe(true);
+    expect(waiting(h)).toBe(n + 1);
+    expect(h.badge()).toBe(n + 1);
+    // a label put on an item that is somebody else's: the number does not move (it is pending, not waiting on me)
+    setLabel(OPEN_NEW2, true, h.clock);
+    h.clock.t += 60_000;
+    await h.c.syncNow();
+    await landed(h);
+    expect(labelledOnBoard(h, OPEN_NEW2)).toBe(true);
+    expect(h.badge()).toBe(n + 1);
+    // handled (the label taken off), then a read: one fewer
+    setLabel(OPEN_NEW, false, h.clock);
+    h.clock.t += 60_000;
+    await h.c.syncNow();
+    await landed(h);
+    expect(labelledOnBoard(h, OPEN_NEW)).toBe(false);
+    expect(h.badge()).toBe(n);
+    // signed out: nothing waits on anybody here any more
+    await h.c.logout();
+    await landed(h);
+    expect(h.badge()).toBe(0);
+  });
+
+  it('a start on a profile that already read shows the number again without waiting for a change', async () => {
+    const first = await phone();
+    const n = waiting(first);
+    expect(first.badge()).toBe(n);
+    first.c.stopTimer();
+    const again = await signedIn({ capabilities: PHONE });
+    await again.c.start();
+    await landed(again);
+    expect(again.c.getState().sources.length).toBe(2);
+    expect(again.badge()).toBe(n);
+  });
+
+  it('back in the foreground: a round at once, without a beat — the item labelled meanwhile is on the board and in the number', async () => {
+    const h = await phone();
+    const n = waiting(h);
+    // to the background; meanwhile someone labels an item assigned to the account on GitHub
+    h.c.onDesktopEvent({ kind: 'inactive' });
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 5_000;
+    const before = apiReads();
+    // back: no beat comes, the shell only says the app is in front again
+    h.c.onDesktopEvent({ kind: 'active' });
+    h.c.onDesktopEvent({ kind: 'resumed' });
+    await waitUntil(() => labelledOnBoard(h, OPEN_NEW), 'the labelled item read after the return');
+    await landed(h);
+    expect(apiReads()).toBeGreaterThan(before);
+    expect(h.badge()).toBe(n + 1);
+  });
+
+  it('a return before sign-in reads nothing', async () => {
+    const h = await signedIn({ capabilities: PHONE });
+    const before = apiReads();
+    h.c.onDesktopEvent({ kind: 'resumed' });
+    await landed(h);
+    expect(apiReads()).toBe(before);
+  });
+
+  it('a desktop keeps the unread badge: the same first read leaves it at 0, and looking at the app clears it', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: MAC });
+    await h.c.start();
+    await landed(h);
+    expect(h.c.getState().pendingCount).toBe(U);
+    expect(h.badge()).toBe(0);
+    setLabel(OPEN_NEW, true, h.clock);
+    await tick(h);
+    expect(h.badge()).toBe(1);
+    h.c.onDesktopEvent({ kind: 'active' });
+    await landed(h);
+    expect(h.badge()).toBe(0);
   });
 });

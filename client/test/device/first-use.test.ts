@@ -126,6 +126,26 @@ function filesContaining(dir: string, needle: string): string[] {
   return out;
 }
 
+const same = (a: unknown, b: string) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
+const LABEL = 'pending/human';
+/** the repository's issues on the fake */
+const repoIssues = (): any[] => fake.state.repos.get(SOURCE.toLowerCase())!;
+/** 收件箱's 待我处理 as the fake holds it: issues carrying the label, written by or assigned to the signed-in account */
+function waitingOnAccount(): number {
+  const me = fake.state.viewer;
+  return repoIssues().filter((i) => i.labels.some((l: any) => (l.name ?? l) === LABEL) && (same(i.user?.login, me) || (i.assignees ?? []).some((a: any) => same(a.login, me)))).length;
+}
+/** one open issue without the label gets it and the account as assignee, updated now (as on GitHub) */
+function labelForAccount(): void {
+  const me = fake.state.viewer;
+  const it = repoIssues().find((i) => i.state === 'open' && !i.pull_request && !i.labels.some((l: any) => (l.name ?? l) === LABEL));
+  if (!it) throw new Error('the recording has no open issue without the label');
+  it.labels = [...it.labels, { name: LABEL, color: 'ededed' }];
+  it.assignees = [{ login: me }];
+  it.assignee = { login: me };
+  it.updated_at = new Date().toISOString();
+}
+
 if (device === 'ios') {
   const bundle = process.env.CAVIL_IOS_BUNDLE ?? '';
   const devices = (process.env.CAVIL_IOS_DEVICES ?? '').split(',').filter(Boolean).map((d) => d.split('='));
@@ -180,6 +200,52 @@ if (device === 'ios') {
         expect(existsSync(data), data).toBe(true);
         expect(filesContaining(data, token)).toEqual([]);
       }, 2 * LIMIT_MS + 60_000);
+
+      // GitHub#778: what the system does when the app leaves the foreground and comes back reaches the window: a read at
+      // once (no timed beat comes for an hour here), and the icon's number is 收件箱's 待我处理 (the shell records every
+      // number it sets in test mode, and still sets it). Runs on the profile the start above signed in and read on.
+      it(`${udid}: back from the background it reads at once; the icon shows what waits on the account`, async () => {
+        const alerts = join(container(udid), 'tmp', 'cavil-alerts.jsonl');
+        rmSync(alerts, { force: true });
+        const badges = () =>
+          (existsSync(alerts) ? readFileSync(alerts, 'utf8') : '')
+            .split('\n')
+            .filter(Boolean)
+            .map((l) => JSON.parse(l))
+            .filter((r) => r.op === 'badge')
+            .map((r) => r.count as number);
+        const ops = () => (existsSync(alerts) ? readFileSync(alerts, 'utf8') : '');
+        const waitFor = async (what: string, ok: () => boolean, ms = 60_000) => {
+          const until = Date.now() + ms;
+          while (!ok()) {
+            if (Date.now() > until) throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}`);
+            await new Promise((r) => setTimeout(r, 500));
+          }
+        };
+        const env = { ...process.env, ...simEnv(), SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts, SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000' };
+        execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], { env, stdio: 'ignore' });
+        try {
+          const expected = waitingOnAccount();
+          expect(expected).toBeGreaterThan(0);
+          await waitFor(`the icon number ${expected}`, () => badges().includes(expected));
+          // to the background (another app in front); meanwhile an item gets the label and the account as assignee
+          execFileSync('xcrun', ['simctl', 'launch', udid, 'com.apple.Preferences'], { stdio: 'ignore' });
+          await waitFor('the app in the background', () => ops().includes('"op":"inactive"'), 30_000);
+          labelForAccount();
+          const before = fake.log.length;
+          // back in front: the same running app, not a new start
+          execFileSync('xcrun', ['simctl', 'launch', udid, bundle], { env, stdio: 'ignore' });
+          await waitFor('the return reported', () => ops().includes('"op":"resumed"'), 30_000);
+          await waitFor('a read after the return', () => fake.log.slice(before).some((l) => l.path.startsWith('/api/')), 20_000);
+          await waitFor(`the icon number ${expected + 1}`, () => badges().includes(expected + 1), 30_000);
+        } finally {
+          try {
+            execFileSync('xcrun', ['simctl', 'terminate', udid, bundle], { stdio: 'ignore' });
+          } catch {
+            /* already gone */
+          }
+        }
+      }, 4 * 60_000);
     }
   });
 } else {

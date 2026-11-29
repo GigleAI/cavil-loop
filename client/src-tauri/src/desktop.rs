@@ -19,7 +19,8 @@
 //   CAVIL_CLIENT_TEST_CONTROL_FILE   lines the test appends after the app started (what is already in
 //                                    the file at start is not read): "close" (closes the window the way the
 //                                    close button does) or "click <notification id>" (what a click on
-//                                    that notification does) or "resize <width> <height>" (the window
+//                                    that notification does) or "resume" (a phone's return to the
+//                                    foreground, GitHub#778) or "resize <width> <height>" (the window
 //                                    takes that size, GitHub#333), "quit" (the app quits the way its
 //                                    Quit menu item does) or "restart" (the restart an installed
 //                                    update asks for, updater::restart_now)
@@ -202,6 +203,14 @@ pub fn set_active<R: Runtime>(app: &AppHandle<R>, active: bool) {
     d.push(json!({ "kind": if active { "active" } else { "inactive" } }));
 }
 
+/// GitHub#778: a phone's app came back to the foreground — the window syncs now (also what a test's control file
+/// line `resume` does, on any system).
+pub fn resumed<R: Runtime>(app: &AppHandle<R>) {
+    let d = app.state::<Desktop>();
+    d.record(json!({ "op": "resumed" }));
+    d.push(json!({ "kind": "resumed" }));
+}
+
 pub fn show_main<R: Runtime>(app: &AppHandle<R>, why: &str) {
     if let Some(w) = app.get_webview_window("main") {
         #[cfg(desktop)]
@@ -273,6 +282,10 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
                     } else if line == "restart" {
                         #[cfg(desktop)]
                         crate::updater::restart_now(&app);
+                    } else if line == "resume" {
+                        // GitHub#778: what a phone's return to the foreground does (lib.rs, `WindowEvent::Resumed`)
+                        set_active(&app, true);
+                        resumed(&app);
                     } else if line == "activate" {
                         // the same handler the window's focus runs (a headless test display may never focus it)
                         set_active(&app, true);
