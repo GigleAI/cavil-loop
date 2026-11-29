@@ -6,7 +6,7 @@
 // notification threads reach the window) is in test/unit/inbox-controller.test.ts.
 
 import { describe, expect, it } from 'vitest';
-import { doneList, inboxList, mineScope, normalizeDoneDays, specialSlice, SLICE_DONE, SLICE_INBOX } from '../../src/data/inbox';
+import { doneList, inboxList, inboxNotes, inboxParts, mineScope, normalizeDoneDays, specialSlice, SLICE_DONE, SLICE_INBOX } from '../../src/data/inbox';
 import { buildTable } from '../../src/data/table';
 import { mineOnly } from '../../src/shared/filter';
 import { DEFAULT_TABLE } from '../../src/shared/viewSettings';
@@ -175,14 +175,15 @@ describe('the flat table', () => {
     const table = buildTable(all, [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', true, [], all, [], true, { kind: 'inbox', rows });
     expect(table.flat).toBe('inbox');
     expect(table.slice).toBe(SLICE_INBOX);
-    expect(table.groups).toHaveLength(1);
+    // GitHub#768: two groups, 待我处理 then GitHub 通知
+    expect(table.groups.map((g) => g.key)).toEqual(['flat:inbox:pending', 'flat:inbox:notified']);
     expect(table.groups[0].rows.map((r) => [r.item.number, r.depth, r.under])).toEqual([
       [2, 0, null],
       [3, 0, null],
       [1, 0, null],
-      [4, 0, null],
     ]);
-    expect(table.groups[0].rows.map((r) => r.why ?? null)).toEqual([null, null, null, 'assign']);
+    expect(table.groups[1].rows.map((r) => [r.item.number, r.depth, r.under, r.why])).toEqual([[4, 0, null, 'assign']]);
+    expect(table.groups[0].rows.every((r) => r.why === undefined)).toBe(true);
     expect(table.itemCount).toBe(4);
     // the repository list on the left is still counted from every item
     expect(table.slices?.map((s) => [s.value, s.count])).toEqual([
@@ -192,6 +193,44 @@ describe('the flat table', () => {
     // did differ: the same items laid out normally nest the sub-issue and the PR
     const normal = buildTable(all, [], { ...settings, slice: null }, '2026-11-28', true, [], all, [], false);
     expect(normal.groups.flatMap((g) => g.rows).some((r) => r.depth > 0)).toBe(true);
+  });
+
+  it('GitHub#768: 收件箱 in two parts — 2 pending, 2 only notified, 1 both: the number is 3, the dot is on, the item with both is in 待我处理 only', () => {
+    const p1 = pending(1, { author: ME, updatedAt: '2026-11-21T00:00:00Z' });
+    const p2 = pending(2, { author: ME, updatedAt: '2026-11-26T00:00:00Z' });
+    const both = pending(3, { author: ME, updatedAt: '2026-11-23T00:00:00Z' });
+    const n1 = item(R, 4, { author: ME, updatedAt: '2026-11-27T00:00:00Z' });
+    const n2 = item(S, 5, { author: ME, updatedAt: '2026-11-22T00:00:00Z' });
+    const all = [p1, p2, both, n1, n2];
+    const rows = inboxList(all, [th(n1.key, 'mention'), th(n2.key, 'review_requested'), th(both.key, 'mention')], pick(), ME, human);
+    const parts = inboxParts(rows);
+    expect(parts.pending.map((r) => r.item.number)).toEqual([2, 3, 1]);
+    expect(parts.notified.map((r) => [r.item.number, r.why])).toEqual([
+      [4, 'mention'],
+      [5, 'review_requested'],
+    ]);
+    const table = buildTable(all, [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', true, [], all, [], true, { kind: 'inbox', rows });
+    expect(table.groups.map((g) => [g.key, g.title, g.rows.map((r) => r.item.number), g.countless ?? false])).toEqual([
+      ['flat:inbox:pending', '待我处理', [2, 3, 1], false],
+      ['flat:inbox:notified', 'GitHub 通知', [4, 5], true],
+    ]);
+    // every row once: the item with both is not repeated under the notifications
+    expect(table.groups.flatMap((g) => g.rows.map((r) => r.item.number)).sort()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('GitHub#768: only notifications — the number is 0 and only the GitHub 通知 group shows; nothing — no group at all; 最近完成 stays one group', () => {
+    const n1 = item(R, 4, { author: ME });
+    const rows = inboxList([n1], [th(n1.key)], pick(), ME, human);
+    expect(inboxParts(rows).pending).toHaveLength(0);
+    expect(inboxParts(rows).notified).toHaveLength(1);
+    const only = buildTable([n1], [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', true, [], [n1], [], true, { kind: 'inbox', rows });
+    expect(only.groups.map((g) => g.key)).toEqual(['flat:inbox:notified']);
+    const none = buildTable([n1], [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', true, [], [n1], [], true, { kind: 'inbox', rows: [] });
+    expect(none.groups).toEqual([]);
+    expect(none.itemCount).toBe(0);
+    const d = item(R, 9, { author: ME, kind: 'pr', state: 'merged' });
+    const done = buildTable([d], [], { ...settings, slice: SLICE_DONE }, '2026-11-28', true, [], [d], [], true, { kind: 'done', rows: [{ item: d, why: null }] });
+    expect(done.groups.map((g) => [g.key, g.countless ?? false])).toEqual([['flat:done', false]]);
   });
 
   it('a saved special slice without its list (an older caller) is "all repositories", never a repository named @inbox', () => {
@@ -206,5 +245,19 @@ describe('the flat table', () => {
     expect(specialSlice(SLICE_DONE)).toBe('done');
     expect(specialSlice('o/r')).toBeNull();
     expect(specialSlice(null)).toBeNull();
+  });
+});
+
+describe('GitHub#768: what the line above 收件箱 says about the notifications', () => {
+  const base = { githubActivity: true, githubApp: false, inboxRead: true, problem: null as string | null };
+  it('not read at all: the setting off, a GitHub App sign-in, never read whole (refused or not) — a note, nothing stale', () => {
+    expect(inboxNotes({ ...base, githubActivity: false, problem: 'x' })).toEqual({ note: '设置里关掉了「也提醒 GitHub 上和我有关的新动态」', stale: null });
+    expect(inboxNotes({ ...base, githubApp: true })).toEqual({ note: '用 GitHub App 方式登录时读不了 GitHub 通知', stale: null });
+    expect(inboxNotes({ ...base, inboxRead: false })).toEqual({ note: '还没读到 GitHub 通知', stale: null });
+    expect(inboxNotes({ ...base, inboxRead: false, problem: 'Forbidden' })).toEqual({ note: 'GitHub 拒绝读取通知（Forbidden）', stale: null });
+  });
+  it('read before, refused now: no "not included" note — the reason, as stale; read and no refusal: nothing', () => {
+    expect(inboxNotes({ ...base, problem: 'Forbidden' })).toEqual({ note: null, stale: 'Forbidden' });
+    expect(inboxNotes(base)).toEqual({ note: null, stale: null });
   });
 });

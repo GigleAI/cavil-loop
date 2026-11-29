@@ -181,7 +181,10 @@ export function rowRef(item: Item, sectionRepo: string | null): string {
 
 /** GitHub#752: what the left column's 「收件箱」 / 「最近完成」 and the line above their list say */
 export interface TableLists {
+  /** 收件箱's number: the items waiting on the human (GitHub#768: notifications are not counted) */
   inbox: number;
+  /** GitHub#768: the rows there only for a GitHub notification (more than 0: a dot next to the number) */
+  inboxNotified: number;
   done: number;
   /** closed issues in 「最近完成」's range whose close reason is not known yet (left out of it) */
   unknown: number;
@@ -190,6 +193,11 @@ export interface TableLists {
   viewerKnown: boolean;
   /** why GitHub's notifications are not in 「收件箱」 now; null = they are */
   inboxNote: string | null;
+  /**
+   * GitHub#768: GitHub refused the latest read (its words), after an earlier one succeeded — the notifications
+   * listed are those of the last successful read; null = no such refusal
+   */
+  inboxStale: string | null;
 }
 
 /** GitHub#752: a 「收件箱」 row that is there because of a GitHub notification: its reason, in a few words */
@@ -231,7 +239,19 @@ function ListLine({ kind, lists, count }: { kind: SpecialSlice; lists: TableList
         <span data-testid="list-no-viewer">{t('还没读到登录账号，暂时列不出和我有关的条目')}</span>
       ) : kind === 'inbox' ? (
         <>
-          <span>{t('收件箱 · 和我有关、要处理的 {n} 条，按更新时间从新到旧', { n: count })}</span>
+          <span>
+            {t('收件箱 · 待我处理 {n} 条', { n: lists.inbox })}
+            {lists.inboxNotified > 0 && t('、GitHub 通知 {n} 条', { n: lists.inboxNotified })}
+            {t('，各按更新时间从新到旧')}
+          </span>
+          {lists.inboxStale && (
+            <span className="list-note" data-testid="inbox-stale">
+              {' · '}
+              {lists.inboxNotified > 0
+                ? t('GitHub 拒绝了最新一次读取通知（{why}），下面的通知是上次成功读到的', { why: lists.inboxStale })
+                : t('GitHub 拒绝了最新一次读取通知（{why}），上次成功读到的通知里没有要列的', { why: lists.inboxStale })}
+            </span>
+          )}
           {lists.inboxNote && (
             <span className="list-note" data-testid="inbox-note">
               {' · '}
@@ -651,8 +671,11 @@ export function TableView({
   const cols: TableColumn[] = flat && !saved.includes('repo') ? [...saved, 'repo'] : saved;
   // GitHub#765: a flat list numbers its rows in a first cell of its own — only shown, never a column of the view settings
   const span = cols.length + 1 + (flat ? 1 : 0);
-  const folded = new Set(folds[tb.groupBy] ?? []);
-  const toggle = (k: string) => void Promise.resolve(api().setTableFold(tb.groupBy, k, !folded.has(k))).catch(() => undefined);
+  // GitHub#768: 收件箱's two groups have heads of their own, folded apart from any grouping's groups
+  const heads = grouping !== 'none' || flat === 'inbox';
+  const foldBy: GroupBy = flat ? 'none' : tb.groupBy;
+  const folded = new Set(folds[foldBy] ?? []);
+  const toggle = (k: string) => void Promise.resolve(api().setTableFold(foldBy, k, !folded.has(k))).catch(() => undefined);
 
   // ---- dragging a row to another group (GitHub#294): the board's drag, rows for cards, groups for columns ----
   const canDrag = !flat && canWrite && Boolean(onDropPlan) && boardMode(tb.groupBy) !== null;
@@ -954,14 +977,14 @@ export function TableView({
     return (
     <tbody
       key={g.key}
-      className={[inRepo ? 'in-repo' : '', grouping !== 'none' ? 'grouped' : '', over === g.key ? 'drop-over' : ''].filter(Boolean).join(' ') || undefined}
+      className={[inRepo ? 'in-repo' : '', heads ? 'grouped' : '', over === g.key ? 'drop-over' : ''].filter(Boolean).join(' ') || undefined}
       data-testid="group"
       data-key={g.key}
       data-title={g.title}
       data-drop-over={over === g.key ? 'yes' : undefined}
       {...dropTarget(g)}
     >
-      {grouping !== 'none' && (
+      {heads && (
         // GitHub#229: the whole row folds; the arrow stays a button (Tab reaches it) and its click is this same one
         <tr className="group-head" data-testid="group-head" onClick={() => toggle(g.key)} title={folded.has(g.key) ? t('点一下展开这一组') : t('点一下收起这一组')}>
           <td colSpan={span}>
@@ -971,7 +994,7 @@ export function TableView({
             <b>
               <GroupTitle g={g} />
             </b>{' '}
-            <span className="count" data-testid="group-count">{countOf(g.rows.length, g.unread)}</span>
+            {!g.countless && <span className="count" data-testid="group-count">{countOf(g.rows.length, g.unread)}</span>}
             {g.current && <span className="current" data-testid="group-current">{t('当前')}</span>}
             {g.subtitle && <span className="small muted"> {g.subtitle}</span>}
           </td>
@@ -1004,7 +1027,7 @@ export function TableView({
             onDragEnd={endDrag}
           >
             {flat && (
-              // GitHub#765: the row's place in the list as shown now (sorted, searched); a click opens the item like the title
+              // GitHub#765: the row's place in the list as shown now (sorted, searched; GitHub#768: in 收件箱 each group counts from 1); a click opens the item like the title
               <td className="row-no" data-testid="row-no" {...{ [OPENS_ITEM]: '' }} onClick={() => onOpen(r.item.key)}>
                 {i + 1}
               </td>
@@ -1151,8 +1174,13 @@ export function TableView({
           {lists && (
             <>
               {/* GitHub#760: the list already shown, clicked again, goes back to the ordinary table (as 「全部」 does) */}
-              <button className={flat === 'inbox' ? 'slice on' : 'slice'} data-testid="slice-inbox" title={flat === 'inbox' ? t('再点一次回到全部条目') : t('等人处理的条目，和 GitHub 通知里还没读的、和我有关的条目；只列「只看我的」范围内的')} onClick={() => api().setView({ table: { slice: flat === 'inbox' ? null : SLICE_INBOX } })}>
-                <span className="slice-name">{t('收件箱')}</span> <span className={lists.inbox > 0 ? 'count hot' : 'count'} data-testid="slice-inbox-count">{lists.inbox}</span>
+              <button className={flat === 'inbox' ? 'slice on' : 'slice'} data-testid="slice-inbox" title={flat === 'inbox' ? t('再点一次回到全部条目') : t('等人处理的条目（数字只数这些），和 GitHub 通知里还没读的、和我有关的条目（有就亮小圆点）；只列「只看我的」范围内的')} onClick={() => api().setView({ table: { slice: flat === 'inbox' ? null : SLICE_INBOX } })}>
+                <span className="slice-name">{t('收件箱')}</span>{' '}
+                {/* GitHub#768: the number counts what waits on the human; GitHub notifications only light a dot next to it */}
+                <span className="slice-end">
+                  {lists.inboxNotified > 0 && <span className="inbox-dot" data-testid="slice-inbox-dot" title={t('另有 GitHub 通知，不计入数字')} aria-label={t('另有 GitHub 通知，不计入数字')} />}
+                  <span className={lists.inbox > 0 ? 'count hot' : 'count'} data-testid="slice-inbox-count">{lists.inbox}</span>
+                </span>
               </button>
               <button className={flat === 'done' ? 'slice on' : 'slice'} data-testid="slice-done" title={flat === 'done' ? t('再点一次回到全部条目') : t('最近 {n} 天内更新、已完成的条目；只列「只看我的」范围内的', { n: lists.days })} onClick={() => api().setView({ table: { slice: flat === 'done' ? null : SLICE_DONE } })}>
                 <span className="slice-name">{t('最近完成')}</span> <span className="count" data-testid="slice-done-count">{lists.done}</span>

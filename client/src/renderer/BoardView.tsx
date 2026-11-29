@@ -27,7 +27,7 @@ import { describeFailure, failureOf, hhmm } from '../shared/readFailure';
 import { CARRIED_TITLE, TableView } from './TableView';
 import { pinnedLabels } from '../shared/pickOrder';
 import { handBackFor } from '../shared/repoLabels';
-import { doneList, inboxList, specialSlice } from '../data/inbox';
+import { doneList, inboxList, inboxNotes, inboxParts, specialSlice } from '../data/inbox';
 import { DEFAULT_PENDING_LABEL } from '../data/pending';
 import type { TableLists } from './TableView';
 import { buildTable, repoSources } from '../data/table';
@@ -625,21 +625,18 @@ export function BoardView({
     [listBase, state.inboxThreads, state.mineFilter, state.viewer, handBack, repoLabels],
   );
   const done = useMemo(() => doneList(listBase, state.doneDays, now, state.mineFilter, state.viewer), [listBase, state.doneDays, now, state.mineFilter, state.viewer]);
+  // GitHub#768: the number counts only what waits on the human; the notifications get a dot (same list as the groups)
+  const inboxSplit = useMemo(() => inboxParts(inbox), [inbox]);
+  const notes = inboxNotes({ githubActivity: state.githubActivity, githubApp: state.signedInAppKind === 'github-app', inboxRead: state.inboxRead, problem: state.githubActivityProblem });
   const lists: TableLists = {
-    inbox: inbox.length,
+    inbox: inboxSplit.pending.length,
+    inboxNotified: inboxSplit.notified.length,
     done: done.rows.length,
     unknown: done.unknown,
     days: state.doneDays,
     viewerKnown: Boolean(state.viewer),
-    inboxNote: !state.githubActivity
-      ? t('设置里关掉了「也提醒 GitHub 上和我有关的新动态」')
-      : state.signedInAppKind === 'github-app'
-        ? t('用 GitHub App 方式登录时读不了 GitHub 通知')
-        : state.githubActivityProblem
-          ? t('GitHub 拒绝读取通知（{why}）', { why: state.githubActivityProblem })
-          : !state.inboxRead
-            ? t('还没读到 GitHub 通知')
-            : null,
+    inboxNote: notes.note,
+    inboxStale: notes.stale,
   };
   const table = useMemo(
     () =>

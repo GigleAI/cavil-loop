@@ -13,11 +13,16 @@
 //     on this machine, 7 by default). A closed issue whose close reason was not read is not counted as done:
 //     it is only counted, so the list can say how many it leaves out;
 //   - what the search box and 「显示稍后处理」 leave out stays out: callers pass the items after those.
+//
+// GitHub#768: 收件箱 is shown in two parts (`inboxParts`) — 待我处理 (the pending label: what the left column's
+// number counts) and GitHub 通知 (there only for a notification: a dot next to the number, never counted). Both
+// come from the one list, so the number, the dot and the two groups cannot disagree.
 
 import type { InboxThread, Item } from '../shared/types';
 import type { MineFilter } from '../shared/uiPrefs';
 import { mineOnly } from '../shared/filter';
 import { isPending } from './pending';
+import { t } from '../shared/i18n';
 
 /** The table's saved slice for each list. A repository's name always has a "/", these never do. */
 export const SLICE_INBOX = '@inbox';
@@ -87,6 +92,28 @@ export function inboxList(
     }
   }
   return out.sort(newestFirst);
+}
+
+/** GitHub#768: 收件箱 split by why a row is there, each part in the list's order. */
+export function inboxParts(list: readonly Listed[]): { pending: Listed[]; notified: Listed[] } {
+  const pending: Listed[] = [];
+  const notified: Listed[] = [];
+  for (const l of list) (l.why === 'pending' ? pending : notified).push(l);
+  return { pending, notified };
+}
+
+/**
+ * GitHub#768: what the line above 收件箱 says about GitHub's notifications. `note` = they are not in it at all, and
+ * why (the setting off, a GitHub App's sign-in, never read whole yet); `stale` = GitHub refused the latest read
+ * (its words) after one succeeded — what that read found stays listed (a failed read changes nothing, the
+ * controller's rule), so the line says the notifications are the last read's. A read that failed otherwise
+ * (network, GitHub's error) says nothing: the next round reads again, about a minute later.
+ */
+export function inboxNotes(s: { githubActivity: boolean; githubApp: boolean; inboxRead: boolean; problem: string | null }): { note: string | null; stale: string | null } {
+  if (!s.githubActivity) return { note: t('设置里关掉了「也提醒 GitHub 上和我有关的新动态」'), stale: null };
+  if (s.githubApp) return { note: t('用 GitHub App 方式登录时读不了 GitHub 通知'), stale: null };
+  if (!s.inboxRead) return { note: s.problem ? t('GitHub 拒绝读取通知（{why}）', { why: s.problem }) : t('还没读到 GitHub 通知'), stale: null };
+  return { note: null, stale: s.problem };
 }
 
 /** 最近完成, and how many closed issues in the same range were left out because their close reason is not known. */
