@@ -559,12 +559,15 @@ export interface FlatRow {
 
 /**
  * GitHub#773: 收件箱's two parts with every PR under its issue. The issue is the one the rest of the app links it
- * to (`carryIssues` / `nestPrs`, GitHub#155 / #275 / #622 — no second reading of the links). The rules:
+ * to (`prFollow` / `carryIssues`, GitHub#155 / #275 / #622 — no second reading of the links), read once for the
+ * whole 收件箱; the parts only lay that one reading out (PR #775 review round 1: nesting each part on its own picked
+ * a second issue for a PR linked to two). The rules:
  *   - one reading for the whole 收件箱: `carryIssues` runs once over both parts (待我处理 first), so an issue is
  *     brought along at most once; it goes to the part of its first PR in that order — 待我处理 when any of its PRs
  *     is there. Its PRs in the other part stay on their own there (every item once, the PR in its own part);
  *   - an issue listed itself is never brought along: a PR of its part goes under it, one in the other part stays
- *     on its own;
+ *     on its own; so does a PR whose issue (by that one reading) is in the other part, even when it is also
+ *     linked to an issue shown in its own part;
  *   - a brought-along issue is context only: not a listed row (the counts and the numbers leave it out), and its
  *     own update time does not place its block — the latest of the listed rows in it does (newest first);
  *   - recomputed from the list each time: nothing is kept, so a PR leaving the list moves or drops its issue.
@@ -584,30 +587,42 @@ export function inboxNest(parts: { pending: readonly Listed[]; notified: readonl
   };
   const items = listed.map((l) => l.item);
   const carry = carryIssues({ shown: items, matched: new Set(items.map((it) => it.key)), all, order, canHost: () => true, repo: null });
+  // the one reading of 收件箱: every listed PR -> the issue it is shown with — a listed issue (the app's own rule,
+  // `prFollow`, over the whole list in its order) or, failing that, the issue brought along (`carryIssues`). Each
+  // part nests strictly by this map: a PR whose issue sits in the other part stays on its own, never re-hosted
+  const host = new Map(prFollow([...items].sort(order), () => true));
+  for (const [pr, issue] of carry.hosts) host.set(pr, issue);
   const byKey = new Map(all.map((it) => [it.key, it]));
   const inPending = new Set(parts.pending.map((l) => l.item.key));
   /** carried issue -> the part it goes to: that of its first PR in 收件箱's order */
   const home = new Map<string, 'pending' | 'notified'>();
   for (const it of items) {
-    const host = carry.hosts.get(it.key);
-    if (host !== undefined && !home.has(host)) home.set(host, inPending.has(it.key) ? 'pending' : 'notified');
+    const h = carry.hosts.get(it.key);
+    if (h !== undefined && !home.has(h)) home.set(h, inPending.has(it.key) ? 'pending' : 'notified');
   }
   const part = (name: 'pending' | 'notified', ls: readonly Listed[]): FlatRow[] => {
-    const why = new Map(ls.map((l) => [l.item.key, l.why]));
-    const follow = new Map<string, string>();
+    const here = new Set(ls.map((l) => l.item.key));
+    const brought = [...home].filter(([, p]) => p === name).map(([k]) => byKey.get(k)).filter((it): it is Item => it !== undefined);
+    const heads = new Set([...here, ...brought.map((it) => it.key)]);
+    /** this part's PR -> its issue, when that issue heads a row in this very part */
+    const under = new Map<string, string>();
     for (const l of ls) {
-      const host = carry.hosts.get(l.item.key);
-      if (host !== undefined && home.get(host) === name) follow.set(l.item.key, host);
+      const h = host.get(l.item.key);
+      if (h !== undefined && heads.has(h)) under.set(l.item.key, h);
     }
-    const brought = [...new Set(follow.values())].map((k) => byKey.get(k)).filter((it): it is Item => it !== undefined);
-    // the list's own order (sort undefined: units keep the order of their heads); the blocks are placed below
-    const nested = nestPrs([...ls.map((l) => l.item), ...brought], (it) => it, undefined, follow);
-    const units: FlatRow[][] = [];
-    for (const n of nested) {
-      const row: FlatRow = { item: n.entry, why: why.get(n.entry.key) ?? null, carried: !why.has(n.entry.key), under: n.under };
-      if (n.under === null) units.push([row]);
-      else units[units.length - 1].push(row);
+    const guests = new Map<string, Listed[]>();
+    for (const l of ls) {
+      const h = under.get(l.item.key);
+      if (h !== undefined) guests.set(h, [...(guests.get(h) ?? []), l]);
     }
+    const unit = (head: FlatRow): FlatRow[] => [
+      head,
+      ...[...(guests.get(head.item.key) ?? [])].sort((a, b) => PR_ORDER(a.item, b.item)).map((l) => ({ ...l, carried: false, under: head.item.key })),
+    ];
+    const units = [
+      ...ls.filter((l) => !under.has(l.item.key)).map((l) => unit({ ...l, carried: false, under: null })),
+      ...brought.map((it) => unit({ item: it, why: null, carried: true, under: null })),
+    ];
     const time = (u: FlatRow[]) => u.filter((r) => !r.carried).reduce((m, r) => (r.item.updatedAt > m ? r.item.updatedAt : m), '');
     const first = (u: FlatRow[]) => Math.min(...u.filter((r) => !r.carried).map((r) => rank.get(r.item.key)!));
     return units

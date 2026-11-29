@@ -369,6 +369,32 @@ describe('GitHub#773: 收件箱 brings a listed PR\'s issue along', () => {
     expect(inbox([i, a2, b]).table.groups).toEqual([]);
   });
 
+  it('PR #775 review round 1: a PR linked to two issues keeps the one 收件箱 read for it — on its own when that issue is in the other group, even after another PR brings its second issue into its group', () => {
+    const p = pr(10, 26, { labels: [label('pending/human')] });
+    const q = pr(11, 25);
+    const r = pr(12, 24);
+    const link = (x: Item) => ({ key: x.key, repo: x.repo, number: x.number, url: x.url, state: x.state });
+    // A is newer than B, so R's issue is A; P brings A into 待我处理
+    const a = item(R, 1, { author: 'x', updatedAt: at(28), linkedPrs: [link(p), link(r)] });
+    const b = item(R, 2, { author: 'x', updatedAt: at(27), linkedPrs: [link(q), link(r)] });
+    const mention = (...xs: Item[]) => xs.map((x) => th(x.key, 'mention'));
+    // Q not in 收件箱 yet: R alone under the notifications
+    expect(shape(inbox([a, b, p, q, r], mention(r)).table)).toEqual([
+      [P, [[1, 0, null, true, null], [10, 1, 1, false, null]]],
+      [N, [[12, 0, null, false, 'mention']]],
+    ]);
+    // Q comes in and brings B along: R still on its own (nesting group by group put it under B)
+    expect(shape(inbox([a, b, p, q, r], mention(q, r)).table)).toEqual([
+      [P, [[1, 0, null, true, null], [10, 1, 1, false, null]]],
+      [N, [[2, 0, null, true, null], [11, 1, 2, false, 'mention'], [12, 0, null, false, 'mention']]],
+    ]);
+    // P leaves: A now goes to the notifications with R under it; Q stays under B
+    const p2 = { ...p, labels: [] };
+    expect(shape(inbox([a, b, p2, q, r], mention(q, r)).table)).toEqual([
+      [N, [[2, 0, null, true, null], [11, 1, 2, false, 'mention'], [1, 0, null, true, null], [12, 1, 1, false, 'mention']]],
+    ]);
+  });
+
   it('only a notified PR: the issue is brought into GitHub 通知', () => {
     const p = pr(10, 25);
     const i = issueOf(1, [p]);
