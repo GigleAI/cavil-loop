@@ -75,9 +75,12 @@ export const PULLED_TITLE = zhKey('此条目不符合筛选条件；因上层有
 /** GitHub#622: the hover text of an issue shown only because a matched PR goes under it */
 export const CARRIED_TITLE = zhKey('此 issue 不符合筛选条件；因下面有命中的 PR 而显示');
 
-/** a faded row's hover text: one line per reason it is shown (GitHub#622: a row can have both) */
-export function fadedTitle(r: { pulled: boolean; carried: boolean }): string | undefined {
-  const lines = [...(r.pulled ? [tKey(PULLED_TITLE)] : []), ...(r.carried ? [tKey(CARRIED_TITLE)] : [])];
+/** GitHub#773: the same, in 「收件箱」 — the issue is not in the list, a PR of it below is */
+export const INBOX_CARRIED_TITLE = zhKey('此 issue 不在收件箱里；因下面的 PR 在收件箱里而显示');
+
+/** a faded row's hover text: one line per reason it is shown (GitHub#622: a row can have both); `inbox`: 收件箱's wording */
+export function fadedTitle(r: { pulled: boolean; carried: boolean }, inbox = false): string | undefined {
+  const lines = [...(r.pulled ? [tKey(PULLED_TITLE)] : []), ...(r.carried ? [tKey(inbox ? INBOX_CARRIED_TITLE : CARRIED_TITLE)] : [])];
   return lines.length ? lines.join('\n') : undefined;
 }
 
@@ -970,10 +973,15 @@ export function TableView({
   );
   /** the count a repository / its group shows: "—" when its source was never read (GitHub#587) */
   const countOf = (n: number, unread: boolean | undefined) => (unread ? <span title={t('还没读到，条目数未知')}>—</span> : n);
+  /** a group's rows as its head counts them: GitHub#773, a flat list leaves out an issue brought along with its PR */
+  const rowCount = (g: Group) => (flat ? g.rows.filter((r) => !r.carried).length : g.rows.length);
 
   /** `repo`: the repository heading this group sits under ("all repositories"); null = no repository layer */
   const groupBody = (g: Group, repo: string | null) => {
     const inRepo = repo !== null;
+    // GitHub#765 / #773: a flat list's row numbers — its listed rows 1, 2, 3; an issue brought along with its PR gets none
+    let listed = 0;
+    const nos = g.rows.map((r) => (r.carried ? null : ++listed));
     return (
     <tbody
       key={g.key}
@@ -994,7 +1002,7 @@ export function TableView({
             <b>
               <GroupTitle g={g} />
             </b>{' '}
-            {!g.countless && <span className="count" data-testid="group-count">{countOf(g.rows.length, g.unread)}</span>}
+            {!g.countless && <span className="count" data-testid="group-count">{countOf(rowCount(g), g.unread)}</span>}
             {g.current && <span className="current" data-testid="group-current">{t('当前')}</span>}
             {g.subtitle && <span className="small muted"> {g.subtitle}</span>}
           </td>
@@ -1013,7 +1021,7 @@ export function TableView({
             data-open-item={openKey !== null && r.item.key === openKey ? 'yes' : undefined}
             className={[dragRow === r.id ? 'dragging' : '', r.pulled || r.carried ? 'pulled' : '', openKey !== null && r.item.key === openKey ? 'open-item' : ''].filter(Boolean).join(' ') || undefined}
             // GitHub#368: a row shown only because an issue above it matched the search; GitHub#622: or because a PR below it did
-            title={fadedTitle(r)}
+            title={fadedTitle(r, flat === 'inbox')}
             // an open cell editor keeps its text box / dropdowns usable: that row does not drag; nor does a pulled row
             // (it sits in its parent's group, not its own), nor a carried one (it did not match the search)
             draggable={canDrag && !r.pulled && !r.carried && editing?.row !== r.id}
@@ -1029,7 +1037,7 @@ export function TableView({
             {flat && (
               // GitHub#765: the row's place in the list as shown now (sorted, searched; GitHub#768: in 收件箱 each group counts from 1); a click opens the item like the title
               <td className="row-no" data-testid="row-no" {...{ [OPENS_ITEM]: '' }} onClick={() => onOpen(r.item.key)}>
-                {i + 1}
+                {nos[i]}
               </td>
             )}
             <td
@@ -1151,7 +1159,7 @@ export function TableView({
               {...verbatimParts('github', [isOwnGroup(g) ? null : g.title])}
               onClick={() => toggle(g.key)}
             >
-              <GroupTitle g={g} /> <span className="count" data-testid="fold-run-count">{countOf(g.rows.length, g.unread)}</span>
+              <GroupTitle g={g} /> <span className="count" data-testid="fold-run-count">{countOf(rowCount(g), g.unread)}</span>
               {g.current && <span className="current">{t('当前')}</span>}
             </button>
           ))}
