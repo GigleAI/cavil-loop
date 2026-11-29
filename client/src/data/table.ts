@@ -122,7 +122,10 @@ export interface Table {
    * says so in a line of its own (with a "+" unless it was never read). Absent otherwise.
    */
   blankRepo?: { repo: string; unread?: true };
-  /** GitHub#752: the table is one of the two flat lists (one group, no nesting, newest update first); absent otherwise */
+  /**
+   * GitHub#752: the table is one of the two flat lists (newest update first, no sub-issue nesting); absent otherwise.
+   * GitHub#773: in 收件箱 a PR goes under its issue (PRs under issues on), the issue brought along when it is not listed.
+   */
   flat?: SpecialSlice;
 }
 
@@ -419,7 +422,7 @@ export function buildTable(
     }
   }
 
-  if (special) return flatTable(special.kind, special.rows, slices, items.length);
+  if (special) return flatTable(special.kind, special.rows, slices, items.length, prsUnderIssues ? all : null);
   const sort = itemSorter(settings.sort, projects, [...all]);
   const parents = validParents(all);
   let pull: Pull | null = null;
@@ -514,12 +517,12 @@ export function buildTable(
 const repoKey = (repo: string) => `repo:${repo.toLowerCase()}`;
 
 /**
- * GitHub#752: one of the two flat lists as a table: every row at the top level, the list's order kept. 最近完成 is
- * one group; 收件箱 is two titled groups (GitHub#768): 待我处理, then GitHub 通知 (no count on its head), an empty
- * one left out.
+ * GitHub#752: one of the two flat lists as a table, the list's order kept. 最近完成 is one group, every row at the
+ * top level; 收件箱 is two titled groups (GitHub#768): 待我处理, then GitHub 通知 (no count on its head), an empty
+ * one left out. GitHub#773: with `all` given (PRs under issues on), 收件箱's PRs go under their issues (`inboxNest`).
  */
-function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] | null, matchCount: number): Table {
-  const group = (key: string, title: string, part: readonly Listed[]): Group => ({
+function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] | null, matchCount: number, all: readonly Item[] | null): Table {
+  const group = (key: string, title: string, rows: readonly FlatRow[]): Group => ({
     key,
     title,
     subtitle: null,
@@ -528,20 +531,106 @@ function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] 
     preset: { by: 'none' },
     column: null,
     section: null,
-    rows: part.map((l) => {
-      const r: Row = { id: `${l.item.key}@${key}`, item: l.item, depth: 0, pulled: false, carried: false, under: null, projectKeys: [], projectTitles: [] };
-      if (l.why !== null && l.why !== 'pending') r.why = l.why;
+    rows: rows.map((f) => {
+      const r: Row = { id: `${f.item.key}@${key}`, item: f.item, depth: f.under === null ? 0 : 1, pulled: false, carried: f.carried, under: f.under, projectKeys: [], projectTitles: [] };
+      if (f.why !== null && f.why !== 'pending') r.why = f.why;
       return r;
     }),
   });
   let groups: Group[];
   if (kind === 'inbox') {
-    const parts = inboxParts(list);
+    const parts = inboxNest(inboxParts(list), all);
     groups = [];
     if (parts.pending.length) groups.push(group('flat:inbox:pending', zhKey('待我处理'), parts.pending));
     if (parts.notified.length) groups.push({ ...group('flat:inbox:notified', zhKey('GitHub 通知'), parts.notified), countless: true });
-  } else groups = [group('flat:done', zhKey('最近完成'), list)];
-  return { groups, repos: null, slices, slice: kind === 'inbox' ? SLICE_INBOX : SLICE_DONE, itemCount: list.length, matchCount, pulledCount: 0, carriedCount: 0, flat: kind };
+  } else groups = [group('flat:done', zhKey('最近完成'), list.map((l) => ({ ...l, carried: false, under: null })))];
+  const carriedCount = new Set(groups.flatMap((g) => g.rows.filter((r) => r.carried).map((r) => r.item.key))).size;
+  return { groups, repos: null, slices, slice: kind === 'inbox' ? SLICE_INBOX : SLICE_DONE, itemCount: list.length, matchCount, pulledCount: 0, carriedCount, flat: kind };
+}
+
+/** One row of a flat list: a listed item (`why` as in the list) or, GitHub#773, an issue brought along (`carried`, why null). */
+export interface FlatRow {
+  item: Item;
+  why: Listed['why'];
+  carried: boolean;
+  /** the issue this PR is shown under; null = top level */
+  under: string | null;
+}
+
+/**
+ * GitHub#773: 收件箱's two parts with every PR under its issue. The issue is the one the rest of the app links it
+ * to (`prFollow` / `carryIssues`, GitHub#155 / #275 / #622 — no second reading of the links), read once for the
+ * whole 收件箱; the parts only lay that one reading out (PR #775 review round 1: nesting each part on its own picked
+ * a second issue for a PR linked to two). The rules:
+ *   - one reading for the whole 收件箱: `carryIssues` runs once over both parts (待我处理 first), so an issue is
+ *     brought along at most once; it goes to the part of its first PR in that order — 待我处理 when any of its PRs
+ *     is there. Its PRs in the other part stay on their own there (every item once, the PR in its own part);
+ *   - an issue listed itself is never brought along: a PR of its part goes under it, one in the other part stays
+ *     on its own; so does a PR whose issue (by that one reading) is in the other part, even when it is also
+ *     linked to an issue shown in its own part;
+ *   - a brought-along issue is context only: not a listed row (the counts and the numbers leave it out), and its
+ *     own update time does not place its block — the latest of the listed rows in it does (newest first);
+ *   - recomputed from the list each time: nothing is kept, so a PR leaving the list moves or drops its issue.
+ * `all` null (PRs under issues off): the parts as they are, every row at the top level.
+ */
+export function inboxNest(parts: { pending: readonly Listed[]; notified: readonly Listed[] }, all: readonly Item[] | null): { pending: FlatRow[]; notified: FlatRow[] } {
+  const plain = (ls: readonly Listed[]): FlatRow[] => ls.map((l) => ({ ...l, carried: false, under: null }));
+  if (all === null) return { pending: plain(parts.pending), notified: plain(parts.notified) };
+  const listed = [...parts.pending, ...parts.notified];
+  const rank = new Map(listed.map((l, i) => [l.item.key, i]));
+  // the listed items in 收件箱's order; anything else (an issue that may be brought along) after them, newest first
+  const order = (a: Item, b: Item) => {
+    const ra = rank.get(a.key) ?? Infinity;
+    const rb = rank.get(b.key) ?? Infinity;
+    if (ra !== rb) return ra - rb;
+    return a.updatedAt !== b.updatedAt ? (a.updatedAt > b.updatedAt ? -1 : 1) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  };
+  const items = listed.map((l) => l.item);
+  const carry = carryIssues({ shown: items, matched: new Set(items.map((it) => it.key)), all, order, canHost: () => true, repo: null });
+  // the one reading of 收件箱: every listed PR -> the issue it is shown with — a listed issue (the app's own rule,
+  // `prFollow`, over the whole list in its order) or, failing that, the issue brought along (`carryIssues`). Each
+  // part nests strictly by this map: a PR whose issue sits in the other part stays on its own, never re-hosted
+  const host = new Map(prFollow([...items].sort(order), () => true));
+  for (const [pr, issue] of carry.hosts) host.set(pr, issue);
+  const byKey = new Map(all.map((it) => [it.key, it]));
+  const inPending = new Set(parts.pending.map((l) => l.item.key));
+  /** carried issue -> the part it goes to: that of its first PR in 收件箱's order */
+  const home = new Map<string, 'pending' | 'notified'>();
+  for (const it of items) {
+    const h = carry.hosts.get(it.key);
+    if (h !== undefined && !home.has(h)) home.set(h, inPending.has(it.key) ? 'pending' : 'notified');
+  }
+  const part = (name: 'pending' | 'notified', ls: readonly Listed[]): FlatRow[] => {
+    const here = new Set(ls.map((l) => l.item.key));
+    const brought = [...home].filter(([, p]) => p === name).map(([k]) => byKey.get(k)).filter((it): it is Item => it !== undefined);
+    const heads = new Set([...here, ...brought.map((it) => it.key)]);
+    /** this part's PR -> its issue, when that issue heads a row in this very part */
+    const under = new Map<string, string>();
+    for (const l of ls) {
+      const h = host.get(l.item.key);
+      if (h !== undefined && heads.has(h)) under.set(l.item.key, h);
+    }
+    const guests = new Map<string, Listed[]>();
+    for (const l of ls) {
+      const h = under.get(l.item.key);
+      if (h !== undefined) guests.set(h, [...(guests.get(h) ?? []), l]);
+    }
+    const unit = (head: FlatRow): FlatRow[] => [
+      head,
+      ...[...(guests.get(head.item.key) ?? [])].sort((a, b) => PR_ORDER(a.item, b.item)).map((l) => ({ ...l, carried: false, under: head.item.key })),
+    ];
+    const units = [
+      ...ls.filter((l) => !under.has(l.item.key)).map((l) => unit({ ...l, carried: false, under: null })),
+      ...brought.map((it) => unit({ item: it, why: null, carried: true, under: null })),
+    ];
+    const time = (u: FlatRow[]) => u.filter((r) => !r.carried).reduce((m, r) => (r.item.updatedAt > m ? r.item.updatedAt : m), '');
+    const first = (u: FlatRow[]) => Math.min(...u.filter((r) => !r.carried).map((r) => rank.get(r.item.key)!));
+    return units
+      .map((u) => ({ u, t: time(u), f: first(u) }))
+      .sort((a, b) => (a.t !== b.t ? (a.t > b.t ? -1 : 1) : a.f - b.f))
+      .flatMap((x) => x.u);
+  };
+  return { pending: part('pending', parts.pending), notified: part('notified', parts.notified) };
 }
 
 /** Group `items` by the table's grouping and arrange each group; `prefix` keeps group keys apart across repositories. */

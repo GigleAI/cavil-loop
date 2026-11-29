@@ -165,7 +165,7 @@ describe('the days as saved or typed', () => {
 describe('the flat table', () => {
   const settings = { ...DEFAULT_TABLE, groupBy: 'iteration' as const, hierarchy: true, sort: { field: 'number' as const, dir: 'asc' as const } };
 
-  it('the picked list alone, in its order, one group, every row at the top level — no PR under its issue, no sub-issue under its parent', () => {
+  it('the picked list alone, in its order, no sub-issue under its parent; GitHub#773: a PR under its issue of the same group (PRs under issues on), every row at the top level with it off', () => {
     const parent = pending(1, { author: ME, updatedAt: '2026-11-20T00:00:00Z' });
     const child = pending(2, { author: ME, parent: parent.key, updatedAt: '2026-11-27T00:00:00Z' });
     const pr = pending(3, { author: ME, kind: 'pr', refIssues: [parent.key], updatedAt: '2026-11-25T00:00:00Z' });
@@ -177,7 +177,15 @@ describe('the flat table', () => {
     expect(table.slice).toBe(SLICE_INBOX);
     // GitHub#768: two groups, 待我处理 then GitHub 通知
     expect(table.groups.map((g) => g.key)).toEqual(['flat:inbox:pending', 'flat:inbox:notified']);
-    expect(table.groups[0].rows.map((r) => [r.item.number, r.depth, r.under])).toEqual([
+    // the block of #1 and its PR #3 is placed by its newest row (#3, the 25th), after #2 (the 27th)
+    expect(table.groups[0].rows.map((r) => [r.item.number, r.depth, r.under, r.carried])).toEqual([
+      [2, 0, null, false],
+      [1, 0, null, false],
+      [3, 1, parent.key, false],
+    ]);
+    // PRs under issues off: the list as it is, every row at the top level
+    const off = buildTable(all, [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', false, [], all, [], true, { kind: 'inbox', rows });
+    expect(off.groups[0].rows.map((r) => [r.item.number, r.depth, r.under])).toEqual([
       [2, 0, null],
       [3, 0, null],
       [1, 0, null],
@@ -259,5 +267,145 @@ describe('GitHub#768: what the line above 收件箱 says about the notifications
   it('read before, refused now: no "not included" note — the reason, as stale; read and no refusal: nothing', () => {
     expect(inboxNotes({ ...base, problem: 'Forbidden' })).toEqual({ note: null, stale: 'Forbidden' });
     expect(inboxNotes(base)).toEqual({ note: null, stale: null });
+  });
+});
+
+// GitHub#773: in 收件箱 a PR goes under its issue; an issue that is not listed itself is brought along (faded,
+// not counted, not numbered), once for the whole 收件箱 — in 待我处理 when any of its PRs is there.
+describe('GitHub#773: 收件箱 brings a listed PR\'s issue along', () => {
+  const settings = { ...DEFAULT_TABLE, groupBy: 'iteration' as const, hierarchy: true, sort: { field: 'number' as const, dir: 'asc' as const } };
+  const at = (d: number) => `2026-11-${String(d).padStart(2, '0')}T00:00:00Z`;
+  /** an issue not of mine (so never listed itself) that GitHub links to these PRs */
+  const issueOf = (n: number, prs: Item[], extra: Partial<Item> = {}) =>
+    item(R, n, { author: 'x', linkedPrs: prs.map((p) => ({ key: p.key, repo: p.repo, number: p.number, url: p.url, state: p.state })), ...extra });
+  const pr = (n: number, d: number, extra: Partial<Item> = {}) => item(R, n, { kind: 'pr', author: ME, updatedAt: at(d), ...extra });
+  const inbox = (all: Item[], threads: InboxThread[] = [], nest = true, from: Item[] = all) => {
+    const rows = inboxList(from, threads, pick(), ME, human);
+    const table = buildTable(from, [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', nest, [], all, [], false, { kind: 'inbox', rows });
+    return { rows, table, parts: inboxParts(rows) };
+  };
+  /** each group: [key, [number, depth, under number | null, carried, why]] */
+  const shape = (table: ReturnType<typeof buildTable>) =>
+    table.groups.map((g) => [g.key, g.rows.map((r) => [r.item.number, r.depth, r.under === null ? null : Number(r.under.split('#')[1]), r.carried, r.why ?? null])]);
+  const P = 'flat:inbox:pending';
+  const N = 'flat:inbox:notified';
+
+  it('a pending PR whose issue is not listed: the issue above it, carried, the PR under it; the number counts the PR only', () => {
+    const p = pr(10, 25, { labels: [label('pending/human')] });
+    const i = issueOf(1, [p], { updatedAt: at(2) });
+    const { table, parts } = inbox([i, p]);
+    expect(shape(table)).toEqual([[P, [[1, 0, null, true, null], [10, 1, 1, false, null]]]]);
+    expect(parts.pending).toHaveLength(1);
+    expect(table.carriedCount).toBe(1);
+    expect(table.itemCount).toBe(1);
+  });
+
+  it('the link read only from the PR\'s description (Refs #N) brings the issue along the same way', () => {
+    const i = item(R, 1, { author: 'x', linkedPrs: [] });
+    const p = pr(10, 25, { labels: [label('pending/human')], refIssues: [i.key] });
+    expect(shape(inbox([i, p]).table)).toEqual([[P, [[1, 0, null, true, null], [10, 1, 1, false, null]]]]);
+  });
+
+  it('PRs under issues off: the PR alone, as before', () => {
+    const p = pr(10, 25, { labels: [label('pending/human')] });
+    const i = issueOf(1, [p]);
+    const { table } = inbox([i, p], [], false);
+    expect(shape(table)).toEqual([[P, [[10, 0, null, false, null]]]]);
+    expect(table.carriedCount).toBe(0);
+  });
+
+  it('the issue is in no source (or left out, e.g. parked and hidden): the PR alone', () => {
+    const p = pr(10, 25, { labels: [label('pending/human')] });
+    const i = issueOf(1, [p]);
+    // the PR's description names an issue no source holds; GitHub's link is on an issue left out of `all`
+    const q = pr(11, 24, { labels: [label('pending/human')], refIssues: [`${R.toLowerCase()}#99`] });
+    expect(shape(inbox([p, q], [], true, [i, p, q]).table)).toEqual([[P, [[10, 0, null, false, null], [11, 0, null, false, null]]]]);
+  });
+
+  it('two PRs of one issue in 待我处理: the issue once, both PRs under it newest first', () => {
+    const a = pr(10, 22, { labels: [label('pending/human')] });
+    const b = pr(11, 26, { labels: [label('pending/human')] });
+    const i = issueOf(1, [a, b]);
+    expect(shape(inbox([i, a, b]).table)).toEqual([[P, [[1, 0, null, true, null], [11, 1, 1, false, null], [10, 1, 1, false, null]]]]);
+  });
+
+  it('the block is placed by its listed rows: an issue brought along that was updated last does not move it up', () => {
+    const q = pending(5, { author: ME, updatedAt: at(26) });
+    const p = pr(10, 25, { labels: [label('pending/human')] });
+    const i = issueOf(1, [p], { updatedAt: at(28) });
+    // by every row of the block it would come first (the 28th); by its listed row (the 25th) it comes after #5
+    expect(shape(inbox([q, i, p]).table)).toEqual([[P, [[5, 0, null, false, null], [1, 0, null, true, null], [10, 1, 1, false, null]]]]);
+  });
+
+  it('the issue listed in the other group: not brought along again, the PR stays on its own in its group', () => {
+    const p = pr(10, 25);
+    const i = pending(1, { author: ME, updatedAt: at(20), linkedPrs: [{ key: p.key, repo: p.repo, number: p.number, url: p.url, state: p.state }] });
+    const { table } = inbox([i, p], [th(p.key, 'review_requested')]);
+    expect(shape(table)).toEqual([
+      [P, [[1, 0, null, false, null]]],
+      [N, [[10, 0, null, false, 'review_requested']]],
+    ]);
+    expect(table.carriedCount).toBe(0);
+  });
+
+  it('two PRs of one issue split between the groups: the issue once, in 待我处理; the notified PR on its own; the counts unchanged', () => {
+    const a = pr(10, 24, { labels: [label('pending/human')] });
+    const b = pr(11, 27);
+    const i = issueOf(1, [a, b]);
+    const { table, parts } = inbox([i, a, b], [th(b.key, 'review_requested')]);
+    // brought along group by group, the issue would also head the notified group
+    expect(shape(table)).toEqual([
+      [P, [[1, 0, null, true, null], [10, 1, 1, false, null]]],
+      [N, [[11, 0, null, false, 'review_requested']]],
+    ]);
+    expect(table.groups.flatMap((g) => g.rows).filter((r) => r.item.key === i.key)).toHaveLength(1);
+    expect([parts.pending.length, parts.notified.length]).toEqual([1, 1]);
+    expect(table.carriedCount).toBe(1);
+
+    // the pending PR leaves 收件箱 (its label taken off): the issue moves to the notified group, over that PR
+    const a2 = { ...a, labels: [] };
+    expect(shape(inbox([i, a2, b], [th(b.key, 'review_requested')]).table)).toEqual([[N, [[1, 0, null, true, null], [11, 1, 1, false, 'review_requested']]]]);
+    // both leave: the issue is gone too
+    expect(inbox([i, a2, b]).table.groups).toEqual([]);
+  });
+
+  it('PR #775 review round 1: a PR linked to two issues keeps the one 收件箱 read for it — on its own when that issue is in the other group, even after another PR brings its second issue into its group', () => {
+    const p = pr(10, 26, { labels: [label('pending/human')] });
+    const q = pr(11, 25);
+    const r = pr(12, 24);
+    const link = (x: Item) => ({ key: x.key, repo: x.repo, number: x.number, url: x.url, state: x.state });
+    // A is newer than B, so R's issue is A; P brings A into 待我处理
+    const a = item(R, 1, { author: 'x', updatedAt: at(28), linkedPrs: [link(p), link(r)] });
+    const b = item(R, 2, { author: 'x', updatedAt: at(27), linkedPrs: [link(q), link(r)] });
+    const mention = (...xs: Item[]) => xs.map((x) => th(x.key, 'mention'));
+    // Q not in 收件箱 yet: R alone under the notifications
+    expect(shape(inbox([a, b, p, q, r], mention(r)).table)).toEqual([
+      [P, [[1, 0, null, true, null], [10, 1, 1, false, null]]],
+      [N, [[12, 0, null, false, 'mention']]],
+    ]);
+    // Q comes in and brings B along: R still on its own (nesting group by group put it under B)
+    expect(shape(inbox([a, b, p, q, r], mention(q, r)).table)).toEqual([
+      [P, [[1, 0, null, true, null], [10, 1, 1, false, null]]],
+      [N, [[2, 0, null, true, null], [11, 1, 2, false, 'mention'], [12, 0, null, false, 'mention']]],
+    ]);
+    // P leaves: A now goes to the notifications with R under it; Q stays under B
+    const p2 = { ...p, labels: [] };
+    expect(shape(inbox([a, b, p2, q, r], mention(q, r)).table)).toEqual([
+      [N, [[2, 0, null, true, null], [11, 1, 2, false, 'mention'], [1, 0, null, true, null], [12, 1, 1, false, 'mention']]],
+    ]);
+  });
+
+  it('only a notified PR: the issue is brought into GitHub 通知', () => {
+    const p = pr(10, 25);
+    const i = issueOf(1, [p]);
+    expect(shape(inbox([i, p], [th(p.key, 'mention')]).table)).toEqual([[N, [[1, 0, null, true, null], [10, 1, 1, false, 'mention']]]]);
+  });
+
+  it('最近完成 is unchanged: a merged PR stays on its own, its issue not brought along', () => {
+    const p = pr(10, 27, { state: 'merged' });
+    const i = issueOf(1, [p]);
+    const done = doneList([i, p], 7, NOW, pick(), ME);
+    const table = buildTable([i, p], [], { ...settings, slice: SLICE_DONE }, '2026-11-28', true, [], [i, p], [], false, { kind: 'done', rows: done.rows });
+    expect(shape(table)).toEqual([['flat:done', [[10, 0, null, false, null]]]]);
   });
 });

@@ -17,6 +17,9 @@
 // GitHub#768: 收件箱 is shown in two parts (`inboxParts`) — 待我处理 (the pending label: what the left column's
 // number counts) and GitHub 通知 (there only for a notification: a dot next to the number, never counted). Both
 // come from the one list, so the number, the dot and the two groups cannot disagree.
+//
+// GitHub#773: the table shows 收件箱's PRs under their issues, an issue not listed itself brought along as context
+// (`inboxNest` in data/table.ts). That is layout only: this list, and so the number and the dot, never holds it.
 
 import type { InboxThread, Item } from '../shared/types';
 import type { MineFilter } from '../shared/uiPrefs';

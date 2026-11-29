@@ -434,3 +434,82 @@ test('GitHub#765: the two flat lists number their rows 1, 2, 3… as shown (afte
   expect((await heads())[0]).toBe('col-head:title');
   await app.close();
 });
+
+// GitHub#773: two open PRs of ME, each closing an open issue of ME that carries no pending label, picked from the
+// recording; the PRs get the pending label here (and nothing else does), so 收件箱 lists the two PRs and not their issues.
+function prsWithIssues(): { pr: number; issue: number }[] {
+  const nodes = loadCavilProjectPages().flatMap((pg: any) => pg.items.nodes).map((n: any) => n.content).filter((c: any) => c?.number != null);
+  const prs = new Map(nodes.filter((c: any) => c.__typename === 'PullRequest').map((c: any) => [c.number, c]));
+  const out: { pr: number; issue: number }[] = [];
+  for (const c of nodes) {
+    if (c.__typename !== 'Issue' || c.state !== 'OPEN' || !isMineRaw(c)) continue;
+    const ref = (c.closedByPullRequestsReferences?.nodes ?? [])[0];
+    const p: any = ref && prs.get(ref.number);
+    if (p && p.state === 'OPEN' && isMineRaw(p) && !out.some((o) => o.pr === p.number)) out.push({ pr: p.number, issue: c.number });
+  }
+  return out.slice(0, 2);
+}
+
+test('GitHub#773: a listed PR brings its issue along in 「收件箱」 — faded, 「随 PR 显示」, no number, not counted — the PR under it; 「PR 放在 issue 下」 off: the PRs alone', async () => {
+  const pairs = prsWithIssues();
+  expect(pairs).toHaveLength(2);
+  const data = loadCavilProjectPages();
+  let labelled = 0;
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    if (v.content?.__typename === 'PullRequest' && pairs.some((p) => p.pr === v.content.number) && v.content.labels) {
+      v.content.labels = { ...v.content.labels, nodes: [...v.content.labels.nodes, { name: 'pending/human', color: 'd93f0b' }] };
+      labelled++;
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  expect(labelled).toBe(2);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+  env.fake.state.inbox.pollSecs = 1;
+  env.fake.state.inbox.threads = [];
+
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  const all = await items(page);
+  const key = (n: number) => `${lc(REPO)}#${n}`;
+  // the issues are in the window and not pending themselves; the PRs are, and nothing else of ME is
+  for (const p of pairs) {
+    expect(human(all.find((i) => i.key === key(p.pr))!)).toBe(true);
+    expect(human(all.find((i) => i.key === key(p.issue))!)).toBe(false);
+  }
+  const prs = pairs.map((p) => all.find((i) => i.key === key(p.pr))!).sort(newest);
+  const issueOf = (pr: Item) => key(pairs.find((p) => key(p.pr) === pr.key)!.issue);
+
+  await page.getByTestId('slice-inbox').click();
+  const want = prs.flatMap((p) => [issueOf(p), p.key]);
+  await expect.poll(() => groupKeys(page, 'flat:inbox:pending')).toEqual(want);
+  const row = (k: string) => page.locator(`[data-testid="row"][data-key="${k}"]`);
+  for (const p of prs) {
+    const issue = row(issueOf(p));
+    await expect(issue).toHaveAttribute('data-carried', '');
+    await expect(issue).toHaveClass(/pulled/);
+    await expect(issue.getByTestId('carried-tag')).toHaveText('随 PR 显示');
+    await expect(issue).toHaveAttribute('title', '此 issue 不在收件箱里；因下面的 PR 在收件箱里而显示');
+    await expect(issue.getByTestId('row-no')).toHaveText('');
+    await expect(row(p.key)).toHaveAttribute('data-under', issueOf(p));
+    await expect(row(p.key)).toHaveAttribute('data-depth', '1');
+    await expect(row(p.key)).not.toHaveAttribute('data-carried', '');
+  }
+  // only the PRs are numbered and counted: 1, 2 down the list, the group head and the left column say 2
+  expect(await page.$$eval('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="row"] [data-testid="row-no"]', (cs) => cs.map((c) => c.textContent))).toEqual(['', '1', '', '2']);
+  await expect(page.locator('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="group-count"]')).toHaveText('2');
+  await expect(page.getByTestId('slice-inbox-count')).toHaveText('2');
+  await shot(page, '773-inbox-carried');
+
+  // 「PR 放在 issue 下」 off: the PRs alone, at the top level, as before
+  await page.evaluate(() => (window as any).cavil.setView({ prsUnderIssues: false }));
+  await expect.poll(() => groupKeys(page, 'flat:inbox:pending')).toEqual(prs.map((p) => p.key));
+  await expect(page.locator('[data-testid="row"][data-carried]')).toHaveCount(0);
+  expect(await page.$$eval('[data-testid="row"] [data-testid="row-no"]', (cs) => cs.map((c) => c.textContent))).toEqual(['1', '2']);
+  await expect(page.getByTestId('slice-inbox-count')).toHaveText('2');
+  await app.close();
+});
