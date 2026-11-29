@@ -1344,12 +1344,20 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 
 /* ---- GitHub#777: a finger instead of a mouse — decided by the input, never the device (any layout) ---- */
 @media (pointer: coarse) {
-  /* every button at least 44 px tall (Apple's minimum touch target), except the small marks inside a label chip */
-  .app button:not(.label-x):not(.label-plus):not(.tally-swatch):not(.info-tip) { min-height: 44px; }
+  /* every button's own box at least 44 × 44 (Apple's minimum touch target) — whatever size another rule gives it */
+  .app button { min-height: 44px !important; min-width: 44px !important; }
   .app button.icon-btn:not(.repo-web), .hdr-right button.icon-only { width: 44px; }
+  /* the small marks keep their place in the line: the 44 box reaches past the mark on every side (negative margins)
+     and lies above its neighbours, so the chip, the row and the heading do not grow */
+  .app button.label-x, .app button.label-plus, .app button.info-tip { position: relative; z-index: 1; }
+  .app button.label-x { margin: -16px -15px -16px -13px; }
+  .app button.label-plus { margin: -12px -10px; border-color: transparent; outline: 1px dashed var(--border); outline-offset: -12px; }
+  .app button.info-tip { margin: -13px; }
+  /* a colour dot: the dot stays its size in the middle of its 44 box */
+  .app button.tally-swatch { padding: 15px; background-clip: content-box; }
+  .app button.tally-swatch[aria-pressed='true'] { outline-offset: -13px; }
   .search { height: 44px; }
   .card { -webkit-touch-callout: none; }
-  .slice { min-height: 44px; }
 }
 @media (hover: none) {
   /* what shows only under a hovering mouse is always there */

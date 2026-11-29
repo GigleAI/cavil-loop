@@ -246,7 +246,7 @@ Make the window narrower than 640 points and it switches to a phone-style layout
 
 - A window that starts in the narrow layout opens on 收件箱. What you pick in the narrow layout is the same view the wide one uses, so widening the window keeps it.
 - **Moving a card without dragging**: hold a finger on a card (or right-click it with a mouse) and choose 「移到…」 (move to…), then the column. It does exactly what dropping the card there does.
-- **On a touchscreen** (any layout), buttons are at least 44 points tall and the small buttons that otherwise appear only under the mouse pointer — removing or adding a label on a card — are always shown.
+- **On a touchscreen** (any layout), every button can be hit in an area at least 44 × 44 points (the small marks on label chips keep their look; only the area you can tap grows), and the small buttons that otherwise appear only under the mouse pointer — removing or adding a label on a card — are always shown.
 
 </details>
 

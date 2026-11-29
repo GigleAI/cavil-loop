@@ -51,15 +51,54 @@ const writes = () => env.fake.writes().map((w) => [w.method === 'POST' && w.path
 const layout = (page: Page) => page.getByTestId('app-root').getAttribute('data-layout');
 const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
-/** a finger resting on the element (what a long press sends: a touch pointer going down, nothing else for a while) */
-async function longPress(page: Page, el: Locator) {
+/**
+ * A finger on the element for 700 ms, then lifted — `moveBy` pixels sideways first when given (a swipe, which
+ * must not count as a long press). On Chromium this is the browser's own touch input (DevTools protocol):
+ * the browser hit-tests every event itself, so the click that ends the press goes to whatever is under the
+ * finger by then — the 移到… sheet's backdrop or one of its rows, as on a phone (PR #781 review round 1,
+ * problem 1). Where that channel does not exist (WebKit) the same sequence is built from pointer events, and
+ * the click is sent to the element the page itself finds under the finger at that moment, never to the card.
+ */
+async function longPress(page: Page, el: Locator, moveBy = 0) {
+  await el.scrollIntoViewIfNeeded();
   const box = (await el.boundingBox())!;
-  const at = { clientX: box.x + box.width / 2, clientY: box.y + 12, pointerType: 'touch', isPrimary: true, pointerId: 7, bubbles: true };
-  await el.dispatchEvent('pointerdown', at);
-  await page.waitForTimeout(700);
-  await el.dispatchEvent('pointerup', at);
-  await el.dispatchEvent('click', { bubbles: true });
+  const x = box.x + box.width / 2;
+  const y = box.y + 12;
+  if (page.context().browser()?.browserType().name() === 'chromium') {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    if (moveBy) for (let i = 1; i <= 4; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + (moveBy * i) / 4, y }] });
+    await page.waitForTimeout(700);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    return;
+  }
+  await page.evaluate(
+    async ({ x, y, moveBy }) => {
+      const at = (cx: number) => ({ clientX: cx, clientY: y, pointerType: 'touch', isPrimary: true, pointerId: 7, bubbles: true, cancelable: true, composed: true });
+      const target = document.elementFromPoint(x, y)!;
+      target.dispatchEvent(new PointerEvent('pointerdown', at(x)));
+      if (moveBy) for (let i = 1; i <= 4; i++) target.dispatchEvent(new PointerEvent('pointermove', at(x + (moveBy * i) / 4)));
+      await new Promise((r) => setTimeout(r, 700));
+      const end = x + moveBy;
+      (document.elementFromPoint(end, y) ?? target).dispatchEvent(new PointerEvent('pointerup', at(end)));
+      (document.elementFromPoint(end, y) ?? target).dispatchEvent(new MouseEvent('click', { clientX: end, clientY: y, bubbles: true, cancelable: true, detail: 1 }));
+    },
+    { x, y, moveBy },
+  );
 }
+
+/** every button on screen whose own box is smaller than 44 × 44 (the touch target size), as "test id or class: w×h" */
+const smallButtons = (page: Page) =>
+  page.$$eval('button', (bs) =>
+    bs
+      .filter((b) => {
+        const r = b.getBoundingClientRect();
+        const st = getComputedStyle(b);
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && r.bottom > 0 && r.top < innerHeight && (r.width < 43.5 || r.height < 43.5);
+      })
+      .map((b) => `${b.getAttribute('data-testid') ?? b.className}: ${Math.round(b.getBoundingClientRect().width)}×${Math.round(b.getBoundingClientRect().height)}`),
+  );
 
 /** sign in and add the two sources; `nav`: the narrow layout's bottom bar instead of the top row's ⚙ and 返回看板 */
 async function signIn(page: Page, nav: boolean, touch = true) {
@@ -92,6 +131,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   await expect(page.getByTestId('pending-settings')).toBeVisible();
   for (const id of ['set-daemon', 'set-remote', 'set-update']) await expect(page.locator(`#${id}`)).toHaveCount(0);
   await expect(page.getByTestId('launch-at-login')).toHaveCount(0);
+  expect(await smallButtons(page)).toEqual([]);
   await expect(page.getByTestId('narrow-nav-settings')).toHaveAttribute('aria-current', 'page');
   expect(await noSideScroll(page)).toBe(true);
   await shot(page, 'mobile-01-iphone-settings');
@@ -106,6 +146,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   expect(rowBox.x).toBeGreaterThanOrEqual(0);
   expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(390);
   expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
   await shot(page, 'mobile-02-iphone-inbox');
 
   // ---- 详情: covers the window, 「‹」 back; the bottom bar steps aside ----
@@ -131,6 +172,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   // the reply box sits at the bottom of the screen
   const replyBox = (await detail.getByTestId('reply').boundingBox())!;
   expect(replyBox.y + replyBox.height).toBeGreaterThan(844 - 4);
+  expect(await smallButtons(page)).toEqual([]);
   await shot(page, 'mobile-04-iphone-detail');
 
   // ---- 回复: the comment reaches GitHub ----
@@ -185,14 +227,30 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   await page.getByTestId('narrow-more').tap();
   await expect(page.getByTestId('vbar')).toBeHidden();
   expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
   await shot(page, 'mobile-05-iphone-board');
 
   // ---- 长按移列: a finger held on a card opens 「移到…」; picking a column writes it to GitHub ----
   const card = page.locator(`[data-testid="column"][data-key="${secondKey}"] [data-testid="card"]:not([data-carried])`).first();
   await expect(card).toBeVisible();
   const cardKey = (await card.getAttribute('data-key'))!;
-  await longPress(page, card);
   const move = page.getByTestId('move-sheet');
+  const beforePress = writes().length;
+  // a finger that moves while held is a swipe, not a long press: no sheet (the same card held still opens it, below)
+  await longPress(page, card, 60);
+  await page.waitForTimeout(300);
+  await expect(move).toHaveCount(0);
+  // held still, then lifted: the sheet opens and stays after the finger is lifted (the lift's click picks nothing, closes nothing)
+  await longPress(page, card);
+  await page.waitForTimeout(300);
+  await expect(move).toBeVisible();
+  // nothing was written by the presses and the lift
+  expect(writes().length).toBe(beforePress);
+  // a tap on the backdrop puts it away; a second long press brings it back
+  await page.touchscreen.tap(195, 40);
+  await expect(move).toHaveCount(0);
+  await longPress(page, card);
+  await page.waitForTimeout(300);
   await expect(move).toBeVisible();
   await expect(move).toHaveAttribute('data-key', cardKey);
   // the long press opened nothing else
@@ -221,10 +279,14 @@ test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 
   await page.getByTestId('mode').selectOption('status');
   const card = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[0])}"]`).first();
   await expect(card).toBeVisible({ timeout: 15_000 });
-  // finger-sized: every button of the top row and the view bar at least 44 px tall; the card's label buttons shown without hovering
-  const small = await page.$$eval('[data-testid="topbar"] button:not([disabled]), .vbar button', (bs) => bs.filter((b) => (b as HTMLElement).offsetParent && b.getBoundingClientRect().height < 44).map((b) => b.outerHTML.slice(0, 80)));
-  expect(small).toEqual([]);
+  // finger-sized: every button on screen — the label marks on the cards too, shown without hovering — at least 44 × 44
   await expect(card.locator('.label-plus')).toBeVisible();
+  await expect(card.locator('.label-x').first()).toBeVisible();
+  expect(await page.locator('button').count()).toBeGreaterThan(20);
+  expect(await smallButtons(page)).toEqual([]);
+  // the marks keep the chip its size: the 44 box reaches past the chip instead of stretching it
+  const chip = (await card.locator('.label').first().boundingBox())!;
+  expect(chip.height).toBeLessThan(44);
   await shot(page, 'mobile-07-ipad-board');
 
   // a tap opens the panel; 交给 agent reaches GitHub
@@ -232,6 +294,7 @@ test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 
   const detail = page.getByTestId('detail');
   await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
   await expect(detail.getByTestId('close-issue')).toBeVisible();
+  expect(await smallButtons(page)).toEqual([]);
   const from = writes().length;
   await detail.getByTestId('hand-back').tap();
   await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`);
@@ -240,9 +303,15 @@ test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 
   // a long press moves a card
   const other = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[1])}"]`).first();
   const fromCol = (await other.locator('xpath=ancestor::*[@data-testid="column"][1]').getAttribute('data-key'))!;
+  // the hand-over's writes (comment, add, remove) all landed first, so whatever comes after is the press's own
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`DELETE /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels/pending%2Fhuman`);
+  const beforePress = writes().length;
   await longPress(page, other);
   const move = page.getByTestId('move-sheet');
+  // still there after the finger is lifted, nothing picked
+  await page.waitForTimeout(300);
   await expect(move).toBeVisible();
+  expect(writes().length).toBe(beforePress);
   await expect(move.locator(`[data-testid="move-to"][data-key="${fromCol}"]`)).toBeDisabled();
   await shot(page, 'mobile-08-ipad-move');
   const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
