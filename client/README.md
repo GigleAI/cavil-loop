@@ -314,7 +314,7 @@ rm -f "$L.open" "$L.all" "$L.list"
 同一套界面跑在桌面窗口、iPhone、iPad 上（之后是安卓），改一处各端同时生效，所以规则只有三条，各在一处：
 
 - **宽还是窄只看窗口宽度**：`src/shared/layout.ts` 的 `isNarrow`（窄于 `NARROW_BELOW` = 640 点）。App 用 `useWindowNarrow` 量一次，经 `NarrowContext` 往下传，并把根元素标成 `data-layout="narrow|wide"`；`styles.css` 里窄布局的规则全挂在这个标记下，CSS 里没有第二个断点。桌面窗口最小宽度（`crates/core/src/window_state.rs` 的 `MIN_W`，360）必须小于它，`test/unit/layout.test.ts` 核对两者。
-- **手指还是鼠标只看输入方式**：CSS 媒体查询 `(pointer: coarse)` / `(hover: none)`——每个按钮自己的框至少 44 × 44 点（标签上的 ×、＋、说明图标靠负外边距让 44 的框伸出去、盖在旁边之上，标签和行不变高；颜色圆点用内边距），平时悬停才出现的按钮常显。不另写 JS 判断。`mobile.spec.ts` 在 iPhone / iPad 的各页面量屏上每个按钮的实际宽高。
+- **手指还是鼠标只看输入方式**：CSS 媒体查询 `(pointer: coarse)` / `(hover: none)`——每个按钮自己的框至少 44 × 44 点，平时悬停才出现的按钮常显。不另写 JS 判断。框只能占自己的地方、不许盖到别的按钮或卡片上（盖上了，手指点到的就是另一个动作）：标签在触屏上加高到 32、×、＋ 各占一个 44 的框，上下各伸出 6，伸进标签行自己的上下留白和行间距里；＋ 的框是方的（点按按圆角形状判断，圆框的四角不归它），小虚线圈画在框里面；表格分组头随 44 的折叠按钮一起变高；颜色圆点用内边距。`mobile.spec.ts` 在 iPhone / iPad 的各页面量屏上每个按钮的实际宽高，并对每个控件取中心和四角各一点按点按的方式判断落到谁身上（`hitConflicts`，被详情浮窗、弹层、对话框、通知区这类有意盖在上面的层挡住的不算），另在 ＋、× 的角上真点一下，核对只做了那一个动作。
 - **这台设备能做什么只听外壳**：`crates/core/src/capabilities.rs` 的 `for_os` 一张表（本机 daemon、开机自启、自我更新、后台提醒、远程 daemon），外壳的 `desktop_capabilities` 按它回答（测试指定的系统也跟着），控制器存进 `state.capabilities`；设置页按它显示 / 隐藏那几块。外壳没回答（旧外壳、测试替身）就是 `null`，各块照这份清单出现之前的样子显示。`main.rs` 的「这个系统发不发自动更新」也读这张表。
 - 窗口代码里**不许**自己认系统 / 设备（`navigator.userAgent`、`platform` 之类），`tests/client-no-system-branch.test.sh` 守着（`--quick` 里跑）；键盘上是 ⌘ 还是 Ctrl 是唯一豁免，行上写着 `// os-ok:` 和理由。
 

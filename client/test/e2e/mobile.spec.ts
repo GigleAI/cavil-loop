@@ -88,6 +88,46 @@ async function longPress(page: Page, el: Locator, moveBy = 0) {
   );
 }
 
+/**
+ * PR #781 review round 2: a box that measures 44 × 44 is no use when part of it belongs to something else. For
+ * every control fully on screen (and not cut off by a scrolling box), five points — the centre and each corner
+ * 2 px in — are hit-tested the way a tap is: the control that point reaches must be that control itself. A
+ * point that reaches another control, or a card's own body (a tap there opens the card), is listed as
+ * "control @x,y → what it reached". A point under a layer drawn over the page on purpose is not a conflict.
+ */
+const hitConflicts = (page: Page) =>
+  page.evaluate(() => {
+    const CONTROL = 'button, a[href], input, select, textarea, [role="tab"]';
+    const name = (e: Element | null) => (e ? (e.getAttribute('data-testid') ?? `${e.tagName.toLowerCase()}.${(e.getAttribute('class') ?? '').split(' ')[0]}`) : 'nothing');
+    const out: string[] = [];
+    for (const el of document.querySelectorAll(CONTROL)) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6 || getComputedStyle(el).visibility === 'hidden') continue;
+      // fully on screen and inside every box that clips it (columns and lists scroll)
+      let shown = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      for (let a = el.parentElement; shown && a; a = a.parentElement) {
+        const st = getComputedStyle(a);
+        if (st.overflowX === 'visible' && st.overflowY === 'visible') continue;
+        const c = a.getBoundingClientRect();
+        shown = r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5;
+      }
+      if (!shown) continue;
+      const pts = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]];
+      for (const [x, y] of pts) {
+        const hit = document.elementFromPoint(x, y);
+        const owner = hit?.closest(CONTROL) ?? null;
+        if (owner === el) continue;
+        // a layer drawn over the page on purpose (a detail panel, a sheet, a dialog, the notices) covers what is under it
+        const layer = hit?.closest('.detail.floating, .sheet-backdrop, .modal-back, [data-testid="notice-area"]');
+        if (layer && !layer.contains(el)) continue;
+        // reached no control: only a card's body is an action of its own (it opens the card)
+        if (!owner && !hit?.closest('[data-testid="card"]')) continue;
+        out.push(`${name(el)} @${Math.round(x)},${Math.round(y)} → ${name(owner ?? hit?.closest('[data-testid="card"]') ?? null)}`);
+      }
+    }
+    return out;
+  });
+
 /** every button on screen whose own box is smaller than 44 × 44 (the touch target size), as "test id or class: w×h" */
 const smallButtons = (page: Page) =>
   page.$$eval('button', (bs) =>
@@ -132,6 +172,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   for (const id of ['set-daemon', 'set-remote', 'set-update']) await expect(page.locator(`#${id}`)).toHaveCount(0);
   await expect(page.getByTestId('launch-at-login')).toHaveCount(0);
   expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
   await expect(page.getByTestId('narrow-nav-settings')).toHaveAttribute('aria-current', 'page');
   expect(await noSideScroll(page)).toBe(true);
   await shot(page, 'mobile-01-iphone-settings');
@@ -147,6 +188,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(390);
   expect(await noSideScroll(page)).toBe(true);
   expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
   await shot(page, 'mobile-02-iphone-inbox');
 
   // ---- 详情: covers the window, 「‹」 back; the bottom bar steps aside ----
@@ -173,6 +215,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   const replyBox = (await detail.getByTestId('reply').boundingBox())!;
   expect(replyBox.y + replyBox.height).toBeGreaterThan(844 - 4);
   expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
   await shot(page, 'mobile-04-iphone-detail');
 
   // ---- 回复: the comment reaches GitHub ----
@@ -228,6 +271,7 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   await expect(page.getByTestId('vbar')).toBeHidden();
   expect(await noSideScroll(page)).toBe(true);
   expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
   await shot(page, 'mobile-05-iphone-board');
 
   // ---- 长按移列: a finger held on a card opens 「移到…」; picking a column writes it to GitHub ----
@@ -284,9 +328,37 @@ test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 
   await expect(card.locator('.label-x').first()).toBeVisible();
   expect(await page.locator('button').count()).toBeGreaterThan(20);
   expect(await smallButtons(page)).toEqual([]);
-  // the marks keep the chip its size: the 44 box reaches past the chip instead of stretching it
+  expect(await hitConflicts(page)).toEqual([]);
+  // the chip stays shorter than the marks' 44 box (the box reaches into the gaps around it, never over a neighbour)
   const chip = (await card.locator('.label').first().boundingBox())!;
   expect(chip.height).toBeLessThan(44);
+  // a tap 2 px inside the corner of ＋ opens the label picker and writes nothing; it never reaches the × beside it
+  const plus = (await card.getByTestId('card-label-add').boundingBox())!;
+  let beforeTap = writes().length;
+  await page.touchscreen.tap(plus.x + 2, plus.y + 2);
+  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(writes().slice(beforeTap)).toEqual([]);
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await card.getByTestId('card-label-add-select').evaluate((e) => (e as HTMLSelectElement).blur());
+  await expect(card.getByTestId('card-label-add')).toBeVisible();
+  // a tap 2 px inside the opposite corner of × (on another card, so this one keeps its pending label) removes exactly that label
+  const xCard = page
+    .locator('[data-testid="card"]:not([data-carried])')
+    .filter({ has: page.getByTestId('card-label-remove') })
+    .filter({ hasNot: page.locator(`[data-testid="card-title"][href$="/${PENDING[0]}"], [data-testid="card-title"][href$="/${PENDING[1]}"]`) })
+    .first();
+  const x = xCard.getByTestId('card-label-remove').first();
+  await x.scrollIntoViewIfNeeded();
+  const xLabel = (await x.getAttribute('data-label'))!;
+  const xNum = (await xCard.getAttribute('data-key'))!.split('#')[1];
+  expect(PENDING.map(String)).not.toContain(xNum);
+  const xBox = (await x.boundingBox())!;
+  beforeTap = writes().length;
+  await page.touchscreen.tap(xBox.x + xBox.width - 2, xBox.y + xBox.height - 2);
+  await expect.poll(() => writes().slice(beforeTap).map((w) => `${w[0]} ${w[1]}`)).toEqual([`DELETE /api/repos/GigleAI/cavil-loop/issues/${xNum}/labels/${encodeURIComponent(xLabel)}`]);
+  await expect(xCard.getByTestId('card-label-add-select')).toHaveCount(0);
+  await expect(page.getByTestId('detail')).toHaveCount(0);
   await shot(page, 'mobile-07-ipad-board');
 
   // a tap opens the panel; 交给 agent reaches GitHub
@@ -295,6 +367,7 @@ test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 
   await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
   await expect(detail.getByTestId('close-issue')).toBeVisible();
   expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
   const from = writes().length;
   await detail.getByTestId('hand-back').tap();
   await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`);

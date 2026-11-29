@@ -1306,7 +1306,7 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .app[data-layout='narrow'] table.items td:empty { display: none; }
 .app[data-layout='narrow'] table.items td.row-no { position: absolute; left: 0; top: 10px; width: 26px !important; padding: 0 6px 0 0; }
 .app[data-layout='narrow'] table.items tr:has(> td.row-no) { padding-left: 30px; }
-.app[data-layout='narrow'] table.items .group-head td, .app[data-layout='narrow'] table.items .repo-head td { padding: 12px 12px 6px; background: transparent; }
+.app[data-layout='narrow'] table.items .group-head td, .app[data-layout='narrow'] table.items .repo-head td { position: static; padding: 12px 12px 6px; background: transparent; box-shadow: none; }
 .app[data-layout='narrow'] .list-line { padding: 6px 12px; border: none; }
 /* a detail covers the window; 「‹」 goes back; no width to drag, no way into a tab */
 .app[data-layout='narrow'] .narrow-back { display: inline-flex; flex: none; }
@@ -1347,12 +1347,20 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
   /* every button's own box at least 44 × 44 (Apple's minimum touch target) — whatever size another rule gives it */
   .app button { min-height: 44px !important; min-width: 44px !important; }
   .app button.icon-btn:not(.repo-web), .hdr-right button.icon-only { width: 44px; }
-  /* the small marks keep their place in the line: the 44 box reaches past the mark on every side (negative margins)
-     and lies above its neighbours, so the chip, the row and the heading do not grow */
-  .app button.label-x, .app button.label-plus, .app button.info-tip { position: relative; z-index: 1; }
-  .app button.label-x { margin: -16px -15px -16px -13px; }
-  .app button.label-plus { margin: -12px -10px; border-color: transparent; outline: 1px dashed var(--border); outline-offset: -12px; }
-  .app button.info-tip { margin: -13px; }
+  /* the label chip's marks: a 44 box each that takes its own room in the line — never laid over a neighbour
+     (PR #781 review round 2: an overlapping box sent a tap meant for ＋ to the × next to it). The chip grows to
+     32 and the box reaches 6 past it above and below — into the line's own 6 of padding and gaps of 12 — so it
+     touches nothing else, on a card and in a detail's fields alike. */
+  .app .label { height: 32px; padding: 0 0 0 12px; }
+  .app .label:not(:has(.label-x)) { padding-right: 12px; }
+  .app .labels { gap: 12px 6px; padding-block: 6px; }
+  .app button.label-x, .app button.label-plus { margin: -6px 0; }
+  /* ＋'s box is square, so its corners are its own too (a tap is hit-tested against the rounded shape); the
+     small dashed pill is drawn inside it */
+  .app button.label-plus { position: relative; border: 0; border-radius: 0; background: transparent; }
+  .app button.label-plus::before { content: ''; position: absolute; inset: 12px 10px; border: 1px dashed var(--border); border-radius: 999px; pointer-events: none; }
+  /* a table group's head grows with its 44 fold button instead of letting it reach into the first row */
+  .app table.items .group-head td { height: auto; }
   /* a colour dot: the dot stays its size in the middle of its 44 box */
   .app button.tally-swatch { padding: 15px; background-clip: content-box; }
   .app button.tally-swatch[aria-pressed='true'] { outline-offset: -13px; }
