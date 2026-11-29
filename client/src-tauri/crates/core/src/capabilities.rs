@@ -1,0 +1,57 @@
+// What this device can do (GitHub#777): the one list the window shows or hides its device-bound
+// parts by — the local daemon section, launch at login, the app updating itself, the background
+// reminder switch, the remote daemon section. The window never decides this from a system or device
+// name of its own; it asks the shell (`desktop_capabilities`), which answers with `for_os`.
+//
+// `os` is a system name as Rust spells it (`std::env::consts::OS`: "macos", "windows", "linux",
+// "ios", "android", …). The desktop answers are exactly what the app does today:
+//   - local daemon: every desktop system except Windows (the daemon needs bash, tmux and a scheduler)
+//   - launch at login: macOS and Windows (the autostart plugin, src-tauri/src/desktop.rs)
+//   - updating itself: the systems the app is released for, macOS and Windows (src-tauri/src/main.rs
+//     reads `self_update` from here for that)
+//   - remote daemon: every desktop system
+//   - background reminder (the phone's system-woken refresh): none of them — a desktop keeps
+//     syncing with its window closed instead
+// A phone or tablet (iOS, Android) runs no daemon, has no login items and is updated by its store:
+// everything is off there until the sub-items that bring each part (background refresh, remote
+// daemon) turn it on.
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub local_daemon: bool,
+    pub launch_at_login: bool,
+    pub self_update: bool,
+    pub background_refresh: bool,
+    pub remote_daemon: bool,
+}
+
+pub fn for_os(os: &str) -> Capabilities {
+    match os {
+        "macos" => Capabilities { local_daemon: true, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true },
+        "windows" => Capabilities { local_daemon: false, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true },
+        "ios" | "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false },
+        // Linux and every other desktop system
+        _ => Capabilities { local_daemon: true, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: true },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_system_says_what_it_does_today() {
+        let row = |os: &str| serde_json::to_value(for_os(os)).unwrap();
+        assert_eq!(row("macos"), json!({ "localDaemon": true, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true }));
+        assert_eq!(row("windows"), json!({ "localDaemon": false, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true }));
+        assert_eq!(row("linux"), json!({ "localDaemon": true, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": true }));
+        assert_eq!(row("freebsd"), row("linux"));
+        for os in ["ios", "android"] {
+            assert_eq!(row(os), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false }), "{os}");
+        }
+    }
+}

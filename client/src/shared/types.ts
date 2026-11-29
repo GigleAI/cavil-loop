@@ -688,6 +688,25 @@ export interface ViewSettings {
   showParked: boolean;
 }
 
+/**
+ * GitHub#777: the device-bound parts of the window this device has. Said once, by the shell (the table is
+ * `for_os` in src-tauri/crates/core/src/capabilities.rs); the window never works it out from a system or
+ * device name of its own.
+ */
+export interface Capabilities {
+  /** the local daemon section, 「接上 daemon」, project settings (Windows, phones: no) */
+  localDaemon: boolean;
+  launchAtLogin: boolean;
+  /** the app updating itself (phones: through their store instead) */
+  selfUpdate: boolean;
+  /** the phone's system-woken background reminder (desktops keep syncing with the window closed instead) */
+  backgroundRefresh: boolean;
+  /** the remote daemon section */
+  remoteDaemon: boolean;
+}
+
+export const CAPABILITY_KEYS = ['localDaemon', 'launchAtLogin', 'selfUpdate', 'backgroundRefresh', 'remoteDaemon'] as const;
+
 export type LoginStatus = 'idle' | 'requesting' | 'waiting' | 'denied' | 'expired' | 'error';
 
 export interface LoginState {
@@ -845,6 +864,9 @@ export interface AppState {
   launchAtLogin: boolean | null;
   /** GitHub#577: the system the app runs on, as the shell says it; null = not known (yet) — shown as on a Mac */
   desktopSystem: 'macos' | 'windows' | 'other' | null;
+  /** GitHub#777: what this device can do, as the shell says it (crates/core/src/capabilities.rs); null = not said (an older
+   *  shell, a test stand-in) — every part shown as before the list existed */
+  capabilities: Capabilities | null;
   /** the system refused the latest notification (e.g. not allowed in System Settings); null = the latest one went out */
   notifyProblem: string | null;
   /** a notification was clicked: open this item's detail (`seq` changes on every click) */

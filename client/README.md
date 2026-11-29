@@ -16,7 +16,7 @@
 
 ```
 src/
-  shared/    tabs.ts 标签页的规则（状态图标、列表外条目多久查一次、增删排序，GitHub#397）；类型、来源地址解析、界面 API 约定（ipc.ts）、搜索筛选（filter.ts）、视图设置与导入（viewSettings.ts / viewImport.ts）
+  shared/    layout.ts 宽 / 窄布局只看窗口宽度的那一条规则（GitHub#777）；tabs.ts 标签页的规则（状态图标、列表外条目多久查一次、增删排序，GitHub#397）；类型、来源地址解析、界面 API 约定（ipc.ts）、搜索筛选（filter.ts）、视图设置与导入（viewSettings.ts / viewImport.ts）
   data/      GitHub 请求、同步、去重、看板分列（board.ts）、表格分组（table.ts）、两者共用的排序（sort.ts）；taskList.ts 任务列表勾选框（GitHub#193）；
              graph.ts 依赖图进图的条目、框与箭头，graphLayout.ts 依赖图的排布与平移缩放（GitHub#350）；
              loopBlocked.ts 读评论里 loop 的前置登记，和 GitHub「Blocked by」一起画线（GitHub#429）；
@@ -24,7 +24,7 @@ src/
   app/       controller.ts 应用逻辑（同步轮次、设置、修改、详情、提醒），跑在窗口里，不碰凭据；localApi.ts 把它包成 window.cavil；
              desktop.ts 窗口对外壳「桌面这一侧」的约定（通知、角标、开机自启、同步节拍、点了哪条通知）
   backend/   窗口到后台的唯一通道：backend.ts 命令约定 + 代发请求；tauri.ts 走 Tauri 的 IPC（也接外壳的桌面命令）；testBridge.ts 只进界面测试的构建
-  renderer/  React 界面；main.tsx 启动；App.tsx 窗口外壳（标签栏 + 首页 / 详情标签页，GitHub#397；首页的浮窗和右键菜单，GitHub#442），TabBar.tsx 标签栏，OpenMenu.tsx 条目的右键菜单
+  renderer/  React 界面；main.tsx 启动；narrow.ts 窗口现在是不是窄布局（App 量一次、往下传）、NarrowNav.tsx 窄布局的底部栏、MoveSheet.tsx 卡片的「移到…」（GitHub#777）；App.tsx 窗口外壳（标签栏 + 首页 / 详情标签页，GitHub#397；首页的浮窗和右键菜单，GitHub#442），TabBar.tsx 标签栏，OpenMenu.tsx 条目的右键菜单
 src-tauri/   Tauri 外壳（Rust）
   src/main.rs           只做接线：一个 IPC 命令 backend、窗口不导航、GitHub 链接交给系统浏览器
   src/desktop.rs        桌面这一侧（#169）：通知、Dock 角标、开机自启、关窗只隐藏、同步节拍、测试模式记录
@@ -33,6 +33,7 @@ src-tauri/   Tauri 外壳（Rust）
   src/updater.rs        自动更新（#184）：Tauri 官方更新插件读更新说明、下载、验签、换掉 App；哪些构建会查更新
   crates/core/          后台本体：登录（设备授权）、续期、凭据队列、可信名单、退出（engine.rs）、钥匙串（platform.rs）、
                         本地存储（store.rs，SQLite，表结构和 Electron 版相同）、代发请求只放行 GitHub 接口（http.rs）、命令表（api.rs）、
+                        能力清单（capabilities.rs，#777：这台设备有没有本机 daemon、开机自启、自我更新、后台提醒、远程 daemon，按系统名查一张表；外壳的 desktop_capabilities 交给窗口）
                         Release 附件图（release_image.rs，#395：只接受附件的接口地址，凭据只到接口，文件只从 GitHub 的两个 Release 文件地址取、不带凭据，≤ 10 MB，只收 PNG / JPEG / GIF / WebP）、
                         自动更新的判断（update.rs：挑哪个版本、什么时候查、一次只跑一轮、超时、失败怎么说，#184）
                         本机 daemon（daemon.rs，#314：设置页「本机 daemon」的检查 / 安装 / 停启 / 断开 / 更新；只跑 daemon 自带的脚本和固定的 git / systemctl / launchctl 命令，子进程环境按白名单给）
@@ -307,6 +308,23 @@ rm -f "$L.open" "$L.all" "$L.list"
 - **可读性和窄窗口有测试**：界面测试「GitHub#181 look」在真实窗口里把登录、看板、详情、表格、设置每段可见文字和它实际背后的底色（逐层叠加、算上透明度）比对，浅色和深色都要 ≥ 4.5:1（大字 3:1，变灰的按钮按规范豁免）；深色下三处标签必须是半透明底；1024×700 的窗口里顶行（含工具）和视图栏不重叠、不横向滚动。讨论框（隔离的 iframe）不在这项检查里。
 - **窗口顶行**（GitHub#467，`src/renderer/TopBar.tsx`）：原来的系统标题栏、标签栏、看板顶栏合成一行（52px）：Logo → 标签页（或「Cavil Loop」）→ 搜索框 → 同步状态 → 刷新 → 新建（只有 ➕，悬停 / 读屏名称「新建 issue」）→ 设置 → 头像。这一行属于整个窗口：详情标签页在前时工具照样在（工具由看板经 portal 画进这一行，全窗口只有一个搜索框、一个新建按钮）；在详情标签页里往搜索框打字、点 ➕、点设置，都先切回首页。搜索框平时约 150px，仍显示当前搜索词；点它或按 / 展开到约 420px，Esc、点别处收回，搜索词保留。标签页每个固定 200px，放不下时左右滚动（滚轮、触控板、‹ › 按钮、拖动排序到边缘），被藏住的一侧边缘渐隐，切到的标签页自动滚到看得见。macOS 上这一行就是窗口标题栏（Tauri 的 Overlay 标题栏，标题文字隐藏，红黄绿按钮放在行内左侧垂直居中，`src-tauri/src/main.rs`）：行左留 84px 给按钮，全屏时按钮隐藏、留白跟着去掉；按住这一行的空白处拖动窗口、双击放大 / 还原——窗口只能请外壳做这两件事（`desktop_start_drag` / `desktop_toggle_zoom`），读不到外壳的回答时一律按「系统自带标题栏」处理（不留白、不拖动）。Windows / Linux 保留系统标题栏。登录页、启动中在 macOS 上只有一条空白可拖动的行。
 - **来源在设置页开关**（GitHub#467）：顶行不再有来源勾选框；设置页「数据来源」每一行有「在看板显示」开关，关掉的来源看板上不显示，设置页里照样列着（变淡、注明「看板上暂不显示」）、照样同步。存的还是原来那份视图选择（`view.selected`），升级前取消勾选的来源升级后照样不显示；开关的计算只在 `src/shared/sources.ts` 的 `shownOnBoard` 一处。界面测试「GitHub#181 / #467 many sources」加 20 个仓库，720 / 1024 / 1280 宽下顶行都放得下，并在设置页真点开关核对看板跟着变。
+
+## 窄布局和触屏（#777）
+
+同一套界面跑在桌面窗口、iPhone、iPad 上（之后是安卓），改一处各端同时生效，所以规则只有三条，各在一处：
+
+- **宽还是窄只看窗口宽度**：`src/shared/layout.ts` 的 `isNarrow`（窄于 `NARROW_BELOW` = 640 点）。App 用 `useWindowNarrow` 量一次，经 `NarrowContext` 往下传，并把根元素标成 `data-layout="narrow|wide"`；`styles.css` 里窄布局的规则全挂在这个标记下，CSS 里没有第二个断点。桌面窗口最小宽度（`crates/core/src/window_state.rs` 的 `MIN_W`，360）必须小于它，`test/unit/layout.test.ts` 核对两者。
+- **手指还是鼠标只看输入方式**：CSS 媒体查询 `(pointer: coarse)` / `(hover: none)`——每个按钮自己的框至少 44 × 44 点，平时悬停才出现的按钮常显。不另写 JS 判断。框只能占自己的地方、不许盖到别的按钮或卡片上（盖上了，手指点到的就是另一个动作）：标签在触屏上加高到 32、×、＋ 各占一个 44 的框，上下各伸出 6，伸进标签行自己的上下留白和行间距里；＋ 的框是方的（点按按圆角形状判断，圆框的四角不归它），小虚线圈画在框里面；表格分组头随 44 的折叠按钮一起变高；颜色圆点用内边距。`mobile.spec.ts` 在 iPhone / iPad 的各页面量屏上每个按钮的实际宽高，并对每个控件取中心和四角各一点按点按的方式判断落到谁身上（`hitConflicts`，被详情浮窗、弹层、对话框、通知区这类有意盖在上面的层挡住的不算），另在 ＋、× 的角上真点一下，核对只做了那一个动作。
+- **这台设备能做什么只听外壳**：`crates/core/src/capabilities.rs` 的 `for_os` 一张表（本机 daemon、开机自启、自我更新、后台提醒、远程 daemon），外壳的 `desktop_capabilities` 按它回答（测试指定的系统也跟着），控制器存进 `state.capabilities`；设置页按它显示 / 隐藏那几块。外壳没回答（旧外壳、测试替身）就是 `null`，各块照这份清单出现之前的样子显示。`main.rs` 的「这个系统发不发自动更新」也读这张表。
+- 窗口代码里**不许**自己认系统 / 设备（`navigator.userAgent`、`platform` 之类），`tests/client-no-system-branch.test.sh` 守着（`--quick` 里跑）；键盘上是 ⌘ 还是 Ctrl 是唯一豁免，行上写着 `// os-ok:` 和理由。
+
+窄布局里有什么（用户看到的样子写在 `docs/client.md`「Narrow windows and touchscreens」）：
+
+- 底部栏 收件箱 / 看板 / 表格 / 设置（`NarrowNav.tsx`）。每一项改的就是宽布局用的那份视图（收件箱 = 表格的收件箱分区），所以拖宽后不变；以窄布局启动时打开收件箱（每次运行一次）。详情在前面时底部栏让开。
+- 视图栏收进顶行的「⋯」；看板一次一列（整列滚动吸附，上方一排列名），已结束的迭代从列名那一排的「已结束的迭代」打开；表格每行排成卡片；设置一栏到底、不显示目录。
+- 详情（浮窗或标签页）占满窗口，「‹」返回（浮窗：收起；标签页：回首页）；回复框贴底；「交给 agent」「托管」「发送」留在外面，其余进「更多」——和宽布局是同一批按钮、同一个处理函数，只是放的位置不同。
+- 「移到…」（`MoveSheet.tsx`）：手指按住卡片 500 毫秒（期间移动超过 10 点就不算）或右键卡片打开，选的列交给 `dropPlan`，和拖过去完全一样。长按之后那一下点击不打开详情；弹层是在手指还按着时出现的，松手时浏览器把那下点击交给手指下面的遮罩或某一行，所以弹层在自己身上开始一次按下之前不认指针点击（键盘的 Enter / 空格照常），否则松手就会关掉弹层或选中一列。测试用浏览器真实的触摸输入（Chromium）长按。
+- 界面测试：`test/e2e/mobile.spec.ts` 用 `launchApp(env, { device: 'iphone' | 'ipad' })`（390×844 / 1180×820，触屏，假外壳回答手机的能力清单）走一遍，并在桌面窗口改宽度进出窄布局；真窗口的进出和重启恢复在 `test/tauri/window-size.spec.ts`。
 
 ## 快捷键（#192）
 

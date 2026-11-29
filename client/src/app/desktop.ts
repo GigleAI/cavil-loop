@@ -3,7 +3,7 @@
 // (src-tauri/src/desktop.rs); the controller only decides *what* to show.
 // None of this touches the GitHub credential.
 
-import type { UpdateStatus } from '../shared/types';
+import type { Capabilities, UpdateStatus } from '../shared/types';
 import type { WindowFrame } from '../shared/ipc';
 
 export type { UpdateStatus };
@@ -72,6 +72,8 @@ export interface Desktop {
   toggleZoom(): Promise<void>;
   /** GitHub#577: which system the app runs on (absent: an older shell or a test stand-in — treated as not Windows) */
   system?(): Promise<DesktopSystem>;
+  /** GitHub#777: what this device can do (absent, or anything not exactly that shape: not said — every part shown as before) */
+  capabilities?(): Promise<Capabilities>;
 }
 
 /** GitHub#577: the systems the window words some things differently for */

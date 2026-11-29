@@ -1,0 +1,438 @@
+// GigleAI/cavil-loop#777: the same window at an iPhone's size (390×844) and an iPad's (1180×820), both with a
+// touchscreen, and a desktop window made narrow. The real window (built with --test-bridge), the real back end
+// behind the loopback bridge, the fake GitHub serving the cavil project recording; the fake shell says what an
+// iOS shell says this device can do (bridge.ts `PHONE_CAPABILITIES`).
+//
+// What is checked is what a person does with a finger: every write is read back from the fake GitHub, never
+// only from the window. The layout is told apart by the width alone (src/shared/layout.ts): the iPhone and a
+// narrowed desktop window get the narrow layout, the iPad the wide one with the finger-sized controls.
+
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startFakeGitHub } from '../fake-github/server';
+import { launchApp, closeEngine, type AppEnv } from './bridge';
+import { unfoldSettings } from './unfold';
+import { NARROW_BELOW } from '../../src/shared/layout';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const screens = join(root, 'test-results', 'screens');
+mkdirSync(screens, { recursive: true });
+
+const ME = 'user-6';
+const PROJECT_URL = 'https://github.com/orgs/GigleAI/projects/11';
+/** two open issues of ME in the recording; they get the pending label so 收件箱 lists them */
+const PENDING = [137, 139];
+const keyOf = (n: number) => `gigleai/cavil-loop#${n}`;
+
+let env: AppEnv;
+test.beforeEach(async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cavil-e2e-mobile-'));
+  env = { fake: await startFakeGitHub({ viewer: ME }), userData: join(dir, 'userData'), cred: join(dir, 'cred'), opened: join(dir, 'opened.txt'), requests: join(dir, 'requests.txt') };
+  for (const n of PENDING) {
+    for (const r of env.fake.state.repos.get('gigleai/cavil-loop')!) if (r.number === n) r.labels = [{ name: 'pending/human', color: 'ededed' }];
+    for (const p of env.fake.state.projects.get('org/gigleai/11')!) for (const node of p.items.nodes) if (node.content?.number === n) node.content.labels.nodes = [{ name: 'pending/human', color: 'ededed' }];
+  }
+});
+test.afterEach(async () => {
+  await env.fake.close();
+});
+test.afterAll(async () => {
+  await closeEngine();
+});
+
+const shot = async (page: Page, name: string) => {
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: join(screens, `${name}.png`) });
+};
+const writes = () => env.fake.writes().map((w) => [w.method === 'POST' && w.path === '/api/graphql' ? w.operation : w.method, w.path, w.body ?? w.variables] as const);
+const layout = (page: Page) => page.getByTestId('app-root').getAttribute('data-layout');
+const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+/**
+ * A finger on the element for 700 ms, then lifted — `moveBy` pixels sideways first when given (a swipe, which
+ * must not count as a long press). On Chromium this is the browser's own touch input (DevTools protocol):
+ * the browser hit-tests every event itself, so the click that ends the press goes to whatever is under the
+ * finger by then — the 移到… sheet's backdrop or one of its rows, as on a phone (PR #781 review round 1,
+ * problem 1). Where that channel does not exist (WebKit) the same sequence is built from pointer events, and
+ * the click is sent to the element the page itself finds under the finger at that moment, never to the card.
+ */
+async function longPress(page: Page, el: Locator, moveBy = 0) {
+  await el.scrollIntoViewIfNeeded();
+  const box = (await el.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + 12;
+  if (page.context().browser()?.browserType().name() === 'chromium') {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    if (moveBy) for (let i = 1; i <= 4; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + (moveBy * i) / 4, y }] });
+    await page.waitForTimeout(700);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    return;
+  }
+  await page.evaluate(
+    async ({ x, y, moveBy }) => {
+      const at = (cx: number) => ({ clientX: cx, clientY: y, pointerType: 'touch', isPrimary: true, pointerId: 7, bubbles: true, cancelable: true, composed: true });
+      const target = document.elementFromPoint(x, y)!;
+      target.dispatchEvent(new PointerEvent('pointerdown', at(x)));
+      if (moveBy) for (let i = 1; i <= 4; i++) target.dispatchEvent(new PointerEvent('pointermove', at(x + (moveBy * i) / 4)));
+      await new Promise((r) => setTimeout(r, 700));
+      const end = x + moveBy;
+      (document.elementFromPoint(end, y) ?? target).dispatchEvent(new PointerEvent('pointerup', at(end)));
+      (document.elementFromPoint(end, y) ?? target).dispatchEvent(new MouseEvent('click', { clientX: end, clientY: y, bubbles: true, cancelable: true, detail: 1 }));
+    },
+    { x, y, moveBy },
+  );
+}
+
+/**
+ * PR #781 review round 2: a box that measures 44 × 44 is no use when part of it belongs to something else. For
+ * every control fully on screen (and not cut off by a scrolling box), five points — the centre and each corner
+ * 2 px in — are hit-tested the way a tap is: the control that point reaches must be that control itself. A
+ * point that reaches another control, or a card's own body (a tap there opens the card), is listed as
+ * "control @x,y → what it reached". A point under a layer drawn over the page on purpose is not a conflict.
+ */
+const hitConflicts = (page: Page) =>
+  page.evaluate(() => {
+    const CONTROL = 'button, a[href], input, select, textarea, [role="tab"]';
+    const name = (e: Element | null) => (e ? (e.getAttribute('data-testid') ?? `${e.tagName.toLowerCase()}.${(e.getAttribute('class') ?? '').split(' ')[0]}`) : 'nothing');
+    const out: string[] = [];
+    for (const el of document.querySelectorAll(CONTROL)) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6 || getComputedStyle(el).visibility === 'hidden') continue;
+      // fully on screen and inside every box that clips it (columns and lists scroll)
+      let shown = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      for (let a = el.parentElement; shown && a; a = a.parentElement) {
+        const st = getComputedStyle(a);
+        if (st.overflowX === 'visible' && st.overflowY === 'visible') continue;
+        const c = a.getBoundingClientRect();
+        shown = r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5;
+      }
+      if (!shown) continue;
+      const pts = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]];
+      for (const [x, y] of pts) {
+        const hit = document.elementFromPoint(x, y);
+        const owner = hit?.closest(CONTROL) ?? null;
+        if (owner === el) continue;
+        // a layer drawn over the page on purpose (a detail panel, a sheet, a dialog, the notices) covers what is under it
+        const layer = hit?.closest('.detail.floating, .sheet-backdrop, .modal-back, [data-testid="notice-area"]');
+        if (layer && !layer.contains(el)) continue;
+        // reached no control: only a card's body is an action of its own (it opens the card)
+        if (!owner && !hit?.closest('[data-testid="card"]')) continue;
+        out.push(`${name(el)} @${Math.round(x)},${Math.round(y)} → ${name(owner ?? hit?.closest('[data-testid="card"]') ?? null)}`);
+      }
+    }
+    return out;
+  });
+
+/** every button on screen whose own box is smaller than 44 × 44 (the touch target size), as "test id or class: w×h" */
+const smallButtons = (page: Page) =>
+  page.$$eval('button', (bs) =>
+    bs
+      .filter((b) => {
+        const r = b.getBoundingClientRect();
+        const st = getComputedStyle(b);
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && r.bottom > 0 && r.top < innerHeight && (r.width < 43.5 || r.height < 43.5);
+      })
+      .map((b) => `${b.getAttribute('data-testid') ?? b.className}: ${Math.round(b.getBoundingClientRect().width)}×${Math.round(b.getBoundingClientRect().height)}`),
+  );
+
+/** sign in and add the two sources; `nav`: the narrow layout's bottom bar instead of the top row's ⚙ and 返回看板 */
+async function signIn(page: Page, nav: boolean, touch = true) {
+  const press = (l: Locator) => (touch ? l.tap() : l.click());
+  await page.getByTestId('oauth-settings-toggle').click();
+  await page.getByTestId('client-id').fill(env.fake.state.oauthClientId);
+  await page.getByTestId('save-client-id').click();
+  await page.getByTestId('start-login').click();
+  await expect(page.getByTestId('user-code')).toBeVisible();
+  env.fake.resolveGrant('approved');
+  await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 });
+  await press(nav ? page.getByTestId('narrow-nav-settings') : page.getByTestId('open-settings'));
+  await unfoldSettings(page);
+  for (const s of [PROJECT_URL, 'GigleAI/cavil-loop']) {
+    await page.getByTestId('source-input').fill(s);
+    await press(page.getByTestId('source-add'));
+  }
+}
+
+test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → 看板换列 → 长按移列, the narrow layout throughout; Settings leave out what a phone cannot do', async () => {
+  const app = await launchApp(env, { device: 'iphone' });
+  const page = app.page;
+  expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([390, 844]);
+  await expect.poll(() => layout(page)).toBe('narrow');
+  await signIn(page, true);
+
+  // ---- Settings on a phone: no local daemon, no remote daemon, no updates, no launch at login; the rest is there ----
+  await expect(page.getByTestId('settings')).toBeVisible();
+  await expect(page.getByTestId('language-settings')).toBeVisible();
+  await expect(page.getByTestId('pending-settings')).toBeVisible();
+  for (const id of ['set-daemon', 'set-remote', 'set-update']) await expect(page.locator(`#${id}`)).toHaveCount(0);
+  await expect(page.getByTestId('launch-at-login')).toHaveCount(0);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  await expect(page.getByTestId('narrow-nav-settings')).toHaveAttribute('aria-current', 'page');
+  expect(await noSideScroll(page)).toBe(true);
+  await shot(page, 'mobile-01-iphone-settings');
+
+  // ---- 收件箱: the bottom bar's first entry; its number is what waits on me ----
+  await page.getByTestId('narrow-nav-inbox').tap();
+  await expect(page.getByTestId('narrow-title')).toHaveText('收件箱');
+  for (const n of PENDING) await expect(page.locator(`[data-testid="row"][data-key="${keyOf(n)}"]`)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('narrow-nav-inbox-count')).toHaveText(String(PENDING.length));
+  // a row is a card as wide as the screen, minus the margins (no table running off the side)
+  const rowBox = (await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"]`).boundingBox())!;
+  expect(rowBox.x).toBeGreaterThanOrEqual(0);
+  expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(390);
+  expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  await shot(page, 'mobile-02-iphone-inbox');
+
+  // ---- 详情: covers the window, 「‹」 back; the bottom bar steps aside ----
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"] [data-testid="title-cell"]`).tap();
+  const detail = page.getByTestId('detail');
+  await expect(detail).toBeVisible();
+  const dBox = (await detail.boundingBox())!;
+  expect([dBox.x, dBox.width]).toEqual([0, 390]);
+  await expect(page.getByTestId('narrow-nav')).toHaveCount(0);
+  await expect(detail.getByTestId('narrow-back')).toBeVisible();
+  // the less used buttons are in 「更多」, the two hand-overs and 发送 stay
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  await expect(detail.getByTestId('reply-send')).toBeVisible();
+  await expect(detail.getByTestId('close-issue')).toHaveCount(0);
+  await detail.getByTestId('detail-more').tap();
+  const sheet = page.getByTestId('detail-more-sheet');
+  await expect(sheet.getByTestId('close-issue')).toBeVisible();
+  await expect(sheet.getByTestId('reply-preview-toggle')).toBeVisible();
+  await expect(sheet.getByTestId('detail-more-web')).toBeVisible();
+  await shot(page, 'mobile-03-iphone-more');
+  await sheet.getByTestId('detail-more-cancel').tap();
+  await expect(sheet).toHaveCount(0);
+  // the reply box sits at the bottom of the screen
+  const replyBox = (await detail.getByTestId('reply').boundingBox())!;
+  expect(replyBox.y + replyBox.height).toBeGreaterThan(844 - 4);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  await shot(page, 'mobile-04-iphone-detail');
+
+  // ---- 回复: the comment reaches GitHub ----
+  let from = writes().length;
+  await detail.getByTestId('reply-input').fill('手机上看过了');
+  await detail.getByTestId('reply-send').tap();
+  await expect.poll(() => writes().slice(from)).toContainEqual(['POST', `/api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/comments`, { body: '手机上看过了' }]);
+
+  // ---- 交给 agent: 「继续」 then the labels, on GitHub; the detail puts itself away ----
+  from = writes().length;
+  await detail.getByTestId('hand-back').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toEqual(
+    expect.arrayContaining([`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/comments`, `POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`]),
+  );
+  await expect.poll(() => (env.fake.state.repos.get('gigleai/cavil-loop')!.find((r: any) => r.number === PENDING[0])?.labels ?? []).map((l: any) => l.name)).toContain('pending/agent');
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await expect(page.getByTestId('narrow-nav')).toBeVisible();
+
+  // ---- 「‹」 goes back from a detail ----
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[1])}"] [data-testid="title-cell"]`).tap();
+  await expect(page.getByTestId('detail')).toBeVisible();
+  await page.getByTestId('narrow-back').tap();
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+
+  // ---- 看板: one column at a time; the chips switch columns ----
+  await page.getByTestId('narrow-nav-board').tap();
+  await expect(page.getByTestId('narrow-title')).toHaveText('看板');
+  // by Status: several columns whatever today's date (the recording's iterations may all have ended)
+  await page.getByTestId('narrow-more').tap();
+  await page.getByTestId('mode').selectOption('status');
+  await page.getByTestId('narrow-more').tap();
+  const chips = page.getByTestId('column-chip');
+  await expect(chips.first()).toBeVisible({ timeout: 15_000 });
+  expect(await chips.count()).toBeGreaterThan(1);
+  const firstCol = page.locator('[data-testid="column"]').first();
+  const cBox = (await firstCol.boundingBox())!;
+  expect(Math.round(cBox.width)).toBe(390);
+  // a column other than the first that has cards (its chip says how many)
+  const counts = await chips.locator('.count').allTextContents();
+  const at = counts.findIndex((n, i) => i > 0 && Number(n) > 0);
+  expect(at).toBeGreaterThan(0);
+  const second = chips.nth(at);
+  const secondKey = (await second.getAttribute('data-key'))!;
+  await second.tap();
+  await expect(second).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => Math.round((await page.locator(`[data-testid="column"][data-key="${secondKey}"]`).boundingBox())!.x)).toBe(0);
+  // the view bar is behind 「⋯」
+  await expect(page.getByTestId('vbar')).toBeHidden();
+  await page.getByTestId('narrow-more').tap();
+  await expect(page.getByTestId('vbar')).toBeVisible();
+  await expect(page.getByTestId('mode')).toHaveValue('status');
+  await page.getByTestId('narrow-more').tap();
+  await expect(page.getByTestId('vbar')).toBeHidden();
+  expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  await shot(page, 'mobile-05-iphone-board');
+
+  // ---- 长按移列: a finger held on a card opens 「移到…」; picking a column writes it to GitHub ----
+  const card = page.locator(`[data-testid="column"][data-key="${secondKey}"] [data-testid="card"]:not([data-carried])`).first();
+  await expect(card).toBeVisible();
+  const cardKey = (await card.getAttribute('data-key'))!;
+  const move = page.getByTestId('move-sheet');
+  const beforePress = writes().length;
+  // a finger that moves while held is a swipe, not a long press: no sheet (the same card held still opens it, below)
+  await longPress(page, card, 60);
+  await page.waitForTimeout(300);
+  await expect(move).toHaveCount(0);
+  // held still, then lifted: the sheet opens and stays after the finger is lifted (the lift's click picks nothing, closes nothing)
+  await longPress(page, card);
+  await page.waitForTimeout(300);
+  await expect(move).toBeVisible();
+  // nothing was written by the presses and the lift
+  expect(writes().length).toBe(beforePress);
+  // a tap on the backdrop puts it away; a second long press brings it back
+  await page.touchscreen.tap(195, 40);
+  await expect(move).toHaveCount(0);
+  await longPress(page, card);
+  await page.waitForTimeout(300);
+  await expect(move).toBeVisible();
+  await expect(move).toHaveAttribute('data-key', cardKey);
+  // the long press opened nothing else
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await expect(move.locator(`[data-testid="move-to"][data-key="${secondKey}"]`)).toBeDisabled();
+  await shot(page, 'mobile-06-iphone-move');
+  const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
+  const targetKey = (await target.getAttribute('data-key'))!;
+  from = writes().length;
+  await target.tap();
+  await expect(move).toHaveCount(0);
+  await expect.poll(() => writes().slice(from).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${cardKey}"]`)).toHaveCount(1);
+  await app.close();
+});
+
+test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 交给 agent writes, a long press moves a card', async () => {
+  const app = await launchApp(env, { device: 'ipad' });
+  const page = app.page;
+  await expect.poll(() => layout(page)).toBe('wide');
+  expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+  await signIn(page, false);
+  await page.getByTestId('back').tap();
+  await expect(page.getByTestId('narrow-nav')).toHaveCount(0);
+  await page.locator('[data-testid="layout"] button[data-value="board"]').tap();
+  await page.getByTestId('mode').selectOption('status');
+  const card = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[0])}"]`).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  // finger-sized: every button on screen — the label marks on the cards too, shown without hovering — at least 44 × 44
+  await expect(card.locator('.label-plus')).toBeVisible();
+  await expect(card.locator('.label-x').first()).toBeVisible();
+  expect(await page.locator('button').count()).toBeGreaterThan(20);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  // the chip stays shorter than the marks' 44 box (the box reaches into the gaps around it, never over a neighbour)
+  const chip = (await card.locator('.label').first().boundingBox())!;
+  expect(chip.height).toBeLessThan(44);
+  // a tap 2 px inside the corner of ＋ opens the label picker and writes nothing; it never reaches the × beside it
+  const plus = (await card.getByTestId('card-label-add').boundingBox())!;
+  let beforeTap = writes().length;
+  await page.touchscreen.tap(plus.x + 2, plus.y + 2);
+  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(writes().slice(beforeTap)).toEqual([]);
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await card.getByTestId('card-label-add-select').evaluate((e) => (e as HTMLSelectElement).blur());
+  await expect(card.getByTestId('card-label-add')).toBeVisible();
+  // a tap 2 px inside the opposite corner of × (on another card, so this one keeps its pending label) removes exactly that label
+  const xCard = page
+    .locator('[data-testid="card"]:not([data-carried])')
+    .filter({ has: page.getByTestId('card-label-remove') })
+    .filter({ hasNot: page.locator(`[data-testid="card-title"][href$="/${PENDING[0]}"], [data-testid="card-title"][href$="/${PENDING[1]}"]`) })
+    .first();
+  const x = xCard.getByTestId('card-label-remove').first();
+  await x.scrollIntoViewIfNeeded();
+  const xLabel = (await x.getAttribute('data-label'))!;
+  const xNum = (await xCard.getAttribute('data-key'))!.split('#')[1];
+  expect(PENDING.map(String)).not.toContain(xNum);
+  const xBox = (await x.boundingBox())!;
+  beforeTap = writes().length;
+  await page.touchscreen.tap(xBox.x + xBox.width - 2, xBox.y + xBox.height - 2);
+  await expect.poll(() => writes().slice(beforeTap).map((w) => `${w[0]} ${w[1]}`)).toEqual([`DELETE /api/repos/GigleAI/cavil-loop/issues/${xNum}/labels/${encodeURIComponent(xLabel)}`]);
+  await expect(xCard.getByTestId('card-label-add-select')).toHaveCount(0);
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+  await shot(page, 'mobile-07-ipad-board');
+
+  // a tap opens the panel; 交给 agent reaches GitHub
+  await card.locator('[data-testid="card-title"]').tap();
+  const detail = page.getByTestId('detail');
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  await expect(detail.getByTestId('close-issue')).toBeVisible();
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  const from = writes().length;
+  await detail.getByTestId('hand-back').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`);
+  await expect(page.getByTestId('detail')).toHaveCount(0);
+
+  // a long press moves a card
+  const other = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[1])}"]`).first();
+  const fromCol = (await other.locator('xpath=ancestor::*[@data-testid="column"][1]').getAttribute('data-key'))!;
+  // the hand-over's writes (comment, add, remove) all landed first, so whatever comes after is the press's own
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`DELETE /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels/pending%2Fhuman`);
+  const beforePress = writes().length;
+  await longPress(page, other);
+  const move = page.getByTestId('move-sheet');
+  // still there after the finger is lifted, nothing picked
+  await page.waitForTimeout(300);
+  await expect(move).toBeVisible();
+  expect(writes().length).toBe(beforePress);
+  await expect(move.locator(`[data-testid="move-to"][data-key="${fromCol}"]`)).toBeDisabled();
+  await shot(page, 'mobile-08-ipad-move');
+  const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
+  const targetKey = (await target.getAttribute('data-key'))!;
+  const before = writes().length;
+  await target.tap();
+  await expect.poll(() => writes().slice(before).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${keyOf(PENDING[1])}"]`)).toHaveCount(1);
+  await app.close();
+});
+
+test('GitHub#777 desktop: a window made narrower than the narrow layout\'s edge switches to it and back; the right-click menu has 「移到…」 too', async () => {
+  const app = await launchApp(env);
+  const page = app.page;
+  await signIn(page, false, false);
+  await page.getByTestId('back').click();
+  await page.locator('[data-testid="layout"] button[data-value="board"]').click();
+  await page.getByTestId('mode').selectOption('status');
+  await expect(page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[0])}"]`).first()).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => layout(page)).toBe('wide');
+  // one pixel below the edge: narrow; at the edge: wide (the rule's own number, src/shared/layout.ts)
+  await page.setViewportSize({ width: NARROW_BELOW - 1, height: 800 });
+  await expect.poll(() => layout(page)).toBe('narrow');
+  await expect(page.getByTestId('narrow-nav')).toBeVisible();
+  await expect(page.getByTestId('column-chips')).toBeVisible();
+  // the settings page is still a tap away, from the bottom bar
+  await page.getByTestId('narrow-nav-settings').click();
+  await expect(page.getByTestId('settings')).toBeVisible();
+  // the desktop still has its daemon sections (no list from this fake shell: as before)
+  await expect(page.locator('#set-daemon')).toHaveCount(1);
+  await page.getByTestId('narrow-nav-board').click();
+  await page.setViewportSize({ width: NARROW_BELOW, height: 800 });
+  await expect.poll(() => layout(page)).toBe('wide');
+  await expect(page.getByTestId('narrow-nav')).toHaveCount(0);
+  await expect(page.getByTestId('column-chips')).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // 「移到…」 from the right-click menu: the same sheet, the same write as a drop
+  const card = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[1])}"]`).first();
+  await card.click({ button: 'right' });
+  await page.getByTestId('open-menu-move').click();
+  const move = page.getByTestId('move-sheet');
+  await expect(move).toBeVisible();
+  const target = move.locator('[data-testid="move-to"]:not([disabled])').first();
+  const targetKey = (await target.getAttribute('data-key'))!;
+  const before = writes().length;
+  await target.click();
+  await expect.poll(() => writes().slice(before).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${keyOf(PENDING[1])}"]`)).toHaveCount(1);
+  await app.close();
+});

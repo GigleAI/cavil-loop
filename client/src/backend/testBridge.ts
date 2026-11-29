@@ -42,5 +42,6 @@ export function bridgeDesktop(): Desktop {
     startDrag: () => d('startDrag'),
     toggleZoom: () => d('toggleZoom'),
     system: () => d('system'),
+    capabilities: () => d('capabilities'),
   };
 }

@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod badge;
+pub mod capabilities;
 pub mod daemon;
 pub mod daemon_config;
 pub mod daemon_connect;

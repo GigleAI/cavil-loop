@@ -21,6 +21,7 @@ The Cavil Loop client is a desktop app (macOS, Windows) for managing GitHub issu
 - [Search, filters and view settings](#search-filters-and-view-settings)
 - [Details, the floating panel and tabs](#details-the-floating-panel-and-tabs)
 - [Making changes from the client](#making-changes-from-the-client)
+- [Narrow windows and touchscreens](#narrow-windows-and-touchscreens)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Network, credentials and offline use](#network-credentials-and-offline-use)
 - [Updates](#updates)
@@ -227,6 +228,28 @@ Anything that did not go through (close, merge, autopilot, hand to the agent, wa
 
 </details>
 
+## Narrow windows and touchscreens
+
+Make the window narrower than 640 points and it switches to a phone-style layout; widen it again and it switches back. Only the width decides, so a narrow window looks the same on every system. The window can now be made as narrow as 360 points, and it opens again at the width it was left at.
+
+<details><summary>Details: what the narrow layout looks like, using a finger</summary>
+
+| Wide window | Narrow window |
+|---|---|
+| 看板 / 表格 / 依赖图 (board / table / graph) buttons in the view bar, ⚙ in the top row | a bar at the bottom: 收件箱 (inbox), 看板 (board), 表格 (table), 设置 (settings); the inbox entry shows how many items wait for you |
+| the view bar (column mode, 只看我的, the switches, the counts) under the top row | behind 「⋯」 at the right of the top row |
+| several columns side by side | one column at a time: swipe sideways, or tap a column's name in the row above the board |
+| the detail in a floating panel beside the board | the detail covers the window; 「‹」 goes back; the reply box stays at the bottom |
+| every button of the reply row | 交给 agent, 托管 and 发送 stay; preview, 等前置…, the GitHub page and closing the issue are under 「更多」 (more) |
+| the table's rows | each row a card; 收件箱 / 最近完成 / the repositories in a row you scroll sideways |
+| settings with a contents list on the left | one column |
+
+- A window that starts in the narrow layout opens on 收件箱. What you pick in the narrow layout is the same view the wide one uses, so widening the window keeps it.
+- **Moving a card without dragging**: hold a finger on a card (or right-click it with a mouse) and choose 「移到…」 (move to…), then the column. It does exactly what dropping the card there does.
+- **On a touchscreen** (any layout), every button has a tap area of at least 44 × 44 points that belongs to it alone (label chips get taller so that removing and adding a label each have their own area), and the small buttons that otherwise appear only under the mouse pointer — removing or adding a label on a card — are always shown.
+
+</details>
+
 ## Keyboard shortcuts
 
 Keys follow GitHub's web pages where they can. Press `?` for the full list (also in the "快捷键" (shortcuts) section of the developer notes); Settings → "快捷键" (shortcuts) changes them. The common ones:
@@ -349,3 +372,4 @@ In that form, a flow label (such as `pending/human` or `Done`) has "改名…" (
 Client issues still open; the issue pages have the current state:
 
 - A nightly development build for Windows and Mac, updated through the development channel: [#628](https://github.com/GigleAI/cavil-loop/issues/628)
+- The client on iPhone and iPad (Android later), one interface for every device: [#774](https://github.com/GigleAI/cavil-loop/issues/774)

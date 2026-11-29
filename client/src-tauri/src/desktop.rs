@@ -470,6 +470,20 @@ pub async fn desktop_system<R: Runtime>(app: AppHandle<R>) -> String {
     system_name(std::env::consts::OS).to_string()
 }
 
+/// GitHub#777: what this device can do (crates/core/src/capabilities.rs), the list the window shows or
+/// hides its device-bound parts by. Follows the system a test named (`desktop_system`), so the suites see
+/// the Windows list on any machine.
+#[tauri::command]
+pub async fn desktop_capabilities<R: Runtime>(app: AppHandle<R>) -> cavil_core::capabilities::Capabilities {
+    let os = match app.state::<Desktop>().hooks.system.as_deref() {
+        Some("macos") => "macos",
+        Some("windows") => "windows",
+        Some(_) => "linux",
+        None => std::env::consts::OS,
+    };
+    cavil_core::capabilities::for_os(os)
+}
+
 pub fn system_name(os: &str) -> &'static str {
     match os {
         "macos" => "macos",
@@ -582,6 +596,18 @@ mod tests {
         let s: Value = serde_json::from_str(&second.notification_id(&json!({ "kind": "summary" }))).unwrap();
         assert_eq!(s["run"], vb["run"]);
         assert_ne!(first.notification_id(&json!({ "kind": "summary" })), second.notification_id(&json!({ "kind": "summary" })));
+    }
+
+    /// GitHub#777: the list this build answers says what this build really does — the cfgs launch at
+    /// login is compiled by (`desktop_login_item`) and the daemon note of Settings (Windows) agree with it
+    #[test]
+    fn the_capabilities_of_this_build_match_what_it_does() {
+        let c = cavil_core::capabilities::for_os(std::env::consts::OS);
+        assert_eq!(c.launch_at_login, cfg!(any(target_os = "macos", windows)));
+        assert_eq!(c.self_update, cfg!(any(target_os = "macos", windows)));
+        assert_eq!(c.local_daemon, !cfg!(windows));
+        assert!(c.remote_daemon);
+        assert!(!c.background_refresh);
     }
 
     /// GitHub#577: the window is told one of three words; a test may name the system, only in test mode

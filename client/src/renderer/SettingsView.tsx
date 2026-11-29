@@ -162,6 +162,12 @@ export function SettingsView({
   const inputBox = useRef<HTMLInputElement>(null);
   // GitHub#577: Windows cannot run the daemon — no local daemon section, no "接上 daemon", nothing read
   const win = state.desktopSystem === 'windows';
+  // GitHub#777: the device-bound parts follow the shell's list of what this device can do; no list said: as before it existed
+  const caps = state.capabilities;
+  const localDaemon = caps ? caps.localDaemon : !win;
+  const remoteDaemon = caps ? caps.remoteDaemon : true;
+  const selfUpdate = caps ? caps.selfUpdate : true;
+  const loginItem = caps ? caps.launchAtLogin : true;
   // GitHub#713: GitHub does not let a GitHub App's sign-in read the notification inbox
   const appOnly = state.signedInAppKind === 'github-app';
   // GitHub#591: the 「高级设置」 block, folded each time Settings opens; going to a card in it opens it first
@@ -194,7 +200,7 @@ export function SettingsView({
   }, [intent?.seq]);
   const titles = new Map(data.projects.map((p) => [p.key, p.title]));
   // the local daemon's status: the daemon section and the repositories' "接上 daemon" share it (GitHub#315)
-  const daemon = useDaemonStatus(!win);
+  const daemon = useDaemonStatus(localDaemon);
   // GitHub#369: Esc goes back to the board, like the "返回看板" button. In a text field the first Esc
   // only leaves it (the label fields save when left), so a half-typed value is never carried away.
   useShortcuts({
@@ -231,7 +237,9 @@ export function SettingsView({
       {/* contents: a click scrolls to that card (one page; a 高级 card opens the 「高级设置」 block first, GitHub#591) */}
       <nav className="settings-nav" aria-label={t('设置目录')} data-testid="settings-nav">
         {(() => {
-          const shown = sections().filter((x) => x.id !== 'set-update' || state.update);
+          const shown = sections().filter(
+            (x) => (x.id !== 'set-update' || (selfUpdate && state.update)) && (x.id !== 'set-daemon' || localDaemon || win) && (x.id !== 'set-remote' || remoteDaemon),
+          );
           const link = (x: (typeof shown)[number]) => (
             <a
               key={x.id}
@@ -333,7 +341,7 @@ export function SettingsView({
                   />
                   {t('在看板显示')}
                 </label>
-                {s.kind === 'repo' && !win && <ConnectButton repo={`${s.owner}/${s.name}`} daemon={daemon} />}
+                {s.kind === 'repo' && localDaemon && <ConnectButton repo={`${s.owner}/${s.name}`} daemon={daemon} />}
                 <button className="ghost" data-testid="source-remove" onClick={() => api().removeSource(s.key)}>
                   {t('删除')}
                 </button>
@@ -444,7 +452,7 @@ export function SettingsView({
             </span>
           </div>
         )}
-        {state.launchAtLogin !== null && (
+        {loginItem && state.launchAtLogin !== null && (
           <label className="row small">
             <input
               type="checkbox"
@@ -504,11 +512,11 @@ export function SettingsView({
         </SettingsMore>
       </section>
 
-      <UpdateSection update={state.update} />
+      {selfUpdate && <UpdateSection update={state.update} />}
 
-      {win ? <WindowsDaemonNote /> : <DaemonSection daemon={daemon} />}
+      {localDaemon ? <DaemonSection daemon={daemon} /> : win ? <WindowsDaemonNote /> : null}
 
-      {win && <RemoteSection />}
+      {win && remoteDaemon && <RemoteSection />}
 
       <section id="set-account">
         <h3>{t('账号')}</h3>
@@ -636,7 +644,7 @@ export function SettingsView({
 
             <ShortcutSettings state={state} />
 
-            {!win && <RemoteSection />}
+            {!win && remoteDaemon && <RemoteSection />}
           </>
         )}
       </div>

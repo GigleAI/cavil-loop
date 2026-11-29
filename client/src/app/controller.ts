@@ -6,7 +6,7 @@
 // the unit tests drive it against the fake GitHub with the real Rust back end
 // as a child process.
 
-import { APP_KINDS, DEFAULT_HAND_BACK, type AppKind, type AppState, type BoardData, type CreateBoard, type CreateJob, type CreateWatch, type HandBackLabels, type Item, type ShortcutKeyResult, type ShortcutKeySpec, type ProjectChoices, type ProjectMeta, type SourceConfig, type SourceSnapshot, type SourceStatus, type SourceTimes, type SyncManual, type SyncStall, type SyncStep, type TallyDef, type ViewSettings } from '../shared/types';
+import { APP_KINDS, CAPABILITY_KEYS, DEFAULT_HAND_BACK, type AppKind, type Capabilities, type AppState, type BoardData, type CreateBoard, type CreateJob, type CreateWatch, type HandBackLabels, type Item, type ShortcutKeyResult, type ShortcutKeySpec, type ProjectChoices, type ProjectMeta, type SourceConfig, type SourceSnapshot, type SourceStatus, type SourceTimes, type SyncManual, type SyncStall, type SyncStep, type TallyDef, type ViewSettings } from '../shared/types';
 import { normalizeTallies, TALLIES_SETTING } from '../shared/tallies';
 import { ISSUE_CLOSE_REASONS, type DetailResult, type ItemDetail, type RepoAssignees, type RepoOptions, type WriteAction, type WriteResult } from '../shared/actions';
 import { isValidView, normalizeView, type ViewPatch } from '../shared/viewSettings';
@@ -760,6 +760,7 @@ export class Controller {
       unreadCount: 0,
       launchAtLogin: null,
       desktopSystem: null,
+      capabilities: null,
       notifyProblem: null,
       focus: null,
       tabs: [],
@@ -887,6 +888,7 @@ export class Controller {
 
   async start(): Promise<void> {
     void this.readSystem();
+    void this.readCapabilities();
     void this.readLoginItem();
     void this.readUpdate();
     const r = await this.backend.call<{ phase: 'login' | 'ready'; reason?: string | null; reasonSaid?: unknown; session?: number; wiped: boolean }>('start');
@@ -1727,6 +1729,18 @@ export class Controller {
       v = null;
     }
     if (v !== this.state.desktopSystem) this.set({ desktopSystem: v });
+  }
+
+  /** GitHub#777: the shell's list of what this device can do, once; anything not exactly that shape is "not said" */
+  private async readCapabilities(): Promise<void> {
+    let v: Capabilities | null = null;
+    try {
+      const c: unknown = await this.deps.desktop?.capabilities?.();
+      if (c && typeof c === 'object' && Object.keys(c).length === CAPABILITY_KEYS.length && CAPABILITY_KEYS.every((k) => typeof (c as Record<string, unknown>)[k] === 'boolean')) v = c as Capabilities;
+    } catch {
+      v = null;
+    }
+    this.set({ capabilities: v });
   }
 
   private async readLoginItem(): Promise<void> {

@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { HarnessBackend } from '../support/harness';
 import { FileStore } from '../support/credentials';
 import { serveRecordingsAt, type FakeGitHub } from '../fake-github/server';
+import type { Capabilities } from '../../src/shared/types';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -79,6 +80,8 @@ export interface FakeDesktop {
   frame: { overlay: boolean; fullscreen: boolean };
   /** GitHub#577: the system the "shell" names (null: says nothing, as a shell from before it did) */
   system: 'macos' | 'windows' | 'other' | null;
+  /** GitHub#777: what the "shell" says this device can do (null: says nothing, as a shell from before it did) */
+  capabilities: Capabilities | null;
   /** a beat sent without `everyMs` is sent with 0: no gap after a round that ran over a beat (GitHub#324 — the test keeps the time; the gap itself is in test/unit/timed-sync.test.ts) */
   push(ev: { kind: 'tick'; everyMs?: number } | { kind: 'open'; key: string; url: string } | { kind: 'update'; status: any } | { kind: 'active' } | { kind: 'inactive' } | { kind: 'closeTab' }): void;
   /** the shell changed the updater's status: the window hears it the way it hears the real one */
@@ -95,6 +98,7 @@ function fakeDesktop(): FakeDesktop & { next(): Promise<unknown>; stop(): void }
     update: null,
     frame: { overlay: false, fullscreen: false },
     system: null,
+    capabilities: null,
     setUpdate(status) {
       this.update = status;
       this.push({ kind: 'update', status });
@@ -140,12 +144,19 @@ export const NOT_IN_SAFARI_14 = [
   'Crypto.prototype.randomUUID', 'Set.prototype.union', 'Set.prototype.intersection', 'Set.prototype.difference',
 ];
 
-export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean } = {}): Promise<RunningApp> {
+/** GitHub#777: the two device sizes the UI tests run the window at besides the desktop's */
+export type Device = 'iphone' | 'ipad';
+export const DEVICES: Record<Device, { width: number; height: number }> = { iphone: { width: 390, height: 844 }, ipad: { width: 1180, height: 820 } };
+/** what an iOS shell answers (src-tauri/crates/core/src/capabilities.rs, `for_os("ios")`, pinned by its own test) */
+export const PHONE_CAPABILITIES: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: false, remoteDaemon: false };
+
+export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean; /** GitHub#777: the window is an iPhone's (390×844) or an iPad's (1180×820), with a touchscreen, and the fake shell says that device's capabilities */ device?: Device } = {}): Promise<RunningApp> {
   const opened: string[] = [];
   // GitHub#733: calls held by the test (`holdCall`)
   const holds: { match: (cmd: string) => boolean; gate: Promise<void> }[] = [];
   const desktop = fakeDesktop();
   if (opts.system) desktop.system = opts.system;
+  if (opts.device) desktop.capabilities = { ...PHONE_CAPABILITIES };
   const backend = new HarnessBackend({
     db: join(env.userData, 'cache.sqlite'),
     endpoints: { api: env.fake.api, web: env.fake.web },
@@ -207,6 +218,8 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
           ok = desktop.frame;
         } else if (op === 'system') {
           ok = desktop.system;
+        } else if (op === 'capabilities') {
+          ok = desktop.capabilities;
         } else if (op === 'clearItemNotifications') {
           desktop.records.push({ op, key: args.key });
         } else if (op === 'checkUpdate' || op === 'restartToUpdate' || op === 'clearNotifications' || op === 'closeWindow' || op === 'startDrag' || op === 'toggleZoom') {
@@ -243,7 +256,7 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  const context: BrowserContext = await (await engine()).newContext({ viewport: { width: 1280, height: 800 }, ...(opts.locale ? { locale: opts.locale } : {}), ...(opts.touch ? { hasTouch: true } : {}) });
+  const context: BrowserContext = await (await engine()).newContext({ viewport: opts.device ? DEVICES[opts.device] : { width: 1280, height: 800 }, ...(opts.locale ? { locale: opts.locale } : {}), ...(opts.touch || opts.device ? { hasTouch: true } : {}) });
   // Nothing leaves the machine. Every request the window makes outside the bridge is recorded;
   // the hosts the app may load images from (github.com / api.github.com, and GitHub's avatar
   // host since #155, its image hosts since #205, a repo's raw files since #267) get a 1×1 PNG,

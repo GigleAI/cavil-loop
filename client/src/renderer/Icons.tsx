@@ -43,6 +43,9 @@ const PATHS = {
   'chevron-left': <path d="M10 3.5L5.5 8l4.5 4.5" />,
   'chevron-right': <path d="M6 3.5l4.5 4.5L6 12.5" />,
   pencil: <><path d="M10.5 2.5l3 3-8 8H2.5v-3z" /><path d="M9 4l3 3" /></>,
+  // GitHub#777: the narrow layout's bottom bar (收件箱) and its 「⋯」 menus
+  inbox: <><path d="M2 9l1.8-5.5a1 1 0 0 1 .95-.7h6.5a1 1 0 0 1 .95.7L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" /><path d="M2 9h3.5l1 1.8h3l1-1.8H14" /></>,
+  more: <><circle cx="3.5" cy="8" r=".9" fill="currentColor" /><circle cx="8" cy="8" r=".9" fill="currentColor" /><circle cx="12.5" cy="8" r=".9" fill="currentColor" /></>,
   // item states (same shapes as GitHub's: circle + dot, circle + tick, circle + slash, branch, merge)
   'issue-open': <><circle cx="8" cy="8" r="6.25" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /></>,
   'issue-done': <><circle cx="8" cy="8" r="6.25" /><path d="M5.4 8.2l1.8 1.8 3.4-3.6" /></>,

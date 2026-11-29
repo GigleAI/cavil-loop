@@ -545,6 +545,7 @@ export function typingOf(el: Element | null): Typing {
 }
 
 export function isMac(): boolean {
+  // os-ok: which modifier key the keyboard has (⌘ or Ctrl) for key names and hints — never the layout (GitHub#777)
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }
 
