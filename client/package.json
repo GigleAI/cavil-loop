@@ -12,6 +12,7 @@
     "test": "node scripts/with-tmp.mjs vitest run",
     "test:rust": "node scripts/with-tmp.mjs sh -c 'node scripts/build.mjs && (cd src-tauri && cargo test --workspace \"$@\")' _",
     "test:e2e": "node scripts/with-tmp.mjs sh -c 'node scripts/build.mjs --test-bridge && playwright test \"$@\"' _",
+    "tauri": "tauri",
     "start": "tauri dev",
     "dist:mac": "tauri build --bundles app && node scripts/make-dmg.mjs",
     "test:tauri": "node scripts/with-tmp.mjs playwright test -c playwright.tauri.config.ts"
