@@ -3,8 +3,8 @@
 #   1. Tauri's Xcode project (src-tauri/gen/apple, generated here and never committed: tauri.conf.json is
 #      its one source) and the app built for the Apple-silicon simulator
 #   2. the built app says it is one app for iPhone and iPad (UIDeviceFamily 1 and 2)
-#   3. one iPhone and one iPad simulator booted, the app installed on both
-#   4. test/device/first-use.test.ts against them: sign in against the fake GitHub, read, 收件箱 shown (the
+#   3. one iPhone and one iPad simulator picked
+#   4. on each in turn (booted, the app installed, checked, shut down) test/device/first-use.test.ts: sign in against the fake GitHub, read, 收件箱 shown (the
 #      iPhone in the narrow layout, the full-screen iPad in the wide one); a second start finds the
 #      sign-in in the keychain; the token is in no file of the app's data folder; then the icon number: never decided it
 #      asks the person, not allowed it says so, allowed the system holds 收件箱's 待我处理, and a return from the
@@ -41,7 +41,7 @@ family="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d ' 
 echo "bundle id: $bundle; device family: $family"
 [ "$family" = "1 2 " ] || { echo "❌ UIDeviceFamily is [$family], expected iPhone (1) and iPad (2)"; exit 1; }
 
-echo "== 3. an iPhone and an iPad simulator"
+echo "== 3. which iPhone and iPad simulators"
 pick() {
   # the newest available iOS runtime's first device whose name starts with $1
   xcrun simctl list devices available -j | node -e '
@@ -61,31 +61,34 @@ pick() {
 }
 iphone="$(pick iPhone)" || { echo "❌ no iPhone simulator"; xcrun simctl list devices available; exit 1; }
 ipad="$(pick iPad)" || { echo "❌ no iPad simulator"; xcrun simctl list devices available; exit 1; }
-for d in "$iphone" "$ipad"; do
+trap 'xcrun simctl shutdown "$iphone" "$ipad" >/dev/null 2>&1 || true' EXIT
+
+echo "== 4. first use, one device at a time"
+# One simulator at a time: with both running, the CI Mac at times did not get the app going on one of them
+# (white screen, nothing from the app) — each device boots, is checked and shuts down before the next.
+rc=0
+for pair in "$iphone=narrow" "$ipad=wide"; do
+  d="${pair%%=*}"
+  echo "-- $pair"
   xcrun simctl boot "$d" 2>/dev/null || true
   xcrun simctl bootstatus "$d" -b
   # a fresh install: no profile of an earlier run (a keychain entry may survive; with no profile trusting it the app deletes it)
   xcrun simctl uninstall "$d" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl install "$d" "$app"
-done
-trap 'xcrun simctl shutdown "$iphone" "$ipad" >/dev/null 2>&1 || true' EXIT
-
-echo "== 4. first use on both"
-rc=0
-CAVIL_DEVICE=ios CAVIL_IOS_BUNDLE="$bundle" CAVIL_IOS_DEVICES="$iphone=narrow,$ipad=wide" npx vitest run -c vitest.device.config.ts || rc=$?
-# on a failure, the system's log of the app (what it said before it stopped; only the fake GitHub's token can appear)
-if [ "$rc" != 0 ]; then
-  for d in "$iphone" "$ipad"; do
+  one=0
+  CAVIL_DEVICE=ios CAVIL_IOS_BUNDLE="$bundle" CAVIL_IOS_DEVICES="$pair" npx vitest run -c vitest.device.config.ts || one=$?
+  # on a failure, the system's log of the app (what it said before it stopped; only the fake GitHub's token can appear)
+  if [ "$one" != 0 ]; then
+    rc="$one"
     xcrun simctl spawn "$d" log show --last 15m --style compact --predicate 'process == "Cavil Loop"' > "$out/$d.log" 2>&1 || true
     tail -n 40 "$out/$d.log" || true
-  done
-fi
-# what each screen shows at the end (the app is started once more for it, in the same test mode)
-for d in "$iphone" "$ipad"; do
+  fi
+  # what the screen shows at the end (the app is started once more for it)
   xcrun simctl launch "$d" "$bundle" >/dev/null 2>&1 || true
   sleep 5
   xcrun simctl io "$d" screenshot "$out/$d.png" >/dev/null 2>&1 || true
   xcrun simctl terminate "$d" "$bundle" >/dev/null 2>&1 || true
+  xcrun simctl shutdown "$d" >/dev/null 2>&1 || true
 done
 [ "$rc" = 0 ] && echo "✅ iPhone and iPad: signed in, read, 收件箱 shown; sign-in kept in the keychain, token in no file"
 exit "$rc"
