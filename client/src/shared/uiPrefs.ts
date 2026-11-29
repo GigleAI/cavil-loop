@@ -80,10 +80,11 @@ export function normalizeClearAllOnActivate(raw: unknown): boolean {
 
 /**
  * GitHub#713: also remind of GitHub's own activity concerning the account. Anything but an explicit
- * `false` is on — a value this build cannot read must never make reminders fewer.
+ * `true` is off (GitHub#767: off by default) — switched on, the app reads the account's GitHub
+ * notification inbox every round, so it does that only when the user asked for it.
  */
 export function normalizeGithubActivity(raw: unknown): boolean {
-  return raw !== false;
+  return raw === true;
 }
 
 /**

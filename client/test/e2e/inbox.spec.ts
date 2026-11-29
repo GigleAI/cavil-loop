@@ -101,6 +101,9 @@ async function ready(page: Page) {
   await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 });
   await page.getByTestId('open-settings').click();
   await unfoldSettings(page);
+  // the inbox lists GitHub notifications only with this reminding on, and it is off until switched on (GitHub#767)
+  await page.getByTestId('github-activity-toggle').click();
+  await expect(page.getByTestId('github-activity-toggle')).toBeChecked();
   await page.getByTestId('source-input').fill('https://github.com/orgs/GigleAI/projects/11');
   await page.getByTestId('source-add').click();
   await page.getByTestId('back').click();

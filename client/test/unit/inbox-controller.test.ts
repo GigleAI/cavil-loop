@@ -66,7 +66,9 @@ async function started(opts: { sources: string[]; seed?: Record<string, unknown>
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
-  for (const [k, v] of Object.entries(opts.seed ?? {})) cache.setSetting(k, v);
+  // GitHub#767: the reminding is off unless saved as on — these cases are about it switched on, so it is
+  // saved as on unless a case seeds its own value; `undefined` leaves the setting unsaved (a fresh install)
+  for (const [k, v] of Object.entries({ githubActivity: true, ...opts.seed })) if (v !== undefined) cache.setSetting(k, v);
   const credentials = new FileStore(join(dir, 'cred'));
   await credentials.set(FAKE_TOKEN);
   const clock = { t: FIXTURE_NOW };
