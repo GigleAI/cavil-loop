@@ -18,9 +18,13 @@ name: Client
 #                                 arm64 build (dmg + its checks) + the Windows x64 build (installer + its
 #                                 checks, GitHub#577, and a real update of the installed app) + the size
 #                                 gate, then published as a pre-release; a failed night opens / continues
-#                                 an issue (scripts/release_failure_report.py, REPORT_KIND=client-nightly)
-#   manual run on main, "publish" the same as a night, at once ("even without a client change" skips
-#                                 the "anything new?" check); "publish" on any other branch fails at once
+#                                 an issue (scripts/release_failure_report.py, REPORT_KIND=client-nightly);
+#                                 beside it, whether or not it builds, the full tests on main's tip (GitHub#785),
+#                                 unless that commit already passed them (scripts/full-tests.mjs); they never
+#                                 hold the development build, a red one makes the night red and is reported
+#   manual run on main, "publish" the same as a night (full tests included), at once ("even without a
+#                                 client change" skips the "anything new?" check); "publish" on any other
+#                                 branch fails at once
 #   client/v* tag                 quick + full tests (Playwright, the real app on Linux) + the Macs,
 #                                 arm64 and x64, + Windows x64; any failure, no Release
 #   called by release.yml         the same as a client/v* tag, for the tag and commit the weekly
@@ -114,6 +118,9 @@ jobs:
   #            nothing to build (a push to main always runs them)
   #   sign     true when the update packages are signed with the maintainer's key (a release, or a
   #            publishing run); every other run uses a throw-away key
+  #   full     true when a nightly run (or a manual one with "publish") runs the full tests on main's
+  #            tip as well (GitHub#785): unless this commit already passed them (scripts/full-tests.mjs;
+  #            cannot tell = run). Never on any other run: those run them by their own rule (the e2e job)
   #   dev_version  on a development build (and on every publishing run), its version, counted once
   #            here (scripts/dev-version.mjs): the Mac and Windows jobs stamp exactly this one, the
   #            publish step publishes it, and the failure report checks it — never "the newest one",
@@ -131,6 +138,11 @@ jobs:
       build: ${{ steps.build.outputs.build }}
       quick: ${{ steps.build.outputs.quick }}
       dev_version: ${{ steps.build.outputs.dev_version }}
+      full: ${{ steps.full.outputs.full }}
+    # actions: read for the full-tests plan's run list (GitHub#785); release.yml's call grants it
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -229,6 +241,25 @@ jobs:
             echo "quick=$quick"
             echo "dev_version=$dev_version"
           } >> "$GITHUB_OUTPUT"
+      - name: Full tests tonight
+        id: full
+        env:
+          TAG: ${{ steps.mode.outputs.tag }}
+          SHA: ${{ steps.mode.outputs.sha }}
+          PUBLISH: ${{ steps.mode.outputs.publish }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          full=false
+          # the nightly run and a manual "publish" (never a push to main, never a release build)
+          if [ -z "$TAG" ] && [ "$PUBLISH" = true ] && [ "$EVENT" != push ]; then
+            : > "$RUNNER_TEMP/full-tests.out"
+            GITHUB_OUTPUT="$RUNNER_TEMP/full-tests.out" node scripts/full-tests.mjs plan --sha "$SHA" --repo "$GITHUB_REPOSITORY"
+            full="$(sed -n 's/^full=//p' "$RUNNER_TEMP/full-tests.out")"
+            [ "$full" = true ] || [ "$full" = false ] || { echo "::error::scripts/full-tests.mjs gave no decision"; exit 1; }
+          fi
+          echo "the nightly full tests: $full"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
 
   # The quick tests run as three parallel jobs (GitHub#495: one after another they took ~10 minutes):
   # type check + the back end's cargo tests, and vitest in two halves. `test` below is the one check
@@ -344,12 +375,17 @@ jobs:
           if-no-files-found: ignore
 
   # Playwright + the real app on Linux. Each builds the whole app, so only on a release build,
-  # the weekly run and a manual run without "publish" — not on pull requests, not on pushes to main,
-  # not on a run that publishes a development build (it never waited for these, GitHub#215 / #628).
+  # the weekly run and a manual run without "publish" — not on pull requests, not on pushes to main.
+  # GitHub#785: also on the nightly run (and a manual "publish") when the mode job says `full`, on
+  # main's tip whether or not that night builds; the development build never waits for it (the
+  # publish job does not need it, GitHub#215 / #628), a red one only makes the night red and reported.
+  # Its name is the one scripts/full-tests.mjs looks for (E2E_JOB).
   e2e:
     name: client full tests (Linux)
     needs: mode
-    if: needs.mode.outputs.tag != '' || (github.event_name == 'schedule' && github.event.schedule == '40 16 * * 0') || (github.event_name == 'workflow_dispatch' && !inputs.publish)
+    outputs:
+      failed: ${{ steps.failed.outputs.failed }}
+    if: needs.mode.outputs.tag != '' || (github.event_name == 'schedule' && github.event.schedule == '40 16 * * 0') || (github.event_name == 'workflow_dispatch' && !inputs.publish) || needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -359,7 +395,16 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/client-setup
       - name: UI tests (Playwright on WebKit, real window + real back end)
-        run: npm run test:e2e
+        id: ui
+        env:
+          # the list in the log as before, plus a JSON report for the step below
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright.json
+        run: npm run test:e2e -- --reporter=list,json
+      # which tests were red, one line each: the job's output, which the nightly failure report quotes
+      - name: The UI tests that failed
+        id: failed
+        if: failure() && steps.ui.outcome == 'failure'
+        run: node scripts/full-tests.mjs failed "$RUNNER_TEMP/playwright.json"
       - name: The app itself on Linux (Tauri window + IPC + back end) starts
         run: |
           node scripts/build.mjs
@@ -859,10 +904,11 @@ jobs:
   # on the open one of the same kind (its own marker and title; never the release
   # issue). Never on a cancelled run, never on any other trigger. It only creates or comments, never
   # changes an existing issue's labels: scripts/release_failure_report.py (REPORT_KIND=client-nightly).
+  # GitHub#785: the nightly full tests (e2e) report through the same issue, naming the tests that failed.
   # Turned off by the repository variable CLIENT_NIGHTLY_REPORT=off.
   report-failure:
     name: report failure
-    needs: [mode, test, package, package-windows, size, dev-release, mac-handover]
+    needs: [mode, test, e2e, package, package-windows, size, dev-release, mac-handover]
     if: ${{ !cancelled() && github.event_name == 'schedule' && github.event.schedule == '30 20 * * *' && contains(needs.*.result, 'failure') && vars.CLIENT_NIGHTLY_REPORT != 'off' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
