@@ -124,9 +124,12 @@ const emptySpot = (page: Page) =>
   page.evaluate(() => {
     const c = document.querySelector('[data-testid="graph-canvas"]')!;
     const r = c.getBoundingClientRect();
-    for (let y = r.height - 140; y > 60; y -= 20)
-      for (let x = r.width / 2; x > 20; x -= 20) if (document.elementFromPoint(r.left + x, r.top + y) === c) return { x, y };
-    throw new Error('no empty spot');
+    const empty = (x: number, y: number) => document.elementFromPoint(r.left + x, r.top + y) === c;
+    // the lower left first (where the tests have always clicked), then anywhere on the canvas: a short canvas full of
+    // nodes (GitHub#742 shows the parked items by default) has no empty spot left there
+    for (let y = r.height - 140; y > 60; y -= 20) for (let x = r.width / 2; x > 20; x -= 20) if (empty(x, y)) return { x, y };
+    for (let y = r.height - 10; y > 10; y -= 10) for (let x = 10; x < r.width - 10; x += 10) if (empty(x, y)) return { x, y };
+    throw new Error(`no empty spot on the ${r.width}×${r.height} canvas`);
   });
 const stroke = (l: Locator) => l.evaluate((e) => getComputedStyle(e).stroke);
 const strokeWidth = (l: Locator) => l.evaluate((e) => parseFloat(getComputedStyle(e).strokeWidth));

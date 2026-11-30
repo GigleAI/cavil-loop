@@ -475,18 +475,28 @@ test('GitHub#514: Settings → 顶栏计数 shows a live preview — the bar\'s 
   await expect.poll(() => page.evaluate(async () => ((await (window as any).cavil.get()).state.sync.sources as { ok: boolean }[]).map((s) => s.ok)), { timeout: 20_000 }).toEqual([true, true]);
   await page.locator('[data-testid="layout"] button[data-value="board"]').click();
   await expect(page.getByTestId('tally')).toHaveCount(5);
-  // and keeps room to spare: a count one digit longer must not wrap it (measured: 46 px spare then; 6 px with the
-  // numbers' old spacing, which wrapped as soon as "等人处理" reached two digits). GitHub#689 added 「只看我的」 to the
-  // bar as a text-only button: 52 px spare measured with it (Chromium, 2026-11-25)
-  const room = await page.locator('.vbar').evaluate((v) => {
-    const cs = getComputedStyle(v);
-    const kids = [...v.children];
-    const used = kids.reduce((a, k) => a + k.getBoundingClientRect().width, 0) + (kids.length - 1) * parseFloat(cs.columnGap) + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-    return v.clientWidth - used;
-  });
-  expect(room).toBeGreaterThanOrEqual(30);
+  const spread = (ts: number[]) => Math.max(...ts) - Math.min(...ts);
   const tops = await page.locator('.vbar > *').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => r.top + r.height / 2));
-  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(8);
+  expect(spread(tops)).toBeLessThan(8);
+  // and keeps room for a count one digit longer: the widest count gets one more digit and the bar must stay on one
+  // line. Checked directly rather than as a fixed number of spare pixels — the spare room moved with every control the
+  // bar gained (52 px with 「只看我的」 as text, GitHub#689; 25 px as a bordered button, GitHub#723; 29 / 18 px in
+  // Chromium / WebKit with the thin line of GitHub#763), while what matters is only that it does not wrap. The digit
+  // is put into the drawn text and taken out again within one synchronous call, so the app never renders it
+  const longer = await page.locator('.vbar').evaluate((v) => {
+    const counts = [...v.querySelectorAll('[data-testid="tally-count"]')] as HTMLElement[];
+    const widest = counts.reduce((a, b) => (b.getBoundingClientRect().width > a.getBoundingClientRect().width ? b : a));
+    const text = widest.firstChild as Text;
+    const was = text.nodeValue!;
+    text.nodeValue = was + '0';
+    const ts = [...v.children].map((e) => e.getBoundingClientRect()).map((r) => r.top + r.height / 2);
+    const withDigit = v.getBoundingClientRect().height;
+    text.nodeValue = was;
+    return { tops: ts, count: was, withDigit, without: v.getBoundingClientRect().height };
+  });
+  expect(spread(longer.tops), `the bar wrapped with "${longer.count}" one digit longer: ${JSON.stringify(longer)}`).toBeLessThan(8);
+  // and did not get taller
+  expect(longer.withDigit).toBe(longer.without);
   await page.locator('[data-testid="layout"] button[data-value="table"]').click();
   // the bar as the board shows it, before Settings is opened
   const bar = await shapeOf(page, 'tally');

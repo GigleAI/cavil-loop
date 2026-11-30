@@ -26,6 +26,7 @@ import { ShortcutSettings } from './ShortcutSettings';
 import { CardMore, SettingsMore } from './SettingsMore';
 import { InfoTip } from './InfoTip';
 import { clientIdKindProblem } from '../shared/appKind';
+import { jumpTo } from './settingsJump';
 
 /**
  * GitHub#591: which cards are 高级 — kept in the 「高级设置」 block at the bottom of the page, folded each time Settings
@@ -178,11 +179,11 @@ export function SettingsView({
     if (advanced.includes(id) && !advOpen) {
       scrollTo.current = id;
       setAdvOpen(true);
-    } else document.getElementById(id)?.scrollIntoView({ block: 'start' });
+    } else jumpTo(id);
   };
   useEffect(() => {
     if (!advOpen || !scrollTo.current) return;
-    document.getElementById(scrollTo.current)?.scrollIntoView({ block: 'start' });
+    jumpTo(scrollTo.current);
     scrollTo.current = null;
   }, [advOpen]);
   useEffect(() => {
@@ -195,7 +196,7 @@ export function SettingsView({
     }
     if (intent.what === 'pick') setPicking(true);
     else inputBox.current?.focus();
-    document.getElementById('set-sources')?.scrollIntoView({ block: 'start' });
+    jumpTo('set-sources');
     onIntentTaken?.();
   }, [intent?.seq]);
   const titles = new Map(data.projects.map((p) => [p.key, p.title]));
@@ -668,7 +669,7 @@ function WindowsDaemonNote() {
         </span>
       </div>
       <div className="row">
-        <button data-testid="daemon-go-remote" onClick={() => document.getElementById('set-remote')?.scrollIntoView({ block: 'start' })}>
+        <button data-testid="daemon-go-remote" onClick={() => jumpTo('set-remote')}>
           {t('去接远程 daemon')}
         </button>
       </div>
