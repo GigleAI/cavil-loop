@@ -9,7 +9,7 @@ export interface FakeBuild {
   version: string;
   processingState: string;
   beta: string;
-  /** buildAudienceType: APP_STORE_ELIGIBLE (default) / INTERNAL_ONLY */
+  /** buildAudienceType: APP_STORE_ELIGIBLE (default) / INTERNAL_ONLY / anything else; 'MISSING' leaves the field out */
   audience?: string;
 }
 export interface FakeVersion {
@@ -71,7 +71,7 @@ export function handle(w: AscWorld, method: string, url: string, body: any, orig
     const next = off + w.pageSize < all.length ? (() => { const n = new URL(u.pathname + u.search, w.nextOrigin ?? origin); n.searchParams.set('offset', String(off + w.pageSize)); return n.toString(); })() : null;
     return { status: 200, body: { data: page, links: next ? { next } : {} } };
   };
-  const build = (b: FakeBuild) => ({ type: 'builds', id: b.id, attributes: { version: b.version, processingState: b.processingState, buildAudienceType: b.audience ?? 'APP_STORE_ELIGIBLE' } });
+  const build = (b: FakeBuild) => ({ type: 'builds', id: b.id, attributes: { version: b.version, processingState: b.processingState, ...(b.audience === 'MISSING' ? {} : { buildAudienceType: b.audience ?? 'APP_STORE_ELIGIBLE' }) } });
   const ver = (v: FakeVersion) => ({ type: 'appStoreVersions', id: v.id, attributes: { versionString: v.versionString, appVersionState: v.state, appStoreState: v.state } });
   const nf: Reply = { status: 404, body: { errors: [{ code: 'NOT_FOUND', title: 'not found', detail: p }] } };
   let m: RegExpExecArray | null;
@@ -89,6 +89,10 @@ export function handle(w: AscWorld, method: string, url: string, body: any, orig
     const g: FakeGroup = { id: nid('grp'), name: a.name, internal: false, publicLinkEnabled: a.publicLinkEnabled === true, publicLink: a.publicLinkEnabled === true ? 'https://testflight.apple.com/join/NEW' : null };
     w.groups.push(g);
     return { status: 201, body: { data: { type: 'betaGroups', id: g.id, attributes: { name: g.name, isInternalGroup: false } } } };
+  }
+  if (method === 'GET' && (m = /^\/v1\/builds\/([^/]+)$/.exec(p))) {
+    const b = w.builds.find((x) => x.id === m![1]);
+    return b ? { status: 200, body: { data: build(b) } } : nf;
   }
   if ((m = /^\/v1\/builds\/([^/]+)\/buildBetaDetail$/.exec(p))) {
     const b = w.builds.find((x) => x.id === m![1]);
@@ -162,7 +166,10 @@ export function handle(w: AscWorld, method: string, url: string, body: any, orig
   if (method === 'POST' && p === '/v1/reviewSubmissionItems') {
     const s = w.subs.find((x) => x.id === body.data.relationships.reviewSubmission.data.id);
     if (!s) return nf;
-    s.items.push(body.data.relationships.appStoreVersion.data.id);
+    const vid = body.data.relationships.appStoreVersion.data.id;
+    s.items.push(vid);
+    // Apple: a version added to a submission not submitted yet is READY_FOR_REVIEW
+    for (const v of w.versions) if (v.id === vid) v.state = 'READY_FOR_REVIEW';
     return { status: 201, body: { data: { type: 'reviewSubmissionItems', id: 'x' } } };
   }
   if ((m = /^\/v1\/reviewSubmissions\/([^/]+)$/.exec(p)) && method === 'PATCH') {

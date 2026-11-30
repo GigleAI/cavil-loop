@@ -46,3 +46,6 @@ export declare const BETA: Record<string, string>;
 export declare const STORE: Record<string, string>;
 export declare const GROUP_NAME: string;
 export declare function publicGroup(asc: Asc, app: string, log: (m: string) => void): Promise<string | null>;
+export declare const AUDIENCE: Record<string, string>;
+export declare const SUBMISSION: Record<string, string>;
+export declare function buildGate(b: unknown, r: { tag: string; short: string; n: number }): { ok: true } | { log: string } | { problem: Problem };

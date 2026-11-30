@@ -145,6 +145,17 @@ describe('advance: TestFlight', () => {
     expect(w.writes).not.toContain('POST /v1/betaAppReviewSubmissions');
   });
 
+  it('review round 1, problem 4: the build turns internal-only between the first read and the beta submission — not submitted, reported', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    w.on = (m, p) => {
+      if (m === 'POST' && p === '/v1/betaBuildLocalizations') w.builds[0].audience = 'INTERNAL_ONLY';
+    };
+    const out = await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() });
+    expect(w.writes).toContain('POST /v1/betaBuildLocalizations');
+    expect(w.writes).not.toContain('POST /v1/betaAppReviewSubmissions');
+    expect(out.map((p) => p.key)).toEqual(['internal:b650']);
+  });
+
   it('still processing, or a state word it does not know: no write', async () => {
     for (const [processingState, beta] of [['PROCESSING', 'PROCESSING'], ['VALID', 'SOMETHING_NEW']]) {
       const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState, beta }] });
@@ -243,6 +254,87 @@ describe('advance: the App Store', () => {
     // it got as far as the submission step, and then wrote nothing
     expect(reached).toBe(true);
     expect(w.writes).toEqual([]);
+  });
+
+  it('review round 1, problem 1: a round stopped between adding the version and submitting it is finished by the next round', async () => {
+    const w = built();
+    let fail = true;
+    w.on = (m, p) => {
+      if (m === 'PATCH' && /^\/v1\/reviewSubmissions\//.test(p) && fail) {
+        fail = false;
+        throw new Error('network down');
+      }
+    };
+    const first = await go(w);
+    expect((first as any).failed).toBe(true);
+    // stopped in between: the version is in a draft submission, nothing submitted
+    expect(w.versions[0].state).toBe('READY_FOR_REVIEW');
+    expect(w.subs).toMatchObject([{ state: 'READY_FOR_REVIEW', items: [w.versions[0].id] }]);
+    await go(w);
+    expect(w.versions[0].state).toBe('WAITING_FOR_REVIEW');
+    expect(w.subs).toHaveLength(1);
+    expect(w.subs[0].state).toBe('WAITING_FOR_REVIEW');
+    expect(w.writes.filter((x) => x === 'POST /v1/reviewSubmissions')).toHaveLength(1);
+  });
+
+  it('review round 1, problem 2: a review submission with a state it does not know, or none: nothing written', async () => {
+    for (const state of ['FUTURE_STATE', undefined]) {
+      const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }], subs: [{ id: 'old', state: state as any, items: [] }] });
+      let listed = 0;
+      w.on = (m, p) => void (m === 'GET' && p === '/v1/reviewSubmissions' && listed++);
+      const log = quiet();
+      await go(w, log);
+      expect(listed, String(state)).toBeGreaterThan(0);
+      expect(log.lines.join('\n')).toMatch(/读不出或不认识/);
+      expect(w.writes, String(state)).toEqual([]);
+    }
+  });
+
+  it('review round 1, problem 3: a release whose build is internal-only is reported like a development build; a missing audience writes nothing, on both channels', async () => {
+    const w = built();
+    w.builds[0].audience = 'INTERNAL_ONLY';
+    expect(await go(w)).toEqual([{ key: 'internal:b650', what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: 'client/v0.5.3', short: '0.5.3', n: 650, state: 'INTERNAL_ONLY' }]);
+    expect(w.writes).toEqual([]);
+    for (const releases of [[rel('0.5.3', sha('b'))], [rel('0.5.3-dev.650', sha('b'))]]) {
+      const m = built();
+      m.builds[0].audience = 'MISSING';
+      m.builds[0].beta = 'READY_FOR_BETA_SUBMISSION';
+      const log = quiet();
+      expect(await advance({ asc: asc(m), app: m.app, releases, ...repo({ [sha('b')]: 650 }), log })).toEqual([]);
+      expect(log.lines.join('\n')).toMatch(/发布范围 undefined 读不出或不认识/);
+      expect(m.writes).toEqual([]);
+    }
+  });
+
+  it('review round 1, problem 4: someone submits another review after the list was read — nothing created or submitted', async () => {
+    const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
+    let listed = 0;
+    w.on = (m, p) => {
+      if (m === 'GET' && p === '/v1/reviewSubmissions' && ++listed === 2) w.subs.push({ id: 'theirs', state: 'WAITING_FOR_REVIEW', items: [] });
+    };
+    const log = quiet();
+    await go(w, log);
+    expect(listed).toBe(2); // the re-read right before the write really ran
+    expect(log.lines.join('\n')).toMatch(/提交前重读，已有一个审核提交在走/);
+    expect(w.writes).toEqual([]);
+  });
+
+  it('review round 1, problem 4: the attached build changes, or the build turns internal-only, right before the submit — not submitted', async () => {
+    for (const change of ['attached', 'audience'] as const) {
+      const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
+      w.on = (m, p) => {
+        if (m === 'POST' && p === '/v1/reviewSubmissionItems') {
+          if (change === 'attached') w.versions[0].build = 'b-other';
+          else w.builds[0].audience = 'INTERNAL_ONLY';
+        }
+      };
+      const log = quiet();
+      await go(w, log);
+      // it got as far as adding the version to the draft, then stopped before submitting
+      expect(w.writes, change).toContain('POST /v1/reviewSubmissionItems');
+      expect(w.writes.some((x) => /^PATCH \/v1\/reviewSubmissions\//.test(x)), change).toBe(false);
+      expect(log.lines.join('\n'), change).toMatch(/提交前重读/);
+    }
   });
 
   it('rejected: a problem to report, nothing written', async () => {

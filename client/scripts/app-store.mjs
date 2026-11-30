@@ -221,6 +221,32 @@ export async function plan({ asc, app, releases, count, hasIos, log }) {
 
 /** processingState of a build: VALID = Apple is done with it; PROCESSING = wait; FAILED / INVALID = Apple refused it */
 export const PROCESSING = { VALID: 'valid', PROCESSING: 'wait', FAILED: 'invalid', INVALID: 'invalid' };
+/** buildAudienceType: APP_STORE_ELIGIBLE can go anywhere; INTERNAL_ONLY ("TestFlight Internal Only") never leaves the team */
+export const AUDIENCE = { APP_STORE_ELIGIBLE: 'ok', INTERNAL_ONLY: 'internal' };
+
+/**
+ * Can this build go out? One judgement for both channels, made on the first read and again right before
+ * each channel's final write. → { ok: true } | { log } (wait or unknown: no write this round) | { problem }
+ */
+export function buildGate(b, r) {
+  const ps = b?.attributes?.processingState;
+  const p = PROCESSING[ps];
+  if (typeof b?.id !== 'string' || !p) return { log: `⏭ ${r.tag}：构建 ${r.n} 的处理状态 ${ps} 读不出或不认识，本轮不动` };
+  if (p === 'wait') return { log: `${r.tag}：Apple 还在处理构建 ${r.n}` };
+  if (p === 'invalid') return { problem: { key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state: ps } };
+  const aud = b.attributes.buildAudienceType;
+  const a = AUDIENCE[aud];
+  if (!a) return { log: `⏭ ${r.tag}：构建 ${r.n} 的发布范围 ${aud} 读不出或不认识，本轮不动` };
+  if (a === 'internal') return { problem: { key: `internal:${b.id}`, what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: r.tag, short: r.short, n: r.n, state: aud } };
+  return { ok: true };
+}
+const gateOut = (g, log) => (g.problem ? [g.problem] : (log(g.log), []));
+/** the build read again by its id, and judged again */
+async function buildAgain(asc, b, r) {
+  const fresh = (await asc.get(`/v1/builds/${b.id}`))?.data;
+  if (fresh?.id !== b.id || fresh?.attributes?.version !== b.attributes.version) return { log: `⏭ ${r.tag}：重读构建 ${r.n} 时身份对不上，本轮不提交` };
+  return buildGate(fresh, r);
+}
 
 /** buildBetaDetail.externalBuildState → what to do for the TestFlight external group */
 export const BETA = {
@@ -238,10 +264,14 @@ export const BETA = {
   EXPIRED: 'done',
 };
 
-/** an App Store version's state (appVersionState, or the older appStoreState) → what it means here */
+/**
+ * An App Store version's state (appVersionState, or the older appStoreState) → what it means here.
+ * READY_FOR_REVIEW = added to a review submission that is not submitted yet (a round stopped between
+ * adding it and submitting): the next round finishes the submission.
+ */
 export const STORE = {
   PREPARE_FOR_SUBMISSION: 'edit',
-  READY_FOR_REVIEW: 'review',
+  READY_FOR_REVIEW: 'queued',
   WAITING_FOR_REVIEW: 'review',
   IN_REVIEW: 'review',
   WAITING_FOR_EXPORT_COMPLIANCE: 'review',
@@ -261,6 +291,17 @@ export const STORE = {
   DEVELOPER_REMOVED_FROM_SALE: 'live',
 };
 const storeState = (v) => v?.attributes?.appVersionState ?? v?.attributes?.appStoreState;
+
+/** a review submission's state → draft (not submitted yet) | going (one at a time per app) | done */
+export const SUBMISSION = {
+  READY_FOR_REVIEW: 'draft',
+  WAITING_FOR_REVIEW: 'going',
+  IN_REVIEW: 'going',
+  UNRESOLVED_ISSUES: 'going',
+  CANCELING: 'going',
+  COMPLETING: 'going',
+  COMPLETE: 'done',
+};
 
 /** The external TestFlight group development builds go to: one name, so nobody has to look an id up. */
 export const GROUP_NAME = '公开链接';
@@ -290,14 +331,8 @@ export async function publicGroup(asc, app, log) {
 /** Advance the development build: group, What to Test, beta review. → problems to report [{ key, what, tag, short, n, state }] */
 export async function advanceDev(asc, { app, log }, r) {
   const b = r.verdict.build;
-  const p = PROCESSING[b.attributes.processingState];
-  if (p === 'wait') return log(`${r.tag}：Apple 还在处理构建 ${r.n}`), [];
-  if (p === 'invalid') return [{ key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state: b.attributes.processingState }];
-  if (p !== 'valid') return log(`⏭ ${r.tag}：构建处理状态 ${b.attributes.processingState} 不认识`), [];
-  // a build uploaded as "TestFlight Internal Only" can never reach external testers or the App Store
-  const audience = b.attributes.buildAudienceType;
-  if (audience === 'INTERNAL_ONLY') return [{ key: `internal:${b.id}`, what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: r.tag, short: r.short, n: r.n, state: audience }];
-  if (audience !== undefined && audience !== null && audience !== 'APP_STORE_ELIGIBLE') return log(`⏭ ${r.tag}：构建的发布范围 ${audience} 不认识，本轮不动`), [];
+  const g = buildGate(b, r);
+  if (!g.ok) return gateOut(g, log);
   const detail = (await asc.get(`/v1/builds/${b.id}/buildBetaDetail`))?.data;
   const state = detail?.attributes?.externalBuildState;
   const what = BETA[state];
@@ -320,26 +355,57 @@ export async function advanceDev(asc, { app, log }, r) {
     else for (const l of locs) if (!l?.attributes?.whatsNew) await asc.patch(`/v1/betaBuildLocalizations/${l.id}`, { data: { type: 'betaBuildLocalizations', id: l.id, attributes: { whatsNew: r.notes } } });
   }
   if (what === 'submit') {
-    // read again right before the write: it may have been submitted by hand meanwhile
-    const again = BETA[(await asc.get(`/v1/builds/${b.id}/buildBetaDetail`))?.data?.attributes?.externalBuildState];
+    // everything the submission rests on, read again right before it: the build (same one, still usable),
+    // its TestFlight state, and that nobody submitted it meanwhile
+    const again = await buildAgain(asc, b, r);
+    if (!again.ok) return gateOut(again, log);
+    const now = BETA[(await asc.get(`/v1/builds/${b.id}/buildBetaDetail`))?.data?.attributes?.externalBuildState];
     const subs = await asc.all(`/v1/betaAppReviewSubmissions?filter[build]=${b.id}`);
-    if (again === 'submit' && !subs.length) {
-      await asc.post('/v1/betaAppReviewSubmissions', { data: { type: 'betaAppReviewSubmissions', relationships: { build: { data: { type: 'builds', id: b.id } } } } });
-      log(`${r.tag}：已提交 TestFlight 测试版审核`);
-    }
+    if (now !== 'submit' || subs.length) return log(`${r.tag}：提交前重读，测试版审核已不需要提交（${now ?? '状态读不出'}，已有提交 ${subs.length} 个）`), [];
+    await asc.post('/v1/betaAppReviewSubmissions', { data: { type: 'betaAppReviewSubmissions', relationships: { build: { data: { type: 'builds', id: b.id } } } } });
+    log(`${r.tag}：已提交 TestFlight 测试版审核`);
     return [];
   }
   log(`${r.tag}：TestFlight ${state}`);
   return [];
 }
 
+/**
+ * The app's review submissions, judged: every one must have an id and a state this knows.
+ * → { draft: the one not submitted yet | null, going: one under way | null } | { unknown: why }
+ */
+async function submissions(asc, app) {
+  const subs = await asc.all(`/v1/reviewSubmissions?filter[app]=${app}&filter[platform]=IOS&limit=200`);
+  const bad = subs.find((s) => typeof s?.id !== 'string' || !SUBMISSION[s?.attributes?.state]);
+  if (bad) return { unknown: `审核提交 ${bad?.id ?? '?'} 的状态 ${bad?.attributes?.state} 读不出或不认识` };
+  const drafts = subs.filter((s) => SUBMISSION[s.attributes.state] === 'draft');
+  if (drafts.length > 1) return { unknown: `有 ${drafts.length} 个没提交的审核草稿，不知道该用哪个` };
+  return { draft: drafts[0] ?? null, going: subs.find((s) => SUBMISSION[s.attributes.state] === 'going') ?? null };
+}
+
+/**
+ * Right before each App Store write that leads to a submission: the submissions, the version, the build
+ * attached to it and the build itself, all read again. `draft` = the draft submission the step uses (id),
+ * or null when it is about to create one. → null (go on) | why not
+ */
+async function storeReady(asc, { app, versionId, b, r, draft }) {
+  const s = await submissions(asc, app);
+  if (s.unknown) return s.unknown;
+  if (s.going) return `已有一个审核提交在走（${s.going.attributes.state}）`;
+  if ((s.draft?.id ?? null) !== draft) return '审核草稿和刚才读到的不一样';
+  const v = (await asc.get(`/v1/appStoreVersions/${versionId}`))?.data;
+  if (!['edit', 'queued'].includes(STORE[storeState(v)])) return `版本已变成 ${storeState(v)}`;
+  const attached = (await asc.get(`/v1/appStoreVersions/${versionId}/relationships/build`))?.data?.id ?? null;
+  if (attached !== b.id) return `版本用的构建已变成 ${attached}`;
+  const again = await buildAgain(asc, b, r);
+  return again.ok ? null : again.log ?? again.problem.what;
+}
+
 /** Advance the release: its App Store version, build, What's New, review. → problems to report */
 export async function advanceStore(asc, { app, log }, r) {
   const b = r.verdict.build;
-  const p = PROCESSING[b.attributes.processingState];
-  if (p === 'wait') return log(`${r.tag}：Apple 还在处理构建 ${r.n}`), [];
-  if (p === 'invalid') return [{ key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state: b.attributes.processingState }];
-  if (p !== 'valid') return log(`⏭ ${r.tag}：构建处理状态 ${b.attributes.processingState} 不认识`), [];
+  const g = buildGate(b, r);
+  if (!g.ok) return gateOut(g, log);
   const versions = await asc.all(`/v1/apps/${app}/appStoreVersions?filter[platform]=IOS&limit=200`);
   for (const v of versions) {
     if (!STORE[storeState(v)] || typeof v?.attributes?.versionString !== 'string') return log(`⏭ ${r.tag}：App Store 版本 ${v?.attributes?.versionString ?? '?'} 的状态 ${storeState(v)} 不认识，本轮不动`), [];
@@ -356,31 +422,40 @@ export async function advanceStore(asc, { app, log }, r) {
   }
   const what = STORE[storeState(mine)];
   if (what === 'rejected') return [{ key: `store:${mine.id}:${storeState(mine)}`, what: 'App Store 审核没通过', tag: r.tag, short: r.short, n: r.n, state: storeState(mine) }];
-  if (what !== 'edit') return log(`${r.tag}：App Store 版本 ${r.short} ${storeState(mine) ?? '（刚建好）'}`), [];
+  if (what !== 'edit' && what !== 'queued') return log(`${r.tag}：App Store 版本 ${r.short} ${storeState(mine) ?? '（刚建好）'}`), [];
   const attached = (await asc.get(`/v1/appStoreVersions/${mine.id}/relationships/build`))?.data?.id ?? null;
   if (attached !== b.id) {
+    // a version already queued for review is not changed under it
+    if (what === 'queued') return log(`⏭ ${r.tag}：App Store 版本 ${r.short} 已加进审核草稿，但用的是构建 ${attached}，不是 ${r.n}：不动它`), [];
     await asc.patch(`/v1/appStoreVersions/${mine.id}/relationships/build`, { data: { type: 'builds', id: b.id } });
     log(`${r.tag}：App Store 版本 ${r.short} 用上构建 ${r.n}`);
   }
   // Apple refuses "What's New" on an app's first version
-  if (r.notes && versions.some((v) => v.id !== mine.id && STORE[storeState(v)] === 'live')) {
+  if (what === 'edit' && r.notes && versions.some((v) => v.id !== mine.id && STORE[storeState(v)] === 'live')) {
     for (const l of await asc.all(`/v1/appStoreVersions/${mine.id}/appStoreVersionLocalizations`)) {
       if (!l?.attributes?.whatsNew) await asc.patch(`/v1/appStoreVersionLocalizations/${l.id}`, { data: { type: 'appStoreVersionLocalizations', id: l.id, attributes: { whatsNew: r.notes } } });
     }
   }
-  // one review submission at a time per app: a draft one (READY_FOR_REVIEW) is reused, one under way means wait
-  const subs = await asc.all(`/v1/reviewSubmissions?filter[app]=${app}&filter[platform]=IOS&limit=200`);
-  const going = subs.find((s) => ['WAITING_FOR_REVIEW', 'IN_REVIEW', 'UNRESOLVED_ISSUES', 'CANCELING', 'COMPLETING'].includes(s?.attributes?.state));
-  if (going) return log(`${r.tag}：已有一个审核提交在走（${going.attributes.state}）`), [];
-  // the version again, right before submitting
-  const now = (await asc.get(`/v1/appStoreVersions/${mine.id}`))?.data;
-  if (STORE[storeState(now)] !== 'edit') return log(`${r.tag}：App Store 版本 ${r.short} 已变成 ${storeState(now)}，不提交`), [];
-  let sub = subs.find((s) => s?.attributes?.state === 'READY_FOR_REVIEW');
-  if (!sub) sub = (await asc.post('/v1/reviewSubmissions', { data: { type: 'reviewSubmissions', attributes: { platform: 'IOS' }, relationships: { app: { data: { type: 'apps', id: app } } } } }))?.data;
+  // one review submission at a time per app; a draft one (a round stopped before submitting) is finished
+  const s = await submissions(asc, app);
+  if (s.unknown) return log(`⏭ ${r.tag}：${s.unknown}，本轮不提交`), [];
+  if (s.going) return log(`${r.tag}：已有一个审核提交在走（${s.going.attributes.state}）`), [];
+  let sub = s.draft;
+  const stop = (why) => (log(`⏭ ${r.tag}：提交前重读，${why}，本轮不提交`), []);
+  if (!sub) {
+    const why = await storeReady(asc, { app, versionId: mine.id, b, r, draft: null });
+    if (why) return stop(why);
+    sub = (await asc.post('/v1/reviewSubmissions', { data: { type: 'reviewSubmissions', attributes: { platform: 'IOS' }, relationships: { app: { data: { type: 'apps', id: app } } } } }))?.data;
+    if (typeof sub?.id !== 'string') return log(`⏭ ${r.tag}：建了审核提交，但回答里没有它`), [];
+  }
   const items = await asc.all(`/v1/reviewSubmissions/${sub.id}/items?include=appStoreVersion`);
   if (!items.some((i) => i?.relationships?.appStoreVersion?.data?.id === mine.id)) {
+    const why = await storeReady(asc, { app, versionId: mine.id, b, r, draft: sub.id });
+    if (why) return stop(why);
     await asc.post('/v1/reviewSubmissionItems', { data: { type: 'reviewSubmissionItems', relationships: { reviewSubmission: { data: { type: 'reviewSubmissions', id: sub.id } }, appStoreVersion: { data: { type: 'appStoreVersions', id: mine.id } } } } });
   }
+  const why = await storeReady(asc, { app, versionId: mine.id, b, r, draft: sub.id });
+  if (why) return stop(why);
   await asc.patch(`/v1/reviewSubmissions/${sub.id}`, { data: { type: 'reviewSubmissions', id: sub.id, attributes: { submitted: true } } });
   log(`${r.tag}：App Store 版本 ${r.short} 已提交审核`);
   return [];
