@@ -32,7 +32,9 @@ export type DesktopEvent =
   /** GitHub#778: a phone's app came back to the foreground (it was in the background): a sync round now */
   | { kind: 'resumed' }
   /** GitHub#397: the shell's "close" key (macOS: the menu's ⌘W): the tab in front closes, or — none in front — the window */
-  | { kind: 'closeTab' };
+  | { kind: 'closeTab' }
+  /** GitHub#779: a phone's system woke the app in the background (run `run`): one round, then `backgroundDone` */
+  | { kind: 'backgroundRefresh'; run: number };
 
 export interface Desktop {
   /** resolves with what the system did (macOS may refuse: not allowed in System Settings) */
@@ -76,6 +78,13 @@ export interface Desktop {
   system?(): Promise<DesktopSystem>;
   /** GitHub#777: what this device can do (absent, or anything not exactly that shape: not said — every part shown as before) */
   capabilities?(): Promise<Capabilities>;
+  /**
+   * GitHub#779: background run `run` is done (`finished`: its round read through); the shell ends the system's task and
+   * asks for the next wake-up. False: that run was not open any more (the system ended it first).
+   */
+  backgroundDone?(run: number, finished: boolean): Promise<boolean>;
+  /** GitHub#779: the 「后台提醒」 setting, said at start and on every change (only where the device has it) */
+  setBackgroundRefresh?(on: boolean): Promise<void>;
 }
 
 /** GitHub#577: the systems the window words some things differently for */

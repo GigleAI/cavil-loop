@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  GitHub#779: merged by `tauri ios build` into the app's Info.plist. The background reminder: iOS wakes the app now
+  and then to refresh (src-tauri/src/bg_refresh.rs, apple.rs `bg_register`). The task's name is the bundle id
+  (tauri.conf.json `identifier`) + ".refresh"; test/unit/ios-plist.test.ts checks the two agree.
+-->
+<plist version="1.0">
+<dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>dev.luosky.cavil-loop.client.refresh</string>
+	</array>
+</dict>
+</plist>

@@ -34,6 +34,8 @@ export const tauriDesktop: Desktop = {
   toggleZoom: () => invoke('desktop_toggle_zoom'),
   system: () => invoke('desktop_system'),
   capabilities: () => invoke('desktop_capabilities'),
+  backgroundDone: (run, finished) => invoke('desktop_background_done', { run, finished }),
+  setBackgroundRefresh: (on) => invoke('desktop_set_background_refresh', { on }),
 };
 
 /**

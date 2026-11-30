@@ -29,6 +29,9 @@ mod updater;
 mod window;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
+// GitHub#779: the rule each background wake-up of a phone follows; compiled everywhere so its tests run on any system
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod bg_refresh;
 #[cfg(windows)]
 mod win;
 
@@ -595,7 +598,7 @@ pub fn run() {
             // the zoom level kept from the last run
             zoom(&handle, None);
             let desk = app.state::<Desktop>();
-            desk.record(json!({ "op": "start", "hidden": hidden }));
+            desk.record(json!({ "op": "start", "hidden": hidden, "pid": std::process::id() }));
             #[cfg(desktop)]
             window::record_start(&handle, &place, place_kept);
             #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -608,6 +611,17 @@ pub fn run() {
             {
                 let h = handle.clone();
                 apple::on_late_badge(move |r| h.state::<Desktop>().record(json!({ "op": "badgeLate", "result": r.kind() })));
+            }
+            // GitHub#779: the background reminder's wake-ups — registered here, while the app is still launching (iOS
+            // refuses a handler registered later); whether any are asked for is the window's setting
+            #[cfg(target_os = "ios")]
+            {
+                let (w, e) = (handle.clone(), handle.clone());
+                let r = apple::bg_register(move |run| desktop::background_wake(&w, run, "system"), move |run| desktop::background_expired(&e, run));
+                desk.record(json!({ "op": "bgRegister", "error": r.as_ref().err() }));
+                if let Err(err) = r {
+                    eprintln!("cavil: background refresh not registered: {err}");
+                }
             }
             // the icon in the notification area: where the app is while its window is closed (GitHub#577).
             // Not for the packaged-app checks, which quit at once.
@@ -690,7 +704,12 @@ pub fn run() {
                     desktop::set_active(w.app_handle(), true);
                     desktop::resumed(w.app_handle());
                 }
-                WindowEvent::Suspended if w.label() == "main" => desktop::set_active(w.app_handle(), false),
+                WindowEvent::Suspended if w.label() == "main" => {
+                    desktop::set_active(w.app_handle(), false);
+                    // GitHub#779, test mode only: a background run without the system's task (desktop.rs `bg_proxy`)
+                    #[cfg(target_os = "ios")]
+                    desktop::bg_proxy(w.app_handle());
+                }
                 _ => {}
             }
             // the user switched to the window, or away from it (GitHub#185: the unread badge)
@@ -721,6 +740,8 @@ pub fn run() {
             desktop::desktop_toggle_zoom,
             desktop::desktop_system,
             desktop::desktop_capabilities,
+            desktop::desktop_background_done,
+            desktop::desktop_set_background_refresh,
             updater::desktop_update_status,
             updater::desktop_update_check,
             updater::desktop_update_set_auto,
@@ -746,7 +767,9 @@ pub fn run() {
         desktop::desktop_start_drag,
         desktop::desktop_toggle_zoom,
         desktop::desktop_system,
-        desktop::desktop_capabilities
+        desktop::desktop_capabilities,
+        desktop::desktop_background_done,
+        desktop::desktop_set_background_refresh
     ]);
     let app = builder.build(tauri::generate_context!()).expect("error while building the app");
     app.run(move |_app, _ev: RunEvent| {

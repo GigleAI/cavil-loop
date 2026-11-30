@@ -827,6 +827,8 @@ export interface AppState {
   shortcutDropped: ShortcutKeyDropped[];
   /** GitHub#369: switching to the window takes back every delivered notification; false (default) = they stay, a click takes back only that one */
   clearAllOnActivate: boolean;
+  /** GitHub#779: a phone's 「后台提醒」 (only shown where `capabilities.backgroundRefresh`); on by default */
+  backgroundRefresh: boolean;
   /** GitHub#373: which pending items remind (notification + badge); 'all' (default) = every one, as before */
   notifyScope: NotifyScope;
   /** GitHub#713: also remind of GitHub's own activity concerning the account (@, replies, review requests, assignments); off by default (GitHub#767) */

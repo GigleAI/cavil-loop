@@ -24,7 +24,7 @@ afterEach(async () => {
   await fake.close();
 });
 
-const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: false, remoteDaemon: false, inboxBadge: true };
+const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true };
 const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false };
 
 /** a controller whose shell answers `capabilities` with `answer` (a function: called; 'absent': no such method) */

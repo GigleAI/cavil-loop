@@ -25,6 +25,9 @@
 //                                    Quit menu item does) or "restart" (the restart an installed
 //                                    update asks for, updater::restart_now)
 //   CAVIL_CLIENT_TEST_SYSTEM         GitHub#577: the system `desktop_system` names (macos / windows / other)
+//   CAVIL_CLIENT_TEST_BG_PROXY_MS    GitHub#779, iOS: going to the background starts one background-reminder run this
+//                                    many ms later, held by UIKit's background time instead of the system's task
+//                                    (a simulator cannot be made to wake the app for its refresh task; `bg_proxy`)
 //   CAVIL_CLIENT_TEST_WINDOW_STILL_MS  how long the window has to be still before a resize / move is
 //                                    kept (default: window.rs STILL_MS) — a test of what closing,
 //                                    quitting and restarting keep sets it longer than the test
@@ -51,6 +54,9 @@ pub struct TestHooks {
     pub window_still_ms: Option<u64>,
     /// GitHub#577: the system the window is told it runs on (`desktop_system`)
     pub system: Option<String>,
+    /// GitHub#779: see CAVIL_CLIENT_TEST_BG_PROXY_MS
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub bg_proxy_ms: Option<u64>,
 }
 
 impl TestHooks {
@@ -67,6 +73,7 @@ impl TestHooks {
             control: get("CAVIL_CLIENT_TEST_CONTROL_FILE").map(PathBuf::from),
             window_still_ms: get("CAVIL_CLIENT_TEST_WINDOW_STILL_MS").and_then(|v| v.parse().ok()),
             system: get("CAVIL_CLIENT_TEST_SYSTEM").map(|v| system_name(&v).to_string()),
+            bg_proxy_ms: get("CAVIL_CLIENT_TEST_BG_PROXY_MS").and_then(|v| v.parse().ok()),
         }
     }
 }
@@ -80,6 +87,10 @@ pub struct Desktop {
     /// same item's n-th notification of two starts would get one id, and a click would take back both.
     run: String,
     pub hooks: TestHooks,
+    /// GitHub#779: the window's 「后台提醒」 setting as it last said it (off until it says), and when each open
+    /// background run began (for the record of how long it took)
+    bg_on: std::sync::atomic::AtomicBool,
+    bg_started: Mutex<std::collections::HashMap<u64, std::time::Instant>>,
 }
 
 /// A value no other start of the app gets: the process id, the time, and the standard library's
@@ -95,7 +106,15 @@ fn run_token() -> String {
 
 impl Desktop {
     pub fn new(hooks: TestHooks) -> Desktop {
-        Desktop { queue: Mutex::new(VecDeque::new()), wake: tokio::sync::Notify::new(), seq: AtomicU64::new(0), run: run_token(), hooks }
+        Desktop {
+            queue: Mutex::new(VecDeque::new()),
+            wake: tokio::sync::Notify::new(),
+            seq: AtomicU64::new(0),
+            run: run_token(),
+            hooks,
+            bg_on: std::sync::atomic::AtomicBool::new(false),
+            bg_started: Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     /// Closing the window hides it (the app keeps syncing and reminding): macOS (the Dock icon stays),
@@ -209,6 +228,64 @@ pub fn resumed<R: Runtime>(app: &AppHandle<R>) {
     let d = app.state::<Desktop>();
     d.record(json!({ "op": "resumed" }));
     d.push(json!({ "kind": "resumed" }));
+}
+
+/// GitHub#779: the earliest the next background wake-up is asked for, after the last one (iOS decides when, if at all)
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const BG_EVERY_SECS: f64 = 15.0 * 60.0;
+
+/// GitHub#779: iOS woke the app in the background (run `run`, crate::bg_refresh): the window runs one round and says
+/// when it is done (`desktop_background_done`).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn background_wake<R: Runtime>(app: &AppHandle<R>, run: u64, how: &str) {
+    let d = app.state::<Desktop>();
+    d.bg_started.lock().unwrap().insert(run, std::time::Instant::now());
+    d.record(json!({ "op": "bgWake", "run": run, "how": how }));
+    d.push(json!({ "kind": "backgroundRefresh", "run": run }));
+}
+
+/// GitHub#779: the system ended run `run` before the window was done: nothing of it is completed as finished; the next
+/// wake-up is asked for again.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn background_expired<R: Runtime>(app: &AppHandle<R>, run: u64) {
+    let d = app.state::<Desktop>();
+    let ms = d.bg_started.lock().unwrap().remove(&run).map(|t| t.elapsed().as_millis() as u64);
+    d.record(json!({ "op": "bgExpired", "run": run, "ms": ms }));
+    background_schedule(app);
+}
+
+/// GitHub#779: ask iOS for the next wake-up when the window's setting is on, take it back when off. Elsewhere: nothing.
+#[allow(unused_variables)]
+fn background_schedule<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "ios")]
+    {
+        let d = app.state::<Desktop>();
+        let on = d.bg_on.load(Ordering::SeqCst);
+        let r = crate::apple::bg_schedule(on, BG_EVERY_SECS);
+        d.record(json!({ "op": "bgSchedule", "on": on, "error": r.as_ref().err() }));
+        if let Err(e) = r {
+            eprintln!("cavil: background refresh {}: {e}", if on { "request" } else { "cancel" });
+        }
+    }
+}
+
+/// GitHub#779, test mode only: the app went to the background — `CAVIL_CLIENT_TEST_BG_PROXY_MS` later one background
+/// run starts, held by UIKit's background time (begun now, so the app is not suspended meanwhile). The window's side of
+/// the run is exactly that of a system wake-up.
+#[cfg(target_os = "ios")]
+pub fn bg_proxy<R: Runtime>(app: &AppHandle<R>) {
+    let Some(ms) = app.state::<Desktop>().hooks.bg_proxy_ms else { return };
+    let h = app.clone();
+    let Some(bg) = crate::apple::bg_proxy_begin(move |run| background_expired(&h, run)) else {
+        app.state::<Desktop>().record(json!({ "op": "bgProxy", "error": "UIKit gave no background time" }));
+        return;
+    };
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        let h2 = h.clone();
+        crate::apple::bg_proxy_wake(bg, move |run| background_wake(&h2, run, "proxy"));
+    });
 }
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>, why: &str) {
@@ -530,6 +607,33 @@ pub fn system_name(os: &str) -> &'static str {
         "windows" => "windows",
         _ => "other",
     }
+}
+
+/// GitHub#779: the window is done with background run `run` (`finished`: its round read through). The system's task is
+/// completed (once: a run the system already ended, or an older one, completes nothing) and the next wake-up asked for.
+#[tauri::command]
+pub async fn desktop_background_done<R: Runtime>(app: AppHandle<R>, run: u64, finished: bool) -> bool {
+    let d = app.state::<Desktop>();
+    let ms = d.bg_started.lock().unwrap().remove(&run).map(|t| t.elapsed().as_millis() as u64);
+    #[cfg(target_os = "ios")]
+    let open = crate::apple::bg_done(run, finished);
+    #[cfg(not(target_os = "ios"))]
+    let open = false;
+    d.record(json!({ "op": "bgDone", "run": run, "finished": finished, "open": open, "ms": ms }));
+    if open {
+        background_schedule(&app);
+    }
+    open
+}
+
+/// GitHub#779: the window's 「后台提醒」 setting (said at start and on every change): on asks iOS for wake-ups, off
+/// takes them back. Where the device has no background reminder (`capabilities`), the window never says it.
+#[tauri::command]
+pub async fn desktop_set_background_refresh<R: Runtime>(app: AppHandle<R>, on: bool) {
+    let d = app.state::<Desktop>();
+    d.bg_on.store(on, Ordering::SeqCst);
+    d.record(json!({ "op": "bgSetting", "on": on }));
+    background_schedule(&app);
 }
 
 #[tauri::command]

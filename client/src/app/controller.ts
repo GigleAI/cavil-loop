@@ -13,7 +13,7 @@ import { isValidView, normalizeView, type ViewPatch } from '../shared/viewSettin
 import { normalizeMergePrefs, rememberMergeMethod } from '../shared/mergePrefs';
 import { DEFAULT_THEME_SETTING, THEME_SETTING, normalizeThemeSetting, resolveTheme, windowScheme, type SystemScheme, type ThemeSetting } from '../shared/theme';
 import { nestSaid, noteBackendLang, readSaid, saidText, t, tKey, zhKey, DEFAULT_LANG_SETTING, LANG_SETTING, normalizeLangSetting, preferredLanguages, resolveLang, setLang, type Lang, type Said } from '../shared/i18n';
-import { normalizeAutopilotConfirm, normalizeClearAllOnActivate, normalizeGithubActivity, normalizeGithubActivityMarkRead, normalizeLaneFolds, normalizeMineFilter, normalizeNotifyScope, normalizeTableFolds, setFold, setLaneFold, setMineFilter } from '../shared/uiPrefs';
+import { normalizeAutopilotConfirm, normalizeBackgroundRefresh, normalizeClearAllOnActivate, normalizeGithubActivity, normalizeGithubActivityMarkRead, normalizeLaneFolds, normalizeMineFilter, normalizeNotifyScope, normalizeTableFolds, setFold, setLaneFold, setMineFilter } from '../shared/uiPrefs';
 import { normalizeRepoOrder, reorderRepos } from '../shared/repoOrder';
 import { changeKey, repairKeys, type CustomKeys } from '../renderer/shortcuts';
 import { handOffCommentFor, normalizeHandoff, type Handoff } from '../shared/handoff';
@@ -331,6 +331,8 @@ function normalizeBlockedLabels(raw: unknown, blocked: string): BlockedLabels {
   return { blocked, flow: typeof r.flow === 'string' && r.flow.trim() ? r.flow.trim() : DEFAULT_BLOCKED_LABELS.flow };
 }
 const CLEAR_ALL_ON_ACTIVATE = 'clearAllOnActivate';
+/** GitHub#779: a phone's 「后台提醒」, kept on this device */
+const BACKGROUND_REFRESH = 'backgroundRefresh';
 /** GitHub#545: reads of changes failing this many rounds in a row: the source is read in full */
 const DELTA_FAILS_MAX = 3;
 /** GitHub#373: which pending items remind ('all' / 'mine'), kept on this machine */
@@ -742,6 +744,7 @@ export class Controller {
       // GitHub#487: what was saved, made usable; reading never writes it back (the next change writes the repaired keys)
       ...((r) => ({ shortcutKeys: r.keys as Record<string, ShortcutKeySpec>, shortcutDropped: r.dropped }))(repairKeys(this.cache.getSetting<unknown>(SHORTCUT_KEYS, null))),
       clearAllOnActivate: normalizeClearAllOnActivate(this.cache.getSetting<unknown>(CLEAR_ALL_ON_ACTIVATE, false)),
+      backgroundRefresh: normalizeBackgroundRefresh(this.cache.getSetting<unknown>(BACKGROUND_REFRESH, true)),
       notifyScope,
       githubActivity: normalizeGithubActivity(this.cache.getSetting<unknown>(GITHUB_ACTIVITY, false)),
       githubActivityMarkRead: normalizeGithubActivityMarkRead(this.cache.getSetting<unknown>(GITHUB_ACTIVITY_MARK_READ, false)),
@@ -887,7 +890,19 @@ export class Controller {
     this.refreshTabs();
   }
 
+  /** GitHub#779: `start` is over (signed in and read once, or asking for a sign-in): a background run waits for it */
+  private startedDone!: () => void;
+  private started: Promise<void> = new Promise((r) => (this.startedDone = r));
+
   async start(): Promise<void> {
+    try {
+      await this.startInner();
+    } finally {
+      this.startedDone();
+    }
+  }
+
+  private async startInner(): Promise<void> {
     void this.readSystem();
     void this.readCapabilities();
     void this.readLoginItem();
@@ -1771,6 +1786,8 @@ export class Controller {
       v = null;
     }
     this.set({ capabilities: v });
+    // GitHub#779: the shell asks the system for background wake-ups only once told the setting
+    if (v?.backgroundRefresh) this.toDesktop((d) => d.setBackgroundRefresh?.(this.state.backgroundRefresh) ?? null)?.catch(() => {});
   }
 
   private async readLoginItem(): Promise<void> {
@@ -1861,6 +1878,29 @@ export class Controller {
     }
   }
 
+  /**
+   * GitHub#779: the phone's system woke the app in the background for a short while (about 30 s): one ordinary round —
+   * the same reads, the same "what became pending", the same notifications and icon number as in front — then, once
+   * everything that round handed to the shell is answered, the shell is told it is done. A start still under way is
+   * waited for first (the system may have launched the app for this). Not signed in, or 「后台提醒」 off: done at once,
+   * not finished. Cut short by the system, the round is simply frozen with the app and goes on when it runs again.
+   */
+  private async backgroundRound(run: number): Promise<void> {
+    let finished = false;
+    try {
+      await this.started;
+      if (this.signedIn && this.state.backgroundRefresh) {
+        await this.syncNow();
+        await this.desktopSettled();
+        const s = this.state.sync;
+        finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok);
+      }
+    } catch {
+      finished = false;
+    }
+    await this.deps.desktop?.backgroundDone?.(run, finished).catch(() => false);
+  }
+
   stopDesktopEvents(): void {
     this.eventsRunning = false;
   }
@@ -1880,6 +1920,10 @@ export class Controller {
       // GitHub#778: a phone's app came back to the foreground — what it shows may be old: a round now, not at the next
       // beat (`syncNow`: a round already running takes it over, as for every other ask)
       if (this.signedIn) void this.syncNow();
+      return;
+    }
+    if (ev.kind === 'backgroundRefresh') {
+      void this.backgroundRound(ev.run);
       return;
     }
     if (ev.kind === 'tick') {
@@ -2719,6 +2763,14 @@ export class Controller {
   }
 
   /** GitHub#369: switching to the window takes back every delivered notification (true) or none (false, the default). Anything but a boolean is ignored. */
+  /** GitHub#779: a phone's 「后台提醒」: off, the shell takes back every wake-up it asked for. Anything but a boolean is ignored. */
+  setBackgroundRefresh(on: unknown): void {
+    if (typeof on !== 'boolean' || on === this.state.backgroundRefresh) return;
+    this.cache.setSetting(BACKGROUND_REFRESH, on);
+    this.set({ backgroundRefresh: on });
+    if (this.state.capabilities?.backgroundRefresh) this.toDesktop((d) => d.setBackgroundRefresh?.(on) ?? null)?.catch(() => {});
+  }
+
   setClearAllOnActivate(on: unknown): void {
     if (typeof on !== 'boolean' || on === this.state.clearAllOnActivate) return;
     this.cache.setSetting(CLEAR_ALL_ON_ACTIVATE, on);
