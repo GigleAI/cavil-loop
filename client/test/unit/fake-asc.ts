@@ -9,6 +9,8 @@ export interface FakeBuild {
   version: string;
   processingState: string;
   beta: string;
+  /** buildAudienceType: APP_STORE_ELIGIBLE (default) / INTERNAL_ONLY */
+  audience?: string;
 }
 export interface FakeVersion {
   id: string;
@@ -17,9 +19,18 @@ export interface FakeVersion {
   build: string | null;
   locs: { id: string; locale: string; whatsNew: string | null }[];
 }
+export interface FakeGroup {
+  id: string;
+  name: string;
+  internal: boolean | null;
+  publicLinkEnabled: boolean;
+  publicLink: string | null;
+}
 export interface AscWorld {
   app: string;
+  /** the id of the external 「公开链接」 group the world starts with ('' = none) */
   group: string;
+  groups: FakeGroup[];
   builds: FakeBuild[];
   groupBuilds: string[];
   betaLocs: { id: string; build: string; locale: string; whatsNew: string | null }[];
@@ -38,7 +49,8 @@ export interface AscWorld {
 }
 
 export function world(over: Partial<AscWorld> = {}): AscWorld {
-  return { app: '6700000001', group: 'grp-public', builds: [], groupBuilds: [], betaLocs: [], betaSubs: [], versions: [], subs: [], writes: [], tokens: [], pageSize: 2, ...over };
+  const groups: FakeGroup[] = [{ id: 'grp-public', name: '公开链接', internal: false, publicLinkEnabled: true, publicLink: 'https://testflight.apple.com/join/FAKE' }];
+  return { app: '6700000001', group: 'grp-public', groups, builds: [], groupBuilds: [], betaLocs: [], betaSubs: [], versions: [], subs: [], writes: [], tokens: [], pageSize: 2, ...over };
 }
 
 let seq = 1;
@@ -59,7 +71,7 @@ export function handle(w: AscWorld, method: string, url: string, body: any, orig
     const next = off + w.pageSize < all.length ? (() => { const n = new URL(u.pathname + u.search, w.nextOrigin ?? origin); n.searchParams.set('offset', String(off + w.pageSize)); return n.toString(); })() : null;
     return { status: 200, body: { data: page, links: next ? { next } : {} } };
   };
-  const build = (b: FakeBuild) => ({ type: 'builds', id: b.id, attributes: { version: b.version, processingState: b.processingState } });
+  const build = (b: FakeBuild) => ({ type: 'builds', id: b.id, attributes: { version: b.version, processingState: b.processingState, buildAudienceType: b.audience ?? 'APP_STORE_ELIGIBLE' } });
   const ver = (v: FakeVersion) => ({ type: 'appStoreVersions', id: v.id, attributes: { versionString: v.versionString, appVersionState: v.state, appStoreState: v.state } });
   const nf: Reply = { status: 404, body: { errors: [{ code: 'NOT_FOUND', title: 'not found', detail: p }] } };
   let m: RegExpExecArray | null;
@@ -67,12 +79,23 @@ export function handle(w: AscWorld, method: string, url: string, body: any, orig
     if (q('filter[app]') !== w.app) return nf;
     return list(w.builds.filter((b) => b.train === q('filter[preReleaseVersion.version]')).map(build));
   }
+  if ((m = /^\/v1\/apps\/([^/]+)\/betaGroups$/.exec(p))) {
+    if (m[1] !== w.app) return nf;
+    return list(w.groups.map((g) => ({ type: 'betaGroups', id: g.id, attributes: { name: g.name, ...(g.internal === null ? {} : { isInternalGroup: g.internal }), publicLinkEnabled: g.publicLinkEnabled, publicLink: g.publicLink } })));
+  }
+  if (method === 'POST' && p === '/v1/betaGroups') {
+    if (body.data.relationships.app.data.id !== w.app) return nf;
+    const a = body.data.attributes;
+    const g: FakeGroup = { id: nid('grp'), name: a.name, internal: false, publicLinkEnabled: a.publicLinkEnabled === true, publicLink: a.publicLinkEnabled === true ? 'https://testflight.apple.com/join/NEW' : null };
+    w.groups.push(g);
+    return { status: 201, body: { data: { type: 'betaGroups', id: g.id, attributes: { name: g.name, isInternalGroup: false } } } };
+  }
   if ((m = /^\/v1\/builds\/([^/]+)\/buildBetaDetail$/.exec(p))) {
     const b = w.builds.find((x) => x.id === m![1]);
     return b ? { status: 200, body: { data: { type: 'buildBetaDetails', id: b.id, attributes: { externalBuildState: b.beta } } } } : nf;
   }
   if ((m = /^\/v1\/betaGroups\/([^/]+)\/relationships\/builds$/.exec(p))) {
-    if (m[1] !== w.group) return nf;
+    if (!w.groups.some((g) => g.id === m![1])) return nf;
     if (method === 'GET') return list(w.groupBuilds.map((id) => ({ type: 'builds', id })));
     for (const d of body.data) if (!w.groupBuilds.includes(d.id)) w.groupBuilds.push(d.id);
     return { status: 204, body: null };

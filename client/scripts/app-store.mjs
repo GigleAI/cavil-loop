@@ -18,7 +18,8 @@
 //   plan      → the one target to build and upload now (a release before a development build), as
 //             JSON, or null. The build and the upload are mac-release.sh's (xcodebuild, altool)
 //   advance   for each target whose build App Store Connect has processed:
-//               development build  in the public-link group, "What to Test" from its release page,
+//               development build  in the external TestFlight group 「公开链接」 (found by that name, created with
+//                                  its public link on when the app has none), "What to Test" from its release page,
 //                                  submitted to TestFlight's beta review when it is ready for it
 //               release            its App Store version (created when missing, released on approval),
 //                                  the build attached, "What's New" from its release page (not on the
@@ -32,8 +33,8 @@
 // Each write is preceded by a fresh read of what it depends on.
 //
 // Input (environment): ASC_KEY_FILE, ASC_KEY_ID, ASC_ISSUER (an App Store Connect API key with the
-// App Manager role), ASC_APP_ID (the app's Apple ID, a number), ASC_BETA_GROUP_ID (the external
-// TestFlight group with the public link), GH_TOKEN (Contents: read; Issues: read and write).
+// App Manager role), ASC_APP_ID (the app's Apple ID, a number), GH_TOKEN (Contents: read; Issues: read
+// and write).
 //
 //   node scripts/app-store.mjs plan --repo R --git <checkout>
 //   node scripts/app-store.mjs advance --repo R --git <checkout>
@@ -261,13 +262,42 @@ export const STORE = {
 };
 const storeState = (v) => v?.attributes?.appVersionState ?? v?.attributes?.appStoreState;
 
+/** The external TestFlight group development builds go to: one name, so nobody has to look an id up. */
+export const GROUP_NAME = '公开链接';
+
+/**
+ * That group's id: the app's one external group of that name; none yet → created, with its public link on.
+ * Two of that name, or a group whose kind cannot be read → null (nothing written; said why).
+ */
+export async function publicGroup(asc, app, log) {
+  const all = await asc.all(`/v1/apps/${app}/betaGroups?limit=200`);
+  const named = all.filter((g) => g?.attributes?.name === GROUP_NAME);
+  if (named.some((g) => typeof g?.attributes?.isInternalGroup !== 'boolean' || typeof g?.id !== 'string')) return log(`⏭ TestFlight 群组「${GROUP_NAME}」读不出是内部还是外部测试`), null;
+  const ext = named.filter((g) => g.attributes.isInternalGroup === false);
+  if (ext.length > 1) return log(`⏭ 有 ${ext.length} 个叫「${GROUP_NAME}」的外部测试群组，不知道该用哪个`), null;
+  if (ext.length === 1) {
+    const g = ext[0].attributes;
+    log(g.publicLinkEnabled === true && g.publicLink ? `TestFlight 公开链接：${g.publicLink}` : `TestFlight 群组「${GROUP_NAME}」的公开链接没开（在 App Store Connect 里打开）`);
+    return ext[0].id;
+  }
+  if (named.length) return log(`⏭ 「${GROUP_NAME}」是内部测试群组：外部测试要另一个同名的外部群组，请在 App Store Connect 里改名`), null;
+  const made = (await asc.post('/v1/betaGroups', { data: { type: 'betaGroups', attributes: { name: GROUP_NAME, publicLinkEnabled: true, publicLinkLimitEnabled: false }, relationships: { app: { data: { type: 'apps', id: app } } } } }))?.data;
+  if (typeof made?.id !== 'string') return log(`⏭ 建了外部测试群组「${GROUP_NAME}」，但回答里没有它`), null;
+  log(`已建外部测试群组「${GROUP_NAME}」（公开链接打开）`);
+  return made.id;
+}
+
 /** Advance the development build: group, What to Test, beta review. → problems to report [{ key, what, tag, short, n, state }] */
-export async function advanceDev(asc, { group, log }, r) {
+export async function advanceDev(asc, { app, log }, r) {
   const b = r.verdict.build;
   const p = PROCESSING[b.attributes.processingState];
   if (p === 'wait') return log(`${r.tag}：Apple 还在处理构建 ${r.n}`), [];
   if (p === 'invalid') return [{ key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state: b.attributes.processingState }];
   if (p !== 'valid') return log(`⏭ ${r.tag}：构建处理状态 ${b.attributes.processingState} 不认识`), [];
+  // a build uploaded as "TestFlight Internal Only" can never reach external testers or the App Store
+  const audience = b.attributes.buildAudienceType;
+  if (audience === 'INTERNAL_ONLY') return [{ key: `internal:${b.id}`, what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: r.tag, short: r.short, n: r.n, state: audience }];
+  if (audience !== undefined && audience !== null && audience !== 'APP_STORE_ELIGIBLE') return log(`⏭ ${r.tag}：构建的发布范围 ${audience} 不认识，本轮不动`), [];
   const detail = (await asc.get(`/v1/builds/${b.id}/buildBetaDetail`))?.data;
   const state = detail?.attributes?.externalBuildState;
   const what = BETA[state];
@@ -277,6 +307,8 @@ export async function advanceDev(asc, { group, log }, r) {
   if (what === 'compliance') return log(`⏭ ${r.tag}：构建缺出口合规信息（Info.plist 里应有 ITSAppUsesNonExemptEncryption），请在 App Store Connect 里补答`), [];
   if (what === 'wait') return log(`${r.tag}：TestFlight 还在处理`), [];
   // in the public-link group (testers see it once the review passed)
+  const group = await publicGroup(asc, app, log);
+  if (!group) return [];
   const inGroup = (await asc.all(`/v1/betaGroups/${group}/relationships/builds?limit=200`)).some((x) => x?.id === b.id);
   if (!inGroup) {
     await asc.post(`/v1/betaGroups/${group}/relationships/builds`, { data: [{ type: 'builds', id: b.id }] });
@@ -355,7 +387,7 @@ export async function advanceStore(asc, { app, log }, r) {
 }
 
 /** Every target, advanced. → problems to report */
-export async function advance({ asc, app, group, releases, count, hasIos, log }) {
+export async function advance({ asc, app, releases, count, hasIos, log }) {
   const { list, unsure } = targets(releases);
   if (unsure.length) return log(`⏭ ${unsure.join(', ')} 读不出是不是草稿、是不是预发布：本轮 iOS 不动`), [];
   const out = [];
@@ -363,7 +395,7 @@ export async function advance({ asc, app, group, releases, count, hasIos, log })
     try {
       const r = await resolve(asc, app, t, { count, hasIos });
       if (r.verdict.state !== 'present') continue;
-      out.push(...(await (t.channel === 'dev' ? advanceDev(asc, { group, log }, r) : advanceStore(asc, { app, log }, r))));
+      out.push(...(await (t.channel === 'dev' ? advanceDev(asc, { app, log }, r) : advanceStore(asc, { app, log }, r))));
     } catch (e) {
       // one channel's trouble does not stop the other's
       log(`❌ ${t.tag}：${e.message}`);
@@ -384,8 +416,10 @@ export function reportText(p) {
     `- 来自 GitHub 上的发版 \`${p.tag}\``,
     `- App Store Connect 里的状态：\`${p.state}\``,
     '- Apple 的理由只在 App Store Connect 里，接口读不到：打开 https://appstoreconnect.apple.com/apps → Cavil Loop → ' +
-      (p.key.startsWith('beta:') ? 'TestFlight → 这个构建' : p.key.startsWith('build:') ? 'TestFlight → 构建（Apple 也会发邮件说明哪里不对）' : 'App Store → 这个版本 → App Review 里的消息'),
-    '- 改好之后：测试版审核由下一个开发版重新提交；App Store 的版本在 App Store Connect 里回复审核并重新提交，或者等下一个正式版',
+      (p.key.startsWith('beta:') ? 'TestFlight → 这个构建' : p.key.startsWith('build:') ? 'TestFlight → 构建（Apple 也会发邮件说明哪里不对）' : p.key.startsWith('internal:') ? 'TestFlight → 这个构建（标着「仅限内部测试」）' : 'App Store → 这个版本 → App Review 里的消息'),
+    p.key.startsWith('internal:')
+      ? '- 这个构建是按「只供内部测试」导出上传的，改不回来：查 Mac 上打包时的导出设置（不能勾 TestFlight Internal Only），下一个开发版会照常重新出包'
+      : '- 改好之后：测试版审核由下一个开发版重新提交；App Store 的版本在 App Store Connect 里回复审核并重新提交，或者等下一个正式版',
     '',
     itemMark(p.key),
   ].join('\n');
@@ -494,11 +528,10 @@ async function main() {
     console.log(JSON.stringify(await plan({ asc, app, releases, count, hasIos, log })));
     return;
   }
-  const group = env('ASC_BETA_GROUP_ID');
-  const problems = await advance({ asc, app, group, releases, count, hasIos, log });
+  const problems = await advance({ asc, app, releases, count, hasIos, log });
   // the verdict again, from App Store Connect, right before a report is written
   const still = async (p) => {
-    const again = await advance({ asc: readOnly(asc), app, group, releases, count, hasIos, log: () => {} });
+    const again = await advance({ asc: readOnly(asc), app, releases, count, hasIos, log: () => {} });
     return again.some((q) => q.key === p.key);
   };
   await report({ gh: ghCli, repo, problems, still, log });

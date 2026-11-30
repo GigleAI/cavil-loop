@@ -37,10 +37,12 @@ export declare function targets(list: unknown[]): { list: Target[]; unsure: stri
 export declare function whatsNew(body: unknown): string;
 export declare function buildVerdict(builds: unknown[], n: number): { state: 'present'; build: any } | { state: 'upload' } | { state: 'superseded'; by: string } | { state: 'unknown'; why: string };
 export declare function plan(o: { asc: Asc; app: string; releases: unknown[]; log: (m: string) => void } & Repo): Promise<{ channel: 'dev' | 'stable'; tag: string; version: string; sha: string; short: string; build: string } | null>;
-export declare function advance(o: { asc: Asc; app: string; group: string; releases: unknown[]; log: (m: string) => void } & Repo): Promise<Problem[] & { failed?: boolean }>;
+export declare function advance(o: { asc: Asc; app: string; releases: unknown[]; log: (m: string) => void } & Repo): Promise<Problem[] & { failed?: boolean }>;
 export declare function itemMark(key: string): string;
 export declare function reportText(p: Problem): string;
 export declare function report(o: { gh: (args: string[], input?: string) => string; repo: string; problems: Problem[]; still: (p: Problem) => Promise<boolean>; log: (m: string) => void }): Promise<{ key: string; action: 'created' | 'commented' | 'known' | 'gone'; issue?: number }[]>;
 export declare const PROCESSING: Record<string, string>;
 export declare const BETA: Record<string, string>;
 export declare const STORE: Record<string, string>;
+export declare const GROUP_NAME: string;
+export declare function publicGroup(asc: Asc, app: string, log: (m: string) => void): Promise<string | null>;

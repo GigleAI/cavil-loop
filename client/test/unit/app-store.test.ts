@@ -7,7 +7,7 @@ import { generateKeyPairSync, verify } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, chmodSync as chmodFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { advance, ascClient, ascToken, buildVerdict, itemMark, MARKER, plan, readOnly, report, REPORT_LABEL, shortVersion, targets, whatsNew } from '../../scripts/app-store.mjs';
+import { advance, ascClient, ascToken, buildVerdict, itemMark, MARKER, plan, readOnly, report, REPORT_LABEL, reportText, shortVersion, targets, whatsNew } from '../../scripts/app-store.mjs';
 import { devFiles } from '../../scripts/dev-release.mjs';
 import { fakeFetch, serve, world, type AscWorld } from './fake-asc';
 import { tempDir } from './helpers';
@@ -125,13 +125,13 @@ describe('advance: TestFlight', () => {
   const dev = () => [rel('0.5.3-dev.650', sha('b'))];
   it('a processed build: into the public-link group, What to Test written, submitted to beta review — once', async () => {
     const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
-    expect(await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() })).toEqual([]);
+    expect(await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() })).toEqual([]);
     expect(w.groupBuilds).toEqual(['b650']);
     expect(w.betaLocs).toMatchObject([{ build: 'b650', locale: 'zh-Hans', whatsNew: '- 收件箱里的 PR 跟着它的 issue\n- 链接 去掉了' }]);
     expect(w.betaSubs).toMatchObject([{ build: 'b650' }]);
     expect(w.builds[0].beta).toBe('WAITING_FOR_BETA_REVIEW');
     const n = w.writes.length;
-    await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() });
+    await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() });
     expect(w.writes.length).toBe(n);
   });
 
@@ -140,7 +140,7 @@ describe('advance: TestFlight', () => {
     w.on = (m, p) => {
       if (m === 'POST' && p === '/v1/betaBuildLocalizations') w.builds[0].beta = 'WAITING_FOR_BETA_REVIEW';
     };
-    await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() });
+    await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() });
     expect(w.betaSubs).toEqual([]);
     expect(w.writes).not.toContain('POST /v1/betaAppReviewSubmissions');
   });
@@ -148,16 +148,51 @@ describe('advance: TestFlight', () => {
   it('still processing, or a state word it does not know: no write', async () => {
     for (const [processingState, beta] of [['PROCESSING', 'PROCESSING'], ['VALID', 'SOMETHING_NEW']]) {
       const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState, beta }] });
-      expect(await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() })).toEqual([]);
+      expect(await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() })).toEqual([]);
       expect(w.writes, beta).toEqual([]);
     }
   });
 
+  it('no 「公开链接」 group yet: one external group of that name created with its public link on, then used', async () => {
+    const w = world({ groups: [{ id: 'grp-int', name: '内部验证', internal: true, publicLinkEnabled: false, publicLink: null }], builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    const log = quiet();
+    await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log });
+    const made = w.groups.filter((g) => g.name === '公开链接');
+    expect(made).toMatchObject([{ internal: false, publicLinkEnabled: true }]);
+    expect(w.groupBuilds).toEqual(['b650']);
+    expect(w.betaSubs).toMatchObject([{ build: 'b650' }]);
+    expect(log.lines.join('\n')).toMatch(/已建外部测试群组「公开链接」/);
+    // the next round finds it, creates no second one, and says where the link is
+    const again = quiet();
+    await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: again });
+    expect(w.groups.filter((g) => g.name === '公开链接')).toHaveLength(1);
+    expect(again.lines.join('\n')).toMatch(/TestFlight 公开链接：https:\/\/testflight\.apple\.com\/join\/NEW/);
+  });
+
+  it('a group of that name that is internal, two external ones, or one whose kind cannot be read: nothing written', async () => {
+    const base = { id: 'g1', name: '公开链接', publicLinkEnabled: true, publicLink: null };
+    for (const groups of [[{ ...base, internal: true }], [{ ...base, internal: false }, { ...base, id: 'g2', internal: false }], [{ ...base, internal: null }]]) {
+      const w = world({ groups, builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+      const log = quiet();
+      await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log });
+      // it read the group list (and said why it stopped), then wrote nothing
+      expect(log.lines.join('\n')).toMatch(/公开链接/);
+      expect(w.writes, JSON.stringify(groups)).toEqual([]);
+    }
+  });
+
+  it('a build uploaded as "TestFlight Internal Only": a problem to report, never put in the external group', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION', audience: 'INTERNAL_ONLY' }] });
+    expect(await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() })).toEqual([{ key: 'internal:b650', what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'INTERNAL_ONLY' }]);
+    expect(w.writes).toEqual([]);
+    expect(reportText({ key: 'internal:b650', what: 'x', tag: 't', short: '0.5.3', n: 650, state: 'INTERNAL_ONLY' })).toMatch(/TestFlight Internal Only/);
+  });
+
   it('rejected in beta review, or a build Apple found invalid: a problem to report', async () => {
     const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'BETA_REJECTED' }] });
-    expect(await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() })).toEqual([{ key: 'beta:b650', what: 'TestFlight 测试版审核没通过', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'BETA_REJECTED' }]);
+    expect(await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() })).toEqual([{ key: 'beta:b650', what: 'TestFlight 测试版审核没通过', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'BETA_REJECTED' }]);
     w.builds[0].processingState = 'INVALID';
-    expect((await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() }))[0].key).toBe('build:b650');
+    expect((await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() }))[0].key).toBe('build:b650');
     expect(w.writes).toEqual([]);
   });
 });
@@ -165,7 +200,7 @@ describe('advance: TestFlight', () => {
 describe('advance: the App Store', () => {
   const stable = () => [rel('0.5.3', sha('b'))];
   const built = (over: Partial<AscWorld> = {}) => world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'IN_BETA_TESTING' }], ...over });
-  const go = (w: AscWorld, log = quiet()) => advance({ asc: asc(w), app: w.app, group: w.group, releases: stable(), ...repo({ [sha('b')]: 650 }), log });
+  const go = (w: AscWorld, log = quiet()) => advance({ asc: asc(w), app: w.app, releases: stable(), ...repo({ [sha('b')]: 650 }), log });
 
   it("the first version: created (released on approval), the build attached, no What's New, submitted", async () => {
     const w = built();
@@ -222,7 +257,7 @@ describe('advance: the App Store', () => {
     w.on = (m, p) => {
       if (p === '/v1/apps/6700000001/appStoreVersions') throw new Error('boom');
     };
-    const out = await advance({ asc: asc(w), app: w.app, group: w.group, releases: [...stable(), rel('0.5.4-dev.660', sha('c'))], ...repo({ [sha('b')]: 650 }), log: quiet() }).catch((e) => e);
+    const out = await advance({ asc: asc(w), app: w.app, releases: [...stable(), rel('0.5.4-dev.660', sha('c'))], ...repo({ [sha('b')]: 650 }), log: quiet() }).catch((e) => e);
     // the fake throws inside fetch: that is the store channel's failure, the TestFlight verdict still comes
     expect(Array.isArray(out) ? out.map((p: any) => p.key) : out).toEqual(['beta:b660']);
     expect((out as any).failed).toBe(true);
@@ -230,7 +265,7 @@ describe('advance: the App Store', () => {
 
   it('re-reading a verdict never writes', async () => {
     const w = built();
-    await advance({ asc: readOnly(asc(w)), app: w.app, group: w.group, releases: stable(), ...repo({ [sha('b')]: 650 }), log: quiet() });
+    await advance({ asc: readOnly(asc(w)), app: w.app, releases: stable(), ...repo({ [sha('b')]: 650 }), log: quiet() });
     expect(w.writes).toEqual([]);
   });
 });
@@ -358,7 +393,7 @@ save(); process.stderr.write('fake gh: ' + a.join(' ')); process.exit(1);
     try {
       // not spawnSync: the fake App Store Connect answers from this very process
       const child = spawn('node', [SCRIPT, cmd, '--repo', 'GigleAI/cavil-loop', '--git', s.git], {
-        env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: srv.url, ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'KEY123', ASC_ISSUER: 'iss', ASC_APP_ID: w.app, ASC_BETA_GROUP_ID: w.group, ...over },
+        env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: srv.url, ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'KEY123', ASC_ISSUER: 'iss', ASC_APP_ID: w.app, ...over },
       });
       let stdout = '';
       let stderr = '';

@@ -4,7 +4,8 @@
 #      its one source) and the app built for the Apple-silicon simulator
 #   2. the built app carries the iOS bundle id (src-tauri/tauri.ios.conf.json), says it is one app for iPhone and
 #      iPad (UIDeviceFamily 1 and 2) and answers export
-#      compliance (ITSAppUsesNonExemptEncryption false, from src-tauri/Info.ios.plist; GitHub#780)
+#      compliance (ITSAppUsesNonExemptEncryption false, from src-tauri/Info.ios.plist) and has its icon built in
+#      (Assets.car, CFBundleIconName AppIcon) — what App Store Connect checks on upload (GitHub#780)
 #   3. one iPhone and one iPad simulator picked
 #   4. on each in turn (booted, the app installed, checked, shut down) test/device/first-use.test.ts: sign in against the fake GitHub, read, 收件箱 shown (the
 #      iPhone in the narrow layout, the full-screen iPad in the wide one); a second start finds the
@@ -49,6 +50,10 @@ want_bundle="$(node -p "require('./src-tauri/tauri.ios.conf.json').identifier")"
 crypto="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null || echo missing)"
 echo "ITSAppUsesNonExemptEncryption: $crypto"
 [ "$crypto" = false ] || { echo "❌ ITSAppUsesNonExemptEncryption is [$crypto], expected false (src-tauri/Info.ios.plist)"; exit 1; }
+# GitHub#780: the app icon compiled in (Assets.car) and named in Info.plist, as App Store Connect requires
+icon="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist" 2>/dev/null || echo missing)"
+echo "app icon: $icon; Assets.car: $([ -f "$app/Assets.car" ] && echo yes || echo no)"
+[ "$icon" = AppIcon ] && [ -f "$app/Assets.car" ] || { echo "❌ the app icon is not built in (CFBundleIconName [$icon], Assets.car $([ -f "$app/Assets.car" ] && echo present || echo missing))"; exit 1; }
 
 echo "== 3. which iPhone and iPad simulators"
 pick() {

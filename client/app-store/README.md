@@ -4,9 +4,9 @@ iPhone / iPad 版和 Mac 包一样在维护者的 Mac 上签名、上传（`scri
 
 | GitHub 上发出的 | App Store Connect 上 |
 |---|---|
-| 开发版 `client/vX.Y.Z-dev.N`（最高、完整、已公开的那个） | 构建 `X.Y.Z (N)` → 加进 TestFlight 公开链接的测试组 → 提交测试版审核 → 通过后拿链接的人都能装 |
+| 开发版 `client/vX.Y.Z-dev.N`（最高、完整、已公开的那个） | 构建 `X.Y.Z (N)` → 加进外部测试群组「公开链接」（没有就建一个、打开公开链接；每轮日志里写出链接）→ 提交测试版审核 → 通过后拿链接的人都能装 |
 | 正式版 `client/vX.Y.Z`（最高、完整、已公开的那个） | 构建 `X.Y.Z (N)`（N = 这个提交在 main 上的提交数；同一个提交出过开发版就直接用那个构建）→ App Store 版本 `X.Y.Z`（审核通过后自动上架）→ 提交审核 |
-| Apple 拒了（测试版审核、App Store 审核、构建无效） | 开一个 `pending/human` 的 issue「iPhone / iPad 版没过苹果审核（自动报告）」，以后每次被拒在下面补一条；理由只在 App Store Connect 里，接口读不到 |
+| Apple 拒了（测试版审核、App Store 审核、构建无效），或构建被标成「只供内部测试」（外部测试和 App Store 都用不了） | 开一个 `pending/human` 的 issue「iPhone / iPad 版没过苹果审核（自动报告）」，以后每次被拒在下面补一条；理由只在 App Store Connect 里，接口读不到 |
 
 每一步只认识的状态词才动、读不到就不写，状态都在 GitHub 和 App Store Connect 上，Mac 本机不记任何东西（规则写在 `scripts/app-store.mjs` 开头）。没设 `IOS_*` 时整段跳过，桌面包照旧。
 
@@ -25,25 +25,24 @@ iPhone / iPad 版和 Mac 包一样在维护者的 Mac 上签名、上传（`scri
 4. **Mac 上的 Apple Distribution 证书**：Xcode → Settings → Accounts → 选团队 → Manage Certificates → 左下 ＋ → Apple Distribution。列表里出现 Apple Distribution 即成功（证书只在这台 Mac 的钥匙串里）。
 5. **审核用的 GitHub 测试账号**：另开一个 GitHub 账号（单独的邮箱），在它名下建一个演示仓库，放几个 issue、PR 和流程标签（`pending/agent`、`pending/human` 等），让审核员能看到收件箱、看板和详情，也能改标签、回复。这个账号的用户名、密码只填在 App Store Connect 里（下面第 6、7 步），不写进仓库、不贴进任何评论。
    - ⚠️ **GitHub 会拦审核员**：没开两步验证的账号在新设备上登录，GitHub 会往账号邮箱发验证码；开了两步验证则要验证码 App。审核员两样都拿不到时会因「无法登录」拒审。做法由维护者定，例如：测试账号开两步验证，在审核备注里附两三个一次性恢复码（审核备注只有苹果审核员看得到），用掉后再换。
-6. **TestFlight**：App → TestFlight →「测试信息」填测试版 App 描述（用下面「描述」）、反馈邮箱、隐私政策网址；「测试版 App 审核信息」填联系人和第 5 步的账号密码（勾「需要登录」）。外部测试 → ＋ 新建群组，名称 `公开链接`。打开这个群组，浏览器地址栏 `…/groups/` 后面那一串是 `IOS_BETA_GROUP_ID`。第一个构建过了测试版审核以后，在这个群组里点「启用公开链接」，拿到 `https://testflight.apple.com/join/…`。
+6. **TestFlight**：App → TestFlight →「测试信息」填测试版 App 描述（用下面「描述」）、反馈邮箱、隐私政策网址；「测试版 App 审核信息」填联系人和第 5 步的账号密码（勾「需要登录」）。外部测试群组不用建：Mac 第一次推进开发版时自动建一个叫 `公开链接` 的外部群组并打开公开链接，链接写在 `mac-release.sh status` 的日志里（`TestFlight 公开链接：https://testflight.apple.com/join/…`）；已经手建了同名的外部群组就直接用它。内部测试群组（例如「内部验证」）不受影响，名字不要也叫 `公开链接`。
 7. **App Store 上架资料**：照下面「上架资料」逐项填；App 隐私 → 数据收集 选「否，我们不从此 App 收集数据」；年龄分级问卷全部选「无」；价格 免费；「App 审核信息」填联系人、勾「需要登录」并填第 5 步的账号密码，备注照下面「审核备注」。截图：在 Linux 或 Mac 上跑 `cd client && CAVIL_STORE_SHOTS=1 npm run test:e2e -- store-screenshots`，生成在 `client/test-results/app-store/`：`iphone-*.png`（1320 × 2868）拖进 iPhone 6.9 英寸，`ipad-*.png`（2064 × 2752）拖进 iPad 13 英寸。
-8. **Mac 上打开 iPhone / iPad 这一段**：在 `~/.config/cavil-mac-release/config` 里加三行（值来自第 1、2、6 步）：
+8. **Mac 上打开 iPhone / iPad 这一段**：在 `~/.config/cavil-mac-release/config` 里加两行（值来自第 1、2 步）：
 
    ```bash
    IOS_TEAM_ID="ABCDE12345"
    IOS_APP_ID="6700000000"
-   IOS_BETA_GROUP_ID="00000000-0000-0000-0000-000000000000"
    ```
 
    `GITHUB_TOKEN_FILE` 那把细粒度令牌在 github.com → Settings → Developer settings → Fine-grained tokens 里给本仓库加上 **Issues: Read and write**（被拒时要开 issue）。然后在 Mac 上、仓库的 `client/` 里：
 
    ```bash
    git pull && bash scripts/mac-release.sh install         # 换上新版脚本（LaunchAgent 跑的是它自己的一份拷贝）
-   bash scripts/mac-release.sh ios-build origin/main       # 只出包、核对，不上传：最后一行是 ✅ built and checked …
+   bash scripts/mac-release.sh ios-build origin/main       # 只出包、核对，不上传：倒数第二行 ✅ ipa checked: ai.gigle.cavil.client.ios … AppIcon …，最后一行 ✅ built and checked …
    bash scripts/mac-release.sh status                      # 之后每轮的日志：== iOS … / ✅ iOS … uploaded / 已提交 TestFlight 测试版审核
    ```
 
-   `ios-build` 报错就先停下，把最后几行贴给 agent（日志里没有密钥）。要关掉这一段：删掉那三行，下一轮起只出桌面包，已经在 App Store Connect 上的不受影响。
+   `ios-build` 报错就先停下，把最后几行贴给 agent（日志里没有密钥）。要关掉这一段：删掉那两行，下一轮起只出桌面包，已经在 App Store Connect 上的不受影响。
 
 ## 上架资料
 

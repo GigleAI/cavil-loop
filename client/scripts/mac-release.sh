@@ -46,9 +46,9 @@
 #   UPDATE_KEY_PASSWORD_FILE=…   or its password in a file, when it has one
 #   NOTARY_KEY_FILE=… NOTARY_KEY_ID=… NOTARY_ISSUER=…   App Store Connect API key: all three, or none (= no notarization)
 #                         The iPhone / iPad steps use the same key: it needs the App Manager role then
-#   IOS_TEAM_ID=…         the Apple Developer team (10 characters)                         ┐ all three, or none
-#   IOS_APP_ID=…          the app's Apple ID in App Store Connect (a number)                │ (= no iPhone / iPad);
-#   IOS_BETA_GROUP_ID=…   the external TestFlight group with the public link (its id)      ┘ they need the NOTARY_KEY_*
+#   IOS_TEAM_ID=…         the Apple Developer team (10 characters)                         ┐ both, or neither (= no iPhone /
+#   IOS_APP_ID=…          the app's Apple ID in App Store Connect (a number)                ┘ iPad); they need the NOTARY_KEY_*
+#                         (the external TestFlight group 「公开链接」 is found, or created, by app-store.mjs)
 #                         GITHUB_TOKEN_FILE's token then also needs Issues: read and write (Apple's refusals)
 #   WORK_DIR=…            checkout, logs, state (default ~/.local/share/cavil-mac-release)
 #   DMGBUILD_BIN=…        directory holding dmgbuild, when it is not on PATH
@@ -105,8 +105,8 @@ load_conf() {
     NOTARIZE=true
   fi
   IOS=false
-  if [ -n "${IOS_TEAM_ID:-}${IOS_APP_ID:-}${IOS_BETA_GROUP_ID:-}" ]; then
-    [ -n "${IOS_TEAM_ID:-}" ] && [ -n "${IOS_APP_ID:-}" ] && [ -n "${IOS_BETA_GROUP_ID:-}" ] || die "iPhone / iPad needs all three of IOS_TEAM_ID, IOS_APP_ID, IOS_BETA_GROUP_ID"
+  if [ -n "${IOS_TEAM_ID:-}${IOS_APP_ID:-}" ]; then
+    [ -n "${IOS_TEAM_ID:-}" ] && [ -n "${IOS_APP_ID:-}" ] || die "iPhone / iPad needs both IOS_TEAM_ID and IOS_APP_ID"
     [ "$NOTARIZE" = true ] || die "iPhone / iPad needs the App Store Connect key (NOTARY_KEY_FILE, NOTARY_KEY_ID, NOTARY_ISSUER)"
     IOS=true
   fi
@@ -307,7 +307,7 @@ desktop_round() {
 # app-store.mjs with the App Store Connect key and the GitHub token; nothing secret on its command line.
 asc() {
   GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE")" ASC_KEY_FILE="$NOTARY_KEY_FILE" ASC_KEY_ID="$NOTARY_KEY_ID" ASC_ISSUER="$NOTARY_ISSUER" \
-    ASC_APP_ID="$IOS_APP_ID" ASC_BETA_GROUP_ID="$IOS_BETA_GROUP_ID" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
+    ASC_APP_ID="$IOS_APP_ID" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
 }
 
 # Build, sign and check the App Store ipa of <commit> as version <X.Y.Z>, build number <n>, into $IPA.
@@ -337,7 +337,7 @@ ios_build() {
   git checkout -q -- .
 }
 
-# What App Store Connect would refuse, checked before the upload: the bundle id, version and build number, one app for
+# What App Store Connect would refuse, checked before the upload: the bundle id, version and build number, the icon, one app for
 # iPhone and iPad, export compliance answered, signed for distribution by this team.
 ios_check() {
   local ipa="$1" short="$2" n="$3" tmp plist got
@@ -359,11 +359,15 @@ ios_check() {
   [ "$got" = "1 2 " ] || { rm -rf "$tmp"; die "UIDeviceFamily is [$got], expected iPhone (1) and iPad (2)"; }
   got="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null || echo missing)"
   [ "$got" = false ] || { rm -rf "$tmp"; die "ITSAppUsesNonExemptEncryption is $got, expected false (src-tauri/Info.ios.plist)"; }
+  # the app's icon: compiled into Assets.car and named in Info.plist (App Store Connect refuses a build without it)
+  [ -f "$app/Assets.car" ] || { rm -rf "$tmp"; die "no Assets.car in the app: the icon was not built in"; }
+  got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist" 2>/dev/null || echo missing)"
+  [ "$got" = AppIcon ] || { rm -rf "$tmp"; die "CFBundleIcons names icon [$got], expected AppIcon"; }
   got="$(codesign -dvv "$app" 2>&1)"
   grep -q '^Authority=Apple Distribution' <<<"$got" || { rm -rf "$tmp"; die "the app is not signed for distribution: $(grep '^Authority' <<<"$got" | head -n1)"; }
   grep -q "^TeamIdentifier=$IOS_TEAM_ID\$" <<<"$got" || { rm -rf "$tmp"; die "the app is not signed by team $IOS_TEAM_ID"; }
   rm -rf "$tmp"
-  say "✅ ipa checked: $want $short ($n), iPhone + iPad, export compliance answered, Apple Distribution of $IOS_TEAM_ID"
+  say "✅ ipa checked: $want $short ($n), AppIcon, iPhone + iPad, export compliance answered, Apple Distribution of $IOS_TEAM_ID"
 }
 
 # Upload an ipa to App Store Connect. altool finds the key by its name in a directory: a copy of its
