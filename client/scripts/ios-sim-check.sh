@@ -2,7 +2,8 @@
 # GitHub#778: the iPhone / iPad app on the simulator. Run on a Mac with Xcode (CI: client.yml's `ios` job):
 #   1. Tauri's Xcode project (src-tauri/gen/apple, generated here and never committed: tauri.conf.json is
 #      its one source) and the app built for the Apple-silicon simulator
-#   2. the built app says it is one app for iPhone and iPad (UIDeviceFamily 1 and 2) and answers export
+#   2. the built app carries the iOS bundle id (src-tauri/tauri.ios.conf.json), says it is one app for iPhone and
+#      iPad (UIDeviceFamily 1 and 2) and answers export
 #      compliance (ITSAppUsesNonExemptEncryption false, from src-tauri/Info.ios.plist; GitHub#780)
 #   3. one iPhone and one iPad simulator picked
 #   4. on each in turn (booted, the app installed, checked, shut down) test/device/first-use.test.ts: sign in against the fake GitHub, read, 收件箱 shown (the
@@ -40,6 +41,9 @@ plist="$app/Info.plist"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
 family="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d ' ' | grep -E '^[0-9]+$' | sort | tr '\n' ' ')"
 echo "bundle id: $bundle; device family: $family"
+# GitHub#780: the iPhone / iPad app's own bundle id (src-tauri/tauri.ios.conf.json, merged by Tauri over tauri.conf.json for iOS only)
+want_bundle="$(node -p "require('./src-tauri/tauri.ios.conf.json').identifier")"
+[ "$bundle" = "$want_bundle" ] || { echo "❌ bundle id is $bundle, expected $want_bundle (src-tauri/tauri.ios.conf.json)"; exit 1; }
 [ "$family" = "1 2 " ] || { echo "❌ UIDeviceFamily is [$family], expected iPhone (1) and iPad (2)"; exit 1; }
 # GitHub#780: export compliance answered in the app itself (src-tauri/Info.ios.plist), or every App Store upload waits for it
 crypto="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null || echo missing)"

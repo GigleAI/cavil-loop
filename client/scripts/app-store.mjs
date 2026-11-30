@@ -7,7 +7,8 @@
 // What goes out follows from what is already out on GitHub; nothing is remembered on the Mac:
 //   targets   the highest development build and the highest release on GitHub's Releases page that
 //             are public and complete (every desktop file there, dev-release.mjs's buildState), and
-//             whose commit carries the iOS release setup (src-tauri/Info.ios.plist): older commits
+//             whose commit carries the iOS release setup (src-tauri/tauri.ios.conf.json, the iPhone / iPad app's
+//             bundle id; it came with the export-compliance answer in Info.ios.plist): older commits
 //             cannot be built for the App Store
 //   one build per commit   CFBundleShortVersionString = X.Y.Z (a development build X.Y.Z-dev.N goes on
 //             the train of the release it leads to, X.Y.Z), CFBundleVersion = N, the commit's count on
@@ -44,8 +45,9 @@ import { buildState, devFiles, parseDev, TAG_PREFIX } from './dev-release.mjs';
 import { VERSION_SHAPE } from './update-manifest.mjs';
 
 export const ASC_BASE = 'https://api.appstoreconnect.apple.com';
-/** a commit that carries this file has the iOS release setup (export compliance in Info.plist) */
-export const IOS_MARKER = 'client/src-tauri/Info.ios.plist';
+/** a commit that carries this file has the iOS release setup: the iOS bundle id, and export compliance in Info.ios.plist
+ * (Info.ios.plist itself is older — the background reminder brought it — so it cannot be the mark) */
+export const IOS_MARKER = 'client/src-tauri/tauri.ios.conf.json';
 export const MARKER = '<!-- cavil-ios-review -->';
 export const TITLE = 'iPhone / iPad 版没过苹果审核（自动报告）';
 export const REPORT_LABEL = 'pending/human';

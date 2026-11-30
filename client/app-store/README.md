@@ -11,14 +11,15 @@ iPhone / iPad 版和 Mac 包一样在维护者的 Mac 上签名、上传（`scri
 每一步只认识的状态词才动、读不到就不写，状态都在 GitHub 和 App Store Connect 上，Mac 本机不记任何东西（规则写在 `scripts/app-store.mjs` 开头）。没设 `IOS_*` 时整段跳过，桌面包照旧。
 
 - **版本号**：App Store 只收 `X.Y.Z`，开发版 `X.Y.Z-dev.N` 放进它要通向的正式版 `X.Y.Z` 那一组，构建号是 N；所以 iPhone 上的开发版显示的版本是 `X.Y.Z`，构建号区分是哪一个提交。App Store Connect 不收比同组已有构建号小的构建：这样的版本跳过并记一行日志。
-- **出口合规**：`src-tauri/Info.ios.plist` 写了 `ITSAppUsesNonExemptEncryption = false`（App 只用系统的 HTTPS 连 GitHub，属豁免），否则每个构建上传后都卡在「缺少合规信息」。这个文件也是「这个提交能出 App Store 包」的标志：没有它的旧提交不出 iOS 包。模拟器检查（`scripts/ios-sim-check.sh`）核对它真的进了 App 的 Info.plist。
+- **出口合规**：`src-tauri/Info.ios.plist` 写了 `ITSAppUsesNonExemptEncryption = false`（App 只用系统的 HTTPS 连 GitHub，属豁免），否则每个构建上传后都卡在「缺少合规信息」。模拟器检查（`scripts/ios-sim-check.sh`）核对它真的进了 App 的 Info.plist。
+- **套装 ID**：iPhone / iPad 版是 `ai.gigle.cavil.client.ios`（维护者定的），写在 `src-tauri/tauri.ios.conf.json`，Tauri 只在出 iOS 包时把它盖到 `tauri.conf.json` 上；桌面版仍是 `dev.luosky.cavil-loop.client`（已装的桌面 App 的数据目录、钥匙串条目、Windows 通知都按它找）。后台刷新的任务名跟着它（`Info.ios.plist`，`test/unit/ios-plist.test.ts` 核对）；模拟器检查和 Mac 上传前的核对都确认出来的 App 用的是它。这个文件也是「这个提交能出 App Store 包」的标志：没有它的旧提交不出 iOS 包。
 - **不在这里做的**：上架资料（名称、描述、截图、隐私问卷、年龄分级、审核联系人和测试账号）在 App Store Connect 里由维护者填一次，之后每个版本自动沿用；下面是要填的内容。
 
 ## 维护者做一次的设置
 
 按顺序做；每一步写了看到什么算成功。
 
-1. **注册 App 的标识**：developer.apple.com → Certificates, Identifiers & Profiles → Identifiers → ＋ → App IDs → App → Description 填 `Cavil Loop`，Bundle ID 选 Explicit、填 `dev.luosky.cavil-loop.client` → Continue → Register。列表里出现这个标识即成功。同一页右上角 Membership details 里的 Team ID（10 个字符）是下面的 `IOS_TEAM_ID`。
+1. **注册 App 的标识**：developer.apple.com → Certificates, Identifiers & Profiles → Identifiers → ＋ → App IDs → App → Description 填 `Cavil Loop`，Bundle ID 选 Explicit、填 `ai.gigle.cavil.client.ios` → Continue → Register。列表里出现这个标识即成功。同一页右上角 Membership details 里的 Team ID（10 个字符）是下面的 `IOS_TEAM_ID`。
 2. **在 App Store Connect 建 App**：appstoreconnect.apple.com → App → ＋ → 新建 App：平台 iOS，名称 `Cavil Loop`，主要语言 简体中文，套装 ID 选上一步那个，SKU 填 `cavil-loop-client`，用户访问权限 完全访问。建好后 App 信息页的「Apple ID」（一串数字）是 `IOS_APP_ID`。名称被别人占了会当场提示，那时换一个名称（例如 `Cavil Loop for GitHub`），其余不变。
 3. **App Store Connect 接口密钥要有 App 管理（App Manager）角色**：用户和访问 → 集成 → App Store Connect API → 团队密钥。Mac 上现在给公证用的那把（`NOTARY_KEY_ID`）若是「开发者」角色，新建一把「App 管理」角色的，下载 `.p8`（只能下载一次），在 Mac 的设置文件里把 `NOTARY_KEY_FILE`、`NOTARY_KEY_ID` 换成新的（`NOTARY_ISSUER` 不变，文件 `chmod 600`）。设置文件里还没有 `NOTARY_*` 三行时，同样新建一把「App 管理」角色的，把 `NOTARY_KEY_FILE`（`.p8` 的路径）、`NOTARY_KEY_ID`（密钥 ID）、`NOTARY_ISSUER`（页面上方的 Issuer ID）写进设置文件——这也会打开 Mac 包的公证。公证和上传、提交审核都用这一把。
 4. **Mac 上的 Apple Distribution 证书**：Xcode → Settings → Accounts → 选团队 → Manage Certificates → 左下 ＋ → Apple Distribution。列表里出现 Apple Distribution 即成功（证书只在这台 Mac 的钥匙串里）。

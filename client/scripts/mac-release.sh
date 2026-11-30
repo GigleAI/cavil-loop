@@ -315,7 +315,8 @@ ios_build() {
   local sha="$1" short="$2" n="$3"
   checkout "$sha"
   cd "$CLIENT"
-  [ -f src-tauri/Info.ios.plist ] || die "$sha has no src-tauri/Info.ios.plist: too old for the App Store"
+  # the same mark as app-store.mjs IOS_MARKER: the iOS bundle id came with the export-compliance answer
+  [ -f src-tauri/tauri.ios.conf.json ] || die "$sha has no src-tauri/tauri.ios.conf.json: too old for the App Store"
   npm ci --no-audit --no-fund >/dev/null
   # the App Store takes X.Y.Z only; a development build goes on the train of the release it leads to
   node scripts/release-version.mjs write "$short"
@@ -336,7 +337,7 @@ ios_build() {
   git checkout -q -- .
 }
 
-# What App Store Connect would refuse, checked before the upload: version and build number, one app for
+# What App Store Connect would refuse, checked before the upload: the bundle id, version and build number, one app for
 # iPhone and iPad, export compliance answered, signed for distribution by this team.
 ios_check() {
   local ipa="$1" short="$2" n="$3" tmp plist got
@@ -346,6 +347,10 @@ ios_check() {
   app="$(find "$tmp/Payload" -maxdepth 1 -name '*.app' | head -n1)"
   [ -n "$app" ] || { rm -rf "$tmp"; die "no Payload/*.app in $ipa"; }
   plist="$app/Info.plist"
+  local want
+  want="$(node -p "require('$CLIENT/src-tauri/tauri.ios.conf.json').identifier")"
+  got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
+  [ "$got" = "$want" ] || { rm -rf "$tmp"; die "ipa bundle id is $got, expected $want (src-tauri/tauri.ios.conf.json)"; }
   got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
   [ "$got" = "$short" ] || { rm -rf "$tmp"; die "ipa version is $got, expected $short"; }
   got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
@@ -358,7 +363,7 @@ ios_check() {
   grep -q '^Authority=Apple Distribution' <<<"$got" || { rm -rf "$tmp"; die "the app is not signed for distribution: $(grep '^Authority' <<<"$got" | head -n1)"; }
   grep -q "^TeamIdentifier=$IOS_TEAM_ID\$" <<<"$got" || { rm -rf "$tmp"; die "the app is not signed by team $IOS_TEAM_ID"; }
   rm -rf "$tmp"
-  say "✅ ipa checked: $short ($n), iPhone + iPad, export compliance answered, Apple Distribution of $IOS_TEAM_ID"
+  say "✅ ipa checked: $want $short ($n), iPhone + iPad, export compliance answered, Apple Distribution of $IOS_TEAM_ID"
 }
 
 # Upload an ipa to App Store Connect. altool finds the key by its name in a directory: a copy of its

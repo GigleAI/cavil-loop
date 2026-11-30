@@ -326,7 +326,7 @@ describe('the command line', () => {
     // a checkout: one commit carrying the iOS setup
     const git = join(dir, 'repo');
     mkdirSync(join(git, 'client/src-tauri'), { recursive: true });
-    writeFileSync(join(git, 'client/src-tauri/Info.ios.plist'), '<plist/>');
+    writeFileSync(join(git, 'client/src-tauri/tauri.ios.conf.json'), '{}');
     const g = (...a: string[]) => spawnSync('git', a, { cwd: git, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
     g('init', '-q', '-b', 'main');
     g('add', '-A');
