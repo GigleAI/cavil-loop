@@ -431,6 +431,15 @@ async function openNotices(page: Page) {
 
 const card = (page: Page, n: number) => page.locator(`[data-testid="card"][data-key="gigleai/cavil-loop#${n}"]`).first();
 /**
+ * The recorded #138 is closed, and handing a closed issue to the agent reopens it first (GitHub#753: 「重新打开并托管」).
+ * The tests that hand #138 over test the plain hand-over, so they open it; the reopen has its own file, reopen-issue.spec.ts
+ */
+function openIssue(n: number) {
+  const c = findCopies(env.fake.state, 'GigleAI/cavil-loop', n)!;
+  for (const r of c.rest) Object.assign(r, { state: 'open', state_reason: null });
+  for (const g of c.gql) Object.assign(g, { state: 'OPEN', stateReason: null });
+}
+/**
  * GitHub#488: a field change GitHub took (label / milestone / status / iteration) is said by the field itself:
  * once the write reached GitHub, no result note in the detail or above the board, nothing in the notice area
  */
@@ -449,6 +458,7 @@ const writes = () => env.fake.writes().map((w) => [w.method === 'POST' && w.path
 test('detail newest first in an isolated view; labels, status, drag, reply + hand back, merge / refused merge, new issue; offline greys it all', async () => {
   // it drags a card into Iteration 26, which ended on 11-16 and, empty, is no longer drawn: run at the recording (GitHub#572)
   await fakeAt(RECORDED_AT);
+  openIssue(138);
   // one recorded PR made open, with comments to order
   const node = env.fake.state.projects.get('org/gigleai/11')!.flatMap((p) => p.items.nodes).find((n: any) => n.content?.__typename === 'PullRequest')!;
   const prN = node.content.number as number;
@@ -521,7 +531,44 @@ test('detail newest first in an isolated view; labels, status, drag, reply + han
 
   // ---- drag a card to another iteration: only that Project's value changes ----
   const before137 = writes().length;
-  await card(page, 137).dragTo(page.locator('[data-testid="column"][data-title="Iteration 26"]'));
+  // By hand, with nothing scrolling once the press is made. #137 is low in 无迭代 (with #138 open, one card lower), and
+  // Playwright's dragTo scrolls the board to the target after pressing but before the drag starts, so the drag picked
+  // up the card that had moved under the pointer (#146). Here only 无迭代's own list is scrolled, #137 to its middle,
+  // the target stays where it is, and the press point is checked to be #137 once it stays put
+  {
+    const src = card(page, 137);
+    const to = page.locator('[data-testid="column"][data-title="Iteration 26"]');
+    await src.evaluate((el: Element) => {
+      const body = el.closest('.column-body')!;
+      const r = el.getBoundingClientRect();
+      const br = body.getBoundingClientRect();
+      body.scrollTop += r.top - br.top - (br.height - r.height) / 2;
+    });
+    let was = '';
+    await expect
+      .poll(async () => {
+        const now = JSON.stringify([await src.boundingBox(), await to.boundingBox()]);
+        const still = now === was;
+        was = now;
+        return still;
+      }, { intervals: [400] })
+      .toBe(true);
+    const a = (await src.boundingBox())!;
+    const b = (await to.boundingBox())!;
+    const px = a.x + a.width / 2;
+    const py = a.y + 20;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="card"]')?.getAttribute('data-key'), [px, py])).toBe('gigleai/cavil-loop#137');
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px - 8, py + 8, { steps: 4 });
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await page.mouse.move(x, y, { steps: 10 });
+    // WebKit drops only where the last "drag over" was accepted (see dragRow)
+    await page.mouse.move(x + 1, y);
+    await page.mouse.move(x, y);
+    await page.mouse.up();
+  }
   await expect(page.locator('[data-testid="column"][data-title="Iteration 26"] [data-testid="card"][data-key="gigleai/cavil-loop#137"]')).toBeVisible();
   // GitHub#229: the card moves before GitHub answers — wait for the write itself
   await expect.poll(() => writes().slice(before137).map((w) => w[0])).toEqual(['CavilSetIteration']);
@@ -1834,9 +1881,22 @@ test('sync trouble: ⚠️ next to refresh instead of two bars; a click shows th
   // click outside → away
   await btn.click();
   await expect(panel).toBeVisible();
-  // an empty spot of the view bar (GitHub#404: its right end is the flow numbers, buttons that change the search)
-  const vs = (await page.getByTestId('open-view-panel').boundingBox())!;
-  await page.mouse.click(vs.x + vs.width + 40, vs.y + vs.height / 2);
+  // an empty spot of the view bar (GitHub#404: its right end is the flow numbers, buttons that change the search):
+  // measured, not a fixed step from a button — the bar's controls move whenever one is added (GitHub#742 moved
+  // 「视图设置」 under the open panel). A point where the bar itself, not one of its controls, is hit, off the panel
+  const spot = await page.evaluate(() => {
+    const bar = document.querySelector('[data-testid="vbar"]')!.getBoundingClientRect();
+    const p = document.querySelector('[data-testid="sync-trouble-panel"]')!.getBoundingClientRect();
+    const y = bar.top + bar.height / 2;
+    for (let x = bar.left + 2; x < bar.right - 2; x += 4) {
+      if (x >= p.left && x <= p.right && y >= p.top && y <= p.bottom) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (hit?.getAttribute('data-testid') === 'vbar') return { x, y };
+    }
+    return { x: null, y, bar: [bar.left, bar.right, bar.top, bar.bottom], panel: [p.left, p.right, p.top, p.bottom] };
+  });
+  expect(spot.x, `no empty spot of the view bar off the panel: ${JSON.stringify(spot)}`).not.toBeNull();
+  await page.mouse.click(spot.x!, spot.y);
   await expect(page.getByTestId('search')).toHaveValue('-label:Done -status:Done');
   await expect(panel).toHaveCount(0);
   // Esc → away
@@ -3400,7 +3460,7 @@ test('GitHub#192: shortcuts — nothing before sign-in; global keys on every sig
   await page.keyboard.press('?');
   await expect(help).toBeVisible();
   expect(await help.getByTestId('shortcut-row').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-id')))).toEqual([
-    'search', 'newIssue', 'sync', 'settings', 'help', 'viewBoard', 'viewTable', 'viewGraph', 'closeTab', 'nextTab', 'prevTab', 'tabAt', 'find', 'findNext', 'findPrev', 'confirm', 'cancel', 'newIssueAgent', 'newIssueAutopilot', 'labels', 'milestone', 'reply', 'closeIssue', 'handBack', 'autopilot', 'blocked', 'hide',
+    'search', 'newIssue', 'sync', 'settings', 'help', 'viewBoard', 'viewTable', 'viewGraph', 'closeTab', 'nextTab', 'prevTab', 'tabAt', 'find', 'findNext', 'findPrev', 'confirm', 'cancel', 'newIssueAgent', 'newIssueAutopilot', 'labels', 'milestone', 'assignees', 'reply', 'closeIssue', 'handBack', 'autopilot', 'blocked', 'hide',
     'graphFit', 'graphZoomIn', 'graphZoomOut', 'settingsBack', 'send', 'preview', 'leaveReply', 'pickerUp', 'pickerDown', 'pickerToggle', 'pickerClose', 'helpClose',
     // GitHub#502: the find bar's own keys
     'findBarNext', 'findBarPrev', 'findBarClose',
@@ -4458,6 +4518,7 @@ async function pasteImage(page: Page, sel: string) {
 }
 
 test('GitHub#205: detail — "hand to the agent" and "autopilot" next to send; a conflict is said loudly and blocks merging; edit a comment; a pasted image is said', async () => {
+  openIssue(138);
   const w = env.fake.state.w;
   const url = (id: string) => `https://github.com/GigleAI/cavil-loop/issues/138#${id}`;
   w.comments.set('gigleai/cavil-loop#138', [
@@ -4879,6 +4940,7 @@ test('GitHub#229: gear; short detail head; label list retried; re-opened detail 
 });
 
 test('GitHub#231: 托管 asks in three paragraphs (four with the 「继续」 it posts first) with "不再提示"; folded table groups survive the board and a restart; "no value" groups last; both iteration pickers in the same order; a new issue ticks the repository\'s board when only the repository is shown', async () => {
+  openIssue(138);
   let { app, page } = await launch(env);
   await signInWithSources(page);
 
@@ -8873,6 +8935,7 @@ test('GitHub#487: a shortcut changed in Settings acts everywhere the old one did
 });
 
 test('GitHub#451: text in the reply box — 托管 quotes it in the dialog and posts it before any label; a refused comment leaves every label alone and comes back to the reply box', async () => {
+  openIssue(138);
   const { app, page } = await launch(env);
   await signInWithSources(page);
   await card(page, 138).click();

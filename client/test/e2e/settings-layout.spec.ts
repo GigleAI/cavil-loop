@@ -90,6 +90,63 @@ test('Settings: 常用 first, the 高级 cards folded at the bottom; going to on
   await expect(page.getByTestId('settings-advanced')).toHaveAttribute('data-open', 'false');
 });
 
+// GigleAI/cavil-loop#784: a jump the page makes by itself (here from the contents, to a 高级 card) lands on its card even
+// when a card above it grows right after — on WebKit the page stopped where the card used to be. And it never
+// pulls the page back once the person scrolled. The growth is made by hand (a card above gets taller about half a
+// second after the click, well inside the second the page follows) so that it happens every run, not only when a
+// read is slow.
+test('Settings: a jump from the contents still lands when a card above grows right after; not after the person scrolls', async () => {
+  const page = await openSettings();
+  const main = page.locator('.settings-main');
+  const keys = page.getByTestId('shortcut-settings');
+  const top = () => main.evaluate((m) => m.scrollTop);
+  /** the 数据来源 card (above 快捷键) made 1500 px taller */
+  const grow = () => page.evaluate(() => (document.getElementById('set-sources')!.style.paddingBottom = '1500px'));
+  const shrink = () => page.evaluate(() => (document.getElementById('set-sources')!.style.paddingBottom = ''));
+  const nav = page.getByTestId('settings-nav');
+  // everything the page reads by itself is in first, so only the growth below changes its length
+  await expect(page.getByTestId('daemon-summary')).not.toHaveAttribute('data-state', 'loading', { timeout: 15_000 });
+
+  // ---- 1. grows after the jump: the card is brought back into view ----
+  await nav.locator('a[href="#set-keys"]').click();
+  await expect(keys).toBeInViewport();
+  const landed = await top();
+  await page.waitForTimeout(500);
+  await grow();
+  await expect(keys).toBeInViewport();
+  expect(await top()).toBeGreaterThan(landed + 1000); // it really moved down with the card
+  await shrink();
+  await page.getByTestId('settings-advanced-toggle').click();
+  await expect(keys).toHaveCount(0);
+
+  // ---- 2. the person scrolls right after the jump: the same growth, at the same time, no longer pulls the page ----
+  // the jump made at once this time (no smooth scrolling), so that the wheel right after it is not taken over by the
+  // page's own scrolling still on its way — what is tested is only who wins afterwards
+  await main.evaluate((m) => {
+    (m as HTMLElement).style.scrollBehavior = 'auto';
+    m.scrollTop = 0;
+  });
+  const box = (await main.boundingBox())!;
+  await nav.locator('a[href="#set-keys"]').click();
+  await expect(keys).toBeInViewport();
+  const jumped = await top();
+  // the wheel over the page's own padding (the click left the pointer on the contents, which do not scroll the page)
+  await page.mouse.move(box.x + 8, box.y + 8);
+  await page.mouse.wheel(0, -1500);
+  await expect.poll(top).toBeLessThan(jumped); // the wheel really took it back up
+  await page.waitForTimeout(200);
+  // what the person now sees: the card under the top of the page. (Not the raw offset: Chromium keeps what is on
+  // screen in place when something above it grows, and changes the offset to do so)
+  const seen = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('section[id]')?.id ?? null, [box.x + box.width / 2, box.y + 60]);
+  const before = await seen();
+  expect(before).not.toBeNull();
+  await grow();
+  await page.waitForTimeout(800);
+  expect(await seen()).toBe(before);
+  await expect(keys).not.toBeInViewport();
+  await shrink();
+});
+
 test('Settings: a card\'s explanation is behind its ⓘ — hover, keyboard focus and a click show it; Esc hides it without leaving Settings', async () => {
   const page = await openSettings();
   const said = '窗口用浅色还是深色。看板、详情、讨论区、关系图、标签颜色和窗口标题栏一起换，选了立刻生效。';

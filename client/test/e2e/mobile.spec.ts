@@ -57,7 +57,8 @@ const noSideScroll = (page: Page) => page.evaluate(() => document.documentElemen
  * the browser hit-tests every event itself, so the click that ends the press goes to whatever is under the
  * finger by then — the 移到… sheet's backdrop or one of its rows, as on a phone (PR #781 review round 1,
  * problem 1). Where that channel does not exist (WebKit) the same sequence is built from pointer events, and
- * the click is sent to the element the page itself finds under the finger at that moment, never to the card.
+ * the click is sent to the element the page itself finds under the finger at that moment, never to the card;
+ * after a swipe no click is sent at all, as a browser sends none.
  */
 async function longPress(page: Page, el: Locator, moveBy = 0) {
   await el.scrollIntoViewIfNeeded();
@@ -82,7 +83,9 @@ async function longPress(page: Page, el: Locator, moveBy = 0) {
       await new Promise((r) => setTimeout(r, 700));
       const end = x + moveBy;
       (document.elementFromPoint(end, y) ?? target).dispatchEvent(new PointerEvent('pointerup', at(end)));
-      (document.elementFromPoint(end, y) ?? target).dispatchEvent(new MouseEvent('click', { clientX: end, clientY: y, bubbles: true, cancelable: true, detail: 1 }));
+      // only a finger held still ends in a click: a browser sends none after a swipe (sending one here opened the
+      // card's detail, and the long press that followed landed on the detail)
+      if (!moveBy) (document.elementFromPoint(end, y) ?? target).dispatchEvent(new MouseEvent('click', { clientX: end, clientY: y, bubbles: true, cancelable: true, detail: 1 }));
     },
     { x, y, moveBy },
   );

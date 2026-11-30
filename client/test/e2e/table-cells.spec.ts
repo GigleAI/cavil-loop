@@ -53,6 +53,32 @@ const drawnOpacity = (l: Locator) =>
 /** the open editor's floating part: the label / assignee picker, or the lists */
 const pop = (page: Page) => page.locator('[data-cell-editor] .picker, [data-cell-editor] [data-testid="cell-lists"]');
 
+/**
+ * A click on one row of an open list (a `<select size>`) where a hand would click: the list scrolled so that row shows,
+ * then the mouse pressed on it. WebKit gives a list's rows no box of their own, so Playwright cannot click an option
+ * there (it waits for it to become visible until the test times out); the row is found from the list's own box and its
+ * row height instead, the same in every engine
+ */
+async function clickOption(list: Locator, value: string, button: 'left' | 'right' | 'middle' = 'left') {
+  const at = await list.evaluate((s: HTMLSelectElement, v) => {
+    // one row per option and per group heading (an <optgroup>'s label takes a row of its own)
+    const rows = [...s.querySelectorAll('option, optgroup')];
+    const i = rows.findIndex((o) => o instanceof HTMLOptionElement && o.value === v);
+    if (i < 0) throw new Error(`no option ${v}`);
+    const rowH = s.scrollHeight / rows.length;
+    if (i * rowH < s.scrollTop) s.scrollTop = i * rowH;
+    else if ((i + 1) * rowH > s.scrollTop + s.clientHeight) s.scrollTop = (i + 1) * rowH - s.clientHeight;
+    const r = s.getBoundingClientRect();
+    const x = r.left + s.clientLeft + Math.min(40, s.clientWidth / 2);
+    const y = r.top + s.clientTop + i * rowH - s.scrollTop + rowH / 2;
+    const hit = document.elementFromPoint(x, y);
+    return { x, y, hit: hit instanceof HTMLOptionElement ? hit.value : (hit?.tagName ?? null) };
+  }, value);
+  // the point really is that row (a press elsewhere would test the wrong click)
+  expect(at.hit, `the point found for option ${value}`).toBe(value);
+  await list.page().mouse.click(at.x, at.y, { button });
+}
+
 async function signedInTable(page: Page) {
   await page.getByTestId('oauth-settings-toggle').click();
   await page.getByTestId('client-id').fill(env.fake.state.oauthClientId);
@@ -268,7 +294,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   await expect(list).toBeVisible();
   const other = await list.evaluate((s: HTMLSelectElement, m) => [...s.options].find((o) => o.value !== m && o.value !== '')!.value, marked);
   const w1 = writes().length;
-  await list.locator(`option[value="${other}"]`).click();
+  await clickOption(list, other);
   await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
   await expect.poll(() => writes().slice(w1)).toEqual(['CavilSetIteration']);
   // PR #749 review round 1, problem 1: ↓ then a click on the option now marked — written once, the list goes away
@@ -280,7 +306,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   await expect.poll(() => list.inputValue()).not.toBe(was);
   const nowMarked = await list.inputValue();
   expect(writes().slice(w15)).toEqual([]);
-  await list.locator(`option[value="${nowMarked}"]`).click();
+  await clickOption(list, nowMarked);
   await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
   await expect.poll(() => writes().slice(w15)).toEqual(['CavilSetIteration']);
   await page.waitForTimeout(300);
@@ -289,7 +315,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   await cell(page, 349, 'iteration').click();
   await expect(list).toBeVisible();
   const w16 = writes().length;
-  await list.locator(`option[value="${await list.inputValue()}"]`).click();
+  await clickOption(list, await list.inputValue());
   await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
   await page.waitForTimeout(300);
   expect(writes().slice(w16)).toEqual([]);
@@ -300,12 +326,12 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   const own = await list.inputValue();
   const another = await list.evaluate((s: HTMLSelectElement, v) => [...s.options].find((o) => o.value !== v && o.value !== '')!.value, own);
   const w17 = writes().length;
-  await list.locator(`option[value="${another}"]`).click({ button: 'right' });
-  await list.locator(`option[value="${another}"]`).click({ button: 'middle' });
+  await clickOption(list, another, 'right');
+  await clickOption(list, another, 'middle');
   await page.waitForTimeout(500);
   expect(writes().slice(w17)).toEqual([]);
   expect(await list.inputValue()).toBe(own);
-  await list.locator(`option[value="${another}"]`).click();
+  await clickOption(list, another);
   await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
   await expect.poll(() => writes().slice(w17)).toEqual(['CavilSetIteration']);
 
