@@ -2,7 +2,7 @@
 // window was left — size, position, maximized or not — instead of the fixed
 // 1280×820. Kept in the local store next to the zoom level. This module only
 // decides what to keep and what a start should use; the app shell
-// (src/main.rs) reads the real window and the real screens and applies it.
+// (src/lib.rs) reads the real window and the real screens and applies it.
 //
 // All numbers are logical pixels (independent of a screen's scale factor), so a
 // window looks the same size on a Retina and a plain screen. Positions are the

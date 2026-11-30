@@ -121,7 +121,7 @@ pub async fn dispatch(e: &Arc<Engine>, cmd: &str, a: Value) -> Result<Value, Str
             crate::i18n::set_lang(lang);
             Ok(Value::Null)
         }
-        // GitHub#516: the window's light / dark; the shell (src-tauri/src/main.rs) passes it on to the native
+        // GitHub#516: the window's light / dark; the shell (src-tauri/src/lib.rs) passes it on to the native
         // window. Checked here, so a word the shell does not know never reaches it.
         "setTheme" => {
             let v = s(&a, "theme")?;

@@ -11,7 +11,7 @@ export type { UpdateStatus };
 /**
  * What a notification is about; a click on an item notification opens that item. The app sends
  * only `item` since GitHub#251 (no start-up summary); `summary` stays for the packaging check's
- * test notification (`--notify-check`, src-tauri/src/main.rs).
+ * test notification (`--notify-check`, src-tauri/src/lib.rs).
  */
 export type Alert =
   | { kind: 'item'; key: string; url: string; title: string; body: string }
@@ -29,6 +29,8 @@ export type DesktopEvent =
   /** the window came to the front / left it (GitHub#185: switching to the app reads the unread items) */
   | { kind: 'active' }
   | { kind: 'inactive' }
+  /** GitHub#778: a phone's app came back to the foreground (it was in the background): a sync round now */
+  | { kind: 'resumed' }
   /** GitHub#397: the shell's "close" key (macOS: the menu's ⌘W): the tab in front closes, or — none in front — the window */
   | { kind: 'closeTab' };
 

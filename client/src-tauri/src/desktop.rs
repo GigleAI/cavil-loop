@@ -1,6 +1,6 @@
 // The desktop side of the app (GitHub#139, rebuilt on Tauri in #169): system
 // notifications, the Dock badge (Windows: the number on the taskbar button), launch at login,
-// keeping the app running with its window closed, and the sync beat. macOS (mac.rs) and, since
+// keeping the app running with its window closed, and the sync beat. macOS / iOS (apple.rs) and, since
 // GitHub#577, Windows (win.rs); Linux shows none of it. The window decides *what* to show
 // (src/app/controller.ts + src/data/pending.ts); this file only does it.
 // Nothing here touches the GitHub credential.
@@ -19,7 +19,8 @@
 //   CAVIL_CLIENT_TEST_CONTROL_FILE   lines the test appends after the app started (what is already in
 //                                    the file at start is not read): "close" (closes the window the way the
 //                                    close button does) or "click <notification id>" (what a click on
-//                                    that notification does) or "resize <width> <height>" (the window
+//                                    that notification does) or "resume" (a phone's return to the
+//                                    foreground, GitHub#778) or "resize <width> <height>" (the window
 //                                    takes that size, GitHub#333), "quit" (the app quits the way its
 //                                    Quit menu item does) or "restart" (the restart an installed
 //                                    update asks for, updater::restart_now)
@@ -46,6 +47,7 @@ pub struct TestHooks {
     pub tick_ms: Option<u64>,
     pub hide_on_close: bool,
     pub control: Option<PathBuf>,
+    #[cfg_attr(mobile, allow(dead_code))]
     pub window_still_ms: Option<u64>,
     /// GitHub#577: the system the window is told it runs on (`desktop_system`)
     pub system: Option<String>,
@@ -171,9 +173,9 @@ pub fn on_click<R: Runtime>(app: &AppHandle<R>, id: &str) {
 fn clear_one<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let d = app.state::<Desktop>();
     d.record(json!({ "op": "clearNotification", "id": id }));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if d.hooks.record.is_none() {
-        crate::mac::clear_delivered_one(id);
+        crate::apple::clear_delivered_one(id);
     }
     #[cfg(windows)]
     if d.hooks.record.is_none() {
@@ -184,7 +186,7 @@ fn clear_one<R: Runtime>(app: &AppHandle<R>, id: &str) {
 /// GitHub#522: of these delivered notifications (their ids), the ones about this item — an item
 /// notification's id names its item (`notification_id`), whichever start of the app sent it. Ids
 /// that are not this app's JSON, or name no item (the packaging check's), are never picked.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 pub fn ids_for_item(ids: &[String], key: &str) -> Vec<String> {
     ids.iter()
         .filter(|id| serde_json::from_str::<Value>(id).ok().is_some_and(|v| v["key"].as_str() == Some(key)))
@@ -201,8 +203,17 @@ pub fn set_active<R: Runtime>(app: &AppHandle<R>, active: bool) {
     d.push(json!({ "kind": if active { "active" } else { "inactive" } }));
 }
 
+/// GitHub#778: a phone's app came back to the foreground — the window syncs now (also what a test's control file
+/// line `resume` does, on any system).
+pub fn resumed<R: Runtime>(app: &AppHandle<R>) {
+    let d = app.state::<Desktop>();
+    d.record(json!({ "op": "resumed" }));
+    d.push(json!({ "kind": "resumed" }));
+}
+
 pub fn show_main<R: Runtime>(app: &AppHandle<R>, why: &str) {
     if let Some(w) = app.get_webview_window("main") {
+        #[cfg(desktop)]
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -269,7 +280,12 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
                     } else if line == "quit" {
                         app.exit(0);
                     } else if line == "restart" {
+                        #[cfg(desktop)]
                         crate::updater::restart_now(&app);
+                    } else if line == "resume" {
+                        // GitHub#778: what a phone's return to the foreground does (lib.rs, `WindowEvent::Resumed`)
+                        set_active(&app, true);
+                        resumed(&app);
                     } else if line == "activate" {
                         // the same handler the window's focus runs (a headless test display may never focus it)
                         set_active(&app, true);
@@ -304,12 +320,13 @@ pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value) -> Resu
     Ok(answer)
 }
 
-/// A real notification: macOS, Windows (GitHub#577); elsewhere nothing is shown (and nothing is refused).
+/// A real notification: macOS, iOS (GitHub#778: the same UserNotifications code), Windows (GitHub#577);
+/// elsewhere nothing is shown (and nothing is refused).
 #[allow(unused_variables)]
 async fn send<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, body: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        crate::mac::notify(id, title, body).await
+        crate::apple::notify(id, title, body).await
     }
     #[cfg(windows)]
     {
@@ -317,7 +334,7 @@ async fn send<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, body: &str)
         let h = app.clone();
         crate::win::notify(id, title, body, move |id| on_click(&h, &id))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]
     {
         Ok(())
     }
@@ -328,9 +345,28 @@ async fn send<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, body: &str)
 pub async fn desktop_badge<R: Runtime>(app: AppHandle<R>, count: i64) -> Result<(), String> {
     let d = app.state::<Desktop>();
     d.record(json!({ "op": "badge", "count": count }));
-    if cfg!(target_os = "macos") {
-        if let Some(w) = app.get_webview_window("main") {
-            w.set_badge_count(if count > 0 { Some(count) } else { None }).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if let Some(w) = app.get_webview_window("main") {
+        w.set_badge_count(if count > 0 { Some(count) } else { None }).map_err(|e| e.to_string())?;
+    }
+    // GitHub#778: the number on the app's icon on the home screen (the window has no badge of its own there). It needs
+    // the person's permission (asked the first time); test mode also records how it ended and the number the system
+    // holds afterwards, so a check compares that with what was asked — not this call's own wish.
+    #[cfg(target_os = "ios")]
+    {
+        let (asked, result) = crate::apple::set_badge(count.max(0)).await;
+        if d.hooks.record.is_some() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let shown = match app.run_on_main_thread(move || {
+                let _ = tx.send(crate::apple::shown_badge());
+            }) {
+                Ok(()) => rx.await.unwrap_or(-1),
+                Err(_) => -1,
+            };
+            d.record(json!({ "op": "badgeSet", "count": count, "asked": asked, "result": result.kind(), "shown": shown }));
+        }
+        if let Some(m) = result.message() {
+            return Err(m);
         }
     }
     // Windows has no badge number: a picture of it over the taskbar icon (GitHub#577)
@@ -344,9 +380,9 @@ pub async fn desktop_badge<R: Runtime>(app: AppHandle<R>, count: i64) -> Result<
 pub async fn desktop_clear_notifications<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let d = app.state::<Desktop>();
     d.record(json!({ "op": "clearNotifications" }));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if d.hooks.record.is_none() {
-        crate::mac::clear_delivered();
+        crate::apple::clear_delivered();
     }
     #[cfg(windows)]
     if d.hooks.record.is_none() {
@@ -361,9 +397,9 @@ pub async fn desktop_clear_notifications<R: Runtime>(app: AppHandle<R>) -> Resul
 pub async fn desktop_clear_item_notifications<R: Runtime>(app: AppHandle<R>, key: String) -> Result<(), String> {
     let d = app.state::<Desktop>();
     d.record(json!({ "op": "clearItemNotifications", "key": key }));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if d.hooks.record.is_none() {
-        crate::mac::clear_delivered_for(&key);
+        crate::apple::clear_delivered_for(&key);
     }
     #[cfg(windows)]
     if d.hooks.record.is_none() {
@@ -414,7 +450,7 @@ pub fn close_key<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The window asks to be closed the way its close button does it (macOS: it hides, see
-/// `WindowEvent::CloseRequested` in main.rs).
+/// `WindowEvent::CloseRequested` in lib.rs).
 #[tauri::command]
 pub async fn desktop_close_window<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let d = app.state::<Desktop>();
@@ -426,7 +462,7 @@ pub async fn desktop_close_window<R: Runtime>(app: AppHandle<R>) -> Result<(), S
 }
 
 /// GitHub#467: the top row of the window is the title bar on macOS (the page is drawn under it, the
-/// system's title text is hidden, the three window buttons sit in the row — main.rs). `overlay`:
+/// system's title text is hidden, the three window buttons sit in the row — lib.rs). `overlay`:
 /// the page has to leave room for those buttons and do the dragging itself; `fullscreen`: the
 /// buttons are hidden, so is their room. Elsewhere the system's title bar stays: both false.
 #[tauri::command]
@@ -439,7 +475,10 @@ pub async fn desktop_window_frame<R: Runtime>(app: AppHandle<R>) -> Value {
 /// GitHub#467: a press on an empty part of the top row moves the window (macOS, where that row is the
 /// title bar). Only this one window operation is offered to the page.
 #[tauri::command]
+#[allow(unused_variables)]
 pub async fn desktop_start_drag<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    // a phone's window cannot be moved (GitHub#778); the page never asks there (no overlay title bar)
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
         w.start_dragging().map_err(|e| e.to_string())?;
     }
@@ -452,6 +491,7 @@ pub async fn desktop_start_drag<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
 pub async fn desktop_toggle_zoom<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let d = app.state::<Desktop>();
     d.record(json!({ "op": "toggleZoom" }));
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
         let r = if w.is_maximized().map_err(|e| e.to_string())? { w.unmaximize() } else { w.maximize() };
         r.map_err(|e| e.to_string())?;

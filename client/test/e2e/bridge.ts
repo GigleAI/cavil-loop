@@ -148,7 +148,7 @@ export const NOT_IN_SAFARI_14 = [
 export type Device = 'iphone' | 'ipad';
 export const DEVICES: Record<Device, { width: number; height: number }> = { iphone: { width: 390, height: 844 }, ipad: { width: 1180, height: 820 } };
 /** what an iOS shell answers (src-tauri/crates/core/src/capabilities.rs, `for_os("ios")`, pinned by its own test) */
-export const PHONE_CAPABILITIES: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: false, remoteDaemon: false };
+export const PHONE_CAPABILITIES: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: false, remoteDaemon: false, inboxBadge: true };
 
 export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean; /** GitHub#777: the window is an iPhone's (390×844) or an iPad's (1180×820), with a touchscreen, and the fake shell says that device's capabilities */ device?: Device } = {}): Promise<RunningApp> {
   const opened: string[] = [];
@@ -256,7 +256,7 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  const context: BrowserContext = await (await engine()).newContext({ viewport: opts.device ? DEVICES[opts.device] : { width: 1280, height: 800 }, ...(opts.locale ? { locale: opts.locale } : {}), ...(opts.touch || opts.device ? { hasTouch: true } : {}) });
+  const context: BrowserContext = await (await engine()).newContext({ viewport: opts.device ? DEVICES[opts.device] : { width: 1280, height: 800 }, ...(opts.locale ? { locale: opts.locale } : {}), ...(opts.touch || opts.device ? { hasTouch: true } : {}), ...(opts.device ? { isMobile: true } : {}) });
   // Nothing leaves the machine. Every request the window makes outside the bridge is recorded;
   // the hosts the app may load images from (github.com / api.github.com, and GitHub's avatar
   // host since #155, its image hosts since #205, a repo's raw files since #267) get a 1×1 PNG,
@@ -270,7 +270,7 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
     return route.abort();
   });
   // `<a target="_blank">` in the detail view: the app's shell never opens a window for it,
-  // it hands the address to the back end's open-in-browser rule (src-tauri/src/main.rs,
+  // it hands the address to the back end's open-in-browser rule (src-tauri/src/lib.rs,
   // on_new_window). Same here: close the popup, ask the back end to open its address.
   if (opts.oldEngine) {
     await context.addInitScript((names: string[]) => {

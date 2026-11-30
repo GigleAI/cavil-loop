@@ -1,4 +1,4 @@
-// The Windows desktop side (GitHub#577), the counterpart of mac.rs: notifications through the
+// The Windows desktop side (GitHub#577), the counterpart of apple.rs: notifications through the
 // system's toast API, taking them back, the icon in the notification area. What they say and how
 // they are found again is decided in cavil_core::toast; when to send one, in the window.
 //

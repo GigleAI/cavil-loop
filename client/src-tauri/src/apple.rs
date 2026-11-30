@@ -1,5 +1,7 @@
-// macOS: notifications through the system's current notification API
-// (UserNotifications), and keeping the app awake while its window is closed.
+// macOS and iOS: notifications through the system's current notification API
+// (UserNotifications); on macOS also keeping the app awake while its window is closed, on iOS the
+// number on the app's icon (GitHub#778: the same API on both, so one copy of this code; the Tauri
+// plugin's reasons below hold there too, and it has no way to set the icon's number).
 //
 // Why not the Tauri notification plugin (checked against plugins-workspace
 // 4356356d, plugin 2.7.0): on macOS it never asks for permission (it reports
@@ -13,7 +15,9 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread};
-use objc2_foundation::{NSActivityOptions, NSArray, NSBundle, NSError, NSProcessInfo, NSString};
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSActivityOptions, NSProcessInfo};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
     UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
@@ -67,16 +71,19 @@ fn bundled() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-/// Called once at start: clicks go to `on_click`; the app is not put to sleep while its window is closed.
+/// Called once at start: clicks go to `on_click`; on macOS the app is not put to sleep while its window is closed.
 pub fn setup(on_click: impl Fn(String) + Send + Sync + 'static) {
     let _ = ON_CLICK.set(Box::new(on_click));
     // App Nap would suspend a windowless app: the sync beat, and so the reminders, would stop.
-    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-        &NSString::from_str(&cavil_core::i18n::tr("Cavil Loop 在后台同步并提醒待处理条目", &[])),
-    );
-    // kept for the life of the process: ending the activity would let App Nap back in
-    std::mem::forget(activity);
+    #[cfg(target_os = "macos")]
+    {
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str(&cavil_core::i18n::tr("Cavil Loop 在后台同步并提醒待处理条目", &[])),
+        );
+        // kept for the life of the process: ending the activity would let App Nap back in
+        std::mem::forget(activity);
+    }
     if !bundled() {
         return;
     }
@@ -189,5 +196,137 @@ pub async fn notify(id: &str, title: &str, body: &str) -> Result<(), String> {
     match tokio::time::timeout(std::time::Duration::from_secs(15), answered).await {
         Ok(Ok(r)) => r,
         _ => Err(cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[])),
+    }
+}
+
+/// GitHub#778, iOS: the system's side of the app icon's number. The rule every write follows — one at a time, the
+/// number wanted now, an ask replaced by a newer one writes nothing — is `crate::icon_badge`; this only talks to iOS.
+#[cfg(target_os = "ios")]
+struct Ios;
+
+#[cfg(target_os = "ios")]
+#[async_trait::async_trait]
+impl crate::icon_badge::BadgeSystem for Ios {
+    async fn permission(&self) -> Option<crate::icon_badge::Permission> {
+        use crate::icon_badge::Permission;
+        use objc2_user_notifications::{UNAuthorizationStatus as St, UNNotificationSetting as Setting};
+        if !bundled() {
+            return None;
+        }
+        let (status, badge) = tokio::time::timeout(std::time::Duration::from_secs(10), permission_request()).await.ok()?.ok()?;
+        Some(if status == St::NotDetermined {
+            Permission::NotDetermined
+        } else if matches!(status, St::Authorized | St::Provisional | St::Ephemeral) && badge == Setting::Enabled {
+            Permission::Allowed
+        } else {
+            Permission::NotAllowed
+        })
+    }
+    /// the system's question, waited for up to a minute; a "yes" after that still reaches the icon (`ask_with_badge`)
+    async fn ask(&self) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_with_badge()).await;
+    }
+    /// the system's confirmation whenever it comes; how long to wait for it, and what a late one means, is the gate's
+    fn submit(&self, n: i64) -> tokio::sync::oneshot::Receiver<Option<String>> {
+        badge_request(n)
+    }
+}
+
+/// the one gate every write of the icon's number goes through
+#[cfg(target_os = "ios")]
+static ICON: std::sync::LazyLock<std::sync::Arc<crate::icon_badge::IconBadge<Ios>>> =
+    std::sync::LazyLock::new(|| crate::icon_badge::IconBadge::new(Ios, std::time::Duration::from_secs(15)));
+
+/// GitHub#778, iOS: where a late "yes" reports how its write ended (desktop.rs records it in test mode)
+#[cfg(target_os = "ios")]
+static ON_LATE: OnceLock<Box<dyn Fn(&crate::icon_badge::BadgeResult) + Send + Sync>> = OnceLock::new();
+
+#[cfg(target_os = "ios")]
+pub fn on_late_badge(f: impl Fn(&crate::icon_badge::BadgeResult) + Send + Sync + 'static) {
+    let _ = ON_LATE.set(Box::new(f));
+}
+
+/// The system's answer on what this app may do: (authorization status, the "Badges" setting).
+/// Everything Objective-C stays here: only the receiver crosses an await.
+#[cfg(target_os = "ios")]
+fn permission_request() -> tokio::sync::oneshot::Receiver<(objc2_user_notifications::UNAuthorizationStatus, objc2_user_notifications::UNNotificationSetting)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    let done = RcBlock::new(move |s: std::ptr::NonNull<objc2_user_notifications::UNNotificationSettings>| {
+        // SAFETY: the system hands a valid settings object that lives for the call
+        let s = unsafe { s.as_ref() };
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send((s.authorizationStatus(), s.badgeSetting()));
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&done);
+    rx
+}
+
+/// Hand the number to the system; the receiver gets its error, if any. Objective-C stays here.
+#[cfg(target_os = "ios")]
+fn badge_request(count: i64) -> tokio::sync::oneshot::Receiver<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let tx = Mutex::new(Some(tx));
+    let done = RcBlock::new(move |err: *mut NSError| {
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(describe(err));
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().setBadgeCount_withCompletionHandler(count as objc2_foundation::NSInteger, Some(&done));
+    rx
+}
+
+/// Ask the person (the system's "allow notifications?" question, badges included). A "yes" goes through the same
+/// gate as every other write (`IconBadge::granted_later`: the number wanted now, in turn), however late it comes.
+#[cfg(target_os = "ios")]
+fn ask_with_badge() -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let tx = Mutex::new(Some(tx));
+    let asked = RcBlock::new(move |granted: Bool, _err: *mut NSError| {
+        if granted.as_bool() {
+            tauri::async_runtime::spawn(async {
+                let r = ICON.granted_later().await;
+                if let Some(f) = ON_LATE.get() {
+                    f(&r);
+                }
+                if let Some(m) = r.message() {
+                    eprintln!("cavil: {m}");
+                }
+            });
+        }
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge,
+        &asked,
+    );
+    rx
+}
+
+/// GitHub#778, iOS: the window asks for `count` on the app icon (0 takes it away): whether the person was asked, and
+/// how it ended (`crate::icon_badge`).
+#[cfg(target_os = "ios")]
+pub async fn set_badge(count: i64) -> (bool, crate::icon_badge::BadgeResult) {
+    ICON.set(count).await
+}
+
+/// GitHub#778, iOS, test mode only: the number the system holds on the app icon now (UIApplication's own
+/// `applicationIconBadgeNumber`, read on the main thread) — what the simulator check compares with what was asked.
+#[cfg(target_os = "ios")]
+pub fn shown_badge() -> i64 {
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(cls) = AnyClass::get(c"UIApplication") else { return -1 };
+    // SAFETY: `sharedApplication` and `applicationIconBadgeNumber` are UIApplication's own methods with these
+    // signatures; the caller runs this on the main thread, as UIKit requires
+    unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return -1;
+        }
+        let n: objc2_foundation::NSInteger = msg_send![app, applicationIconBadgeNumber];
+        n as i64
     }
 }

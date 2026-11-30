@@ -2,6 +2,9 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- GitHub#778: a phone's web view lays a page out 980 points wide unless told otherwise — an iPhone
+         got the wide layout. The window is as wide as the device; desktop windows ignore this. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <!-- The page's Content-Security-Policy is set by the app (src-tauri/tauri.conf.json → app.security.csp);
          the UI tests' bridge sends the same policy (test/e2e/bridge.ts reads it from there). -->
     <title>Cavil Loop</title>

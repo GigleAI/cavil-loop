@@ -11,6 +11,13 @@ description = "Cavil Loop desktop board client"
 name = "cavil-loop-client"
 path = "src/main.rs"
 
+# GitHub#778: the app itself is this library — the desktop program calls `run`, iOS links it as a static
+# library (Tauri's Xcode project). `cdylib` (what Android loads) is left out until Android is built.
+[lib]
+name = "cavil_loop_client_lib"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
 # Test builds only (scripts/mac-update-check.sh): the updater takes its public key from the
 # environment and a debug build updates itself. Never in a released app.
 [features]
@@ -23,20 +30,30 @@ tauri-build = { version = "2.5", features = [] }
 cavil-core.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.12", features = [] }
-tauri-plugin-single-instance = "2"
 async-trait.workspace = true
 url = "2"
 tokio.workspace = true
+
+# Desktop only (GitHub#778): one app instance per profile, updating itself, the folder picker of
+# "接上 daemon" (GitHub#315, called from the back end only). A phone runs one instance by itself, is
+# updated by its store and has no local daemon.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
-# the folder picker of "接上 daemon" (GitHub#315), called from the back end only
 tauri-plugin-dialog = "2"
+
+# iOS (GitHub#778): links leave the app for the system browser through Tauri's opener plugin (an app
+# there cannot start a program such as `open`)
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-opener = "2"
 
 # The desktop side (GitHub#169): notifications through the system's current
 # notification API, launch at login, keeping a hidden window's process awake.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tauri-plugin-autostart = "2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# macOS and iOS (GitHub#778): the same UserNotifications code (src/apple.rs)
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSError", "NSBundle", "NSProcessInfo", "NSDictionary", "NSSet", "NSObject", "NSThread"] }

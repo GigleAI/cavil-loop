@@ -703,9 +703,11 @@ export interface Capabilities {
   backgroundRefresh: boolean;
   /** the remote daemon section */
   remoteDaemon: boolean;
+  /** GitHub#778: the app icon's number counts 收件箱's 待我处理 (phones); otherwise the unread ones (GitHub#185) */
+  inboxBadge: boolean;
 }
 
-export const CAPABILITY_KEYS = ['localDaemon', 'launchAtLogin', 'selfUpdate', 'backgroundRefresh', 'remoteDaemon'] as const;
+export const CAPABILITY_KEYS = ['localDaemon', 'launchAtLogin', 'selfUpdate', 'backgroundRefresh', 'remoteDaemon', 'inboxBadge'] as const;
 
 export type LoginStatus = 'idle' | 'requesting' | 'waiting' | 'denied' | 'expired' | 'error';
 
