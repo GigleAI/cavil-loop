@@ -200,10 +200,13 @@ describe('advance: the App Store', () => {
 
   it('the version changes state between the reads and the submit: not submitted', async () => {
     const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
+    let reached = false;
     w.on = (m, p) => {
-      if (m === 'GET' && p === '/v1/reviewSubmissions') w.versions[0].state = 'DEVELOPER_REJECTED';
+      if (m === 'GET' && p === '/v1/reviewSubmissions') (w.versions[0].state = 'DEVELOPER_REJECTED'), (reached = true);
     };
     await go(w);
+    // it got as far as the submission step, and then wrote nothing
+    expect(reached).toBe(true);
     expect(w.writes).toEqual([]);
   });
 
@@ -307,7 +310,9 @@ describe('report: Apple refused something', () => {
 
   it('no longer rejected when read again right before the write: nothing written', async () => {
     const g = fakeGh();
-    expect(await report({ gh: g.gh, repo: 'R/r', problems: [problem], still: async () => false, log: quiet() })).toEqual([{ key: 'beta:b650', action: 'gone' }]);
+    const asked: string[] = [];
+    expect(await report({ gh: g.gh, repo: 'R/r', problems: [problem], still: async (p) => (asked.push(p.key), false), log: quiet() })).toEqual([{ key: 'beta:b650', action: 'gone' }]);
+    expect(asked).toEqual(['beta:b650']);
     expect(g.calls.some((c) => c[1] === '-X')).toBe(false);
   });
 });
