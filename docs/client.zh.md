@@ -290,6 +290,7 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 - **讨论里的链接交给系统浏览器**：在详情里点 `http` / `https` 链接（不论是不是 GitHub 的），由系统浏览器打开，和网页版 GitHub 一样，打开前不再确认；⌘ / Ctrl + 点击、中键点击一样，回复框下方「预览」里的链接也一样。客户端自己不访问这个地址，也不带凭据。指向本页某处的链接（如脚注）在讨论里跳过去，不开浏览器；`javascript:`、`file:`、`mailto:` 这类别的地址不打开。
 - **凭据**：登录凭据存在 macOS 钥匙串（Windows 上存在 Windows 凭据管理器，名字是 `dev.luosky.cavil-loop.client/github-oauth`，配对远程机器的钥匙也在旁边），只在 App 的后台使用，窗口里的页面拿不到。退出登录会清掉凭据和本机缓存。
 - **离线**：断网时照样能看上次同步下来的内容，顶栏写明数据是什么时候的；修改入口变灰。
+- **隐私政策**：[privacy.zh.md](privacy.zh.md)——App 不收集任何数据。
 
 </details>
 

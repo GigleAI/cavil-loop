@@ -29,3 +29,5 @@ export function readIcns(buf: Buffer): { type: string; data: Buffer }[];
 export function largestIcnsPng(buf: Buffer): { type: string; img: Image };
 export function plistIconFile(xml: string): string;
 export function checkApp(appPath: string, expectedPng: string): { icon: string; entry: string; size: string; distance: number; ok: boolean; img: Image };
+export declare const IOS_ICON_PNG: string;
+export declare function renderIosIcon(src: Image): Image;

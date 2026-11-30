@@ -290,6 +290,7 @@ By default the client talks to GitHub only, and the sign-in credential stays in 
 - **Links in a discussion go to the system browser**: clicking an `http` / `https` link in the detail view (on GitHub or not) opens it in the system browser, as github.com does, with no confirmation; so do ⌘ / Ctrl + click and a middle click, and links in the reply box's "Preview". The client itself does not visit the address and no credential goes with it. A link to a place on the page (a footnote) scrolls there in the discussion instead of opening the browser; other kinds of address (`javascript:`, `file:`, `mailto:` …) are not opened.
 - **Credentials**: the sign-in credential is kept in the macOS keychain (on Windows: Windows Credential Manager, under the name `dev.luosky.cavil-loop.client/github-oauth`; keys of paired remote machines next to it) and used only by the app's back end; the pages in the window cannot read it. Signing out removes the credential and the local cache.
 - **Offline**: the last synced data stays readable, the top bar says how old it is, and changes are greyed out.
+- **Privacy policy**: [privacy.md](privacy.md) — the app collects no data.
 
 </details>
 

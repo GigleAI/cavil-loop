@@ -2,7 +2,10 @@
 # GitHub#778: the iPhone / iPad app on the simulator. Run on a Mac with Xcode (CI: client.yml's `ios` job):
 #   1. Tauri's Xcode project (src-tauri/gen/apple, generated here and never committed: tauri.conf.json is
 #      its one source) and the app built for the Apple-silicon simulator
-#   2. the built app says it is one app for iPhone and iPad (UIDeviceFamily 1 and 2)
+#   2. the built app carries the iOS bundle id (src-tauri/tauri.ios.conf.json), says it is one app for iPhone and
+#      iPad (UIDeviceFamily 1 and 2) and answers export
+#      compliance (ITSAppUsesNonExemptEncryption false, from src-tauri/Info.ios.plist) and has its icon built in
+#      (Assets.car, CFBundleIconName AppIcon) — what App Store Connect checks on upload (GitHub#780)
 #   3. one iPhone and one iPad simulator picked
 #   4. on each in turn (booted, the app installed, checked, shut down) test/device/first-use.test.ts: sign in against the fake GitHub, read, 收件箱 shown (the
 #      iPhone in the narrow layout, the full-screen iPad in the wide one); a second start finds the
@@ -25,8 +28,9 @@ command -v applesimutils >/dev/null || { brew tap wix/brew && brew trust --formu
 node scripts/build.mjs
 if [ ! -d src-tauri/gen/apple ]; then
   npx tauri ios init --ci
-  # the app's own icon on the home screen (the same source as the desktop icons, build/icon.png)
-  npx tauri icon build/icon.png
+  # the app's own icon on the home screen: the desktop icon's artwork, full-bleed and opaque for iOS
+  # (build/icon-ios.png, scripts/icon.mjs; GitHub#780)
+  npx tauri icon build/icon-ios.png
 fi
 npx tauri ios build --debug --target aarch64-sim --ci
 app="$(find src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n1)"
@@ -34,12 +38,23 @@ app="$(find src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head
 [ -n "$app" ] || { echo "❌ no .app under src-tauri/gen/apple/build"; find src-tauri/gen/apple/build -maxdepth 4 | head -50; exit 1; }
 echo "built: $app"
 
-echo "== 2. one app for iPhone and iPad"
+echo "== 2. one app for iPhone and iPad, export compliance answered"
 plist="$app/Info.plist"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
 family="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d ' ' | grep -E '^[0-9]+$' | sort | tr '\n' ' ')"
 echo "bundle id: $bundle; device family: $family"
+# GitHub#780: the iPhone / iPad app's own bundle id (src-tauri/tauri.ios.conf.json, merged by Tauri over tauri.conf.json for iOS only)
+want_bundle="$(node -p "require('./src-tauri/tauri.ios.conf.json').identifier")"
+[ "$bundle" = "$want_bundle" ] || { echo "❌ bundle id is $bundle, expected $want_bundle (src-tauri/tauri.ios.conf.json)"; exit 1; }
 [ "$family" = "1 2 " ] || { echo "❌ UIDeviceFamily is [$family], expected iPhone (1) and iPad (2)"; exit 1; }
+# GitHub#780: export compliance answered in the app itself (src-tauri/Info.ios.plist), or every App Store upload waits for it
+crypto="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null || echo missing)"
+echo "ITSAppUsesNonExemptEncryption: $crypto"
+[ "$crypto" = false ] || { echo "❌ ITSAppUsesNonExemptEncryption is [$crypto], expected false (src-tauri/Info.ios.plist)"; exit 1; }
+# GitHub#780: the app icon compiled in (Assets.car) and named in Info.plist, as App Store Connect requires
+icon="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist" 2>/dev/null || echo missing)"
+echo "app icon: $icon; Assets.car: $([ -f "$app/Assets.car" ] && echo yes || echo no)"
+[ "$icon" = AppIcon ] && [ -f "$app/Assets.car" ] || { echo "❌ the app icon is not built in (CFBundleIconName [$icon], Assets.car $([ -f "$app/Assets.car" ] && echo present || echo missing))"; exit 1; }
 
 echo "== 3. which iPhone and iPad simulators"
 pick() {
