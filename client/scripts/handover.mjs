@@ -11,7 +11,9 @@
 //            with the same judgement dev-release.mjs makes before it creates one (no higher published
 //            development build, this version not out, its tag not there yet) and the same page (title,
 //            what changed since the previous build). A draft of this version that never was public
-//            gets the Windows files replaced. A release's draft is made by the workflow itself
+//            gets the Windows files put in — unless it is already handed over on this commit; then,
+//            and when this version is already out complete on this commit (another run handed it
+//            over first), it ends green writing nothing (`createPlan`). A release's draft is made by the workflow itself
 //            (client.yml, job release: `gh release create --draft` on the tag it pushed).
 //   waiting  (the Mac) the draft to build now, as JSON, or null: a release before a development
 //            build; of the development drafts only the highest, and none below the highest published
@@ -94,6 +96,40 @@ function filesOf(dir, names) {
   return names.map((n) => join(dir, n));
 }
 
+/**
+ * What `create` does for development build `version` on `sha`, from one read of the release list
+ * (GitHub#776: a push run and the nightly run can build the same commit, and so the same version; the
+ * nightly plan cannot see the push run's draft). Two ways to end without writing, judged apart:
+ *   handed     a draft of this version on this commit, never public, both Windows files uploaded
+ *              (`handedOver`): the Mac has it, maybe building it now — its files are not replaced
+ *   published  this version public, every file of the whole build (`devFiles`) uploaded and the
+ *              release on this commit: the Mac published what the other run handed over. `create`
+ *              still checks the tag is on this commit (`tagOn`) before it ends green
+ * → { action: 'skip', why } (a higher development build is out) | { action: 'unknown', why }
+ *   | { action: 'refuse', why } (public but not complete, public once, on another commit)
+ *   | { action: 'handed' } | { action: 'published' } | { action: 'create' } | { action: 'fill' }
+ */
+export function createPlan(list, version, sha) {
+  const tag = `${TAG_PREFIX}${version}`;
+  const d = decide(list, version, windowsFiles(version));
+  if (d.action === 'skip' || d.action === 'create') return d;
+  if (d.action === 'unknown') return { action: 'unknown', why: d.why };
+  const r = list.find((x) => x?.tag_name === tag);
+  if (r.draft === false) {
+    // the Windows files being there says nothing about the rest (review round 1 on #776): the whole build is judged
+    const s = buildState(r, devFiles(version));
+    if (s.state === 'unknown') return { action: 'unknown', why: `已经公开，但 ${s.unknown.join(', ')} 读不出是否已上传完成` };
+    if (s.state !== 'complete') return { action: 'refuse', why: `已经公开，但缺或没上传完：${s.bad.join(', ')}；已公开的版本一律不改，等下一个提交发更高的版本` };
+    if (r.target_commitish !== sha) return { action: 'refuse', why: `已经公开，但发版记下的提交是 ${String(r.target_commitish ?? '（没有）')}，不是 ${sha}` };
+    return { action: 'published' };
+  }
+  if (d.action === 'keep') return { action: 'refuse', why: '公开过又改回了草稿：按维护者的选择，已公开的版本一律不改；等下一个提交发更高的版本' };
+  // d.action === 'fill': a draft of this version that never was public
+  if (handedOver([r]).some((x) => x.sha === sha)) return { action: 'handed' };
+  if (String(r.target_commitish ?? '') !== sha) return { action: 'refuse', why: `草稿在另一个提交上（${String(r.target_commitish ?? '（没有）')}），不是 ${sha}` };
+  return { action: 'fill' };
+}
+
 function create(a) {
   const { repo, version, sha, dir, notes } = a;
   if (channelOf(version) !== 'dev') throw new Error(`--version ${version} 不是开发版的版本号（正式版的草稿由工作流自己建）`);
@@ -103,10 +139,16 @@ function create(a) {
   const files = windowsFiles(version);
   const paths = filesOf(dir, files);
   const list = readReleases(repo);
-  const d = decide(list, version, files);
+  const d = createPlan(list, version, sha);
   if (d.action === 'skip') return console.log(`⏭ 不交给 Mac：${d.why}`);
   if (d.action === 'unknown') throw new Error(`${tag}：${d.why}：什么都不写`);
-  if (d.action === 'keep' || d.action === 'done') throw new Error(`${tag} 已经公开过：按维护者的选择，已公开的版本一律不改；等下一个提交发更高的版本`);
+  if (d.action === 'refuse') throw new Error(`${tag} ${d.why}：什么都不写`);
+  if (d.action === 'handed') return console.log(`⏭ 不交给 Mac：${tag} 已经交过（${sha.slice(0, 7)} 上的草稿带齐了 Windows 文件），不覆盖`);
+  if (d.action === 'published') {
+    const t = tagOn(repo, tag, sha);
+    if (!t.ok) throw new Error(`${tag} 已经公开、${devFiles(version).length} 个文件齐全，但${t.why}：什么都不写`);
+    return console.log(`⏭ 不交给 Mac：${tag} 已经完整发出（${devFiles(version).length} 个文件都已上传完成，标签在 ${sha.slice(0, 7)} 上），是别的运行交的那一份`);
+  }
   const t = tagState(repo, tag);
   if (t.state !== 'absent') throw new Error(`${tag} 的标签${t.state === 'present' ? '已经存在：这个版本做过' : `读不出（${t.why}）`}：什么都不写`);
   if (d.action === 'create') createDraft(repo, list, version, sha, paths, notes);

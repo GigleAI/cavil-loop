@@ -1067,6 +1067,24 @@ steps = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"]
 print(next(s["run"] for s in steps if s.get("name") == sys.argv[3]))
 PYC
 }
+# which pushed tags start client.yml (GitHub#776): GitHub reads the tag filters in order, the last
+# pattern a tag matches decides, a leading ! excludes; * is anything but /. A development build's tag
+# (pushed by the Mac when it publishes) must not start a run; a release's tag must.
+ctag_runs() {  # ctag_runs <workflow> <tag> → yes | no
+    python3 - "$1" "$2" <<'PYC'
+import re, sys, yaml
+on = yaml.safe_load(open(sys.argv[1]))[True]
+run = False
+for p in on["push"].get("tags", []):
+    neg = p.startswith("!")
+    rx = re.escape(p[1:] if neg else p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    if re.fullmatch(rx, sys.argv[2]):
+        run = not neg
+print("yes" if run else "no")
+PYC
+}
+check "a release tag starts the Client workflow" "$(ctag_runs "$CLIENT_WORKFLOW" client/v0.5.3)" yes
+check "a development build's tag does not (GitHub#776)" "$(ctag_runs "$CLIENT_WORKFLOW" client/v0.5.3-dev.736)" no
 cstep "$WORKFLOW" client-plan "Decide the client release" > "$TMP/c-plan.sh"
 cstep "$CLIENT_WORKFLOW" mode "Release or development build" > "$TMP/c-mode.sh"
 cstep "$CLIENT_WORKFLOW" mode "Anything to build" > "$TMP/c-build.sh"
@@ -1814,7 +1832,8 @@ rf_repo; rf_jobs "publish development build=failure:Publish (pre-release), keep 
 RF_DEV_RC=0 RF_DEV_CHECK="COMPLETE client/v0.5.3-dev.640：6 个文件都已上传完成" run_report "dev-release=failure"
 B="$(body_of 1)"
 has "这次要发的 \`0.5.3-dev.640\` 现在已完整在发版页上" "$B" "this version public complete, the clean-up failed → says it is out"
-has "红的是发布之后的读回或旧版清理" "$B" "… and that what failed came after publishing"
+has "红的是交给 Mac 那一步本身" "$B" "… and that what failed is the hand-over step itself (GitHub#776: the Mac publishes, not Actions)"
+lacks "发布之后的读回或旧版清理" "$B" "… never the old 'read-back or clean-up after publishing' (Actions no longer publishes)"
 has "不会重发" "$B" "… and that it will not be published again"
 lacks "没有完整发出" "$B" "… not 'it did not go out'"
 # review round 4 #6: the version is complete, but this run never reached the publish step (the plan
@@ -1825,16 +1844,17 @@ B="$(body_of 1)"
 has "失败在发布之前（测试、打包或体积检查），发布那一步没有运行" "$B" "complete version, publish step not run → says this run failed before publishing"
 has "现在已完整在发版页上" "$B" "… and that the version is complete now"
 has "是之前的运行发出的，不是这次" "$B" "… put out by an earlier run, not this one"
-lacks "红的是发布之后的读回或旧版清理" "$B" "… never 'what failed came after publishing'"
+lacks "红的是交给 Mac 那一步本身" "$B" "… never 'the hand-over step itself failed'"
 lacks "失败在发布那一步" "$B" "… nor 'failed in the publish step'"
 rf_repo; rf_jobs "publish development build=failure:Publish (pre-release), keep the latest 10"
 RF_DEV_RC=2 RF_DEV_CHECK="UNKNOWN 读不到发版列表：HTTP 502" run_report "dev-release=failure"
 B="$(body_of 1)"
 has "读不出这次要发的 \`0.5.3-dev.640\` 现在的状态" "$B" "check could not tell → says so"
 has "node scripts/dev-release.mjs --check 0.5.3-dev.640" "$B" "… with the command for that very version"
-for f in -arm64.dmg -arm64.app.tar.gz '-arm64.app.tar.gz` 及其 `.sig' -windows-x64.exe latest.json; do
+for f in 九个文件 -arm64.dmg -arm64.app.tar.gz -arm64.app.tar.gz.sig -x64.dmg -x64.app.tar.gz -x64.app.tar.gz.sig '-windows-x64.exe` 及其 `.sig' latest.json; do
     has "$f" "$B" "… names $f (review round 2 #6)"
 done
+lacks "六个文件" "$B" "… not the old count of six (GitHub#776)"
 has "大小为 0 的不算" "$B" "… and says a placeholder does not count"
 has "标签要在发版记下的提交上" "$B" "… and that the tag must be on the recorded commit (review #13)"
 lacks "已完整在发版页上" "$B" "… never 'it is out'"
