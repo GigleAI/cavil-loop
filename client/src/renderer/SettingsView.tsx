@@ -169,6 +169,8 @@ export function SettingsView({
   const remoteDaemon = caps ? caps.remoteDaemon : true;
   const selfUpdate = caps ? caps.selfUpdate : true;
   const loginItem = caps ? caps.launchAtLogin : true;
+  // GitHub#779: a phone's background reminder (the system wakes the app now and then)
+  const backgroundRefresh = caps ? caps.backgroundRefresh : false;
   // GitHub#713: GitHub does not let a GitHub App's sign-in read the notification inbox
   const appOnly = state.signedInAppKind === 'github-app';
   // GitHub#591: the 「高级设置」 block, folded each time Settings opens; going to a card in it opens it first
@@ -467,6 +469,20 @@ export function SettingsView({
               {win
                 ? t('关掉窗口后 App 仍在后台同步和提醒（图标留在任务栏右下角的通知区域）；要完全退出，在那个图标上右键选「退出」。')
                 : t('关掉窗口后 App 仍在后台同步和提醒（Dock 图标保留）；要完全退出，用菜单「退出」或 ⌘Q。')}
+            </InfoTip>
+          </label>
+        )}
+        {backgroundRefresh && (
+          <label className="row small">
+            <input
+              type="checkbox"
+              data-testid="background-refresh"
+              checked={state.backgroundRefresh}
+              onChange={(e) => api().setBackgroundRefresh(e.target.checked)}
+            />
+            {t('后台提醒')}
+            <InfoTip testid="background-refresh-help" textTestid="background-refresh-note">
+              {t('开着时，系统空闲时会偶尔唤醒 App 查一次，有新的待处理条目就发通知、更新图标上的数字；唤醒时机由系统决定，不保证及时。')}
             </InfoTip>
           </label>
         )}

@@ -54,6 +54,12 @@ interface Harness {
   opened: string[];
   clock: { t: number };
   loginItem: { on: boolean | null; sets: boolean[] };
+  /**
+   * GitHub#779: the shell's side of background runs — the run still open (the test opens and ends it, as the system
+   * does), each run the window said done (with how many notifications were shown by then), the notifications refused
+   * because their run was no longer open, and each 「后台提醒」 told to the shell
+   */
+  bg: { open: number | null; done: { run: number; finished: boolean; alerts: number }[]; refused: Alert[]; settings: boolean[]; /** called once, at the next refusal */ onRefuse?: () => void };
   /** notifications about single items, as `repo#N` */
   items(): string[];
   /** notifications of any other kind (there must be none since GitHub#251) */
@@ -81,12 +87,21 @@ async function signedIn(
   const itemCleared: string[] = [];
   const opened: string[] = [];
   const loginItem = { on: opts.loginItem === undefined ? false : opts.loginItem, sets: [] as boolean[] };
+  const bg = { open: null as number | null, done: [] as { run: number; finished: boolean; alerts: number }[], refused: [] as Alert[], settings: [] as boolean[], onRefuse: undefined as (() => void) | undefined };
   const endpoints = { api: fake.api, web: fake.web };
   const backend = new HarnessBackend({ db: join(dir, 'cache.sqlite'), endpoints, credentials, now: () => clock.t, sleep: async () => {}, opened });
   backends.push(backend);
   // the shell's side, as the tests see it: what was shown, what the system answered
   const desktop: Desktop = {
-    notify: async (a) => {
+    notify: async (a, run) => {
+      // GitHub#779: the shell shows a background run's notification only while that run is open
+      if (run !== undefined && run !== bg.open) {
+        bg.refused.push(a);
+        const then = bg.onRefuse;
+        bg.onRefuse = undefined;
+        then?.();
+        return { ok: false, error: 'run over', expired: true };
+      }
       alerts.push(a);
       const refuse = opts.delivery?.refuse;
       return refuse ? { ok: false, error: refuse } : { ok: true };
@@ -112,6 +127,13 @@ async function signedIn(
     startDrag: async () => {},
     toggleZoom: async () => {},
     ...(opts.capabilities ? { capabilities: async () => opts.capabilities! } : {}),
+    backgroundDone: async (run, finished) => {
+      bg.done.push({ run, finished, alerts: alerts.length });
+      const open = run === bg.open;
+      if (open) bg.open = null;
+      return open;
+    },
+    setBackgroundRefresh: async (on) => void bg.settings.push(on),
   };
   const c = await createController({ backend, endpoints, now: () => clock.t, defaultClientId: '', desktop });
   controllers.push(c);
@@ -126,6 +148,7 @@ async function signedIn(
     opened,
     clock,
     loginItem,
+    bg,
     items: () => alerts.filter((a) => a.kind === 'item').map((a) => (a as Extract<Alert, { kind: 'item' }>).key),
     others: () => alerts.filter((a) => a.kind !== 'item'),
     badge: () => badges[badges.length - 1],
@@ -1473,7 +1496,7 @@ describe('details read ahead of the click (GitHub#328)', () => {
 // 收件箱 holds what concerns the signed-in account (the 「只看我的」 conditions apply whatever its switch: written by
 // it or assigned to it), so the number expected here is counted from the board by that rule, independently of the
 // client's own code; the items these tests label get the account as assignee on the fake, as on GitHub.
-const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: false, remoteDaemon: false, inboxBadge: true };
+const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true };
 const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false };
 
 describe('a phone: the icon counts what waits, a return to the foreground reads at once (GitHub#778)', () => {
@@ -1604,5 +1627,242 @@ describe('a phone: the icon counts what waits, a return to the foreground reads 
     h.c.onDesktopEvent({ kind: 'active' });
     await landed(h);
     expect(h.badge()).toBe(0);
+  });
+});
+
+// GitHub#779: a phone's background reminder. The system wakes the app in the background for about 30 s; the window
+// runs one ordinary round — the same reads, the same notifications and icon number as in front — and only then, once
+// every call that round handed to the shell is answered, says the run is done. Same controller, real back end, fake
+// GitHub as above; the shell is the test's (the wake-up itself is src-tauri/src/bg_refresh.rs, tested there).
+describe('a phone woken in the background: one round, then done (GitHub#779)', () => {
+  const landed = async (h: Harness) => {
+    await settle();
+    await h.c.desktopSettled();
+  };
+  const apiReads = () => fake.log.filter((l) => l.path.startsWith('/api/')).length;
+  /** the system wakes the app: the run is open in the shell, the window is told */
+  const wake = (h: Harness, run: number) => {
+    h.bg.open = run;
+    h.c.onDesktopEvent({ kind: 'backgroundRefresh', run });
+  };
+  const doneOf = async (h: Harness, run: number) => {
+    await waitUntil(() => h.bg.done.some((d) => d.run === run), `run ${run} said done`);
+    return h.bg.done.find((d) => d.run === run)!;
+  };
+
+  it('an item labelled while in the background is read, notified, and the run is done after the notification was handed over', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    // the shell was told the setting (on by default) once it said the device has the reminder
+    expect(h.bg.settings).toEqual([true]);
+    h.c.onDesktopEvent({ kind: 'inactive' });
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const before = apiReads();
+    wake(h, 7);
+    const d = await doneOf(h, 7);
+    expect(apiReads()).toBeGreaterThan(before);
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+    // the notification went out before the run was said done (the system may freeze the app right after)
+    expect(d).toEqual({ run: 7, finished: true, alerts: 1 });
+    expect(labelledOnBoard(h, OPEN_NEW)).toBe(true);
+    // the icon followed in the same run
+    await landed(h);
+    expect(h.badges.length).toBeGreaterThan(0);
+  });
+
+  it('nothing new: the run reads, sends nothing and is done as finished', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    const before = apiReads();
+    wake(h, 1);
+    expect(await doneOf(h, 1)).toEqual({ run: 1, finished: true, alerts: 0 });
+    expect(apiReads()).toBeGreaterThan(before);
+    expect(h.items()).toEqual([]);
+  });
+
+  it('GitHub cannot be reached: done as not finished, nothing notified; the label is notified by the next run that reads', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    fake.state.offline = true;
+    wake(h, 1);
+    expect(await doneOf(h, 1)).toEqual({ run: 1, finished: false, alerts: 0 });
+    // "not finished" was not taken for "nothing new"
+    fake.state.offline = false;
+    h.clock.t += 60_000;
+    wake(h, 2);
+    expect(await doneOf(h, 2)).toEqual({ run: 2, finished: true, alerts: 1 });
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+  });
+
+  it('a wake-up during the start waits for it: the system may have launched the app for this run', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    wake(h, 3);
+    await settle();
+    expect(h.bg.done).toEqual([]);
+    await h.c.start();
+    expect((await doneOf(h, 3)).finished).toBe(true);
+    expect(h.c.getState().phase).toBe('ready');
+  });
+
+  it('the system ends the run while a read hangs: nothing of that round is shown, the next run shows it', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    h.c.onDesktopEvent({ kind: 'inactive' });
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    // every read hangs until let go
+    const before = fake.log.length;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the round started');
+    // time is up: the system ends the run (the shell no longer has it open)
+    h.bg.open = null;
+    release();
+    const d = await doneOf(h, 1);
+    // "did happen": the round did read GitHub and decided the notification — the shell refused it
+    expect(fake.log.length).toBeGreaterThan(before);
+    expect(h.bg.refused.map((a) => (a as Extract<Alert, { kind: 'item' }>).key)).toEqual([key(OPEN_NEW)]);
+    expect(d).toEqual({ run: 1, finished: false, alerts: 0 });
+    expect(h.items()).toEqual([]);
+    // the next wake-up: shown now, once
+    h.clock.t += 60_000;
+    wake(h, 2);
+    expect(await doneOf(h, 2)).toEqual({ run: 2, finished: true, alerts: 1 });
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+    // and not again after that
+    h.clock.t += 60_000;
+    wake(h, 3);
+    expect(await doneOf(h, 3)).toEqual({ run: 3, finished: true, alerts: 1 });
+  });
+
+  it('what a cut-short run could not show goes out with the next round in front too', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the round started');
+    h.bg.open = null;
+    release();
+    await doneOf(h, 1);
+    expect(h.items()).toEqual([]);
+    // the person opens the app: an ordinary round shows it
+    h.clock.t += 60_000;
+    await h.c.syncNow();
+    await landed(h);
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+  });
+
+  it('a held item whose label came off meanwhile is not shown later', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the round started');
+    h.bg.open = null;
+    release();
+    await doneOf(h, 1);
+    expect(h.bg.refused.length).toBe(1);
+    setLabel(OPEN_NEW, false, h.clock);
+    h.clock.t += 60_000;
+    wake(h, 2);
+    expect(await doneOf(h, 2)).toEqual({ run: 2, finished: true, alerts: 0 });
+    expect(h.items()).toEqual([]);
+  });
+
+  it('a newer wake-up while the older one still reads: the newer shows the item once, the older ends unfinished (review round 2)', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the first round reading');
+    // the system ended the older run and opened a newer one
+    wake(h, 2);
+    await settle();
+    release();
+    const second = await doneOf(h, 2);
+    const first = await doneOf(h, 1);
+    expect(first).toMatchObject({ run: 1, finished: false });
+    expect(second).toEqual({ run: 2, finished: true, alerts: 1 });
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+    // nothing was handed over under the older run
+    expect(h.bg.refused).toEqual([]);
+    // and not again later
+    h.clock.t += 60_000;
+    wake(h, 3);
+    expect(await doneOf(h, 3)).toEqual({ run: 3, finished: true, alerts: 1 });
+  });
+
+  it('a newer wake-up that begins as the older run\'s notification is refused: the newer shows it once', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the round reading');
+    // the system ends run 1 while it reads; the moment the shell refuses its notification, run 2 begins
+    h.bg.open = null;
+    h.bg.onRefuse = () => wake(h, 2);
+    release();
+    expect(await doneOf(h, 1)).toMatchObject({ run: 1, finished: false, alerts: 0 });
+    expect(h.bg.refused.length).toBe(1);
+    expect(await doneOf(h, 2)).toEqual({ run: 2, finished: true, alerts: 1 });
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+  });
+
+  it('「后台提醒」 off: the shell is told, a wake-up reads nothing and is done as not finished; the setting is kept', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    h.c.setBackgroundRefresh(false);
+    await landed(h);
+    expect(h.bg.settings).toEqual([true, false]);
+    const before = apiReads();
+    wake(h, 4);
+    expect(await doneOf(h, 4)).toEqual({ run: 4, finished: false, alerts: 0 });
+    expect(apiReads()).toBe(before);
+    // kept on this device: the next start says off from the beginning
+    const again = await signedIn({ capabilities: PHONE });
+    await again.c.start();
+    await landed(again);
+    expect(again.c.getState().backgroundRefresh).toBe(false);
+    expect(again.bg.settings).toEqual([false]);
+  });
+
+  it('not signed in: done at once, nothing read', async () => {
+    const h = await signedIn({ capabilities: PHONE });
+    await h.c.start();
+    await h.c.logout();
+    await landed(h);
+    const before = apiReads();
+    wake(h, 5);
+    expect(await doneOf(h, 5)).toEqual({ run: 5, finished: false, alerts: 0 });
+    expect(apiReads()).toBe(before);
+  });
+
+  it('a device without the reminder (a desktop) is never told the setting', async () => {
+    const h = await signedIn({ sources: [REPO], capabilities: MAC });
+    await h.c.start();
+    await landed(h);
+    h.c.setBackgroundRefresh(false);
+    await landed(h);
+    expect(h.bg.settings).toEqual([]);
   });
 });

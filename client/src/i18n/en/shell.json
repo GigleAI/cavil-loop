@@ -515,5 +515,8 @@
   "读不到系统的通知权限，图标数字这次没有设": "Could not read the system's notification permission; the icon number was not set this time",
   "设置图标数字失败：{e}": "Setting the icon number failed: {e}",
   "系统没有回应图标数字的设置（等了 {s} 秒）": "The system did not confirm setting the icon number (waited {s} seconds)",
-  "系统没有执行图标数字的设置": "The system did not carry out setting the icon number"
+  "系统没有执行图标数字的设置": "The system did not carry out setting the icon number",
+  "后台提醒": "Background reminders",
+  "开着时，系统空闲时会偶尔唤醒 App 查一次，有新的待处理条目就发通知、更新图标上的数字；唤醒时机由系统决定，不保证及时。": "While on, the system now and then wakes the app to check once; new pending items get a notification and the number on the icon is updated. The system decides when, so it is not guaranteed to be timely.",
+  "系统已结束这次后台运行，这条提醒留到下次": "The system ended this background run; this reminder waits for the next one"
 }

@@ -101,6 +101,7 @@ export function localApi(c: Controller, backend: Backend): CavilApi {
     setShortcutKey: async (id, spec) => c.setShortcutKey(id, spec),
     resetShortcutKeys: async () => c.resetShortcutKeys(),
     setClearAllOnActivate: async (on) => c.setClearAllOnActivate(on),
+    setBackgroundRefresh: async (on) => c.setBackgroundRefresh(on),
     setNotifyScope: async (scope) => c.setNotifyScope(scope),
     setGithubActivity: async (on) => c.setGithubActivity(on),
     setGithubActivityMarkRead: async (on) => c.setGithubActivityMarkRead(on),

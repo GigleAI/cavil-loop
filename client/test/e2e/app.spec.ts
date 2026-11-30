@@ -2215,6 +2215,8 @@ test('pending/human: nothing about the history at start, one notification per ne
   await expect(page.getByTestId('pending-rule-full')).toContainText('已关闭、已合并的也提醒');
   await expect(page.getByTestId('pending-label')).toHaveText('pending/human');
   for (const gone of ['pending-list', 'pending-item', 'pending-count', 'unread-count', 'pending-breakdown']) await expect(page.getByTestId(gone)).toHaveCount(0);
+  // GitHub#779: a phone's background reminder; a desktop keeps syncing with its window closed instead
+  await expect(page.getByTestId('background-refresh')).toHaveCount(0);
   await expect(page.getByTestId('launch-at-login')).not.toBeChecked();
   // the box follows what the system says, not the click: it turns on once the system answered
   await page.getByTestId('launch-at-login').click();

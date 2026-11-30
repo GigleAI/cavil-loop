@@ -10,13 +10,13 @@
 //   - updating itself: the systems the app is released for, macOS and Windows (src-tauri/src/lib.rs
 //     reads `self_update` from here for that)
 //   - remote daemon: every desktop system
-//   - background reminder (the phone's system-woken refresh): none of them — a desktop keeps
-//     syncing with its window closed instead
+//   - background reminder (the phone's system-woken refresh, GitHub#779): none of them — a desktop keeps
+//     syncing with its window closed instead; iOS has it (src-tauri/src/bg_refresh.rs), Android not yet
 //   - the icon's number counts 收件箱's 待我处理 (GitHub#778): a phone's home-screen icon is where a person
 //     sees what waits on them; a desktop's Dock / taskbar number stays the unread count (GitHub#185)
 // A phone or tablet (iOS, Android) runs no daemon, has no login items and is updated by its store:
-// everything is off there until the sub-items that bring each part (background refresh, remote
-// daemon) turn it on.
+// everything is off there until the sub-items that bring each part turn it on (the background reminder: on
+// iOS since GitHub#779; the remote daemon: not yet).
 
 use serde::Serialize;
 
@@ -35,7 +35,8 @@ pub fn for_os(os: &str) -> Capabilities {
     match os {
         "macos" => Capabilities { local_daemon: true, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false },
         "windows" => Capabilities { local_daemon: false, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false },
-        "ios" | "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false, inbox_badge: true },
+        "ios" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: true, remote_daemon: false, inbox_badge: true },
+        "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false, inbox_badge: true },
         // Linux and every other desktop system
         _ => Capabilities { local_daemon: true, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: true, inbox_badge: false },
     }
@@ -53,8 +54,7 @@ mod tests {
         assert_eq!(row("windows"), json!({ "localDaemon": false, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
         assert_eq!(row("linux"), json!({ "localDaemon": true, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
         assert_eq!(row("freebsd"), row("linux"));
-        for os in ["ios", "android"] {
-            assert_eq!(row(os), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false, "inboxBadge": true }), "{os}");
-        }
+        assert_eq!(row("ios"), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": true, "remoteDaemon": false, "inboxBadge": true }));
+        assert_eq!(row("android"), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false, "inboxBadge": true }));
     }
 }
