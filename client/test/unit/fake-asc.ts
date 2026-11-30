@@ -9,6 +9,8 @@ export interface FakeBuild {
   version: string;
   processingState: string;
   beta: string;
+  /** buildBetaDetail.internalBuildState (default IN_BETA_TESTING) */
+  internalBeta?: string;
   /** buildAudienceType: APP_STORE_ELIGIBLE (default) / INTERNAL_ONLY / anything else; 'MISSING' leaves the field out */
   audience?: string;
 }
@@ -25,6 +27,8 @@ export interface FakeGroup {
   internal: boolean | null;
   publicLinkEnabled: boolean;
   publicLink: string | null;
+  /** hasAccessToAllBuilds (default false; null leaves the field out) */
+  allBuilds?: boolean | null;
 }
 export interface AscWorld {
   app: string;
@@ -92,7 +96,7 @@ function route(w: AscWorld, method: string, url: string, body: any, origin: stri
   }
   if ((m = /^\/v1\/apps\/([^/]+)\/betaGroups$/.exec(p))) {
     if (m[1] !== w.app) return nf;
-    return list(w.groups.map((g) => ({ type: 'betaGroups', id: g.id, attributes: { name: g.name, ...(g.internal === null ? {} : { isInternalGroup: g.internal }), publicLinkEnabled: g.publicLinkEnabled, publicLink: g.publicLink } })));
+    return list(w.groups.map((g) => ({ type: 'betaGroups', id: g.id, attributes: { name: g.name, ...(g.internal === null ? {} : { isInternalGroup: g.internal }), publicLinkEnabled: g.publicLinkEnabled, publicLink: g.publicLink, ...(g.allBuilds === null ? {} : { hasAccessToAllBuilds: g.allBuilds ?? false }) } })));
   }
   if (method === 'POST' && p === '/v1/betaGroups') {
     if (body.data.relationships.app.data.id !== w.app) return nf;
@@ -107,7 +111,7 @@ function route(w: AscWorld, method: string, url: string, body: any, origin: stri
   }
   if ((m = /^\/v1\/builds\/([^/]+)\/buildBetaDetail$/.exec(p))) {
     const b = w.builds.find((x) => x.id === m![1]);
-    return b ? { status: 200, body: { data: { type: 'buildBetaDetails', id: b.id, attributes: { externalBuildState: b.beta } } } } : nf;
+    return b ? { status: 200, body: { data: { type: 'buildBetaDetails', id: b.id, attributes: { externalBuildState: b.beta, internalBuildState: b.internalBeta ?? 'IN_BETA_TESTING' } } } } : nf;
   }
   if ((m = /^\/v1\/betaGroups\/([^/]+)\/relationships\/builds$/.exec(p))) {
     if (!w.groups.some((g) => g.id === m![1])) return nf;

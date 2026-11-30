@@ -32,7 +32,8 @@
 #        (altool, the same API key)
 #     6. moves each processed build on (app-store.mjs advance): a development build into the
 #        TestFlight group with the public link and to beta review, a release to App Store review;
-#        Apple's refusals become an issue
+#        Apple's refusals become an issue. With IOS_TESTFLIGHT=internal: only the development build,
+#        into the internal group 「内部验证」, nothing submitted for review
 #   A failure here never touches the desktop part, which is already out; the next round tries again.
 #
 # Local settings, never in the repository: a shell file at $CAVIL_MAC_RELEASE_CONF (default
@@ -49,6 +50,9 @@
 #   IOS_TEAM_ID=…         the Apple Developer team (10 characters)                         ┐ both, or neither (= no iPhone /
 #   IOS_APP_ID=…          the app's Apple ID in App Store Connect (a number)                ┘ iPad); they need the NOTARY_KEY_*
 #                         (the external TestFlight group 「公开链接」 is found, or created, by app-store.mjs)
+#   IOS_TESTFLIGHT=internal   the team only: development builds go into the internal TestFlight group
+#                         「内部验证」 (made by the maintainer), no public link, no review of any kind, releases
+#                         not uploaded at all. Unset or public = the two channels above
 #                         GITHUB_TOKEN_FILE's token then also needs Issues: read and write (Apple's refusals)
 #   WORK_DIR=…            checkout, logs, state (default ~/.local/share/cavil-mac-release)
 #   DMGBUILD_BIN=…        directory holding dmgbuild, when it is not on PATH
@@ -110,6 +114,7 @@ load_conf() {
     [ "$NOTARIZE" = true ] || die "iPhone / iPad needs the App Store Connect key (NOTARY_KEY_FILE, NOTARY_KEY_ID, NOTARY_ISSUER)"
     IOS=true
   fi
+  case "${IOS_TESTFLIGHT:-public}" in public|internal) ;; *) die "IOS_TESTFLIGHT is public or internal, not: ${IOS_TESTFLIGHT}" ;; esac
   mkdir -p "$WORK_DIR/log"
 }
 
@@ -307,7 +312,7 @@ desktop_round() {
 # app-store.mjs with the App Store Connect key and the GitHub token; nothing secret on its command line.
 asc() {
   GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE")" ASC_KEY_FILE="$NOTARY_KEY_FILE" ASC_KEY_ID="$NOTARY_KEY_ID" ASC_ISSUER="$NOTARY_ISSUER" \
-    ASC_APP_ID="$IOS_APP_ID" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
+    ASC_APP_ID="$IOS_APP_ID" ASC_TESTFLIGHT="${IOS_TESTFLIGHT:-public}" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
 }
 
 # Build, sign and check the App Store ipa of <commit> as version <X.Y.Z>, build number <n>, into $IPA.

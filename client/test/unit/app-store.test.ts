@@ -209,6 +209,74 @@ describe('advance: TestFlight', () => {
   });
 });
 
+describe('internal mode: the team TestFlight group only (IOS_TESTFLIGHT=internal)', () => {
+  const both = () => [rel('0.5.3', sha('e')), rel('0.5.3-dev.650', sha('b'))];
+  const intGroup = (over: Record<string, unknown> = {}) => ({ id: 'grp-int', name: '内部验证', internal: true, publicLinkEnabled: false, publicLink: null, ...over });
+
+  it('plan: only the development build is uploaded, never a release', async () => {
+    const w = world();
+    const log = quiet();
+    expect(await plan({ asc: asc(w), app: w.app, releases: both(), ...repo({ [sha('e')]: 600 }), log, internal: true })).toEqual({ channel: 'dev', tag: 'client/v0.5.3-dev.650', version: '0.5.3-dev.650', sha: sha('b'), short: '0.5.3', build: '650' });
+    // the same releases in the default mode: the release goes first
+    expect((await plan({ asc: asc(w), app: w.app, releases: both(), ...repo({ [sha('e')]: 600 }), log }))?.channel).toBe('stable');
+  });
+
+  it('a processed build: into 「内部验证」 with What to Test; no external group, no public link, no review of any kind — once', async () => {
+    const w = world({ groups: [world().groups[0], intGroup()], builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }], versions: [] });
+    // the release's build is there too: in the default mode it would get an App Store version and a submission
+    w.builds.push({ id: 'b600', train: '0.5.3', version: '600', processingState: 'VALID', beta: 'IN_BETA_TESTING' });
+    const log = quiet();
+    expect(await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({ [sha('e')]: 600 }), log, internal: true })).toEqual([]);
+    expect(w.writes).toEqual(['POST /v1/betaGroups/grp-int/relationships/builds', 'POST /v1/betaBuildLocalizations']);
+    expect(w.groupBuilds).toEqual(['b650']);
+    expect(w.betaLocs).toMatchObject([{ build: 'b650', locale: 'zh-Hans' }]);
+    expect(w.betaSubs).toEqual([]);
+    expect(w.versions).toEqual([]);
+    expect(w.subs).toEqual([]);
+    expect(log.lines.join('\n')).toMatch(/构建 650 已加进 TestFlight 内部测试群组「内部验证」/);
+    const n = w.writes.length;
+    await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({ [sha('e')]: 600 }), log: quiet(), internal: true });
+    expect(w.writes.length).toBe(n);
+  });
+
+  it('a group that already gets every build: nothing added, What to Test still written', async () => {
+    const w = world({ groups: [intGroup({ allBuilds: true })], builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    const log = quiet();
+    await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({ [sha('e')]: 600 }), log, internal: true });
+    expect(w.writes).toEqual(['POST /v1/betaBuildLocalizations']);
+    expect(log.lines.join('\n')).toMatch(/自动拿到所有构建/);
+  });
+
+  it('a "TestFlight Internal Only" build is fine here; an invalid one is reported', async () => {
+    const w = world({ groups: [intGroup()], builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION', audience: 'INTERNAL_ONLY' }] });
+    expect(await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({}), log: quiet(), internal: true })).toEqual([]);
+    expect(w.groupBuilds).toEqual(['b650']);
+    w.builds[0].processingState = 'INVALID';
+    expect((await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({}), log: quiet(), internal: true })).map((p) => p.key)).toEqual(['build:b650']);
+  });
+
+  it('no internal group of that name, only an external one, two, or one whose kind or build access cannot be read: nothing written, never created', async () => {
+    for (const groups of [[], [intGroup({ internal: false })], [intGroup(), intGroup({ id: 'g2' })], [intGroup({ internal: null })], [intGroup({ allBuilds: null })]]) {
+      const w = world({ groups, builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+      const log = quiet();
+      await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({}), log, internal: true });
+      // it reached the group list and said why it stopped
+      expect(log.lines.join('\n'), JSON.stringify(groups)).toMatch(/内部验证/);
+      expect(w.writes, JSON.stringify(groups)).toEqual([]);
+    }
+  });
+
+  it('still processing, missing export compliance, or an internal state it does not know: no write', async () => {
+    for (const internalBeta of ['PROCESSING', 'MISSING_EXPORT_COMPLIANCE', 'IN_EXPORT_COMPLIANCE_REVIEW', 'EXPIRED', 'SOMETHING_NEW', 'READY_FOR_BETA_SUBMISSION']) {
+      const w = world({ groups: [intGroup()], builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION', internalBeta }] });
+      const log = quiet();
+      await advance({ asc: asc(w), app: w.app, releases: both(), ...repo({}), log, internal: true });
+      expect(log.lines.length, internalBeta).toBeGreaterThan(0);
+      expect(w.writes, internalBeta).toEqual([]);
+    }
+  });
+});
+
 describe('advance: the App Store', () => {
   const stable = () => [rel('0.5.3', sha('b'))];
   const built = (over: Partial<AscWorld> = {}) => world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'IN_BETA_TESTING' }], ...over });
@@ -621,6 +689,21 @@ save(); process.stderr.write('fake gh: ' + a.join(' ')); process.exit(1);
     const st = JSON.parse(readFileSync(s.state, 'utf8'));
     expect(st.issues).toMatchObject([{ number: 900, labels: ['pending/human'] }]);
     expect(st.issues[0].body).toContain(itemMark('beta:b1'));
+  });
+
+  it('ASC_TESTFLIGHT=internal on the command line: the development build into 「内部验证」, nothing submitted; an unknown mode is refused', async () => {
+    const w = world({ groups: [{ id: 'grp-int', name: '内部验证', internal: true, publicLinkEnabled: false, publicLink: null }], builds: [{ id: 'b1', train: '0.5.3', version: '1', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    const s = setup(w, [rel('0.5.3-dev.1', 'x')]);
+    const r = await run(w, s, 'advance', { ASC_TESTFLIGHT: 'internal' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(w.writes).toEqual(['POST /v1/betaGroups/grp-int/relationships/builds', 'POST /v1/betaBuildLocalizations']);
+    const p = await run(w, setup(w, [rel('0.5.3', 'x'), rel('0.5.3-dev.2', 'x')]), 'plan', { ASC_TESTFLIGHT: 'internal' });
+    expect(p.status, p.stderr).toBe(0);
+    expect(JSON.parse(p.stdout)).toMatchObject({ channel: 'dev', build: '2' });
+    expect(p.stderr).toMatch(/内部验证模式/);
+    const bad = await run(w, s, 'plan', { ASC_TESTFLIGHT: 'Internal' });
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toMatch(/ASC_TESTFLIGHT 只能是 public 或 internal/);
   });
 
   it('App Store Connect may only be replaced by a loopback address; missing settings and arguments are refused', async () => {
