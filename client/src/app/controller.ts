@@ -13,7 +13,7 @@ import { isValidView, normalizeView, type ViewPatch } from '../shared/viewSettin
 import { normalizeMergePrefs, rememberMergeMethod } from '../shared/mergePrefs';
 import { DEFAULT_THEME_SETTING, THEME_SETTING, normalizeThemeSetting, resolveTheme, windowScheme, type SystemScheme, type ThemeSetting } from '../shared/theme';
 import { nestSaid, noteBackendLang, readSaid, saidText, t, tKey, zhKey, DEFAULT_LANG_SETTING, LANG_SETTING, normalizeLangSetting, preferredLanguages, resolveLang, setLang, type Lang, type Said } from '../shared/i18n';
-import { normalizeAutopilotConfirm, normalizeClearAllOnActivate, normalizeGithubActivity, normalizeGithubActivityMarkRead, normalizeLaneFolds, normalizeMineFilter, normalizeNotifyScope, normalizeTableFolds, setFold, setLaneFold, setMineFilter } from '../shared/uiPrefs';
+import { normalizeAutopilotConfirm, normalizeBackgroundRefresh, normalizeClearAllOnActivate, normalizeGithubActivity, normalizeGithubActivityMarkRead, normalizeLaneFolds, normalizeMineFilter, normalizeNotifyScope, normalizeTableFolds, setFold, setLaneFold, setMineFilter } from '../shared/uiPrefs';
 import { normalizeRepoOrder, reorderRepos } from '../shared/repoOrder';
 import { changeKey, repairKeys, type CustomKeys } from '../renderer/shortcuts';
 import { handOffCommentFor, normalizeHandoff, type Handoff } from '../shared/handoff';
@@ -331,6 +331,8 @@ function normalizeBlockedLabels(raw: unknown, blocked: string): BlockedLabels {
   return { blocked, flow: typeof r.flow === 'string' && r.flow.trim() ? r.flow.trim() : DEFAULT_BLOCKED_LABELS.flow };
 }
 const CLEAR_ALL_ON_ACTIVATE = 'clearAllOnActivate';
+/** GitHub#779: a phone's 「后台提醒」, kept on this device */
+const BACKGROUND_REFRESH = 'backgroundRefresh';
 /** GitHub#545: reads of changes failing this many rounds in a row: the source is read in full */
 const DELTA_FAILS_MAX = 3;
 /** GitHub#373: which pending items remind ('all' / 'mine'), kept on this machine */
@@ -742,6 +744,7 @@ export class Controller {
       // GitHub#487: what was saved, made usable; reading never writes it back (the next change writes the repaired keys)
       ...((r) => ({ shortcutKeys: r.keys as Record<string, ShortcutKeySpec>, shortcutDropped: r.dropped }))(repairKeys(this.cache.getSetting<unknown>(SHORTCUT_KEYS, null))),
       clearAllOnActivate: normalizeClearAllOnActivate(this.cache.getSetting<unknown>(CLEAR_ALL_ON_ACTIVATE, false)),
+      backgroundRefresh: normalizeBackgroundRefresh(this.cache.getSetting<unknown>(BACKGROUND_REFRESH, true)),
       notifyScope,
       githubActivity: normalizeGithubActivity(this.cache.getSetting<unknown>(GITHUB_ACTIVITY, false)),
       githubActivityMarkRead: normalizeGithubActivityMarkRead(this.cache.getSetting<unknown>(GITHUB_ACTIVITY_MARK_READ, false)),
@@ -887,7 +890,19 @@ export class Controller {
     this.refreshTabs();
   }
 
+  /** GitHub#779: `start` is over (signed in and read once, or asking for a sign-in): a background run waits for it */
+  private startedDone!: () => void;
+  private started: Promise<void> = new Promise((r) => (this.startedDone = r));
+
   async start(): Promise<void> {
+    try {
+      await this.startInner();
+    } finally {
+      this.startedDone();
+    }
+  }
+
+  private async startInner(): Promise<void> {
     void this.readSystem();
     void this.readCapabilities();
     void this.readLoginItem();
@@ -1247,6 +1262,8 @@ export class Controller {
     // cleared badge does not wait behind a notification the system is still answering
     this.desktopEra++;
     this.desktopCalls = Promise.resolve();
+    // GitHub#779: notifications a background run could not send belonged to that account too
+    this.held = [];
     this.badge();
   }
 
@@ -1430,14 +1447,33 @@ export class Controller {
     return this.liveSources(ctx).some((k) => carriers.includes(k));
   }
 
-  private notify(make: () => Alert | null): void {
+  /**
+   * GitHub#779: the background run going on now (null: none). While it is set, the notifications its round decides are
+   * held (`held`) instead of sent, and go out only at its end, marked with the run: the shell shows them only while the
+   * system has not ended that run. Whatever it refused (`expired`) — or a round that ended while no run was open any
+   * more — stays held and goes out with the next round, whoever runs it; each is checked again right before it goes.
+   */
+  private bgRun: number | null = null;
+  private held: (() => Alert | null)[] = [];
+
+  private notify(make: () => Alert | null, run?: number): void {
+    if (this.bgRun !== null && run === undefined) {
+      this.held.push(make);
+      return;
+    }
     const era = this.desktopEra;
     this.toDesktop((d) => {
       const a = make();
-      return a ? d.notify(a) : null;
+      return a ? d.notify(a, run) : null;
     })?.then(
       (r) => {
-        if (r && r.current()) this.reportNotification(r.answer);
+        if (!r || !r.current()) return;
+        // the run was over when it got there: not shown, so it goes out again next round
+        if (!r.answer.ok && r.answer.expired) {
+          this.held.push(make);
+          return;
+        }
+        this.reportNotification(r.answer);
       },
       (e) => {
         if (era === this.desktopEra) this.reportNotification({ ok: false, error: (e as Error).message ?? String(e) });
@@ -1450,6 +1486,8 @@ export class Controller {
    * read is only its baseline: no notification, no summary, nothing unread (GitHub#251).
    */
   private observePending(fresh: SourceSnapshot[], viewer: string | null, activity: Map<string, ActivityAlert> = new Map()): void {
+    // GitHub#779: what an earlier background run could not send goes out with this round (outside a background run)
+    if (this.bgRun === null) for (const make of this.held.splice(0)) this.notify(make);
     // GitHub#373: whose reminders — the login as this round read it (a change is recomputed silently)
     this.pending.setAudience({ scope: this.state.notifyScope, viewer });
     const change = this.pending.observe(fresh, this.state.sources.map((s) => s.key));
@@ -1771,6 +1809,8 @@ export class Controller {
       v = null;
     }
     this.set({ capabilities: v });
+    // GitHub#779: the shell asks the system for background wake-ups only once told the setting
+    if (v?.backgroundRefresh) this.toDesktop((d) => d.setBackgroundRefresh?.(this.state.backgroundRefresh) ?? null)?.catch(() => {});
   }
 
   private async readLoginItem(): Promise<void> {
@@ -1861,6 +1901,52 @@ export class Controller {
     }
   }
 
+  /**
+   * GitHub#779: the phone's system woke the app in the background for a short while (about 30 s): one ordinary round —
+   * the same reads, the same "what became pending", the same icon number as in front — then the notifications it
+   * decided are handed to the shell marked with the run, and the shell is told the run is done. Who owns what, at every
+   * step (one rule: the newest wake-up owns the round and the held notifications; an older one only ends itself):
+   *   wake-up              `bgRun` = this run at once — from then on every notification decided is held, not sent
+   *   start under way      waited for (the system may have launched the app for this run)
+   *   not signed in / off  done, not finished; `bgRun` let go if still this run's
+   *   the round            the one sync round (`syncNow`): a newer wake-up during it shares it and queues one more read
+   *   after the round      a newer wake-up came meanwhile (`bgRun` is not this run): done, not finished, nothing touched —
+   *                        the newer one hands over what is held
+   *   hand-over            the shell's earlier answers are waited for first (a notification refused for an earlier run
+   *                        is back among the held ones by then), then every held one goes out marked with this run; the
+   *                        shell hands it to the system only while the run is open (src-tauri/src/bg_refresh.rs
+   *                        `deliver`, after the permission question too) — refused ones come back to the held ones
+   *   done                 finished only when the round read every source and nothing was refused
+   *   sign-out             the held ones are dropped with the account (`dropMirror`)
+   * Whatever stays held goes out with the next round, background or in front (`observePending`), checked again first.
+   */
+  private async backgroundRound(run: number): Promise<void> {
+    let finished = false;
+    this.bgRun = run;
+    const mine = () => this.bgRun === run;
+    try {
+      await this.started;
+      if (mine() && this.signedIn && this.state.backgroundRefresh) {
+        await this.syncNow();
+        if (mine()) {
+          await this.desktopSettled();
+          if (mine()) {
+            this.bgRun = null;
+            for (const make of this.held.splice(0)) this.notify(make, run);
+            await this.desktopSettled();
+            const s = this.state.sync;
+            finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok) && this.held.length === 0;
+          }
+        }
+      }
+    } catch {
+      finished = false;
+    } finally {
+      if (mine()) this.bgRun = null;
+    }
+    await this.deps.desktop?.backgroundDone?.(run, finished).catch(() => false);
+  }
+
   stopDesktopEvents(): void {
     this.eventsRunning = false;
   }
@@ -1880,6 +1966,10 @@ export class Controller {
       // GitHub#778: a phone's app came back to the foreground — what it shows may be old: a round now, not at the next
       // beat (`syncNow`: a round already running takes it over, as for every other ask)
       if (this.signedIn) void this.syncNow();
+      return;
+    }
+    if (ev.kind === 'backgroundRefresh') {
+      void this.backgroundRound(ev.run);
       return;
     }
     if (ev.kind === 'tick') {
@@ -2719,6 +2809,14 @@ export class Controller {
   }
 
   /** GitHub#369: switching to the window takes back every delivered notification (true) or none (false, the default). Anything but a boolean is ignored. */
+  /** GitHub#779: a phone's 「后台提醒」: off, the shell takes back every wake-up it asked for. Anything but a boolean is ignored. */
+  setBackgroundRefresh(on: unknown): void {
+    if (typeof on !== 'boolean' || on === this.state.backgroundRefresh) return;
+    this.cache.setSetting(BACKGROUND_REFRESH, on);
+    this.set({ backgroundRefresh: on });
+    if (this.state.capabilities?.backgroundRefresh) this.toDesktop((d) => d.setBackgroundRefresh?.(on) ?? null)?.catch(() => {});
+  }
+
   setClearAllOnActivate(on: unknown): void {
     if (typeof on !== 'boolean' || on === this.state.clearAllOnActivate) return;
     this.cache.setSetting(CLEAR_ALL_ON_ACTIVATE, on);

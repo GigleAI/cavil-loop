@@ -217,6 +217,8 @@ export interface CavilApi {
   resetShortcutKeys(): Promise<void>;
   /** whether switching to the window takes back every delivered notification (GitHub#369) */
   setClearAllOnActivate(on: boolean): Promise<void>;
+  /** GitHub#779: a phone's 「后台提醒」 */
+  setBackgroundRefresh(on: boolean): Promise<void>;
   /** which pending items remind: every one, or only the signed-in account's (GitHub#373) */
   setNotifyScope(scope: NotifyScope): Promise<void>;
   /** GitHub#713 */

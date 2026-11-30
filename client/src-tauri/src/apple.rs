@@ -330,3 +330,218 @@ pub fn shown_badge() -> i64 {
         n as i64
     }
 }
+
+// ---- GitHub#779, iOS: the background reminder (the rule each wake-up follows: crate::bg_refresh) ----------------
+
+// BGTaskScheduler lives in the BackgroundTasks framework; it is reached by name below, so only the link is needed
+#[cfg(target_os = "ios")]
+#[link(name = "BackgroundTasks", kind = "framework")]
+extern "C" {}
+
+/// What one wake-up holds on to until it is completed: the system's task, or (test mode) a UIKit background task.
+#[cfg(target_os = "ios")]
+enum Wake {
+    System(Retained<objc2::runtime::AnyObject>),
+    /// test mode only: `desktop::bg_proxy` — the same run, with UIKit's background time instead of the system's task
+    Proxy(usize),
+}
+
+// SAFETY: BGTask's completion and UIKit's endBackgroundTask may be called from any thread (Apple's documentation);
+// nothing else is done with the object
+#[cfg(target_os = "ios")]
+unsafe impl Send for Wake {}
+
+#[cfg(target_os = "ios")]
+static RUNS: Mutex<Option<crate::bg_refresh::Runs<Wake>>> = Mutex::new(None);
+
+/// GitHub#779: what the app tells iOS its refresh task is called: the bundle id + `.refresh` (Info.ios.plist lists the
+/// same name — tests/unit checks the two agree)
+#[cfg(target_os = "ios")]
+fn refresh_id() -> Option<Retained<NSString>> {
+    let b = NSBundle::mainBundle().bundleIdentifier()?;
+    Some(NSString::from_str(&format!("{b}.refresh")))
+}
+
+#[cfg(target_os = "ios")]
+fn scheduler() -> Option<Retained<objc2::runtime::AnyObject>> {
+    let cls = objc2::runtime::AnyClass::get(c"BGTaskScheduler")?;
+    unsafe { msg_send![cls, sharedScheduler] }
+}
+
+#[cfg(target_os = "ios")]
+fn complete(w: Wake, ok: bool) {
+    match w {
+        Wake::System(task) => unsafe {
+            let () = msg_send![&*task, setTaskCompletedWithSuccess: Bool::new(ok)];
+        },
+        Wake::Proxy(id) => end_ui_background(id),
+    }
+}
+
+/// One wake-up begins: the older one still open is completed as not finished; `on_wake` gets the run's number.
+#[cfg(target_os = "ios")]
+fn wake(w: Wake, on_wake: &(dyn Fn(u64) + Send + Sync)) -> u64 {
+    let (id, older) = RUNS.lock().unwrap().get_or_insert_with(Default::default).start(w);
+    if let Some(o) = older {
+        complete(o, false);
+    }
+    on_wake(id);
+    id
+}
+
+/// The system says time is up: the open run is completed as not finished. Returns its number.
+#[cfg(target_os = "ios")]
+fn expire() -> Option<u64> {
+    let (id, w) = RUNS.lock().unwrap().as_mut()?.expire()?;
+    complete(w, false);
+    Some(id)
+}
+
+/// GitHub#779: one notification of background run `run`. The permission question is waited for as `notify` does; the
+/// request goes to the system only if the run is still open then, in one step with that check (`bg_refresh::deliver`).
+/// None: the run was over, nothing handed over.
+#[cfg(target_os = "ios")]
+pub async fn notify_in_run(run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), String>> {
+    if !bundled() {
+        return Some(Err(cavil_core::i18n::tr("未打包的开发版不能发系统通知", &[])));
+    }
+    let asked = async {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_permission()).await;
+    };
+    let answered = crate::bg_refresh::deliver(&RUNS, run, asked, || add_request(id, title, body)).await?;
+    Some(match tokio::time::timeout(std::time::Duration::from_secs(15), answered).await {
+        Ok(Ok(r)) => r,
+        _ => Err(cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[])),
+    })
+}
+
+/// GitHub#779, test mode (no real notification): the same one-step check, with nothing to ask and nothing handed over.
+#[cfg(target_os = "ios")]
+pub async fn record_in_run(run: u64) -> bool {
+    crate::bg_refresh::deliver(&RUNS, run, async {}, || ()).await.is_some()
+}
+
+/// The window finished run `id` (`finished`: the round read through). False: that run is not open any more.
+#[cfg(target_os = "ios")]
+pub fn bg_done(id: u64, finished: bool) -> bool {
+    let w = RUNS.lock().unwrap().as_mut().and_then(|r| r.finish(id));
+    match w {
+        Some(w) => {
+            complete(w, finished);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Called once at start, before launching ends (iOS refuses a handler registered later): every wake-up of the refresh
+/// task goes to `on_wake` (the run's number); `on_expire` hears when the system ended one before the window was done.
+/// Err: the system would not take the handler (its words, or ours).
+#[cfg(target_os = "ios")]
+pub fn bg_register(on_wake: impl Fn(u64) + Send + Sync + 'static, on_expire: impl Fn(u64) + Send + Sync + 'static) -> Result<(), String> {
+    use objc2::runtime::AnyObject;
+    let id = refresh_id().ok_or_else(|| "no bundle id (an unbundled build)".to_string())?;
+    let sched = scheduler().ok_or_else(|| "BGTaskScheduler is not there".to_string())?;
+    let on_expire: std::sync::Arc<dyn Fn(u64) + Send + Sync> = std::sync::Arc::new(on_expire);
+    let handler = RcBlock::new(move |task: std::ptr::NonNull<AnyObject>| {
+        // SAFETY: the system hands a valid BGTask; retained here until it is completed
+        let Some(task) = (unsafe { Retained::retain(task.as_ptr()) }) else { return };
+        let ex = on_expire.clone();
+        let expired = RcBlock::new(move || {
+            if let Some(id) = expire() {
+                ex(id);
+            }
+        });
+        unsafe {
+            let () = msg_send![&*task, setExpirationHandler: &*expired];
+        }
+        wake(Wake::System(task), &on_wake);
+    });
+    let ok: Bool = unsafe {
+        msg_send![&*sched, registerForTaskWithIdentifier: &*id, usingQueue: std::ptr::null::<AnyObject>(), launchHandler: &*handler]
+    };
+    if ok.as_bool() {
+        Ok(())
+    } else {
+        Err("the system did not take the handler (is the name listed in Info.plist?)".to_string())
+    }
+}
+
+/// Ask iOS for the next wake-up, no earlier than `after_secs` from now (`on`), or take every asked one back (`!on`).
+/// iOS decides when, if at all. Err: its words.
+#[cfg(target_os = "ios")]
+pub fn bg_schedule(on: bool, after_secs: f64) -> Result<(), String> {
+    use objc2::rc::Allocated;
+    use objc2::runtime::{AnyClass, AnyObject};
+    let id = refresh_id().ok_or_else(|| "no bundle id (an unbundled build)".to_string())?;
+    let sched = scheduler().ok_or_else(|| "BGTaskScheduler is not there".to_string())?;
+    if !on {
+        unsafe {
+            let () = msg_send![&*sched, cancelTaskRequestWithIdentifier: &*id];
+        }
+        return Ok(());
+    }
+    let cls = AnyClass::get(c"BGAppRefreshTaskRequest").ok_or_else(|| "BGAppRefreshTaskRequest is not there".to_string())?;
+    let date_cls = AnyClass::get(c"NSDate").ok_or_else(|| "NSDate is not there".to_string())?;
+    unsafe {
+        let req: Allocated<AnyObject> = msg_send![cls, alloc];
+        let req: Option<Retained<AnyObject>> = msg_send![req, initWithIdentifier: &*id];
+        let req = req.ok_or_else(|| "the request could not be made".to_string())?;
+        let at: Option<Retained<AnyObject>> = msg_send![date_cls, dateWithTimeIntervalSinceNow: after_secs];
+        let () = msg_send![&*req, setEarliestBeginDate: at.as_deref()];
+        let mut err: *mut NSError = std::ptr::null_mut();
+        let ok: Bool = msg_send![&*sched, submitTaskRequest: &*req, error: &mut err];
+        if ok.as_bool() {
+            Ok(())
+        } else {
+            Err(describe(err).unwrap_or_else(|| "refused without a reason".to_string()))
+        }
+    }
+}
+
+/// Test mode only (`desktop::bg_proxy`): begin UIKit's background time (about 30 s) for a run that starts later
+/// (`bg_proxy_wake`). When it runs out the open run expires (`on_expire`), or — not started yet — it simply ends.
+/// None: UIKit gave none.
+#[cfg(target_os = "ios")]
+pub fn bg_proxy_begin(on_expire: impl Fn(u64) + Send + Sync + 'static) -> Option<usize> {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let cls = AnyClass::get(c"UIApplication")?;
+    let mine = std::sync::Arc::new(AtomicUsize::new(0));
+    let m = mine.clone();
+    let expired = RcBlock::new(move || match expire() {
+        Some(id) => on_expire(id),
+        None => end_ui_background(m.load(Ordering::SeqCst)),
+    });
+    let bg: usize = unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return None;
+        }
+        msg_send![app, beginBackgroundTaskWithExpirationHandler: &*expired]
+    };
+    // UIBackgroundTaskInvalid
+    if bg == 0 {
+        return None;
+    }
+    mine.store(bg, Ordering::SeqCst);
+    Some(bg)
+}
+
+/// Test mode only: the run held by `bg_proxy_begin`'s background time `bg` starts.
+#[cfg(target_os = "ios")]
+pub fn bg_proxy_wake(bg: usize, on_wake: impl Fn(u64) + Send + Sync + 'static) -> u64 {
+    wake(Wake::Proxy(bg), &on_wake)
+}
+
+#[cfg(target_os = "ios")]
+fn end_ui_background(bg: usize) {
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(cls) = AnyClass::get(c"UIApplication") else { return };
+    unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if !app.is_null() {
+            let () = msg_send![app, endBackgroundTask: bg];
+        }
+    }
+}

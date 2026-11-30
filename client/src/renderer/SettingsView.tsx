@@ -26,6 +26,7 @@ import { ShortcutSettings } from './ShortcutSettings';
 import { CardMore, SettingsMore } from './SettingsMore';
 import { InfoTip } from './InfoTip';
 import { clientIdKindProblem } from '../shared/appKind';
+import { jumpTo } from './settingsJump';
 
 /**
  * GitHub#591: which cards are 高级 — kept in the 「高级设置」 block at the bottom of the page, folded each time Settings
@@ -168,6 +169,8 @@ export function SettingsView({
   const remoteDaemon = caps ? caps.remoteDaemon : true;
   const selfUpdate = caps ? caps.selfUpdate : true;
   const loginItem = caps ? caps.launchAtLogin : true;
+  // GitHub#779: a phone's background reminder (the system wakes the app now and then)
+  const backgroundRefresh = caps ? caps.backgroundRefresh : false;
   // GitHub#713: GitHub does not let a GitHub App's sign-in read the notification inbox
   const appOnly = state.signedInAppKind === 'github-app';
   // GitHub#591: the 「高级设置」 block, folded each time Settings opens; going to a card in it opens it first
@@ -178,11 +181,11 @@ export function SettingsView({
     if (advanced.includes(id) && !advOpen) {
       scrollTo.current = id;
       setAdvOpen(true);
-    } else document.getElementById(id)?.scrollIntoView({ block: 'start' });
+    } else jumpTo(id);
   };
   useEffect(() => {
     if (!advOpen || !scrollTo.current) return;
-    document.getElementById(scrollTo.current)?.scrollIntoView({ block: 'start' });
+    jumpTo(scrollTo.current);
     scrollTo.current = null;
   }, [advOpen]);
   useEffect(() => {
@@ -195,7 +198,7 @@ export function SettingsView({
     }
     if (intent.what === 'pick') setPicking(true);
     else inputBox.current?.focus();
-    document.getElementById('set-sources')?.scrollIntoView({ block: 'start' });
+    jumpTo('set-sources');
     onIntentTaken?.();
   }, [intent?.seq]);
   const titles = new Map(data.projects.map((p) => [p.key, p.title]));
@@ -469,6 +472,20 @@ export function SettingsView({
             </InfoTip>
           </label>
         )}
+        {backgroundRefresh && (
+          <label className="row small">
+            <input
+              type="checkbox"
+              data-testid="background-refresh"
+              checked={state.backgroundRefresh}
+              onChange={(e) => api().setBackgroundRefresh(e.target.checked)}
+            />
+            {t('后台提醒')}
+            <InfoTip testid="background-refresh-help" textTestid="background-refresh-note">
+              {t('开着时，系统空闲时会偶尔唤醒 App 查一次，有新的待处理条目就发通知、更新图标上的数字；唤醒时机由系统决定，不保证及时。')}
+            </InfoTip>
+          </label>
+        )}
         {/* GitHub#591: the less used option of this card */}
         <CardMore testid="pending-card-more" what={t('切到 App 时收起全部系统通知')}>
           <label className="row small">
@@ -668,7 +685,7 @@ function WindowsDaemonNote() {
         </span>
       </div>
       <div className="row">
-        <button data-testid="daemon-go-remote" onClick={() => document.getElementById('set-remote')?.scrollIntoView({ block: 'start' })}>
+        <button data-testid="daemon-go-remote" onClick={() => jumpTo('set-remote')}>
           {t('去接远程 daemon')}
         </button>
       </div>

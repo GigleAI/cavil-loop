@@ -17,8 +17,11 @@ export type Alert =
   | { kind: 'item'; key: string; url: string; title: string; body: string }
   | { kind: 'summary'; title: string; body: string };
 
-/** What the system did with one notification. */
-export type Delivery = { ok: true } | { ok: false; error: string };
+/**
+ * What the system did with one notification. `expired` (GitHub#779): handed over for a background run the system had
+ * already ended — the shell did not show it, so it is sent again with the next round.
+ */
+export type Delivery = { ok: true } | { ok: false; error: string; expired?: true };
 
 /** Something the shell tells the window: time for a sync round, a notification was clicked, or the updater changed. */
 export type DesktopEvent =
@@ -32,11 +35,16 @@ export type DesktopEvent =
   /** GitHub#778: a phone's app came back to the foreground (it was in the background): a sync round now */
   | { kind: 'resumed' }
   /** GitHub#397: the shell's "close" key (macOS: the menu's ⌘W): the tab in front closes, or — none in front — the window */
-  | { kind: 'closeTab' };
+  | { kind: 'closeTab' }
+  /** GitHub#779: a phone's system woke the app in the background (run `run`): one round, then `backgroundDone` */
+  | { kind: 'backgroundRefresh'; run: number };
 
 export interface Desktop {
-  /** resolves with what the system did (macOS may refuse: not allowed in System Settings) */
-  notify(a: Alert): Promise<Delivery>;
+  /**
+   * resolves with what the system did (macOS may refuse: not allowed in System Settings). `run` (GitHub#779): sent by
+   * background run `run` — the shell shows it only while that run is still open, otherwise answers `expired`
+   */
+  notify(a: Alert, run?: number): Promise<Delivery>;
   /** 0 clears the badge */
   setBadge(count: number): Promise<void>;
   /** take back this app's notifications still in Notification Center (GitHub#185) */
@@ -76,6 +84,13 @@ export interface Desktop {
   system?(): Promise<DesktopSystem>;
   /** GitHub#777: what this device can do (absent, or anything not exactly that shape: not said — every part shown as before) */
   capabilities?(): Promise<Capabilities>;
+  /**
+   * GitHub#779: background run `run` is done (`finished`: its round read through); the shell ends the system's task and
+   * asks for the next wake-up. False: that run was not open any more (the system ended it first).
+   */
+  backgroundDone?(run: number, finished: boolean): Promise<boolean>;
+  /** GitHub#779: the 「后台提醒」 setting, said at start and on every change (only where the device has it) */
+  setBackgroundRefresh?(on: boolean): Promise<void>;
 }
 
 /** GitHub#577: the systems the window words some things differently for */
