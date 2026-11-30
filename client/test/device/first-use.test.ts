@@ -354,5 +354,36 @@ if (device === 'ios') {
         rmSync(dir, { recursive: true, force: true });
       }
     }, 2 * LIMIT_MS + 30_000);
+
+    it('refuses the sign-in check unless test mode points both GitHub addresses at the loopback fake', async () => {
+      expect(existsSync(bin), `${bin} (build it: cd src-tauri && cargo build -p cavil-loop-client)`).toBe(true);
+      const bare = { ...process.env };
+      for (const k of ['CAVIL_CLIENT_TEST_MODE', 'CAVIL_CLIENT_TEST_API', 'CAVIL_CLIENT_TEST_WEB']) delete bare[k];
+      const cases: Array<[string, Record<string, string>]> = [
+        ['test mode, both addresses missing', { CAVIL_CLIENT_TEST_MODE: '1' }],
+        ['test mode, the web address missing', { CAVIL_CLIENT_TEST_MODE: '1', CAVIL_CLIENT_TEST_API: fake.api }],
+        ['test mode, the API address missing', { CAVIL_CLIENT_TEST_MODE: '1', CAVIL_CLIENT_TEST_WEB: fake.web }],
+        ['no test mode (github.com)', { CAVIL_CLIENT_TEST_API: fake.api, CAVIL_CLIENT_TEST_WEB: fake.web }],
+      ];
+      const display = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+      const [cmd, args] = display ? [bin, []] : ['xvfb-run', ['-a', bin]];
+      const before = fake.log.length;
+      for (const [what, extra] of cases) {
+        const dir = mkdtempSync(join(tmpdir(), 'cavil-first-use-'));
+        try {
+          const env = { ...bare, ...extra, LANG: 'en_US.UTF-8', CAVIL_CLIENT_USER_DATA: join(dir, 'profile'), CAVIL_CLIENT_TEST_CREDENTIAL_FILE: join(dir, 'cred') };
+          const r = await runUntilLine(cmd, [...args, `--smoke-test=signin:${SOURCE}`], env);
+          expect(r.ok, `${what}: ${tail(r)}`).toBe(false);
+          expect(r.line, what).toMatch(/^CAVIL_SMOKE_FAIL .*(test mode|测试模式)/);
+          // refused before any profile was opened
+          expect(existsSync(join(dir, 'profile')), what).toBe(false);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+      // nothing reached the fake either (and the real GitHub is never asked: the app quit first)
+      expect(fake.log.length).toBe(before);
+      // the same start with both loopback addresses does go through: the first test above
+    }, 4 * 30_000);
   });
 }

@@ -17,5 +17,6 @@
   "{e}（已自动重试 {n} 次）": { "one": "{e} (retried automatically {n} time)", "other": "{e} (retried automatically {n} times)" },
   "测试模式只允许把 GitHub 地址指向本机回环地址": "Test mode only lets the GitHub addresses point at this computer's loopback address",
   "不是 Release 附件的接口地址：{url}": "Not the API address of a release attachment: {url}",
-  "快照缺少 {field}": "The snapshot has no {field}"
+  "快照缺少 {field}": "The snapshot has no {field}",
+  "自动登录检查只能在测试模式下、对本机回环地址的假 GitHub 运行": "The automatic sign-in check runs only in test mode, against a fake GitHub on this computer's loopback address"
 }

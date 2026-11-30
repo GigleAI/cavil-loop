@@ -155,7 +155,6 @@ async fn backend(app: tauri::AppHandle, state: tauri::State<'_, AppState>, cmd: 
 /// Test mode only: the flow signs in, and only a loopback fake GitHub may be signed in to by a check.
 struct SmokeFlow {
     source: Option<String>,
-    test_mode: bool,
 }
 
 /// The window is up. Under `--smoke-test` (the packaged-app check): it mounted and
@@ -171,12 +170,9 @@ fn mounted(app: tauri::AppHandle, flow: tauri::State<'_, SmokeFlow>, detail: Str
     smoke_note(&format!("mounted: {detail}"));
     let ok = detail.starts_with("mounted");
     let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    // the flow was checked at start (run: test mode, both addresses loopback) — otherwise the app is not up
     if let (true, Some(source)) = (ok, &flow.source) {
-        if flow.test_mode {
-            return json!({ "flow": "signin", "source": source });
-        }
-        smoke_result(&app, false, &format!("{target} the sign-in check runs in test mode only"));
-        return json!(true);
+        return json!({ "flow": "signin", "source": source });
     }
     smoke_result(&app, ok, &format!("{target} tauri {} {detail}", tauri::VERSION));
     json!(true)
@@ -383,6 +379,19 @@ pub fn run() {
         }
     };
     let smoke = smoke();
+    // GitHub#778: the sign-in check signs in and reads by itself — against a loopback fake GitHub only, checked
+    // before any profile is opened
+    if smoke && smoke_source().is_some() {
+        if let Err(e) = cavil_core::platform::smoke_signin_allowed(&selection) {
+            let line = format!("CAVIL_SMOKE_FAIL {e}");
+            eprintln!("{line}");
+            smoke_note(&line);
+            if let Some(out) = smoke_out() {
+                let _ = std::fs::write(out, format!("{line}\n"));
+            }
+            std::process::exit(2);
+        }
+    }
     let notify_check = notify_check();
     let hidden = hidden_start();
     // the smoke test's / notification check's throw-away profile: removed again when the app exits
@@ -396,9 +405,9 @@ pub fn run() {
     // test mode: files the daemon section asked the system to open (GitHub#314)
     let daemon_opened = if selection.test_mode { env.get("CAVIL_CLIENT_TEST_DAEMON_OPENED_FILE").map(PathBuf::from) } else { None };
 
-    let flow = SmokeFlow { source: smoke_source(), test_mode: selection.test_mode };
+    let flow = SmokeFlow { source: smoke_source() };
     if smoke {
-        smoke_note(&format!("start: flow={:?} test_mode={}", flow.source, flow.test_mode));
+        smoke_note(&format!("start: flow={:?} test_mode={}", flow.source, selection.test_mode));
     }
     // the sign-in check (GitHub#778) waits for a person's steps against the fake: longer than the start-up check
     let smoke_ms = if flow.source.is_some() { 180_000 } else { 30_000 };

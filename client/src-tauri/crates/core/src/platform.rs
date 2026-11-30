@@ -245,3 +245,63 @@ pub fn select(os: &str, env: &std::collections::HashMap<String, String>) -> Resu
     let opened_file = if test_mode { env.get("CAVIL_CLIENT_TEST_OPENED_FILE").map(PathBuf::from) } else { None };
     Ok(Selection { endpoints, store, test_mode, opened_file })
 }
+
+/// GitHub#778: the simulator check's sign-in flow (`--smoke-test=signin:`) signs in by itself and reads a
+/// repository, so it may run only against a loopback fake GitHub: test mode on and both addresses that will
+/// really be used pointing at this machine. `select` keeps github.com when test mode is on but one of the two
+/// test addresses is missing, so test mode alone is not enough. The app checks this before it opens any
+/// profile and quits on an error.
+pub fn smoke_signin_allowed(sel: &Selection) -> Result<(), String> {
+    if sel.test_mode && crate::http::is_loopback(&sel.endpoints.api) && crate::http::is_loopback(&sel.endpoints.web) {
+        Ok(())
+    } else {
+        Err(tr("自动登录检查只能在测试模式下、对本机回环地址的假 GitHub 运行", &[]))
+    }
+}
+
+#[cfg(test)]
+mod smoke_signin_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn sel(pairs: &[(&str, &str)]) -> Selection {
+        let env: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        select("ios", &env).expect("select")
+    }
+    const API: (&str, &str) = ("CAVIL_CLIENT_TEST_API", "http://127.0.0.1:4100/api");
+    const WEB: (&str, &str) = ("CAVIL_CLIENT_TEST_WEB", "http://127.0.0.1:4100/web");
+    const ON: (&str, &str) = ("CAVIL_CLIENT_TEST_MODE", "1");
+
+    #[test]
+    fn both_loopback_addresses_in_test_mode_are_allowed() {
+        let s = sel(&[ON, API, WEB]);
+        assert_eq!(s.endpoints.api, "http://127.0.0.1:4100/api");
+        assert!(smoke_signin_allowed(&s).is_ok());
+    }
+
+    #[test]
+    fn test_mode_with_a_missing_address_is_refused() {
+        for env in [vec![ON], vec![ON, API], vec![ON, WEB]] {
+            let s = sel(&env);
+            // what would really be used: github.com
+            assert_eq!(s.endpoints.api, crate::http::Endpoints::github().api, "{env:?}");
+            assert!(smoke_signin_allowed(&s).is_err(), "{env:?}");
+        }
+    }
+
+    #[test]
+    fn production_is_refused() {
+        // test mode off: the test addresses are ignored, github.com is used
+        for env in [vec![], vec![API, WEB]] {
+            let s = sel(&env);
+            assert!(!s.test_mode);
+            assert!(smoke_signin_allowed(&s).is_err(), "{env:?}");
+        }
+    }
+
+    #[test]
+    fn a_non_loopback_test_address_never_gets_that_far() {
+        let env: HashMap<String, String> = [ON, API, ("CAVIL_CLIENT_TEST_WEB", "http://evil.example/web")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert!(select("ios", &env).is_err());
+    }
+}
