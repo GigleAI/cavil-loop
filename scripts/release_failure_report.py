@@ -237,9 +237,10 @@ def client_nightly_hint(needs):
              "会重新构建，没有新的客户端改动也照常重试；已经公开、只是没带齐文件时，已公开的版本一律不改，"
              "等 main 上有新提交，下一次运行发一个更高的版本盖过它。")
     manual = (f"在本仓库的 `client/` 目录跑只读核对 `node scripts/dev-release.mjs --check {v or '<版本号>'}`"
-              "（和发布、每晚判断同一条规则）：要带齐并上传完六个文件——Apple 芯片的 `-arm64.dmg`、"
-              "`-arm64.app.tar.gz` 及其 `.sig`，Windows 的 `-windows-x64.exe` 及其 `.sig`，`latest.json`"
-              "（页面上列着但大小为 0 的不算），并且这一版的标签要在发版记下的提交上。")
+              "（和发布、每晚判断同一条规则）：要带齐并上传完九个文件——Apple 芯片和 Intel 两种 Mac 各自的 `.dmg`、"
+              "`.app.tar.gz` 及其 `.sig`（`-arm64.dmg`、`-arm64.app.tar.gz`、`-arm64.app.tar.gz.sig`、"
+              "`-x64.dmg`、`-x64.app.tar.gz`、`-x64.app.tar.gz.sig`），Windows 的 `-windows-x64.exe` 及其 `.sig`，"
+              "`latest.json`（页面上列着但大小为 0 的不算），并且这一版的标签要在发版记下的提交上。")
     if not v:
         return (where + "没取到这次要发的版本号（构建模式那一步没给出），不能判断发出了什么；"
                 "打包没有完成就不会发出新版，装着开发版的 App 仍是上一版。" + manual)
@@ -247,7 +248,8 @@ def client_nightly_hint(needs):
         # two separate facts (review round 4): where this run failed, and where the version stands now
         if res == "failure":
             return (where + f"这次要发的 `{v}` 现在已完整在发版页上（核对结果：{line or 'COMPLETE'}），"
-                    "装着开发版的 App 能收到它；红的是发布之后的读回或旧版清理，下一晚不会重发这一版。")
+                    "装着开发版的 App 能收到它；红的是交给 Mac 那一步本身（见下表失败的步骤），"
+                    "不是这一版没发出，下一晚不会重发这一版。")
         return (where + f"这次要发的 `{v}` 现在已完整在发版页上（核对结果：{line or 'COMPLETE'}），"
                 "是之前的运行发出的，不是这次；装着开发版的 App 能收到它，下一晚不会重发这一版。")
     if rc == "1":

@@ -1,8 +1,14 @@
 // The hand-over between the Client workflow and the Mac that signs (scripts/handover.mjs): which draft
 // the Mac builds, and which ones the nightly run reports as waiting too long.
 import { describe, expect, it } from 'vitest';
-import { channelOf, handedOver, stale, waiting } from '../../scripts/handover.mjs';
-import { devFiles, windowsFiles } from '../../scripts/dev-release.mjs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { channelOf, createPlan, handedOver, stale, waiting } from '../../scripts/handover.mjs';
+import { devFiles, macFiles, windowsFiles } from '../../scripts/dev-release.mjs';
+import { tempDir } from './helpers';
+import { FAKE_GH } from './fake-gh-releases';
 
 const SHA = 'a'.repeat(40);
 const asset = (name: string) => ({ name, state: 'uploaded', size: 10 });
@@ -66,5 +72,93 @@ describe('the hand-over to the Mac', () => {
     const list = [draft('0.5.3-dev.1', { created_at: '2026-11-25T10:00:00Z' }), draft('0.5.3-dev.2', { created_at: '2026-11-25T22:00:00Z' }), draft('0.5.3-dev.3', { created_at: undefined })];
     expect(stale(list, 12, now).map((d) => d.version)).toEqual(['0.5.3-dev.1', '0.5.3-dev.3']);
     expect(stale(list, 14, now).map((d) => d.version)).toEqual(['0.5.3-dev.3']);
+  });
+});
+
+// GitHub#776: a push run and the nightly run built the same commit; the Mac published what the push
+// run handed over, and the nightly run's hand-over failed on "already public". Two green endings,
+// judged apart: handed over (the Windows files on a draft of this commit) and out complete (every
+// file of the whole build, the release and its tag on this commit).
+const V = '0.5.3-dev.736';
+const OTHER = 'b'.repeat(40);
+
+describe('handing over a version another run already handed over or published (GitHub#776)', () => {
+  it('the decision, from one release list', () => {
+    const cases: [string, unknown[], string][] = [
+      ['nothing of this version', [pub('0.5.3-dev.735')], 'create'],
+      ['a higher build is out', [pub('0.5.3-dev.737')], 'skip'],
+      ['out complete on this commit', [pub(V)], 'published'],
+      ['out with the Windows files only', [{ ...pub(V), assets: windowsFiles(V).map(asset) }], 'refuse'],
+      ['out without latest.json', [{ ...pub(V), assets: devFiles(V).filter((n) => n !== 'latest.json').map(asset) }], 'refuse'],
+      ['out, a Mac file unfinished', [{ ...pub(V), assets: devFiles(V).map((n) => (n === macFiles(V)[0] ? { name: n, state: 'starter', size: 0 } : asset(n))) }], 'refuse'],
+      ['out, a Mac file whose state cannot be read', [{ ...pub(V), assets: devFiles(V).map((n) => (n === macFiles(V)[0] ? { name: n, state: 'weird', size: 10 } : asset(n))) }], 'unknown'],
+      ['out complete, recorded on another commit', [{ ...pub(V), target_commitish: OTHER }], 'refuse'],
+      ['a draft that was public once', [draft(V, { published_at: '2026-11-24T00:00:00Z' })], 'refuse'],
+      ['handed over on this commit', [draft(V)], 'handed'],
+      ['handed over on another commit', [draft(V, { target_commitish: OTHER })], 'refuse'],
+      ['a draft of this commit missing the Windows signature', [draft(V, { assets: [asset(windowsFiles(V)[0])] })], 'fill'],
+    ];
+    for (const [why, list, action] of cases) expect(createPlan(list, V, SHA).action, why).toBe(action);
+  });
+});
+
+describe('the real create command against a fake gh (GitHub#776)', () => {
+  const script = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'handover.mjs');
+  function run(releases: unknown[], tags: string[], tagSha: Record<string, string> = {}) {
+    const dir = tempDir();
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'gh'), FAKE_GH);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const state = join(dir, 'state.json');
+    writeFileSync(state, JSON.stringify({ releases, tags, tagSha, fail: [], calls: [], deleted: [], tagsDeleted: [], nextId: 5000, sha: SHA }));
+    const out = join(dir, 'dist-release');
+    mkdirSync(out);
+    for (const f of windowsFiles(V)) writeFileSync(join(out, f), `${f} bytes`);
+    writeFileSync(join(dir, 'notes.md'), '开发版\n');
+    const r = spawnSync(process.execPath, [script, 'create', '--version', V, '--sha', SHA, '--dir', out, '--notes-file', join(dir, 'notes.md'), '--repo', 'o/r'], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state },
+      encoding: 'utf8',
+    });
+    const calls = (JSON.parse(readFileSync(state, 'utf8')).calls as string[][]);
+    return { code: r.status, out: r.stdout + r.stderr, calls, writes: calls.filter((c) => c[0] === 'release').map((c) => c[1]) };
+  }
+  const T = `client/v${V}`;
+
+  it('out complete with its tag on this commit: green, nothing written', () => {
+    const r = run([pub(V)], [T]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('已经完整发出');
+    expect(r.writes).toEqual([]);
+    // the tag was really read
+    expect(r.calls.some((c) => c[0] === 'api' && c[1].includes('/git/ref/tags/'))).toBe(true);
+  });
+
+  it('out with the Windows files only: red, nothing written', () => {
+    const r = run([{ ...pub(V), assets: windowsFiles(V).map(asset) }], [T]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(macFiles(V)[0]);
+    expect(r.writes).toEqual([]);
+  });
+
+  it('out complete, its tag on another commit: red, nothing written', () => {
+    const r = run([pub(V)], [T], { [T]: OTHER });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(OTHER);
+    expect(r.writes).toEqual([]);
+  });
+
+  it('already handed over on this commit: green, the Windows files are not replaced', () => {
+    const r = run([draft(V)], []);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('已经交过');
+    expect(r.writes).toEqual([]);
+  });
+
+  it('nothing of this version yet: the draft is created (the fake gh is really reached)', () => {
+    const r = run([], []);
+    expect(r.code, r.out).toBe(0);
+    expect(r.writes).toEqual(['create']);
+    expect(r.out).toContain('交给 Mac：草稿');
   });
 });

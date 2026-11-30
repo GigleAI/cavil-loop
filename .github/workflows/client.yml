@@ -40,6 +40,9 @@ on:
       - '.github/actions/client-setup/**'
     tags:
       - 'client/v*'
+      # a development build's tag is pushed by the Mac when it publishes the build (scripts/mac-release.sh):
+      # nothing to build, and the build mode step would fail on it (GitHub#776)
+      - '!client/v*-dev.*'
   # Two schedules, told apart by github.event.schedule: the weekly full run, and the nightly
   # development build (GitHub#628; the cron string is matched exactly in `concurrency` and `mode`).
   schedule:
