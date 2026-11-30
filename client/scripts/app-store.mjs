@@ -331,14 +331,19 @@ export async function publicGroup(asc, app, log) {
 /** Advance the development build: group, What to Test, beta review. → problems to report [{ key, what, tag, short, n, state }] */
 export async function advanceDev(asc, { app, log }, r) {
   const b = r.verdict.build;
-  const g = buildGate(b, r);
-  if (!g.ok) return gateOut(g, log);
+  // Stage 1 — Apple's verdicts, read only: every refusal is reported, whatever stops the writes below
   const detail = (await asc.get(`/v1/builds/${b.id}/buildBetaDetail`))?.data;
   const state = detail?.attributes?.externalBuildState;
   const what = BETA[state];
+  const g = buildGate(b, r);
+  const found = [];
+  if (g.problem) found.push(g.problem);
+  if (what === 'rejected') found.push({ key: `beta:${b.id}`, what: 'TestFlight 测试版审核没通过', tag: r.tag, short: r.short, n: r.n, state });
+  if (what === 'invalid' && !found.some((p) => p.key === `build:${b.id}`)) found.push({ key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state });
+  if (found.length) return found;
+  // Stage 2 — may this channel write: the build can go out, its TestFlight state is known
+  if (!g.ok) return gateOut(g, log);
   if (!what) return log(`⏭ ${r.tag}：TestFlight 状态 ${state} 不认识，本轮不动`), [];
-  if (what === 'rejected') return [{ key: `beta:${b.id}`, what: 'TestFlight 测试版审核没通过', tag: r.tag, short: r.short, n: r.n, state }];
-  if (what === 'invalid') return [{ key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state }];
   if (what === 'compliance') return log(`⏭ ${r.tag}：构建缺出口合规信息（Info.plist 里应有 ITSAppUsesNonExemptEncryption），请在 App Store Connect 里补答`), [];
   if (what === 'wait') return log(`${r.tag}：TestFlight 还在处理`), [];
   // in the public-link group (testers see it once the review passed)
@@ -407,18 +412,30 @@ async function storeReady(asc, { app, versionId, b, r, draft }) {
 /** Advance the release: its App Store version, build, What's New, review. → problems to report */
 export async function advanceStore(asc, { app, log }, r) {
   const b = r.verdict.build;
+  // Stage 1 — Apple's verdict, read only. A rejection is reported whatever else is going on: Apple marks the
+  // review submission UNRESOLVED_ISSUES when an item in it is rejected, so "a submission under way" (which
+  // stops every write below) must never stop this report.
+  const versions = await asc.all(`/v1/apps/${app}/appStoreVersions?filter[platform]=IOS&limit=200`);
+  const listed = versions.filter((v) => v?.attributes?.versionString === r.short);
+  if (listed.length > 1) return log(`⏭ ${r.tag}：App Store 上有 ${listed.length} 个 ${r.short} 版本，本轮不动`), [];
   const g = buildGate(b, r);
+  const found = g.problem ? [g.problem] : [];
+  if (listed.length === 1 && typeof listed[0]?.id === 'string' && STORE[storeState(listed[0])] === 'rejected') {
+    const v = listed[0];
+    found.push({ key: `store:${v.id}:${storeState(v)}`, what: 'App Store 审核没通过', tag: r.tag, short: r.short, n: r.n, state: storeState(v) });
+  }
+  if (found.length) return found;
+  // Stage 2 — may this channel write at all this round? The build can go out, every version's state is known,
+  // and the app's review submissions are all readable with none under way. Anything else: no write at all.
   if (!g.ok) return gateOut(g, log);
-  // the app's review submissions first: one this cannot read, or one under way, means this channel writes
-  // nothing at all this round — not a version created, not a build attached
+  for (const v of versions) {
+    if (!STORE[storeState(v)] || typeof v?.attributes?.versionString !== 'string' || typeof v?.id !== 'string') return log(`⏭ ${r.tag}：App Store 版本 ${v?.attributes?.versionString ?? '?'} 的状态 ${storeState(v)} 不认识，本轮不动`), [];
+  }
   const first = await submissions(asc, app);
   if (first.unknown) return log(`⏭ ${r.tag}：${first.unknown}，本轮不动`), [];
   if (first.going) return log(`${r.tag}：已有一个审核提交在走（${first.going.attributes.state}），本轮不动`), [];
-  const versions = await asc.all(`/v1/apps/${app}/appStoreVersions?filter[platform]=IOS&limit=200`);
-  for (const v of versions) {
-    if (!STORE[storeState(v)] || typeof v?.attributes?.versionString !== 'string') return log(`⏭ ${r.tag}：App Store 版本 ${v?.attributes?.versionString ?? '?'} 的状态 ${storeState(v)} 不认识，本轮不动`), [];
-  }
-  let mine = versions.find((v) => v.attributes.versionString === r.short);
+  // Stage 3 — the writes, each preceded by the reads it rests on
+  let mine = listed[0];
   if (!mine) {
     const newer = versions.find((v) => /^\d+(\.\d+)*$/.test(v.attributes.versionString) && verCmp(v.attributes.versionString, r.short) > 0);
     if (newer) return log(`⏭ ${r.tag}：App Store 上已有更高的版本 ${newer.attributes.versionString}`), [];
@@ -429,7 +446,6 @@ export async function advanceStore(asc, { app, log }, r) {
     log(`${r.tag}：已建 App Store 版本 ${r.short}`);
   }
   const what = STORE[storeState(mine)];
-  if (what === 'rejected') return [{ key: `store:${mine.id}:${storeState(mine)}`, what: 'App Store 审核没通过', tag: r.tag, short: r.short, n: r.n, state: storeState(mine) }];
   if (what !== 'edit' && what !== 'queued') return log(`${r.tag}：App Store 版本 ${r.short} ${storeState(mine) ?? '（刚建好）'}`), [];
   const attached = (await asc.get(`/v1/appStoreVersions/${mine.id}/relationships/build`))?.data?.id ?? null;
   if (attached !== b.id) {

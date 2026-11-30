@@ -203,7 +203,8 @@ describe('advance: TestFlight', () => {
     const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'BETA_REJECTED' }] });
     expect(await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() })).toEqual([{ key: 'beta:b650', what: 'TestFlight 测试版审核没通过', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'BETA_REJECTED' }]);
     w.builds[0].processingState = 'INVALID';
-    expect((await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() }))[0].key).toBe('build:b650');
+    // both refusals are facts of their own: both reported
+    expect((await advance({ asc: asc(w), app: w.app, releases: dev(), ...repo({}), log: quiet() })).map((p) => p.key)).toEqual(['build:b650', 'beta:b650']);
     expect(w.writes).toEqual([]);
   });
 });
@@ -460,6 +461,59 @@ function fakeGh(issues: any[] = [], login = 'luosky-bot-pusher') {
 }
 const problem = { key: 'beta:b650', what: 'TestFlight 测试版审核没通过', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'BETA_REJECTED' };
 const yes = async () => true;
+
+describe('review round 3, problem 6: a rejected release is reported even while its submission shows unresolved issues', () => {
+  const rejected = (over: Partial<AscWorld> = {}) =>
+    world({
+      builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'IN_BETA_TESTING' }],
+      versions: [{ id: 'mine', versionString: '0.5.3', state: 'REJECTED', build: 'b650', locs: [] }],
+      // Apple: a submission with a rejected item turns UNRESOLVED_ISSUES
+      subs: [{ id: 's1', state: 'UNRESOLVED_ISSUES', items: ['mine'] }],
+      ...over,
+    });
+  const run = (w: AscWorld, a = asc(w)) => advance({ asc: a, app: w.app, releases: [rel('0.5.3', sha('b'))], ...repo({ [sha('b')]: 650 }), log: quiet() });
+
+  it('the rejection comes back as a problem, Apple gets no write — also when the build is not ready or the submissions cannot be read', async () => {
+    const want = [{ key: 'store:mine:REJECTED', what: 'App Store 审核没通过', tag: 'client/v0.5.3', short: '0.5.3', n: 650, state: 'REJECTED' }];
+    for (const [name, w] of [
+      ['unresolved issues', rejected()],
+      ['build still processing', (() => { const w = rejected(); w.builds[0].processingState = 'PROCESSING'; return w; })()],
+      ['submissions unreadable', rejected({ subs: [{ id: 's1', state: 'FUTURE_STATE', items: [] }] })],
+      ['metadata rejected', rejected({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'METADATA_REJECTED', build: 'b650', locs: [] }] })],
+    ] as [string, AscWorld][]) {
+      const out = await run(w);
+      expect(out, name).toEqual(name === 'metadata rejected' ? [{ ...want[0], key: 'store:mine:METADATA_REJECTED', state: 'METADATA_REJECTED' }] : want);
+      expect(w.writes, name).toEqual([]);
+    }
+  });
+
+  it('and reaches GitHub: one issue, re-read before writing, not reported twice', async () => {
+    const w = rejected();
+    const problems = await run(w);
+    const g = fakeGh();
+    const still = async (p: { key: string }) => (await run(w, readOnly(asc(w)))).some((q) => q.key === p.key);
+    expect(await report({ gh: g.gh, repo: 'R/r', problems, still, log: quiet() })).toEqual([{ key: 'store:mine:REJECTED', action: 'created', issue: 100 }]);
+    expect(g.issues[0].body).toContain(itemMark('store:mine:REJECTED'));
+    expect(g.issues[0].labels).toEqual([REPORT_LABEL]);
+    // the next round sees the same rejection: nothing new on GitHub
+    expect(await report({ gh: g.gh, repo: 'R/r', problems: await run(w), still, log: quiet() })).toEqual([{ key: 'store:mine:REJECTED', action: 'known' }]);
+    expect(g.issues).toHaveLength(1);
+    expect(w.writes).toEqual([]);
+  });
+
+  it('the same on TestFlight: a rejected beta review is reported even when the build check would stop writes (audience missing)', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'BETA_REJECTED', audience: 'MISSING' }] });
+    const out = await advance({ asc: asc(w), app: w.app, releases: [rel('0.5.3-dev.650', sha('b'))], ...repo({}), log: quiet() });
+    expect(out.map((p) => p.key)).toEqual(['beta:b650']);
+    expect(w.writes).toEqual([]);
+  });
+
+  it('a submission under way with the version not rejected still stops every write (the protection stays)', async () => {
+    const w = rejected({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'WAITING_FOR_REVIEW', build: 'b650', locs: [] }], subs: [{ id: 's1', state: 'WAITING_FOR_REVIEW', items: ['mine'] }] });
+    expect(await run(w)).toEqual([]);
+    expect(w.writes).toEqual([]);
+  });
+});
 
 describe('report: Apple refused something', () => {
   it('no issue yet: one, by the token’s account, labelled for a person, carrying the marker and the key', async () => {
