@@ -141,3 +141,75 @@ test('GitHub#590: web links in the discussion and the reply preview are handed t
   await frame.evaluate(([e, r]) => parent.postMessage({ cavil: 'edit', entry: e, render: r }, '*'), [bodyEntry, render]);
   await expect(detail.getByTestId('edit-input')).toHaveCount(1);
 });
+
+test('GitHub#793: a change outside the discussion (a label) keeps the frame as drawn — a selection in it survives, a link found before the re-read still goes to the browser; a re-read with a new comment draws it anew', async () => {
+  env.fake.state.w.comments.set(KEY, [
+    { id: 'C-links', url: `https://github.com/${REPO}/issues/${N}#c1`, createdAt: '2026-11-02T01:00:00Z', bodyHTML: BODY, author: { login: 'user-3' } },
+  ]);
+  const reads = () => env.fake.log.filter((l) => l.operation === 'CavilItemDetail' && l.variables?.number === N);
+  const { page } = await launchApp(env);
+  await signIn(page);
+  const row = page.locator(`[data-testid="row"][data-key="${KEY}"] [data-testid="title-cell"]`).first();
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await row.click();
+  const detail = page.getByTestId('detail');
+  const frameEl = page.getByTestId('timeline-frame');
+  await expect(frameEl).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
+  await expect(detail.getByTestId('detail-refresh')).toHaveAttribute('data-loading', 'no');
+  const frame = await frameOf(page, 'timeline-frame');
+  const drawn = (await frameEl.getAttribute('data-render'))!;
+  // the person selects a word in the discussion; the link is found now, clicked only after the change
+  await frame.evaluate(() => {
+    const r = document.createRange();
+    r.selectNodeContents(document.getElementById('site')!);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+  });
+  const gh = (await frame.$('#gh'))!;
+
+  // a label added in the detail: GitHub gets it, the detail is read again — the same discussion
+  const n = reads().length;
+  await detail.getByTestId('label-add').click();
+  const pick = detail.locator('[data-testid="label-picker"] [data-testid="picker-item"][data-checked="no"]').first();
+  const name = (await pick.getAttribute('data-name'))!;
+  await pick.click();
+  await page.keyboard.press('Escape');
+  await expect.poll(() => env.fake.log.some((l) => l.method === 'POST' && l.path.endsWith(`/issues/${N}/labels`))).toBe(true);
+  await expect.poll(() => reads().slice(n).some((l) => l.status >= 200)).toBe(true);
+  await expect(detail.locator(`[data-testid="detail-label"][data-label="${name}"]`)).toHaveAttribute('data-edit', '');
+  await expect(detail.getByTestId('detail-refresh')).toHaveAttribute('data-loading', 'no');
+  await page.waitForTimeout(300);
+  // not loaded again: the same drawing, the selection still there, the link found before still handed on
+  expect(await frameEl.getAttribute('data-render')).toBe(drawn);
+  expect(await frame.evaluate(() => String(getSelection()))).toBe('docs');
+  await handedOn(() => gh.click(), GH, 'frame');
+
+  // what the frame shows did change (a new comment): the re-read draws it anew
+  env.fake.state.w.comments.get(KEY)!.push({ id: 'C-new', url: `https://github.com/${REPO}/issues/${N}#c2`, createdAt: '2026-11-03T01:00:00Z', bodyHTML: '<p>a newer comment</p>', author: { login: 'user-3' } });
+  await detail.getByTestId('detail-refresh').click();
+  await expect(frameEl).not.toHaveAttribute('data-render', drawn);
+  await expect(frameEl).toHaveAttribute('data-ready', 'yes');
+  await expect(page.frameLocator('[data-testid="timeline-frame"]').locator('details.entry[data-entry="C-new"]')).toContainText('a newer comment');
+
+  // PR #794 review round 1: after that redraw, 「全部展开」 / 「全部收起」 still apply to every entry — the switch
+  // drops what the frame reported, so it is never taken for "the same drawing"
+  const opened = () =>
+    page
+      .frameLocator('[data-testid="timeline-frame"]')
+      .locator('details.entry')
+      .evaluateAll((els) => els.map((e) => (e as HTMLDetailsElement).open))
+      .catch(() => [] as boolean[]);
+  await expect.poll(async () => (await opened()).length).toBeGreaterThan(1);
+  expect((await opened()).every(Boolean)).toBe(false); // the older entries are folded: only the newest is open
+  const toggle = detail.getByTestId('unfold-toggle');
+  const beforeAll = (await frameEl.getAttribute('data-render'))!;
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('data-unfold', 'all');
+  await expect(frameEl).not.toHaveAttribute('data-render', beforeAll);
+  await expect.poll(async () => { const o = await opened(); return o.length > 1 && o.every(Boolean); }).toBe(true);
+  const beforeNone = (await frameEl.getAttribute('data-render'))!;
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('data-unfold', 'none');
+  await expect(frameEl).not.toHaveAttribute('data-render', beforeNone);
+  await expect.poll(async () => { const o = await opened(); return o.length > 1 && o.every((x) => !x); }).toBe(true);
+});

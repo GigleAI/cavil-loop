@@ -127,6 +127,9 @@ test('real app: sign in, sync, change a label, detail links and navigation go to
   // a change: one label added on GitHub, the card re-read
   await wd.click(card(138));
   await wd.find('[data-testid="detail"][data-key="gigleai/cavil-loop#138"]');
+  // GitHub#793: the discussion as drawn before the change (its script ran: it reported in)
+  await wd.find('[data-testid="timeline-frame"][data-ready="yes"]', 30_000);
+  const drawn = await wd.exec<string>('return document.querySelector(\'[data-testid="timeline-frame"]\').dataset.render');
   // "+ 加标签" opens the picker (GitHub#192); take the first label the item does not carry yet
   await wd.click('[data-testid="label-add"]:not([disabled])');
   await wd.find('[data-testid="label-picker"] [data-testid="picker-item"][data-checked="no"]');
@@ -138,6 +141,13 @@ test('real app: sign in, sync, change a label, detail links and navigation go to
   expect(label).toBeTruthy();
   await until(() => fake.log.some((l) => l.method === 'POST' && l.path.endsWith('/issues/138/labels')), 'label POST reached GitHub');
   await until(async () => (await wd.text(card(138))).includes(label), 'card shows the new label');
+  // GitHub#793: the card shows the label before the detail's re-read after it has answered; that read
+  // gives a new detail whose discussion reads the same, and the frame stays as it is — it used to be
+  // loaded again, and a link found in it a moment before was gone by the click ("stale element reference")
+  const posted = fake.log.findIndex((l) => l.method === 'POST' && l.path.endsWith('/issues/138/labels'));
+  await until(() => fake.log.slice(posted).some((l) => l.operation === 'CavilItemDetail' && l.variables?.number === 138 && l.status >= 200), 'the detail read again after the change');
+  await wd.find('[data-testid="detail-refresh"][data-loading="no"]');
+  expect(await wd.exec<string>('return document.querySelector(\'[data-testid="timeline-frame"]\').dataset.render')).toBe(drawn);
 
   // GitHub's HTML in the sandboxed frame: a link there is handed to the window by the frame's own script
   // (GitHub#590 — not through the webview's new-window request), the window itself stays where it is

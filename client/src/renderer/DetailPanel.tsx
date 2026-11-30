@@ -906,6 +906,8 @@ export function DetailPanel({
   const setUnfold = (u: Unfold) => {
     viewRef.current = null;
     setUnfoldRule(u);
+    // GitHub#793: what the frame reported is dropped on purpose — draw anew, never keep the drawing on screen
+    setRedraw((n) => n + 1);
   };
   // bumped to render the frame again as it was (e.g. a click on a box that was not sent): the box shows its real state
   const [redraw, setRedraw] = useState(0);
@@ -936,10 +938,27 @@ export function DetailPanel({
   };
   // the frame's own words are in the window's language: a switch draws it again
   const lang = getLang();
+  /**
+   * GitHub#793: the drawing on screen. A change outside the frame (a label, the milestone…) gives a new
+   * detail, but the discussion reads the same: the frame is not loaded again — a reload would drop what the
+   * person is doing in it (a selection, a click on its way). Compared as drawn then: with the view and the
+   * wrap switch it was drawn with — what the frame reported since (unfolded entries, scroll, wrap) it already
+   * shows by itself. `redraw` always draws anew: it is asked for to put back what the frame shows by itself
+   * (a box clicked but not sent), and by 「全部展开 / 全部收起」, which drops what the frame reported.
+   */
+  const shown = useRef<{ doc: string; render: string; redraw: number; view: FrameView | null; wrap: boolean } | null>(null);
   const frame = useMemo(() => {
     if (!detail) return { doc: '', render: '' };
+    const draw = (render: string, view: FrameView | null, wrap: boolean) =>
+      timelineDocument(detail, isDark, unfold, { render, canTick, view, pending: waitingTick, wrap, web: state.githubWeb, offline: !canWrite, canQuote });
+    const was = shown.current;
+    if (was && was.redraw === redraw && draw(was.render, was.view, was.wrap) === was.doc) return { doc: was.doc, render: was.render };
     const render = `r${++renderSeq.current}`;
-    return { doc: timelineDocument(detail, isDark, unfold, { render, canTick, view: viewRef.current, pending: waitingTick, wrap: wrapRef.current, web: state.githubWeb, offline: !canWrite, canQuote }), render };
+    const view = viewRef.current;
+    const wrap = wrapRef.current;
+    const doc = draw(render, view, wrap);
+    shown.current = { doc, render, redraw, view, wrap };
+    return { doc, render };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail, unfold, isDark, canTick, canWrite, canQuote, redraw, waitingTick?.entryId, waitingTick?.index, waitingTick?.checked, lang]);
   const doc = frame.doc;
