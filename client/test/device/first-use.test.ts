@@ -378,7 +378,7 @@ if (device === 'ios') {
           await new Promise<void>((resolve) =>
             execFile(
               'xcrun',
-              ['lldb', '--batch', '-p', String(pid), '-o', `expr -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"${id}"]`, '-o', 'process detach'],
+              ['lldb', '--batch', '-p', String(pid), '-o', `expr -l objc -- (void)[[NSClassFromString(@"BGTaskScheduler") sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"${id}"]`, '-o', 'process detach'],
               { timeout: 120_000 },
               (err, out, errText) => {
                 lldb = `${err ? `(${err.message}) ` : ''}${out}${errText}`.split('\n').slice(-8).join(' | ');

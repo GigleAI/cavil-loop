@@ -239,7 +239,12 @@ pub const BG_EVERY_SECS: f64 = 15.0 * 60.0;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn background_wake<R: Runtime>(app: &AppHandle<R>, run: u64, how: &str) {
     let d = app.state::<Desktop>();
-    d.bg_started.lock().unwrap().insert(run, std::time::Instant::now());
+    {
+        // one run is open at a time: an older one still listed was just completed as not finished (bg_refresh.rs)
+        let mut started = d.bg_started.lock().unwrap();
+        started.clear();
+        started.insert(run, std::time::Instant::now());
+    }
     d.record(json!({ "op": "bgWake", "run": run, "how": how }));
     d.push(json!({ "kind": "backgroundRefresh", "run": run }));
 }
