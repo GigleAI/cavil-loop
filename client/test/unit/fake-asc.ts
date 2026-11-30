@@ -44,6 +44,10 @@ export interface AscWorld {
   on?: (method: string, path: string) => void;
   /** entries per page of a list */
   pageSize: number;
+  /** a reply rewritten before it goes out (an answer missing fields, say); return the new body */
+  mangle?: (method: string, path: string, body: any) => any;
+  /** paths answered with a server error */
+  failing?: string[];
   /** where next links point (default: the fake itself) */
   nextOrigin?: string;
 }
@@ -59,10 +63,17 @@ const nid = (p: string) => `${p}-${seq++}`;
 type Reply = { status: number; body: unknown };
 
 export function handle(w: AscWorld, method: string, url: string, body: any, origin = 'https://api.appstoreconnect.apple.com'): Reply {
+  const r = route(w, method, url, body, origin);
+  if (w.mangle && r.body) r.body = w.mangle(method, new URL(url, origin).pathname, JSON.parse(JSON.stringify(r.body)));
+  return r;
+}
+
+function route(w: AscWorld, method: string, url: string, body: any, origin: string): Reply {
   const u = new URL(url, origin);
   const p = u.pathname;
   const q = (k: string) => u.searchParams.get(k);
   w.on?.(method, p);
+  if (w.failing?.includes(`${method} ${p}`)) return { status: 500, body: { errors: [{ code: 'INTERNAL', title: 'failing', detail: p }] } };
   if (method !== 'GET') w.writes.push(`${method} ${p}`);
   const list = (all: unknown[]): Reply => {
     const off = Number(q('offset') ?? 0);

@@ -394,6 +394,9 @@ async function storeReady(asc, { app, versionId, b, r, draft }) {
   if (s.going) return `已有一个审核提交在走（${s.going.attributes.state}）`;
   if ((s.draft?.id ?? null) !== draft) return '审核草稿和刚才读到的不一样';
   const v = (await asc.get(`/v1/appStoreVersions/${versionId}`))?.data;
+  // the same version (its id), still the version this release is (its version string), still open to submit
+  if (v?.id !== versionId) return `重读的版本编号是 ${v?.id}，不是 ${versionId}`;
+  if (v?.attributes?.versionString !== r.short) return `版本号已变成 ${v?.attributes?.versionString}，不是 ${r.short}`;
   if (!['edit', 'queued'].includes(STORE[storeState(v)])) return `版本已变成 ${storeState(v)}`;
   const attached = (await asc.get(`/v1/appStoreVersions/${versionId}/relationships/build`))?.data?.id ?? null;
   if (attached !== b.id) return `版本用的构建已变成 ${attached}`;
@@ -406,6 +409,11 @@ export async function advanceStore(asc, { app, log }, r) {
   const b = r.verdict.build;
   const g = buildGate(b, r);
   if (!g.ok) return gateOut(g, log);
+  // the app's review submissions first: one this cannot read, or one under way, means this channel writes
+  // nothing at all this round — not a version created, not a build attached
+  const first = await submissions(asc, app);
+  if (first.unknown) return log(`⏭ ${r.tag}：${first.unknown}，本轮不动`), [];
+  if (first.going) return log(`${r.tag}：已有一个审核提交在走（${first.going.attributes.state}），本轮不动`), [];
   const versions = await asc.all(`/v1/apps/${app}/appStoreVersions?filter[platform]=IOS&limit=200`);
   for (const v of versions) {
     if (!STORE[storeState(v)] || typeof v?.attributes?.versionString !== 'string') return log(`⏭ ${r.tag}：App Store 版本 ${v?.attributes?.versionString ?? '?'} 的状态 ${storeState(v)} 不认识，本轮不动`), [];
@@ -417,7 +425,7 @@ export async function advanceStore(asc, { app, log }, r) {
     const open = versions.find((v) => STORE[storeState(v)] !== 'live');
     if (open) return log(`⏭ ${r.tag}：App Store 上 ${open.attributes.versionString} 还没走完（${storeState(open)}），等它`), [];
     mine = (await asc.post('/v1/appStoreVersions', { data: { type: 'appStoreVersions', attributes: { platform: 'IOS', versionString: r.short, releaseType: 'AFTER_APPROVAL' }, relationships: { app: { data: { type: 'apps', id: app } } } } }))?.data;
-    if (!mine?.id) return log(`⏭ ${r.tag}：建了 App Store 版本 ${r.short}，但回答里没有它`), [];
+    if (typeof mine?.id !== 'string' || mine?.attributes?.versionString !== r.short) return log(`⏭ ${r.tag}：建了 App Store 版本 ${r.short}，但回答里认不出它`), [];
     log(`${r.tag}：已建 App Store 版本 ${r.short}`);
   }
   const what = STORE[storeState(mine)];
@@ -436,7 +444,8 @@ export async function advanceStore(asc, { app, log }, r) {
       if (!l?.attributes?.whatsNew) await asc.patch(`/v1/appStoreVersionLocalizations/${l.id}`, { data: { type: 'appStoreVersionLocalizations', id: l.id, attributes: { whatsNew: r.notes } } });
     }
   }
-  // one review submission at a time per app; a draft one (a round stopped before submitting) is finished
+  // one review submission at a time per app; a draft one (a round stopped before submitting) is finished.
+  // Read again here: the writes above took time
   const s = await submissions(asc, app);
   if (s.unknown) return log(`⏭ ${r.tag}：${s.unknown}，本轮不提交`), [];
   if (s.going) return log(`${r.tag}：已有一个审核提交在走（${s.going.attributes.state}）`), [];

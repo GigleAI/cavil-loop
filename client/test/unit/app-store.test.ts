@@ -310,13 +310,63 @@ describe('advance: the App Store', () => {
     const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
     let listed = 0;
     w.on = (m, p) => {
-      if (m === 'GET' && p === '/v1/reviewSubmissions' && ++listed === 2) w.subs.push({ id: 'theirs', state: 'WAITING_FOR_REVIEW', items: [] });
+      // the third read is the one right before creating the submission (first: before any write; second: after the version writes)
+      if (m === 'GET' && p === '/v1/reviewSubmissions' && ++listed === 3) w.subs.push({ id: 'theirs', state: 'WAITING_FOR_REVIEW', items: [] });
     };
     const log = quiet();
     await go(w, log);
-    expect(listed).toBe(2); // the re-read right before the write really ran
+    expect(listed).toBe(3); // the re-read right before the write really ran
     expect(log.lines.join('\n')).toMatch(/提交前重读，已有一个审核提交在走/);
     expect(w.writes).toEqual([]);
+  });
+
+  it('review round 2, problem 2: an unreadable or under-way review submission stops the channel before its first write (no version created, no build re-attached)', async () => {
+    const cases: [string, Partial<AscWorld>, string][] = [];
+    for (const versions of [[], [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b-other', locs: [] }]] as any[]) {
+      const where = versions.length ? 'version with another build' : 'no version yet';
+      cases.push([`FUTURE_STATE, ${where}`, { versions, subs: [{ id: 'x', state: 'FUTURE_STATE', items: [] }] }, '读不出或不认识']);
+      cases.push([`no state, ${where}`, { versions, subs: [{ id: 'x', state: undefined as any, items: [] }] }, '读不出或不认识']);
+      cases.push([`under way, ${where}`, { versions, subs: [{ id: 'x', state: 'IN_REVIEW', items: [] }] }, '已有一个审核提交在走']);
+      cases.push([`read fails, ${where}`, { versions, failing: ['GET /v1/reviewSubmissions'] }, '']);
+    }
+    for (const [name, over, said] of cases) {
+      const w = built(over);
+      let listed = 0;
+      const seen = w.on;
+      w.on = (m, p) => void (m === 'GET' && p === '/v1/reviewSubmissions' && listed++, seen?.(m, p));
+      const log = quiet();
+      const out: any = await go(w, log);
+      expect(listed, name).toBe(1); // it really read the submissions, first
+      expect(w.writes, name).toEqual([]);
+      if (said) expect(log.lines.join('\n'), name).toMatch(new RegExp(said));
+      else expect(out.failed, name).toBe(true);
+    }
+  });
+
+  it('review round 2, problem 4: the version read right before a submission write must be the same version (id) with the same version string — missing or changed, nothing is written', async () => {
+    for (const [name, change] of [
+      ['id and version string missing', (b: any) => (delete b.data.id, delete b.data.attributes.versionString, b)],
+      ['version string missing', (b: any) => (delete b.data.attributes.versionString, b)],
+      ['another id', (b: any) => ((b.data.id = 'other'), b)],
+    ] as const) {
+      const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
+      w.mangle = (m, p, b) => (m === 'GET' && p === '/v1/appStoreVersions/mine' ? change(b) : b);
+      const log = quiet();
+      await go(w, log);
+      expect(log.lines.join('\n'), name).toMatch(/提交前重读，(重读的版本编号|版本号已变成)/);
+      expect(w.writes, name).toEqual([]);
+    }
+    // the version string changes after the version went into the draft: not submitted
+    const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
+    w.on = (m, p) => {
+      if (m === 'POST' && p === '/v1/reviewSubmissionItems') w.versions[0].versionString = '0.5.4';
+    };
+    const log = quiet();
+    await go(w, log);
+    expect(w.writes).toContain('POST /v1/reviewSubmissionItems');
+    expect(w.writes.some((x) => /^PATCH \/v1\/reviewSubmissions\//.test(x))).toBe(false);
+    expect(log.lines.join('\n')).toMatch(/版本号已变成 0\.5\.4/);
+    expect(log.lines.join('\n')).not.toMatch(/已提交审核/);
   });
 
   it('review round 1, problem 4: the attached build changes, or the build turns internal-only, right before the submit — not submitted', async () => {
