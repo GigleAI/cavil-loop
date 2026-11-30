@@ -20,9 +20,12 @@
 #     scripts/mac-release.sh install` 真的换上新脚本、重新登记 launchd；`status` 看得到内部方式那一轮；
 #     写错值时 install 和那一轮都拒绝、已装的脚本和设置不被动；改回来接着走；删掉方式那行 → 下一轮跳过；
 #     三行全删 → 回到「没设置」。launchctl / plutil 是记账的假程序（本机没有 launchd）
-#   · 合并前的应急停止（复审问题 4）：旧脚本那一轮已经读完带 IOS_* 的设置、正在跑桌面那一段时——
-#     只删设置行拦不住这一轮（它照样起 app-store.mjs）；按锁目录里记的进程号 `kill` 掉这一轮，
-#     它就不再走到 iPhone 那一段，之后删了设置的下一轮也不走
+#   · 合并前已经写了 IOS_* 时的应急做法（复审问题 4、5）：不停进程，等它跑完再看。
+#     只删设置行拦不住已经开始的那一轮（它照样起 app-store.mjs）；判断「这一轮还在不在」用
+#     `pgrep -f <工作目录>`：能往苹果写东西的进程（那一轮本身、app-store.mjs、上传）命令行里都带这个
+#     目录。那一轮停在 app-store.mjs 推进那一步时它列出两者；主进程被别人结束、推进那一步还活着时，
+#     它仍列出推进那一步（只看主进程或锁会误判「已停」）；全部结束后它什么都不列，日志里看得到这一轮
+#     做了什么；之后删了设置的下一轮不走 iPhone 那一段
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -77,10 +80,13 @@ EOF
 #!/bin/bash
 case "$1" in
   */handover.mjs)
-    # FAKE_HOLD: the round stops here (settings already read, desktop part under way) until released
-    if [ -n "${FAKE_HOLD:-}" ]; then : > "$FAKE_LOG.held"; while [ ! -e "$FAKE_LOG.release" ]; do sleep 0.1; done; fi
+    # FAKE_HOLD=desktop: the round stops here (settings already read, desktop part under way) until released
+    if [ "${FAKE_HOLD:-}" = desktop ]; then : > "$FAKE_LOG.held"; while [ ! -e "$FAKE_LOG.release" ]; do sleep 0.1; done; fi
     echo null; exit 0 ;;
-  */app-store.mjs) echo "ASC_TESTFLIGHT=${ASC_TESTFLIGHT-<unset>} $2" >> "$FAKE_LOG.node" ;;
+  */app-store.mjs)
+    echo "ASC_TESTFLIGHT=${ASC_TESTFLIGHT-<unset>} $2" >> "$FAKE_LOG.node"
+    # FAKE_HOLD=advance: the step that adds to groups and submits for review has started, and waits
+    if [ "${FAKE_HOLD:-}" = advance ] && [ "$2" = advance ]; then : > "$FAKE_LOG.held"; while [ ! -e "$FAKE_LOG.release" ]; do sleep 0.1; done; fi ;;
 esac
 exec "$REAL_NODE" "$@"
 EOF
@@ -231,45 +237,60 @@ chk "删掉方式那行：桌面那一段照跑" "$(lhas 'nothing waits for the 
 sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$L/config"
 chk "三行全删：回到没设置" "$(lround)/$(lhas 'iPhone / iPad not set up')" "0/1"
 
-echo "== 合并前的应急停止：旧脚本那一轮已读完设置、正停在桌面那一段"
-# $1 = 场景名 → 后台跑旧脚本一轮，停在桌面那一段；打印它的进程号
+echo "== 合并前已写了 IOS_*：不停进程，等那一轮（连同它起的子进程）都结束再看"
+# 合并前的 main：那一轮 checkout 出来的也是 #791 时的 client/scripts（app-store.mjs 不要求方式）
+OLD_TREE="$SANDBOX/old-tree"
+mkdir -p "$OLD_TREE" && git -C "$REPO_DIR" archive "$OLD_COMMIT" client/scripts | tar -x -C "$OLD_TREE"
+# $1 = 场景名，$2 = 停在哪（desktop / advance）→ 后台跑旧脚本一轮（检出的也是旧程序）并停在那里；打印它的进程号
 hold_round() {
   local h="$SANDBOX/$1"
   rm -f "$h/calls.held" "$h/calls.release"
-  env -i HOME="$h/home" LANG=C.UTF-8 CAVIL_MAC_RELEASE_CONF="$h/config" FAKE_SRC="$REPO_DIR" FAKE_HOLD=1 \
-    FAKE_LOG="$h/calls" REAL_NODE="$REAL_NODE" bash "$OLD_SCRIPT" round >/dev/null 2>&1 &
+  # what launchd runs: the copy `install` put into the work folder
+  mkdir -p "$h/work/bin" && cp "$OLD_SCRIPT" "$h/work/bin/mac-release.sh"
+  env -i HOME="$h/home" LANG=C.UTF-8 CAVIL_MAC_RELEASE_CONF="$h/config" FAKE_SRC="$OLD_TREE" FAKE_HOLD="$2" \
+    FAKE_LOG="$h/calls" REAL_NODE="$REAL_NODE" bash "$h/work/bin/mac-release.sh" round >/dev/null 2>&1 &
   local pid=$! i
   for i in $(seq 1 100); do [ -e "$h/calls.held" ] && break; sleep 0.1; done
   echo "$pid"
 }
 # the round was started inside $(...), so it is not this shell's child: `wait` cannot be used
 gone() { local i; for i in $(seq 1 100); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
-for case in hold-delete hold-kill; do mac "$case" "$TEAM" "$APP"; done
+# the check the maintainer runs: processes whose command line carries the work folder
+busy() { pgrep -f "$SANDBOX/$1/work" | wc -l | tr -d ' '; }
+settle() { local i; for i in $(seq 1 100); do [ "$(busy "$1")" = 0 ] && return 0; sleep 0.1; done; return 1; }
+for case in hold-delete hold-advance hold-orphan; do mac "$case" "$TEAM" "$APP"; done
 
-# 只删设置行：这一轮照样走到 iPhone 那一段
-pid="$(hold_round hold-delete)"
+# 只删设置行：已经开始的那一轮照样走到 iPhone 那一段
+pid="$(hold_round hold-delete desktop)"
 chk "只删设置：这一轮确实停在了桌面那一段" "$([ -e "$SANDBOX/hold-delete/calls.held" ] && echo yes || echo no)" yes
 sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$SANDBOX/hold-delete/config"
 : > "$SANDBOX/hold-delete/calls.release"; gone "$pid"
-chk "只删设置：这一轮仍起了 app-store.mjs（拦不住）" "$(head -1 "$SANDBOX/hold-delete/calls.node" 2>/dev/null)" "ASC_TESTFLIGHT=<unset> plan"
+chk "只删设置：这一轮仍起了 app-store.mjs 的 plan 和 advance（拦不住）" "$(tr '\n' '|' < "$SANDBOX/hold-delete/calls.node" 2>/dev/null)" "ASC_TESTFLIGHT=<unset> plan|ASC_TESTFLIGHT=<unset> advance|"
 
-# 按锁里的进程号停掉这一轮，再删设置
-H="$SANDBOX/hold-kill"
-pid="$(hold_round hold-kill)"
-chk "停掉这一轮：确实停在了桌面那一段" "$([ -e "$H/calls.held" ] && echo yes || echo no)" yes
-lockpid="$(cat "$H/work/round.lock/pid" 2>/dev/null)"
-chk "停掉这一轮：锁里记的就是这一轮的进程号" "$lockpid" "$pid"
-kill "$lockpid" 2>/dev/null
-gone "$lockpid"
-chk "停掉这一轮：kill 之后进程已不在（ps -p 查不到）" "$(ps -p "$lockpid" >/dev/null 2>&1 && echo alive || echo gone)" gone
+# 停在「加进群组、提交审核」那一步：检查命令看得到它还在跑；等它跑完，检查命令什么都不列，日志记下了这一轮
+H="$SANDBOX/hold-advance"
+pid="$(hold_round hold-advance advance)"
+chk "推进那一步已开始：确实停在了 advance" "$(tail -1 "$H/calls.node" 2>/dev/null)" "ASC_TESTFLIGHT=<unset> advance"
+chk "推进那一步已开始：检查命令列出那一轮和推进那一步（2 个）" "$(busy hold-advance)" 2
 sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$H/config"
-: > "$H/calls.release"; sleep 0.5
-chk "停掉这一轮：没起 app-store.mjs" "$(cat "$H/calls.node" 2>/dev/null)" ""
-chk "停掉这一轮：没读发版列表" "$(cat "$H/calls.gh" 2>/dev/null)" ""
-rc=0; env -i HOME="$H/home" LANG=C.UTF-8 CAVIL_MAC_RELEASE_CONF="$H/config" FAKE_SRC="$REPO_DIR" FAKE_LOG="$H/calls" REAL_NODE="$REAL_NODE" bash "$OLD_SCRIPT" round >/dev/null 2>&1 || rc=$?
-chk "停掉之后的下一轮（锁里的进程已死）：照常跑完" "$rc" 0
-chk "停掉之后的下一轮：桌面那一段确实跑了" "$(grep -c 'nothing waits for the Macs' "$H/work/log/"20*.log)" 1
-chk "停掉之后的下一轮：iPhone 段跳过、没起 app-store.mjs" "$(grep -c 'iPhone / iPad not set up' "$H/work/log/"20*.log)/$(cat "$H/calls.node" 2>/dev/null)" "1/"
+chk "推进那一步已开始：删了设置，检查命令仍列出 2 个（没停）" "$(busy hold-advance)" 2
+: > "$H/calls.release"
+chk "放行后：等到检查命令什么都不列" "$(settle hold-advance && echo empty || echo busy)" empty
+chk "放行后：那一轮的主进程也已不在" "$(kill -0 "$pid" 2>/dev/null && echo alive || echo gone)" gone
+chk "跑完之后：这一轮照常结束（日志里没有失败）" "$(grep -c '❌' "$H/work/log/"20*.log)" 0
+rm -f "$H/calls.node" "$H/calls.gh"; rc=0
+env -i HOME="$H/home" LANG=C.UTF-8 CAVIL_MAC_RELEASE_CONF="$H/config" FAKE_SRC="$OLD_TREE" FAKE_LOG="$H/calls" REAL_NODE="$REAL_NODE" bash "$OLD_SCRIPT" round >/dev/null 2>&1 || rc=$?
+chk "删了设置之后的下一轮：照常跑完、iPhone 段跳过、没起 app-store.mjs" "$rc/$(grep -c 'iPhone / iPad not set up' "$H/work/log/"20*.log)/$(cat "$H/calls.node" 2>/dev/null)" "0/1/"
+
+# 主进程被别人结束了、推进那一步还活着：只看主进程会误判「已停」，检查命令仍列出推进那一步
+H="$SANDBOX/hold-orphan"
+pid="$(hold_round hold-orphan advance)"
+chk "主进程先结束：确实停在了 advance" "$(tail -1 "$H/calls.node" 2>/dev/null)" "ASC_TESTFLIGHT=<unset> advance"
+kill "$pid" 2>/dev/null; gone "$pid"
+chk "主进程先结束：主进程已不在" "$(kill -0 "$pid" 2>/dev/null && echo alive || echo gone)" gone
+chk "主进程先结束：检查命令仍列出推进那一步（1 个）" "$(busy hold-orphan)" 1
+: > "$H/calls.release"
+chk "推进那一步跑完：检查命令什么都不列" "$(settle hold-orphan && echo empty || echo busy)" empty
 
 echo
 echo "结果：$pass 通过 / $fail 失败"
