@@ -28,8 +28,9 @@ command -v applesimutils >/dev/null || { brew tap wix/brew && brew trust --formu
 node scripts/build.mjs
 if [ ! -d src-tauri/gen/apple ]; then
   npx tauri ios init --ci
-  # the app's own icon on the home screen (the same source as the desktop icons, build/icon.png)
-  npx tauri icon build/icon.png
+  # the app's own icon on the home screen: the desktop icon's artwork, full-bleed and opaque for iOS
+  # (build/icon-ios.png, scripts/icon.mjs; GitHub#780)
+  npx tauri icon build/icon-ios.png
 fi
 npx tauri ios build --debug --target aarch64-sim --ci
 app="$(find src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n1)"

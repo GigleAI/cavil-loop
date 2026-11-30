@@ -321,7 +321,8 @@ ios_build() {
   # the App Store takes X.Y.Z only; a development build goes on the train of the release it leads to
   node scripts/release-version.mjs write "$short"
   npx tauri ios init --ci
-  npx tauri icon build/icon.png
+  # the iOS icon: the desktop artwork full-bleed and opaque (scripts/icon.mjs); App Store Connect refuses transparency
+  npx tauri icon build/icon-ios.png
   say "== iOS: build and sign $short ($n)"
   (
     export APPLE_DEVELOPMENT_TEAM="$IOS_TEAM_ID" APPLE_API_KEY="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER" APPLE_API_KEY_PATH="$NOTARY_KEY_FILE"

@@ -86,6 +86,7 @@ build/
   复制放行命令.html      dmg 里唯一的说明文件（#228）：双击用浏览器打开，点「复制」拿到放行命令，也写着「系统设置 → 仍要打开」的完整步骤（纯静态、无外部资源）
   icon-source.png       App 图标原图（维护者在 #144 给的图，原样像素，不要改）
   icon.png              App 图标（生成物，入库）：原图去掉黑边、按苹果图标网格缩到 824px 居中在 1024 透明画布上；tauri.conf.json 的 bundle.icon 指向它
+  icon-ios.png          iPhone / iPad 版的图标（生成物，入库，#780）：同一张原图铺满 1024 画布、四角填边缘的橙色、不透明（iOS 自己切圆角，App Store Connect 不收透明图标）；`node scripts/icon.mjs build` 和 icon.png 一起生成
 ```
 
 ## 开发

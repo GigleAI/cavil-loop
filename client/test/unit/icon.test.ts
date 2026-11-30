@@ -8,9 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  ICON_PNG, SOURCE_PNG, SRC_RECT, CANVAS, BODY, SAME_ICON_MAX_DISTANCE,
+  ICON_PNG, IOS_ICON_PNG, SOURCE_PNG, SRC_RECT, CANVAS, BODY, SAME_ICON_MAX_DISTANCE,
   LOGO_PNG, SOCIAL_PNG, DOCS_LOGO_DIR, SOCIAL_BG,
-  decodePng, encodePng, renderIcon, renderLogo, renderSocial, bodyBox, checkApp, imageDistance, type Image,
+  decodePng, encodePng, renderIcon, renderIosIcon, renderLogo, renderSocial, bodyBox, checkApp, imageDistance, type Image,
 } from '../../scripts/icon.mjs';
 
 const source = decodePng(readFileSync(SOURCE_PNG));
@@ -42,6 +42,69 @@ describe('icon source', () => {
     expect(bright(source, midX, SRC_RECT.bottom - 2)).toBeGreaterThan(150);
     // a corner of the square is rounded: the bounding-box corner is still margin
     expect(bright(source, SRC_RECT.left + 20, SRC_RECT.top + 20)).toBeLessThan(40);
+  });
+});
+
+describe('build/icon-ios.png (GitHub#780)', () => {
+  const ios = decodePng(readFileSync(IOS_ICON_PNG));
+  it('is exactly what the generator makes from build/icon-source.png (regenerated and compared pixel by pixel)', () => {
+    const fresh = renderIosIcon(source);
+    expect([ios.width, ios.height]).toEqual([CANVAS, CANVAS]);
+    let diff = 0;
+    for (let i = 0; i < fresh.data.length; i++) if (fresh.data[i] !== ios.data[i]) diff++;
+    expect(diff).toBe(0);
+  });
+
+  it('full-bleed and fully opaque (App Store Connect refuses transparency; iOS masks the corners itself)', () => {
+    let transparent = 0;
+    for (let i = 3; i < ios.data.length; i += 4) if (ios.data[i] !== 255) transparent++;
+    expect(transparent).toBe(0);
+    // the corners take the body's edge colour (orange), not black and not white
+    for (const [x, y] of [[0, 0], [CANVAS - 1, 0], [0, CANVAS - 1], [CANVAS - 1, CANVAS - 1]]) {
+      const [r, g, b] = px(ios, x, y);
+      expect(r, `${x},${y}`).toBeGreaterThan(150);
+      expect(b, `${x},${y}`).toBeLessThan(60);
+      expect(r - b, `${x},${y}`).toBeGreaterThan(120);
+    }
+    // the edges in the middle are the artwork's orange, reaching the canvas edge (no margin)
+    for (const [x, y] of [[0, 512], [CANVAS - 1, 512], [512, 0], [512, CANVAS - 1]]) {
+      const [r, , b] = px(ios, x, y);
+      expect(r - b, `${x},${y}`).toBeGreaterThan(120);
+    }
+  });
+
+  it('the same artwork as the desktop icon: their centres, scaled to the same size, look alike', () => {
+    // the desktop body is 824 px tall, the iOS one ~1042: compare small thumbnails of the central part
+    // (measured: same artwork ≈ 7 — thumbnails of two scales do not line up pixel for pixel; rotated ≈ 32, wrong scale ≈ 37)
+    const crop = (img: Image, side: number, rotate = false) => {
+      const o = Math.round((img.width - side) / 2);
+      const data = new Uint8Array(side * side * 4);
+      for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+        const [sx, sy] = rotate ? [y, side - 1 - x] : [x, y];
+        for (let k = 0; k < 4; k++) data[(y * side + x) * 4 + k] = img.data[((sy + o) * img.width + sx + o) * 4 + k];
+      }
+      return { width: side, height: side, channels: 4, data } as Image;
+    };
+    expect(imageDistance(crop(icon, 500), crop(ios, 632))).toBeLessThan(12);
+    // and the comparison tells pictures apart: the same crop turned a quarter, or at the desktop's scale, is far off
+    expect(imageDistance(crop(icon, 500), crop(ios, 632, true))).toBeGreaterThan(25);
+    expect(imageDistance(crop(icon, 500), crop(ios, 500))).toBeGreaterThan(25);
+  });
+
+  it('`node scripts/icon.mjs build` writes both icons, the committed bytes exactly (real CLI, into a copy of the layout)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'cavil-icon-'));
+    try {
+      mkdirSync(join(tmp, 'client', 'scripts'), { recursive: true });
+      mkdirSync(join(tmp, 'client', 'build'), { recursive: true });
+      writeFileSync(join(tmp, 'client', 'scripts', 'icon.mjs'), readFileSync(join(__dirname, '..', '..', 'scripts', 'icon.mjs')));
+      writeFileSync(join(tmp, 'client', 'build', 'icon-source.png'), readFileSync(SOURCE_PNG));
+      const r = spawnSync(process.execPath, [join(tmp, 'client', 'scripts', 'icon.mjs'), 'build'], { encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(readFileSync(join(tmp, 'client', 'build', 'icon-ios.png')).equals(readFileSync(IOS_ICON_PNG))).toBe(true);
+      expect(readFileSync(join(tmp, 'client', 'build', 'icon.png')).equals(readFileSync(ICON_PNG))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
