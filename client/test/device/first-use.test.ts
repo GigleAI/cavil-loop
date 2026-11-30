@@ -333,10 +333,13 @@ if (device === 'ios') {
       // here: does the web engine of an app in the background run that round through, within the time iOS gives? Two
       // ways to wake it, both reported on one line (`BG_MEASURE …`):
       //   system  the system's own task, started through the debugger as Apple documents for testing
-      //           (`_simulateLaunchForTaskWithIdentifier:`); a simulator may not run it at all — then that is reported
+      //           (`_simulateLaunchForTaskWithIdentifier:`). Woken, the run must go through exactly as the stand-in's
+      //           must; not woken is accepted only when the system answered the request "unavailable" (what simulators
+      //           say) — reported as not verified, and a failing debugger command is reported apart from it
       //   proxy   test mode's stand-in (CAVIL_CLIENT_TEST_BG_PROXY_MS): UIKit's background time (also about 30 s), begun
       //           as the app leaves the front, the run started 5 s later — the same window code, the same shell code
-      // The proxy must have read, notified the item labelled before it and completed as finished, within that time.
+      // The stand-in must have read, notified the item labelled before it and completed as finished, within that time;
+      // its success never stands in for a system wake-up that failed.
       it(`${udid}: in the background, a wake-up runs one round — the item labelled meanwhile is notified, then the run is done`, async () => {
         const u = ui(udid);
         const records = () =>
@@ -368,34 +371,53 @@ if (device === 'ios') {
           // registered while launching (iOS compares the name with Info.ios.plist's list)
           expect(of('bgRegister')[0], u.ops()).toEqual({ op: 'bgRegister', error: null });
           await u.waitFor('the setting told to the shell', () => of('bgSchedule').length > 0, 60_000);
-          measure.systemSchedule = of('bgSchedule')[0].error ?? 'accepted';
+          const scheduleError: string | null = of('bgSchedule')[0].error ?? null;
+          measure.systemSchedule = scheduleError ?? 'accepted';
+          // BGTaskScheduler's "unavailable" (BGTaskSchedulerErrorCodeUnavailable = 1): the system will never wake the app
+          // here — what simulators answer. Anything else (accepted, or another refusal) is not taken for "unsupported".
+          const unavailable = scheduleError !== null && /BGTaskSchedulerErrorDomain error 1\b/.test(scheduleError);
           await background();
           await new Promise((r) => setTimeout(r, 5000));
           const labelled = labelForAccount();
           const before = fake.log.length;
           const id = `${bundle}.refresh`;
           let lldb = '';
+          let lldbFailed = false;
           await new Promise<void>((resolve) =>
             execFile(
               'xcrun',
+              // the debugger has no BackgroundTasks headers: the class is reached by name
               ['lldb', '--batch', '-p', String(pid), '-o', `expr -l objc -- (void)[[NSClassFromString(@"BGTaskScheduler") sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"${id}"]`, '-o', 'process detach'],
               { timeout: 120_000 },
               (err, out, errText) => {
-                lldb = `${err ? `(${err.message}) ` : ''}${out}${errText}`.split('\n').slice(-8).join(' | ');
+                const text = `${out}${errText}`;
+                lldbFailed = Boolean(err) || /^\s*error:/m.test(text);
+                lldb = `${err ? `(${err.message}) ` : ''}${text}`.split('\n').slice(-8).join(' | ');
                 resolve();
               },
             ),
           );
-          measure.systemDebugger = lldb;
+          measure.systemDebugger = lldbFailed ? `failed: ${lldb}` : 'ran';
           const woke = await u
             .waitFor('a wake-up by the system', () => of('bgWake').some((r) => r.how === 'system'), 40_000)
             .then(() => true, () => false);
           if (woke) {
+            // woken by the system: the run must go through — no failure here is covered by the stand-in below
             const run = of('bgWake').find((r) => r.how === 'system').run;
-            await u.waitFor('the run ended', () => of('bgDone').some((r) => r.run === run) || of('bgExpired').some((r) => r.run === run), 60_000).catch(() => undefined);
-            measure.system = { ...outcome(run, issueKey(labelled)), read: fake.log.slice(before).some((l) => l.path.startsWith('/api/')) };
+            await u.waitFor('the system run ended', () => of('bgDone').some((r) => r.run === run) || of('bgExpired').some((r) => r.run === run), 60_000);
+            const o = { ...outcome(run, issueKey(labelled)), read: fake.log.slice(before).some((l) => l.path.startsWith('/api/')) };
+            measure.system = o;
+            console.log(`BG_MEASURE ${udid} system ${JSON.stringify(measure)}`);
+            expect(o, u.ops()).toMatchObject({ expired: null, notified: true, read: true, done: { finished: true, open: true } });
+            expect(o.done!.ms).toBeLessThan(30_000);
+          } else if (unavailable) {
+            // not verifiable on a simulator: said so, and only so (a debugger failure is reported apart, above)
+            measure.system = 'not verified: the system answered "unavailable" (a simulator cannot run background refresh tasks)';
+            console.log(`BG_MEASURE ${udid} system ${JSON.stringify(measure)}`);
           } else {
-            measure.system = 'the simulator did not run the system task';
+            measure.system = 'not woken although the system took the request';
+            console.log(`BG_MEASURE ${udid} system ${JSON.stringify(measure)}`);
+            throw new Error(`the system took the refresh request (${measure.systemSchedule}) but no wake-up came; debugger: ${measure.systemDebugger}\n${u.ops()}`);
           }
         } finally {
           await u.stop();
@@ -418,11 +440,11 @@ if (device === 'ios') {
           await u.waitFor('the run ended', () => of('bgDone').some((r) => r.run === run) || of('bgExpired').some((r) => r.run === run), 60_000);
           const o = { ...outcome(run, issueKey(labelled)), read: fake.log.slice(before).some((l) => l.path.startsWith('/api/')) };
           measure.proxy = o;
-          console.log(`BG_MEASURE ${udid} ${JSON.stringify(measure)}`);
+          console.log(`BG_MEASURE ${udid} proxy ${JSON.stringify(measure)}`);
           expect(o, u.ops()).toMatchObject({ expired: null, notified: true, read: true, done: { finished: true, open: true } });
           expect(o.done!.ms).toBeLessThan(30_000);
         } finally {
-          if (!measure.proxy) console.log(`BG_MEASURE ${udid} ${JSON.stringify(measure)}`);
+          if (!measure.proxy) console.log(`BG_MEASURE ${udid} proxy ${JSON.stringify(measure)}`);
           await u.stop();
         }
       }, 10 * 60_000);

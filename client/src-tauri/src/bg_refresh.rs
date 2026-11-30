@@ -7,9 +7,10 @@
 //   - the system's task is completed exactly once: by the window's "done" for the run still open, or by the system's
 //     "time is up" (then as not finished) — whichever comes first; the other one finds nothing left to complete
 //   - a new wake-up while an older one is still open completes the older one first, as not finished
-// A run cut short sends nothing of its own: the round is frozen with the app and goes on when the app runs again
-// (the next wake-up, or the person opening it). A source counts only once it was read completely (src/data/pending.ts),
-// so "not finished" is never read as "nothing new".
+// A run cut short sends nothing of its own: the window holds the notifications a background round decides and hands
+// them over only at its end, each marked with the run; the shell shows one only while that run `is_open`. Refused,
+// they stay with the window and go out with its next round (src/app/controller.ts `held`). A source counts only once it
+// was read completely (src/data/pending.ts), so "not finished" is never read as "nothing new".
 
 /// The open run, if any, and the number the next one gets.
 pub struct Runs<T> {
@@ -40,6 +41,11 @@ impl<T> Runs<T> {
         }
     }
 
+    /// Run `id` is the one still open (neither done nor ended by the system).
+    pub fn is_open(&self, id: u64) -> bool {
+        matches!(&self.open, Some((open, _)) if *open == id)
+    }
+
     /// The system says time is up: the open run's number and task, if one is open.
     pub fn expire(&mut self) -> Option<(u64, T)> {
         self.open.take()
@@ -62,7 +68,9 @@ mod tests {
 
         let (b, _) = r.start("b");
         assert_ne!(a, b);
+        assert!(r.is_open(b));
         assert_eq!(r.expire(), Some((b, "b")));
+        assert!(!r.is_open(b));
         // the window's late "done" for the run the system already ended completes nothing
         assert_eq!(r.finish(b), None);
     }
@@ -73,7 +81,9 @@ mod tests {
         let (a, _) = r.start(1);
         let (b, older) = r.start(2);
         assert_eq!(older, Some(1));
+        assert!(!r.is_open(a));
         assert_eq!(r.finish(a), None);
         assert_eq!(r.finish(b), Some(2));
+        assert!(!r.is_open(b));
     }
 }

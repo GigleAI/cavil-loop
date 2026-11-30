@@ -1262,6 +1262,8 @@ export class Controller {
     // cleared badge does not wait behind a notification the system is still answering
     this.desktopEra++;
     this.desktopCalls = Promise.resolve();
+    // GitHub#779: notifications a background run could not send belonged to that account too
+    this.held = [];
     this.badge();
   }
 
@@ -1445,14 +1447,33 @@ export class Controller {
     return this.liveSources(ctx).some((k) => carriers.includes(k));
   }
 
-  private notify(make: () => Alert | null): void {
+  /**
+   * GitHub#779: the background run going on now (null: none). While it is set, the notifications its round decides are
+   * held (`held`) instead of sent, and go out only at its end, marked with the run: the shell shows them only while the
+   * system has not ended that run. Whatever it refused (`expired`) — or a round that ended while no run was open any
+   * more — stays held and goes out with the next round, whoever runs it; each is checked again right before it goes.
+   */
+  private bgRun: number | null = null;
+  private held: (() => Alert | null)[] = [];
+
+  private notify(make: () => Alert | null, run?: number): void {
+    if (this.bgRun !== null && run === undefined) {
+      this.held.push(make);
+      return;
+    }
     const era = this.desktopEra;
     this.toDesktop((d) => {
       const a = make();
-      return a ? d.notify(a) : null;
+      return a ? d.notify(a, run) : null;
     })?.then(
       (r) => {
-        if (r && r.current()) this.reportNotification(r.answer);
+        if (!r || !r.current()) return;
+        // the run was over when it got there: not shown, so it goes out again next round
+        if (!r.answer.ok && r.answer.expired) {
+          this.held.push(make);
+          return;
+        }
+        this.reportNotification(r.answer);
       },
       (e) => {
         if (era === this.desktopEra) this.reportNotification({ ok: false, error: (e as Error).message ?? String(e) });
@@ -1465,6 +1486,8 @@ export class Controller {
    * read is only its baseline: no notification, no summary, nothing unread (GitHub#251).
    */
   private observePending(fresh: SourceSnapshot[], viewer: string | null, activity: Map<string, ActivityAlert> = new Map()): void {
+    // GitHub#779: what an earlier background run could not send goes out with this round (outside a background run)
+    if (this.bgRun === null) for (const make of this.held.splice(0)) this.notify(make);
     // GitHub#373: whose reminders — the login as this round read it (a change is recomputed silently)
     this.pending.setAudience({ scope: this.state.notifyScope, viewer });
     const change = this.pending.observe(fresh, this.state.sources.map((s) => s.key));
@@ -1890,10 +1913,17 @@ export class Controller {
     try {
       await this.started;
       if (this.signedIn && this.state.backgroundRefresh) {
-        await this.syncNow();
+        this.bgRun = run;
+        try {
+          await this.syncNow();
+        } finally {
+          this.bgRun = null;
+        }
+        // what this round (and any earlier one) decided goes out now, marked with the run; refused ones stay held
+        for (const make of this.held.splice(0)) this.notify(make, run);
         await this.desktopSettled();
         const s = this.state.sync;
-        finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok);
+        finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok) && this.held.length === 0;
       }
     } catch {
       finished = false;

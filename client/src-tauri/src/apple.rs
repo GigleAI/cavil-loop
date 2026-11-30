@@ -397,6 +397,12 @@ fn expire() -> Option<u64> {
     Some(id)
 }
 
+/// Run `id` is still open: a notification it sends may be shown (`desktop::desktop_notify`).
+#[cfg(target_os = "ios")]
+pub fn bg_is_open(id: u64) -> bool {
+    RUNS.lock().unwrap().as_ref().is_some_and(|r| r.is_open(id))
+}
+
 /// The window finished run `id` (`finished`: the round read through). False: that run is not open any more.
 #[cfg(target_os = "ios")]
 pub fn bg_done(id: u64, finished: bool) -> bool {

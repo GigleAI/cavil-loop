@@ -380,9 +380,30 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
 
 // ---- commands the window calls (src/backend/tauri.ts, tauriDesktop) -------------------
 
+/// GitHub#779: background run `run` is still open (crate::bg_refresh); only a phone has such runs.
+fn background_open(run: u64) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        crate::apple::bg_is_open(run)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = run;
+        false
+    }
+}
+
+/// `run` (GitHub#779): sent at the end of background run `run` — shown only while the system has not ended that run;
+/// otherwise answered `expired` and not shown (the window sends it again with its next round).
 #[tauri::command]
-pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value) -> Result<Value, String> {
+pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Option<u64>) -> Result<Value, String> {
     let d = app.state::<Desktop>();
+    if let Some(r) = run {
+        if !background_open(r) {
+            d.record(json!({ "op": "notifyExpired", "run": r, "alert": alert }));
+            return Ok(json!({ "ok": false, "error": cavil_core::i18n::tr("系统已结束这次后台运行，这条提醒留到下次", &[]), "expired": true }));
+        }
+    }
     let id = d.notification_id(&alert);
     let title = alert["title"].as_str().unwrap_or("").to_string();
     let body = alert["body"].as_str().unwrap_or("").to_string();
