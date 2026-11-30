@@ -171,6 +171,13 @@ test('GitHub#777 iPhone: 收件箱 → 详情 → 回复 → 交给 agent → �
   await expect(page.getByTestId('pending-settings')).toBeVisible();
   for (const id of ['set-daemon', 'set-remote', 'set-update']) await expect(page.locator(`#${id}`)).toHaveCount(0);
   await expect(page.getByTestId('launch-at-login')).toHaveCount(0);
+  // GitHub#779: what a phone has instead — the background reminder, on by default, kept when switched off
+  const bgSwitch = page.getByTestId('background-refresh');
+  await expect(bgSwitch).toBeChecked();
+  await bgSwitch.click();
+  await expect(bgSwitch).not.toBeChecked();
+  await bgSwitch.click();
+  await expect(bgSwitch).toBeChecked();
   expect(await smallButtons(page)).toEqual([]);
   expect(await hitConflicts(page)).toEqual([]);
   await expect(page.getByTestId('narrow-nav-settings')).toHaveAttribute('aria-current', 'page');
