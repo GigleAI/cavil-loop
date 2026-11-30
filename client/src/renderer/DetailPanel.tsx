@@ -906,6 +906,8 @@ export function DetailPanel({
   const setUnfold = (u: Unfold) => {
     viewRef.current = null;
     setUnfoldRule(u);
+    // GitHub#793: what the frame reported is dropped on purpose — draw anew, never keep the drawing on screen
+    setRedraw((n) => n + 1);
   };
   // bumped to render the frame again as it was (e.g. a click on a box that was not sent): the box shows its real state
   const [redraw, setRedraw] = useState(0);
@@ -942,7 +944,7 @@ export function DetailPanel({
    * person is doing in it (a selection, a click on its way). Compared as drawn then: with the view and the
    * wrap switch it was drawn with — what the frame reported since (unfolded entries, scroll, wrap) it already
    * shows by itself. `redraw` always draws anew: it is asked for to put back what the frame shows by itself
-   * (a box clicked but not sent).
+   * (a box clicked but not sent), and by 「全部展开 / 全部收起」, which drops what the frame reported.
    */
   const shown = useRef<{ doc: string; render: string; redraw: number; view: FrameView | null; wrap: boolean } | null>(null);
   const frame = useMemo(() => {

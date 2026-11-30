@@ -190,4 +190,26 @@ test('GitHub#793: a change outside the discussion (a label) keeps the frame as d
   await expect(frameEl).not.toHaveAttribute('data-render', drawn);
   await expect(frameEl).toHaveAttribute('data-ready', 'yes');
   await expect(page.frameLocator('[data-testid="timeline-frame"]').locator('details.entry[data-entry="C-new"]')).toContainText('a newer comment');
+
+  // PR #794 review round 1: after that redraw, 「全部展开」 / 「全部收起」 still apply to every entry — the switch
+  // drops what the frame reported, so it is never taken for "the same drawing"
+  const opened = () =>
+    page
+      .frameLocator('[data-testid="timeline-frame"]')
+      .locator('details.entry')
+      .evaluateAll((els) => els.map((e) => (e as HTMLDetailsElement).open))
+      .catch(() => [] as boolean[]);
+  await expect.poll(async () => (await opened()).length).toBeGreaterThan(1);
+  expect((await opened()).every(Boolean)).toBe(false); // the older entries are folded: only the newest is open
+  const toggle = detail.getByTestId('unfold-toggle');
+  const beforeAll = (await frameEl.getAttribute('data-render'))!;
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('data-unfold', 'all');
+  await expect(frameEl).not.toHaveAttribute('data-render', beforeAll);
+  await expect.poll(async () => { const o = await opened(); return o.length > 1 && o.every(Boolean); }).toBe(true);
+  const beforeNone = (await frameEl.getAttribute('data-render'))!;
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('data-unfold', 'none');
+  await expect(frameEl).not.toHaveAttribute('data-render', beforeNone);
+  await expect.poll(async () => { const o = await opened(); return o.length > 1 && o.every((x) => !x); }).toBe(true);
 });
