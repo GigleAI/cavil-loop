@@ -39,7 +39,9 @@
 //
 // Input (environment): ASC_KEY_FILE, ASC_KEY_ID, ASC_ISSUER (an App Store Connect API key with the
 // App Manager role), ASC_APP_ID (the app's Apple ID, a number), GH_TOKEN (Contents: read; Issues: read
-// and write), ASC_TESTFLIGHT (public, the default, or internal; anything else is refused).
+// and write), ASC_TESTFLIGHT (public or internal; required: unset or anything else is refused before
+// anything is read, so a caller that does not know the setting — the Mac's copy of mac-release.sh from
+// before it existed — can never fall into the public channel by default).
 //
 //   node scripts/app-store.mjs plan --repo R --git <checkout>
 //   node scripts/app-store.mjs advance --repo R --git <checkout>
@@ -667,7 +669,8 @@ async function main() {
   const keyId = env('ASC_KEY_ID');
   const issuer = env('ASC_ISSUER');
   const app = env('ASC_APP_ID');
-  const mode = process.env.ASC_TESTFLIGHT || 'public';
+  const mode = process.env.ASC_TESTFLIGHT;
+  if (!mode) throw new Error('ASC_TESTFLIGHT 没设（public 或 internal）：没写明公开还是只给内部测试，iPhone / iPad 这一段什么都不做');
   if (!['public', 'internal'].includes(mode)) throw new Error(`ASC_TESTFLIGHT 只能是 public 或 internal：${mode}`);
   const internal = mode === 'internal';
   if (!/^\d+$/.test(app)) throw new Error('ASC_APP_ID 要是 App Store Connect 里的 Apple ID（一串数字）');

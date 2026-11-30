@@ -657,7 +657,7 @@ save(); process.stderr.write('fake gh: ' + a.join(' ')); process.exit(1);
     try {
       // not spawnSync: the fake App Store Connect answers from this very process
       const child = spawn('node', [SCRIPT, cmd, '--repo', 'GigleAI/cavil-loop', '--git', s.git], {
-        env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: srv.url, ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'KEY123', ASC_ISSUER: 'iss', ASC_APP_ID: w.app, ...over },
+        env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: srv.url, ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'KEY123', ASC_ISSUER: 'iss', ASC_APP_ID: w.app, ASC_TESTFLIGHT: 'public', ...over },
       });
       let stdout = '';
       let stderr = '';
@@ -706,10 +706,27 @@ save(); process.stderr.write('fake gh: ' + a.join(' ')); process.exit(1);
     expect(bad.stderr).toMatch(/ASC_TESTFLIGHT 只能是 public 或 internal/);
   });
 
+  it('review round 1, problem 1: without ASC_TESTFLIGHT nothing is read or written — a caller that does not pass it never goes public by default', async () => {
+    const w = world({ builds: [{ id: 'b1', train: '0.5.3', version: '1', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    const s = setup(w, [rel('0.5.3-dev.1', 'x')]);
+    for (const cmd of ['plan', 'advance']) {
+      const r = await run(w, s, cmd, { ASC_TESTFLIGHT: '' });
+      expect(r.status, cmd).toBe(1);
+      expect(r.stderr, cmd).toMatch(/ASC_TESTFLIGHT 没设/);
+    }
+    expect(w.tokens).toEqual([]);
+    expect(w.writes).toEqual([]);
+    expect(JSON.parse(readFileSync(s.state, 'utf8')).calls).toEqual([]);
+    // the same world with the mode written: it does reach App Store Connect and submits
+    const ok = await run(w, s, 'advance', { ASC_TESTFLIGHT: 'public' });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(w.writes).toContain('POST /v1/betaAppReviewSubmissions');
+  });
+
   it('App Store Connect may only be replaced by a loopback address; missing settings and arguments are refused', async () => {
     const w = world();
     const s = setup(w, []);
-    const bad = spawnSync('node', [SCRIPT, 'plan', '--repo', 'R/r', '--git', s.git], { encoding: 'utf8', env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: 'https://evil.invalid', ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'K', ASC_ISSUER: 'I', ASC_APP_ID: '1' } });
+    const bad = spawnSync('node', [SCRIPT, 'plan', '--repo', 'R/r', '--git', s.git], { encoding: 'utf8', env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: 'https://evil.invalid', ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'K', ASC_ISSUER: 'I', ASC_APP_ID: '1', ASC_TESTFLIGHT: 'public' } });
     expect(bad.status).toBe(1);
     expect(bad.stderr).toMatch(/只能是本机回环地址/);
     const none = spawnSync('node', [SCRIPT, 'plan', '--repo', 'R/r', '--git', s.git], { encoding: 'utf8', env: { ...process.env, ASC_KEY_FILE: '' } });

@@ -50,9 +50,13 @@
 #   IOS_TEAM_ID=…         the Apple Developer team (10 characters)                         ┐ both, or neither (= no iPhone /
 #   IOS_APP_ID=…          the app's Apple ID in App Store Connect (a number)                ┘ iPad); they need the NOTARY_KEY_*
 #                         (the external TestFlight group 「公开链接」 is found, or created, by app-store.mjs)
-#   IOS_TESTFLIGHT=internal   the team only: development builds go into the internal TestFlight group
-#                         「内部验证」 (made by the maintainer), no public link, no review of any kind, releases
-#                         not uploaded at all. Unset or public = the two channels above
+#   IOS_TESTFLIGHT=internal | public   required with IOS_*: internal = the team only (development builds
+#                         into the internal TestFlight group 「内部验证」, made by the maintainer; no public
+#                         link, no review of any kind, releases not uploaded at all); public = the two
+#                         channels above. Unset = the iPhone / iPad part is skipped (said every round),
+#                         so the three lines can be written in any order and no round ever goes public
+#                         by default; app-store.mjs refuses to run without it too (an older copy of this
+#                         script, which does not pass it, cannot go public either)
 #                         GITHUB_TOKEN_FILE's token then also needs Issues: read and write (Apple's refusals)
 #   WORK_DIR=…            checkout, logs, state (default ~/.local/share/cavil-mac-release)
 #   DMGBUILD_BIN=…        directory holding dmgbuild, when it is not on PATH
@@ -109,12 +113,17 @@ load_conf() {
     NOTARIZE=true
   fi
   IOS=false
+  IOS_OFF="not set up (IOS_* in $CONF)"
   if [ -n "${IOS_TEAM_ID:-}${IOS_APP_ID:-}" ]; then
     [ -n "${IOS_TEAM_ID:-}" ] && [ -n "${IOS_APP_ID:-}" ] || die "iPhone / iPad needs both IOS_TEAM_ID and IOS_APP_ID"
     [ "$NOTARIZE" = true ] || die "iPhone / iPad needs the App Store Connect key (NOTARY_KEY_FILE, NOTARY_KEY_ID, NOTARY_ISSUER)"
-    IOS=true
+    case "${IOS_TESTFLIGHT:-}" in
+      public|internal) IOS=true ;;
+      # never public by default: a half-written switch to internal must not go out to everyone
+      '') IOS_OFF="IOS_TESTFLIGHT not set in $CONF (internal or public)" ;;
+      *) die "IOS_TESTFLIGHT is internal or public, not: ${IOS_TESTFLIGHT}" ;;
+    esac
   fi
-  case "${IOS_TESTFLIGHT:-public}" in public|internal) ;; *) die "IOS_TESTFLIGHT is public or internal, not: ${IOS_TESTFLIGHT}" ;; esac
   mkdir -p "$WORK_DIR/log"
 }
 
@@ -312,7 +321,7 @@ desktop_round() {
 # app-store.mjs with the App Store Connect key and the GitHub token; nothing secret on its command line.
 asc() {
   GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE")" ASC_KEY_FILE="$NOTARY_KEY_FILE" ASC_KEY_ID="$NOTARY_KEY_ID" ASC_ISSUER="$NOTARY_ISSUER" \
-    ASC_APP_ID="$IOS_APP_ID" ASC_TESTFLIGHT="${IOS_TESTFLIGHT:-public}" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
+    ASC_APP_ID="$IOS_APP_ID" ASC_TESTFLIGHT="$IOS_TESTFLIGHT" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
 }
 
 # Build, sign and check the App Store ipa of <commit> as version <X.Y.Z>, build number <n>, into $IPA.
@@ -391,7 +400,7 @@ ios_upload() {
 
 # The iPhone / iPad part of a round.
 ios_round() {
-  [ "$IOS" = true ] || { say "⏭ iPhone / iPad not set up (IOS_* in $CONF): skipped"; return 0; }
+  [ "$IOS" = true ] || { say "⏭ iPhone / iPad $IOS_OFF: skipped"; return 0; }
   local job
   checkout origin/main
   job="$(asc plan)"
@@ -458,7 +467,7 @@ case "$cmd" in
   ios-build)
     [ -n "${1:-}" ] || die "usage: mac-release.sh ios-build <commit> [<X.Y.Z> <n>]"
     load_conf
-    [ "$IOS" = true ] || die "iPhone / iPad is not set up (IOS_* in $CONF)"
+    [ "$IOS" = true ] || die "iPhone / iPad $IOS_OFF"
     take_lock || die "a round or another build is going; try again when it is done"
     checkout "$1"
     sha="$(git -C "$WORK_DIR/repo" rev-parse HEAD)"
