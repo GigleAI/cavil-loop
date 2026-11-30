@@ -8,7 +8,9 @@ iPhone / iPad 版和 Mac 包一样在维护者的 Mac 上签名、上传（`scri
 | 正式版 `client/vX.Y.Z`（最高、完整、已公开的那个） | 构建 `X.Y.Z (N)`（N = 这个提交在 main 上的提交数；同一个提交出过开发版就直接用那个构建）→ App Store 版本 `X.Y.Z`（审核通过后自动上架）→ 提交审核 |
 | Apple 拒了（测试版审核、App Store 审核、构建无效），或构建被标成「只供内部测试」（外部测试和 App Store 都用不了） | 开一个 `pending/human` 的 issue「iPhone / iPad 版没过苹果审核（自动报告）」，以后每次被拒在下面补一条；理由只在 App Store Connect 里，接口读不到 |
 
-每一步只认识的状态词才动、读不到就不写，状态都在 GitHub 和 App Store Connect 上，Mac 本机不记任何东西（规则写在 `scripts/app-store.mjs` 开头）。没设 `IOS_*` 时整段跳过，桌面包照旧。
+**只给团队内部测试**（Mac 设置里 `IOS_TESTFLIGHT="internal"`，见第 8 步）：只出开发版，构建处理完后加进维护者建好的**内部**测试群组「内部验证」并写「测试内容」，别的都不做——不建外部群组、不开公开链接、不提交测试版审核；正式版既不上传也不建 App Store 版本、不提交审核。内部群组不用审核，所以「只供内部测试」的构建在这里不算问题；构建无效照样开 issue。群组找不到、同名的有两个、或同名的是外部群组时什么都不写，日志里写明原因（不会自己建）。
+
+每一步只认识的状态词才动、读不到就不写，状态都在 GitHub 和 App Store Connect 上，Mac 本机不记任何东西（规则写在 `scripts/app-store.mjs` 开头）。没设 `IOS_*`，或设了却没写 `IOS_TESTFLIGHT` 时整段跳过，桌面包照旧。
 
 - **版本号**：App Store 只收 `X.Y.Z`，开发版 `X.Y.Z-dev.N` 放进它要通向的正式版 `X.Y.Z` 那一组，构建号是 N；所以 iPhone 上的开发版显示的版本是 `X.Y.Z`，构建号区分是哪一个提交。App Store Connect 不收比同组已有构建号小的构建：这样的版本跳过并记一行日志。
 - **出口合规**：`src-tauri/Info.ios.plist` 写了 `ITSAppUsesNonExemptEncryption = false`（App 只用系统的 HTTPS 连 GitHub，属豁免），否则每个构建上传后都卡在「缺少合规信息」。模拟器检查（`scripts/ios-sim-check.sh`）核对它真的进了 App 的 Info.plist。
@@ -28,21 +30,28 @@ iPhone / iPad 版和 Mac 包一样在维护者的 Mac 上签名、上传（`scri
    - ⚠️ **GitHub 会拦审核员**：没开两步验证的账号在新设备上登录，GitHub 会往账号邮箱发验证码；开了两步验证则要验证码 App。审核员两样都拿不到时会因「无法登录」拒审。做法由维护者定，例如：测试账号开两步验证，在审核备注里附两三个一次性恢复码（审核备注只有苹果审核员看得到），用掉后再换。
 6. **TestFlight**（第 9 步之前做：提交测试版审核时 Apple 要这些信息，缺了那一步会报错、下一轮再试）：App → TestFlight →「测试信息」填测试版 App 描述（用下面「描述」）、反馈邮箱、隐私政策网址；「测试版 App 审核信息」填联系人和第 5 步的账号密码（勾「需要登录」）。外部测试群组不用建：Mac 第一次推进开发版时自动建一个叫 `公开链接` 的外部群组并打开公开链接，链接写在 `mac-release.sh status` 的日志里（`TestFlight 公开链接：https://testflight.apple.com/join/…`）；已经手建了同名的外部群组就直接用它。内部测试群组（例如「内部验证」）不受影响，名字不要也叫 `公开链接`。
 7. **App Store 上架资料**（第一个正式版之前做即可，开发版走 TestFlight 用不到；隐私政策网址要等本页所在的改动合进 `main` 才能打开）：照下面「上架资料」逐项填；App 隐私 → 数据收集 选「否，我们不从此 App 收集数据」；年龄分级问卷全部选「无」；价格 免费；「App 审核信息」填联系人、勾「需要登录」并填第 5 步的账号密码，备注照下面「审核备注」。截图：在 Linux 或 Mac 上跑 `cd client && CAVIL_STORE_SHOTS=1 npm run test:e2e -- store-screenshots`，生成在 `client/test-results/app-store/`：`iphone-*.png`（1320 × 2868）拖进 iPhone 6.9 英寸，`ipad-*.png`（2064 × 2752）拖进 iPad 13 英寸。
-8. **Mac 上打开 iPhone / iPad 这一段**：在 `~/.config/cavil-mac-release/config` 里加两行（值来自第 1、2 步）：
+8. **Mac 上打开 iPhone / iPad 这一段**：在 `~/.config/cavil-mac-release/config` 里加三行（前两行的值来自第 1、2 步，第三行选方式）：
 
    ```bash
    IOS_TEAM_ID="27LTRF96FR"
    IOS_APP_ID="6840923300"
+   IOS_TESTFLIGHT="internal"   # internal = 只进内部群组「内部验证」，不开公开链接、不提交任何审核；public = 上面两条线
    ```
 
-   `GITHUB_TOKEN_FILE` 那把细粒度令牌在 github.com → Settings → Developer settings → Fine-grained tokens 里给本仓库加上 **Issues: Read and write**（被拒时要开 issue）。然后在 Mac 上、仓库的 `client/` 里换上新版脚本（LaunchAgent 跑的是它自己的一份拷贝）：
+   三行必须都在才会出 iPhone / iPad 包，先写哪行都行：没写 `IOS_TESTFLIGHT` 时这一段每轮跳过、日志写 `⏭ iPhone / iPad IOS_TESTFLIGHT not set …`，从不默认走公开方式；写成别的值整轮拒绝。Mac 上还是旧脚本时（LaunchAgent 跑的是它自己的一份拷贝，旧拷贝不认识这一行），它调用的主干上的新程序会因为没收到方式而拒绝运行，同样什么都不上传、不提交。
+   `GITHUB_TOKEN_FILE` 那把细粒度令牌在 github.com → Settings → Developer settings → Fine-grained tokens 里给本仓库加上 **Issues: Read and write**（被拒时要开 issue）。然后在 Mac 上、仓库的 `client/` 里换上新版脚本：
 
    ```bash
    git pull && bash scripts/mac-release.sh install
    ```
 
+   ⚠️ 已经设过 `IOS_TEAM_ID` / `IOS_APP_ID`、还没有 `IOS_TESTFLIGHT` 的 Mac：主干更新到有这一行的版本后，iPhone / iPad 这一段会暂停（旧脚本那一轮失败退出，新脚本那一轮跳过），直到写明 `internal` 或 `public` 并装上新脚本；桌面包不受影响。
+
+   之后改设置不用重装，下一轮就按新设置走。要退回：删掉这三行（或只删 `IOS_TESTFLIGHT`），下一轮起这一段跳过，已经在 App Store Connect 上的不受影响。
+
 9. **出第一个包**：和平常出开发版一样——GitHub → Actions → Client → Run workflow，分支选 `main`，勾 `publish`。Actions 测完交给 Mac，Mac 那一轮先出桌面包、发开发版，下一轮（10 分钟内）给这个开发版出 iPhone / iPad 包并上传；App Store Connect 处理完（十几分钟到一小时）后的那一轮建「公开链接」组、放进去、提交测试版审核。`bash scripts/mac-release.sh status` 里依次出现 `✅ ipa checked: ai.gigle.cavil.client.ios …`、`✅ iOS: … uploaded`、`已提交 TestFlight 测试版审核` 就是走通了；想先只出包不上传，可以先跑 `bash scripts/mac-release.sh ios-build origin/main`（最后一行 `✅ built and checked …, nothing uploaded`）。
-   出错就把 `status` 的最后几行贴给 agent（日志里没有密钥）；同一个错误下一轮会再试一次。要关掉这一段：删掉那两行，下一轮起只出桌面包，已经在 App Store Connect 上的不受影响。
+   `IOS_TESTFLIGHT="internal"` 时最后一步换成 `构建 … 已加进 TestFlight 内部测试群组「内部验证」`，不会出现「公开链接」和「提交审核」。GitHub 上已经有一个带 iOS 设置的开发版时（`client/v0.5.4-dev.746` 及以后都带），不用再点 `publish`：设好第 8 步后的下一轮就给它出包。
+   出错就把 `status` 的最后几行贴给 agent（日志里没有密钥）；同一个错误下一轮会再试一次。要关掉这一段：删掉那三行，下一轮起只出桌面包，已经在 App Store Connect 上的不受影响。
 
 ## 上架资料
 

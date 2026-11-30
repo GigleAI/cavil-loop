@@ -27,6 +27,11 @@
 //             and Apple's verdict read back: a rejected beta review, a rejected App Store version or a
 //             build Apple found invalid → one issue (labelled pending/human: Apple's reasons are only
 //             in App Store Connect, the API does not return them), one comment per later rejection
+//   internal  (ASC_TESTFLIGHT=internal, the Mac's IOS_TESTFLIGHT) the team only: the development build goes
+//             into the internal TestFlight group 「内部验证」 (found by that name, never created), with
+//             "What to Test"; nothing else — no external group, no public link, no beta review, and the
+//             release channel is left alone entirely (no upload, no App Store version, no submission).
+//             An internal group needs no review, so a "TestFlight Internal Only" build is no problem here
 //
 // Every judgement reads a state word it knows; anything else (a word not in the tables below, a read
 // that fails, a list with an entry it cannot place) is "unknown": that target gets no write this round.
@@ -34,7 +39,9 @@
 //
 // Input (environment): ASC_KEY_FILE, ASC_KEY_ID, ASC_ISSUER (an App Store Connect API key with the
 // App Manager role), ASC_APP_ID (the app's Apple ID, a number), GH_TOKEN (Contents: read; Issues: read
-// and write).
+// and write), ASC_TESTFLIGHT (public or internal; required: unset or anything else is refused before
+// anything is read, so a caller that does not know the setting — the Mac's copy of mac-release.sh from
+// before it existed — can never fall into the public channel by default).
 //
 //   node scripts/app-store.mjs plan --repo R --git <checkout>
 //   node scripts/app-store.mjs advance --repo R --git <checkout>
@@ -139,7 +146,7 @@ export function shortVersion(version) {
  * → [{ channel, tag, version, sha, notes }] (a release first), plus `unsure`: tags whose shape says
  * client but whose draft / prerelease flags cannot be read (nothing is decided over them).
  */
-export function targets(list) {
+export function targets(list, { internal = false } = {}) {
   const unsure = list.filter((r) => typeof r?.tag_name === 'string' && r.tag_name.startsWith(TAG_PREFIX) && (typeof r.draft !== 'boolean' || typeof r.prerelease !== 'boolean')).map((r) => r.tag_name);
   const pick = (channel) => {
     const all = [];
@@ -155,7 +162,8 @@ export function targets(list) {
     const key = (t) => (channel === 'dev' ? parseDev(t.version) : t.version.split('.').map(Number));
     return all.sort((a, b) => numCmp(key(b), key(a)))[0] ?? null;
   };
-  return { list: [pick('stable'), pick('dev')].filter(Boolean), unsure };
+  // internal: the team's TestFlight only; a release would mean the App Store
+  return { list: (internal ? [pick('dev')] : [pick('stable'), pick('dev')]).filter(Boolean), unsure };
 }
 
 /** The text Apple shows as "What's New" / "What to Test": the release page's 更新内容 section, else its whole text; plain, ≤ 4000. */
@@ -200,8 +208,8 @@ export async function resolve(asc, app, t, { count, hasIos }) {
 }
 
 /** → the target to build and upload now, or null; `log` hears about every other one. */
-export async function plan({ asc, app, releases, count, hasIos, log }) {
-  const { list, unsure } = targets(releases);
+export async function plan({ asc, app, releases, count, hasIos, log, internal = false }) {
+  const { list, unsure } = targets(releases, { internal });
   if (unsure.length) {
     log(`⏭ ${unsure.join(', ')} 读不出是不是草稿、是不是预发布：本轮 iOS 不上传`);
     return null;
@@ -228,7 +236,7 @@ export const AUDIENCE = { APP_STORE_ELIGIBLE: 'ok', INTERNAL_ONLY: 'internal' };
  * Can this build go out? One judgement for both channels, made on the first read and again right before
  * each channel's final write. → { ok: true } | { log } (wait or unknown: no write this round) | { problem }
  */
-export function buildGate(b, r) {
+export function buildGate(b, r, { internal = false } = {}) {
   const ps = b?.attributes?.processingState;
   const p = PROCESSING[ps];
   if (typeof b?.id !== 'string' || !p) return { log: `⏭ ${r.tag}：构建 ${r.n} 的处理状态 ${ps} 读不出或不认识，本轮不动` };
@@ -237,7 +245,7 @@ export function buildGate(b, r) {
   const aud = b.attributes.buildAudienceType;
   const a = AUDIENCE[aud];
   if (!a) return { log: `⏭ ${r.tag}：构建 ${r.n} 的发布范围 ${aud} 读不出或不认识，本轮不动` };
-  if (a === 'internal') return { problem: { key: `internal:${b.id}`, what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: r.tag, short: r.short, n: r.n, state: aud } };
+  if (a === 'internal' && !internal) return { problem: { key: `internal:${b.id}`, what: '构建被标成「只供内部测试」，外部测试和 App Store 都用不了', tag: r.tag, short: r.short, n: r.n, state: aud } };
   return { ok: true };
 }
 const gateOut = (g, log) => (g.problem ? [g.problem] : (log(g.log), []));
@@ -328,6 +336,65 @@ export async function publicGroup(asc, app, log) {
   return made.id;
 }
 
+/** The internal TestFlight group the development build goes to in internal mode; the maintainer made it. */
+export const INTERNAL_GROUP_NAME = '内部验证';
+
+/**
+ * That group: the app's one internal group of that name → { id, all } (all = it already sees every build,
+ * so nothing is added). Never created, never an external group (that one would need a beta review).
+ * None, two, an external one of that name, or one whose kind or build access cannot be read → null.
+ */
+export async function internalGroup(asc, app, log) {
+  const all = await asc.all(`/v1/apps/${app}/betaGroups?limit=200`);
+  const named = all.filter((g) => g?.attributes?.name === INTERNAL_GROUP_NAME);
+  if (named.some((g) => typeof g?.attributes?.isInternalGroup !== 'boolean' || typeof g?.id !== 'string')) return log(`⏭ TestFlight 群组「${INTERNAL_GROUP_NAME}」读不出是内部还是外部测试`), null;
+  const int = named.filter((g) => g.attributes.isInternalGroup === true);
+  if (int.length > 1) return log(`⏭ 有 ${int.length} 个叫「${INTERNAL_GROUP_NAME}」的内部测试群组，不知道该用哪个`), null;
+  if (!int.length) return log(named.length ? `⏭ 「${INTERNAL_GROUP_NAME}」是外部测试群组：内部验证要一个同名的内部群组，请在 App Store Connect 里改名或另建` : `⏭ 没有叫「${INTERNAL_GROUP_NAME}」的内部测试群组：请在 App Store Connect → TestFlight 里建一个`), null;
+  const every = int[0].attributes.hasAccessToAllBuilds;
+  if (typeof every !== 'boolean') return log(`⏭ TestFlight 群组「${INTERNAL_GROUP_NAME}」读不出是不是自动拿到所有构建`), null;
+  return { id: int[0].id, all: every };
+}
+
+/**
+ * Internal mode: the development build into 「内部验证」 with What to Test — and nothing more. Never an
+ * external group, a public link or a beta review submission. → problems to report (a build Apple found invalid)
+ */
+export async function advanceInternal(asc, { app, log }, r) {
+  const b = r.verdict.build;
+  const detail = (await asc.get(`/v1/builds/${b.id}/buildBetaDetail`))?.data;
+  const state = detail?.attributes?.internalBuildState;
+  const what = BETA[state];
+  const g = buildGate(b, r, { internal: true });
+  if (g.problem) return [g.problem];
+  if (what === 'invalid') return [{ key: `build:${b.id}`, what: '构建被 Apple 判为无效', tag: r.tag, short: r.short, n: r.n, state }];
+  if (!g.ok) return gateOut(g, log);
+  // internalBuildState has no beta review: 'submit' / 'rejected' words here are not Apple's internal words
+  if (!what || what === 'submit' || what === 'rejected') return log(`⏭ ${r.tag}：TestFlight 内部测试状态 ${state} 不认识，本轮不动`), [];
+  if (what === 'review') return log(`${r.tag}：TestFlight 内部测试 ${state}，等 Apple`), [];
+  if (state === 'EXPIRED') return log(`${r.tag}：构建 ${r.n} 在 TestFlight 已过期`), [];
+  if (what === 'compliance') return log(`⏭ ${r.tag}：构建缺出口合规信息（Info.plist 里应有 ITSAppUsesNonExemptEncryption），请在 App Store Connect 里补答`), [];
+  if (what === 'wait') return log(`${r.tag}：TestFlight 还在处理`), [];
+  const group = await internalGroup(asc, app, log);
+  if (!group) return [];
+  if (group.all) log(`${r.tag}：「${INTERNAL_GROUP_NAME}」自动拿到所有构建，构建 ${r.n} 不用加`);
+  else if (!(await asc.all(`/v1/betaGroups/${group.id}/relationships/builds?limit=200`)).some((x) => x?.id === b.id)) {
+    await asc.post(`/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: 'builds', id: b.id }] });
+    log(`${r.tag}：构建 ${r.n} 已加进 TestFlight 内部测试群组「${INTERNAL_GROUP_NAME}」`);
+  }
+  await whatToTest(asc, b, r);
+  log(`${r.tag}：构建 ${r.short} (${r.n}) 在「${INTERNAL_GROUP_NAME}」，TestFlight 内部测试 ${state}`);
+  return [];
+}
+
+/** "What to Test" from the release page, written once (an empty one filled in) */
+async function whatToTest(asc, b, r) {
+  if (!r.notes) return;
+  const locs = await asc.all(`/v1/builds/${b.id}/betaBuildLocalizations`);
+  if (!locs.length) await asc.post('/v1/betaBuildLocalizations', { data: { type: 'betaBuildLocalizations', attributes: { locale: 'zh-Hans', whatsNew: r.notes }, relationships: { build: { data: { type: 'builds', id: b.id } } } } });
+  else for (const l of locs) if (!l?.attributes?.whatsNew) await asc.patch(`/v1/betaBuildLocalizations/${l.id}`, { data: { type: 'betaBuildLocalizations', id: l.id, attributes: { whatsNew: r.notes } } });
+}
+
 /** Advance the development build: group, What to Test, beta review. → problems to report [{ key, what, tag, short, n, state }] */
 export async function advanceDev(asc, { app, log }, r) {
   const b = r.verdict.build;
@@ -354,11 +421,7 @@ export async function advanceDev(asc, { app, log }, r) {
     await asc.post(`/v1/betaGroups/${group}/relationships/builds`, { data: [{ type: 'builds', id: b.id }] });
     log(`${r.tag}：构建 ${r.n} 已加进 TestFlight 公开链接的测试组`);
   }
-  if (r.notes) {
-    const locs = await asc.all(`/v1/builds/${b.id}/betaBuildLocalizations`);
-    if (!locs.length) await asc.post('/v1/betaBuildLocalizations', { data: { type: 'betaBuildLocalizations', attributes: { locale: 'zh-Hans', whatsNew: r.notes }, relationships: { build: { data: { type: 'builds', id: b.id } } } } });
-    else for (const l of locs) if (!l?.attributes?.whatsNew) await asc.patch(`/v1/betaBuildLocalizations/${l.id}`, { data: { type: 'betaBuildLocalizations', id: l.id, attributes: { whatsNew: r.notes } } });
-  }
+  await whatToTest(asc, b, r);
   if (what === 'submit') {
     // everything the submission rests on, read again right before it: the build (same one, still usable),
     // its TestFlight state, and that nobody submitted it meanwhile
@@ -487,15 +550,15 @@ export async function advanceStore(asc, { app, log }, r) {
 }
 
 /** Every target, advanced. → problems to report */
-export async function advance({ asc, app, releases, count, hasIos, log }) {
-  const { list, unsure } = targets(releases);
+export async function advance({ asc, app, releases, count, hasIos, log, internal = false }) {
+  const { list, unsure } = targets(releases, { internal });
   if (unsure.length) return log(`⏭ ${unsure.join(', ')} 读不出是不是草稿、是不是预发布：本轮 iOS 不动`), [];
   const out = [];
   for (const t of list) {
     try {
       const r = await resolve(asc, app, t, { count, hasIos });
       if (r.verdict.state !== 'present') continue;
-      out.push(...(await (t.channel === 'dev' ? advanceDev(asc, { app, log }, r) : advanceStore(asc, { app, log }, r))));
+      out.push(...(await (t.channel !== 'dev' ? advanceStore(asc, { app, log }, r) : internal ? advanceInternal(asc, { app, log }, r) : advanceDev(asc, { app, log }, r))));
     } catch (e) {
       // one channel's trouble does not stop the other's
       log(`❌ ${t.tag}：${e.message}`);
@@ -606,6 +669,10 @@ async function main() {
   const keyId = env('ASC_KEY_ID');
   const issuer = env('ASC_ISSUER');
   const app = env('ASC_APP_ID');
+  const mode = process.env.ASC_TESTFLIGHT;
+  if (!mode) throw new Error('ASC_TESTFLIGHT 没设（public 或 internal）：没写明公开还是只给内部测试，iPhone / iPad 这一段什么都不做');
+  if (!['public', 'internal'].includes(mode)) throw new Error(`ASC_TESTFLIGHT 只能是 public 或 internal：${mode}`);
+  const internal = mode === 'internal';
   if (!/^\d+$/.test(app)) throw new Error('ASC_APP_ID 要是 App Store Connect 里的 Apple ID（一串数字）');
   // tests point it at a fake on this machine; nothing else may replace App Store Connect's address
   const base = process.env.ASC_BASE_URL || ASC_BASE;
@@ -625,13 +692,14 @@ async function main() {
   };
   const log = (m) => console.error(m);
   if (cmd === 'plan') {
-    console.log(JSON.stringify(await plan({ asc, app, releases, count, hasIos, log })));
+    if (internal) log('内部验证模式：只出开发版、只进「内部验证」群组，不开公开链接、不提交任何审核');
+    console.log(JSON.stringify(await plan({ asc, app, releases, count, hasIos, log, internal })));
     return;
   }
-  const problems = await advance({ asc, app, releases, count, hasIos, log });
+  const problems = await advance({ asc, app, releases, count, hasIos, log, internal });
   // the verdict again, from App Store Connect, right before a report is written
   const still = async (p) => {
-    const again = await advance({ asc: readOnly(asc), app, releases, count, hasIos, log: () => {} });
+    const again = await advance({ asc: readOnly(asc), app, releases, count, hasIos, log: () => {}, internal });
     return again.some((q) => q.key === p.key);
   };
   await report({ gh: ghCli, repo, problems, still, log });
