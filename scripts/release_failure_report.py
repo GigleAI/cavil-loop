@@ -219,6 +219,20 @@ def release_only_line(needs, jobs):
     return "门禁已通过，发版任务失败（步骤明细读不到）。"
 
 
+def nightly_full_tests(needs):
+    """The client-nightly kind only (GitHub#785): the nightly full UI tests (client.yml's e2e job) failed
+    → (the sentence naming them, with the failed tests the job handed on), else None."""
+    e2e = needs.get("e2e") if isinstance(needs.get("e2e"), dict) else None
+    if KIND_NAME != "client-nightly" or not e2e or e2e.get("result") != "failure":
+        return None
+    failed = [l.strip() for l in str((e2e.get("outputs") or {}).get("failed") or "").splitlines() if l.strip()]
+    head = ("完整界面测试红了（每晚在 main 最新提交上跑的那一套，和发版前跑的相同；它不挡开发版发布，"
+            "但不修好，下一次客户端正式版发不出）。")
+    if not failed:
+        return head + "没取到红的是哪几项，见下表 `client full tests (Linux)` 那一行的失败步骤和日志。"
+    return head + "红的是：\n\n" + "\n".join(f"- `{l}`" if not l.startswith("（") else f"- {l}" for l in failed)
+
+
 def client_nightly_hint(needs):
     """The client-nightly kind only (GitHub#628): what the failure means for installed apps, about the
     exact version this run tried to publish (CLIENT_DEV_VERSION, from the mode job) and where that
@@ -227,6 +241,24 @@ def client_nightly_hint(needs):
     build": a run that failed before creating its release leaves the previous build as the newest one."""
     if KIND_NAME != "client-nightly":
         return KIND["hint"]
+    full = nightly_full_tests(needs)
+    others = [k for k, v in needs.items() if k != "e2e" and isinstance(v, dict) and v.get("result") == "failure"]
+    if full and not others:
+        # only the full tests are red (GitHub#785): the development build went its own way
+        mode = needs.get("mode") if isinstance(needs.get("mode"), dict) else {}
+        build = (mode.get("outputs") or {}).get("build")
+        dev = (needs.get("dev-release") or {}).get("result") if isinstance(needs.get("dev-release"), dict) else None
+        if build == "false":
+            return full + "\n\n这一晚客户端比上一个开发版没有新改动，没有构建、也没有发布开发版；装着开发版的 App 不受影响。"
+        if dev == "success":
+            v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
+            return full + f"\n\n开发版{f' `{v}`' if v else ''}这一晚照常交给 Mac 发布（完整界面测试不挡开发版）。"
+    rest = client_nightly_body(needs)
+    return f"{full}\n\n{rest}" if full else rest
+
+
+def client_nightly_body(needs):
+    """client_nightly_hint's part about the development build this run tried to publish."""
     res = (needs.get("dev-release") or {}).get("result") if isinstance(needs.get("dev-release"), dict) else None
     where = ("失败在发布那一步。" if res == "failure"
              else "失败在发布之前（测试、打包或体积检查），发布那一步没有运行。")

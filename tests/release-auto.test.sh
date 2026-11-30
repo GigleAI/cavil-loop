@@ -146,7 +146,7 @@ step "Gate passed" > "$TMP/guard.sh"
 # result (and the plan's outputs). <job> <space-separated job=result overrides>; default success.
 needs_json() {
     python3 - "${NEEDS_WF:-$WORKFLOW}" "$1" "$2" "${PLAN_SHA:-}" "${PLAN_WORK:-}" "${PLAN_TAG:-}" "${PLAN_ACTION:-}" <<'PY3'
-import json, sys, yaml
+import json, os, sys, yaml
 wf, job, over, sha, work, tag, action = sys.argv[1:8]
 needs = yaml.safe_load(open(wf))["jobs"][job].get("needs", [])
 needs = [needs] if isinstance(needs, str) else needs
@@ -157,7 +157,9 @@ for j in needs:
     if j == "plan":
         out[j]["outputs"] = {"sha": sha, "work": work, "tag": tag, "action": action}
     if j == "mode":  # client.yml's mode job (GitHub#628: the nightly development build's report)
-        out[j]["outputs"] = {"sha": sha, "tag": "", "publish": "true", "build": "true"}
+        out[j]["outputs"] = {"sha": sha, "tag": "", "publish": "true", "build": os.environ.get("RF_MODE_BUILD", "true")}
+    if j == "e2e" and os.environ.get("RF_E2E_FAILED") is not None:  # the failed tests it handed on (GitHub#785)
+        out[j]["outputs"] = {"failed": os.environ["RF_E2E_FAILED"]}
 print(json.dumps(out))
 PY3
 }
@@ -705,7 +707,7 @@ rf_jobs() {
 import json, sys
 import os
 if os.environ.get("RF_KIND") == "client-nightly":
-    names = ["client build mode", "client quick tests (Linux)", "dmg (arm64)", "Windows installer (x64)",
+    names = ["client build mode", "client quick tests (Linux)", "client full tests (Linux)", "dmg (arm64)", "Windows installer (x64)",
              "download size (every dmg and installer built)", "publish development build"]
 else:
     names = ["plan"] + [f"gate {k}/4" for k in range(1, 5)] + ["release gate", "release"]
@@ -1088,6 +1090,7 @@ check "a development build's tag does not (GitHub#776)" "$(ctag_runs "$CLIENT_WO
 cstep "$WORKFLOW" client-plan "Decide the client release" > "$TMP/c-plan.sh"
 cstep "$CLIENT_WORKFLOW" mode "Release or development build" > "$TMP/c-mode.sh"
 cstep "$CLIENT_WORKFLOW" mode "Anything to build" > "$TMP/c-build.sh"
+cstep "$CLIENT_WORKFLOW" mode "Full tests tonight" > "$TMP/c-full.sh"
 cstep "$CLIENT_WORKFLOW" package "Version" > "$TMP/c-version.sh"
 cstep "$CLIENT_WORKFLOW" package-windows "Version" > "$TMP/c-version-win.sh"
 cstep "$CLIENT_WORKFLOW" release "The Windows build is the tag's version" > "$TMP/c-files.sh"
@@ -1129,6 +1132,7 @@ print("dev-release-if", cl["dev-release"]["if"])
 # GitHub#628: what runs on which trigger, and the queue publishing runs share
 print("dev-release-conc", (cl["dev-release"].get("concurrency") or {}).get("group"), (cl["dev-release"].get("concurrency") or {}).get("cancel-in-progress"))
 print("dev-release-needs", sorted(lst(cl["dev-release"]["needs"])))
+print("mode-perms", sorted((cl["mode"].get("permissions") or {}).items()))
 # GitHub#665: the publish slot waits for nothing and reads nothing beyond the release list
 print("dev-release-perms", sorted((cl["dev-release"].get("permissions") or {}).items()))
 for jn in ("package", "package-windows"):
@@ -1167,12 +1171,13 @@ has "needs.mode.outputs.tag != ''" "$(grep '^matrix' "$TMP/c-static")" "both Mac
 has "needs.mode.outputs.tag == ''" "$(grep '^dev-release-if' "$TMP/c-static")" "a release build never publishes a development build"
 has "dev-release-conc client-dev-release-publish False" "$S" "… one publish at a time, never cancelling a running one"
 has "dev-release-perms [('contents', 'write')]" "$S" "… with no permission beyond writing the release (GitHub#665: no wait on other runs, no Actions read)"
-has "dev-release-needs ['mode', 'package', 'package-windows', 'size', 'test']" "$S" "… only after the quick tests, both builds with their update checks, and the size gate"
+has "dev-release-needs ['mode', 'package', 'package-windows', 'size', 'test']" "$S" "… only after the quick tests, both builds with their update checks, and the size gate — never the nightly full tests (GitHub#785)"
+has "mode-perms [('actions', 'read'), ('contents', 'read')]" "$S" "the mode job reads, the run list included (the nightly full tests' plan, GitHub#785), and writes nothing"
 has "crons ['30 20 * * *', '40 16 * * 0']" "$S" "two schedules: the nightly build and the weekly full run"
 has "dispatch [('force', 'boolean', False), ('publish', 'boolean', False)]" "$S" "a manual run can publish, and skip the 'anything new?' check, both off by default"
 # which jobs run on which trigger, the concurrency group and the report: evaluated below from the
 # workflow's own expressions, after the mode job's steps have run for each trigger (GitHub#628)
-has "report-needs ['dev-release', 'mac-handover', 'mode', 'package', 'package-windows', 'size', 'test']" "$S" "… looking at every job of the night, the Mac's hand-over included"
+has "report-needs ['dev-release', 'e2e', 'mac-handover', 'mode', 'package', 'package-windows', 'size', 'test']" "$S" "… looking at every job of the night, the Mac's hand-over and the nightly full tests (GitHub#785) included"
 has "report-kind ['client-nightly']" "$S" "… into its own kind of issue"
 has "report-perms [('actions', 'read'), ('contents', 'read'), ('issues', 'write')]" "$S" "… the only job that may write issues"
 has "win-last A real update of the installed app ['bash scripts/windows-update-check.sh release/Cavil-Loop-*-windows-x64.exe']" "$S" "the Windows job ends with a real update of the installed app (GitHub#628)"
@@ -1333,6 +1338,50 @@ PYT
     CPATH="$TMP/c-devbin:" crun "${CBUILD_ROOT:-$TMP/client-run}/client" "$TMP/c-build.sh" RUNNER_TEMP="$TMP/c-rt" SHA="$C4" GH_TOKEN=x "$@"
 }
 build_line() { echo "$RC:$(cout build):$(cout quick)"; }
+# The nightly full tests' step (GitHub#785) with the real scripts/full-tests.mjs and a fake gh:
+# FULL_RUNS = the run list's pages (JSON) or "fail"; FULL_JOBS = {"<run id>": pages | "fail"}.
+cp "$REPO_DIR/client/scripts/full-tests.mjs" "$TMP/client-run/client/scripts/"
+mkdir -p "$TMP/c-fullbin"
+cat > "$TMP/c-fullbin/gh" <<'GHF'
+#!/usr/bin/env python3
+import json, os, re, sys
+open(os.environ["GH_ARGS"], "a").write("\n".join(sys.argv[1:]) + "\n")
+path = sys.argv[-1]
+m = re.search(r"actions/runs/(\d+)/jobs", path)
+v = json.loads(os.environ.get("FULL_JOBS") or "{}").get(m.group(1), "fail") if m else os.environ.get("FULL_RUNS", "fail")
+if v == "fail":
+    sys.stderr.write("HTTP 502: injected\n"); sys.exit(1)
+print(v if isinstance(v, str) else json.dumps(v))
+GHF
+chmod +x "$TMP/c-fullbin/gh"
+NO_RUNS='[{"total_count":0,"workflow_runs":[]}]'
+PASSED_RUNS='[{"total_count":1,"workflow_runs":[{"id":801}]}]'
+PASSED_JOBS='{"801":[{"total_count":1,"jobs":[{"name":"client full tests (Linux)","conclusion":"success"}]}]}'
+cfull() {  # cfull VAR=… → full output (FULL_RUNS / FULL_JOBS default: no earlier run on this commit)
+    CPATH="$TMP/c-fullbin:" crun "$TMP/client-run/client" "$TMP/c-full.sh" RUNNER_TEMP="$TMP/c-rt" SHA="$C4" GH_TOKEN=x GITHUB_RUN_ID=900 \
+        FULL_RUNS="${FULL_RUNS:-$NO_RUNS}" FULL_JOBS="${FULL_JOBS:-}" "$@"
+}
+full_line() { echo "$RC:$(cout full):$([ -f "$GH_ARGS" ] && echo read || echo none)"; }
+echo "-- the nightly full tests: on the nightly run (and a manual publish), unless this commit already passed them (GitHub#785)"
+mkdir -p "$TMP/c-rt"
+cfull TAG= PUBLISH=true EVENT=schedule
+check "nightly, this commit never passed the full tests → run them" "$(full_line)" "0:true:read"
+grep -qx "repos/o/r/actions/workflows/client.yml/runs?head_sha=$C4&per_page=100" "$GH_ARGS" && ok "… having read this workflow's runs on this very commit" || bad "… having read this workflow's runs on this very commit"
+FULL_RUNS="$PASSED_RUNS" FULL_JOBS="$PASSED_JOBS" cfull TAG= PUBLISH=true EVENT=schedule
+check "nightly, an earlier run passed them on this commit → skip" "$(full_line)" "0:false:read"
+has "801" "$(cat "$TMP/c-out")" "… naming that run in the log"
+FULL_RUNS=fail cfull TAG= PUBLISH=true EVENT=schedule
+check "nightly, the run list cannot be read → run them (never a hidden red commit)" "$(full_line)" "0:true:read"
+FULL_RUNS="$PASSED_RUNS" FULL_JOBS='{"801":"fail"}' cfull TAG= PUBLISH=true EVENT=schedule
+check "nightly, the jobs of the earlier run cannot be read → run them" "$(full_line)" "0:true:read"
+cfull TAG= PUBLISH=true EVENT=workflow_dispatch
+check "manual publish (the nightly run by hand) → the same rule" "$(full_line)" "0:true:read"
+cfull TAG= PUBLISH=true EVENT=push
+check "push to main → no nightly full tests, nothing read" "$(full_line)" "0:false:none"
+cfull TAG=client/v0.6.0 PUBLISH=false EVENT=push
+check "release build → not this step's business (the e2e job runs by its own rule), nothing read" "$(full_line)" "0:false:none"
+cfull TAG= PUBLISH=false EVENT=schedule
+check "weekly / manual check / pull request (no publish) → not this step's business, nothing read" "$(full_line)" "0:false:none"
 # a published development build carrying every file a build carries (scripts/dev-release.mjs --files)
 devrel() {
     local v="0.6.1-dev.$1" assets
@@ -1529,6 +1578,8 @@ csim() {
     MODE_RC=$RC
     cbuild "$list" TAG="$(jq -r .tag <<<"$mo")" PUBLISH="$(jq -r .publish <<<"$mo")" EVENT="$ev" FORCE="$force"
     mo="$(jq --arg build "$(cout build)" --arg quick "$(cout quick)" '. + {build:$build, quick:$quick}' <<<"$mo")"
+    cfull TAG="$(jq -r .tag <<<"$mo")" PUBLISH="$(jq -r .publish <<<"$mo")" EVENT="$ev"
+    mo="$(jq --arg full "$(cout full)" '. + {full:$full}' <<<"$mo")"
     jq -n --argjson gh "$gh" --argjson inp "$inp" --argjson mo "$mo" --argjson x "$extra" \
         '{github:$gh, inputs:$inp, vars:{}, outputs:{mode:$mo}} + $x' > "$TMP/c-sim.json"
     python3 "$GHA" simulate "$CLIENT_WORKFLOW" "$TMP/c-sim.json" > "$TMP/c-sim.out" || { SIM="simulate failed: $(cat "$TMP/c-sim.out")"; return; }
@@ -1545,17 +1596,23 @@ CHANGED="$(devrel 9 "$C1")"; SAME="$(devrel 9 "$C4")"
 # GitHub#778: the iOS job runs wherever the quick tests do; it is no part of the publishing chain
 BUILDJOBS="mode,package,package-windows,size,test,test-rust,test-vitest"
 csim "$NIGHT" '{}' "$CHANGED"
-check "nightly, client changed → quick tests, both builds, size gate, hand-over to the Mac, the Mac's earlier hand-overs checked; one never-cancelling group" "$SIM" "ran=dev-release,ios,mac-handover,$BUILDJOBS group=client-dev-publish cancel=false"
+check "nightly, client changed → quick tests, both builds, size gate, hand-over to the Mac, the Mac's earlier hand-overs checked, the full tests (GitHub#785); one never-cancelling group" "$SIM" "ran=dev-release,e2e,ios,mac-handover,$BUILDJOBS group=client-dev-publish cancel=false"
 csim "$NIGHT" '{}' "$SAME"
-check "nightly, nothing new → only the mode job and the check of the Mac's hand-overs run (and the run is green)" "$SIM" "ran=mac-handover,mode group=client-dev-publish cancel=false"
+check "nightly, nothing new → the mode job, the check of the Mac's hand-overs and the full tests on main's tip (GitHub#785)" "$SIM" "ran=e2e,mac-handover,mode group=client-dev-publish cancel=false"
+FULL_RUNS="$PASSED_RUNS" FULL_JOBS="$PASSED_JOBS" csim "$NIGHT" '{}' "$SAME"
+check "nightly, nothing new and this commit already passed the full tests → only the mode job and the hand-over check (and the run is green)" "$SIM" "ran=mac-handover,mode group=client-dev-publish cancel=false"
+FULL_RUNS="$PASSED_RUNS" FULL_JOBS="$PASSED_JOBS" csim "$NIGHT" '{}' "$CHANGED"
+check "nightly, client changed but this commit already passed the full tests → the development build without them" "$SIM" "ran=dev-release,ios,mac-handover,$BUILDJOBS group=client-dev-publish cancel=false"
 csim "$WEEK" '{}' "$SAME"
 check "weekly → quick + full tests, both builds, size gate, nothing published; its own group" "$SIM" "ran=e2e,ios,$BUILDJOBS group=client-refs/heads/main-weekly cancel=true"
 csim "$DISPATCH_MAIN" '{"publish":true,"force":false}' "$CHANGED"
-check "manual publish on main, client changed → the nightly run by hand, same group" "$SIM" "ran=dev-release,ios,$BUILDJOBS group=client-dev-publish cancel=false"
+check "manual publish on main, client changed → the nightly run by hand (full tests included), same group" "$SIM" "ran=dev-release,e2e,ios,$BUILDJOBS group=client-dev-publish cancel=false"
 csim "$DISPATCH_MAIN" '{"publish":true,"force":false}' "$SAME"
-check "manual publish on main, nothing new → only the mode job" "$SIM" "ran=mode group=client-dev-publish cancel=false"
+check "manual publish on main, nothing new → the mode job and the full tests" "$SIM" "ran=e2e,mode group=client-dev-publish cancel=false"
+FULL_RUNS="$PASSED_RUNS" FULL_JOBS="$PASSED_JOBS" csim "$DISPATCH_MAIN" '{"publish":true,"force":false}' "$SAME"
+check "manual publish on main, nothing new, full tests already passed → only the mode job" "$SIM" "ran=mode group=client-dev-publish cancel=false"
 csim "$DISPATCH_MAIN" '{"publish":true,"force":true}' "$SAME"
-check "manual publish + force on the commit already out → built and checked, publish runs (and writes nothing, dev-release.mjs)" "$SIM" "ran=dev-release,ios,$BUILDJOBS group=client-dev-publish cancel=false"
+check "manual publish + force on the commit already out → built and checked, publish runs (and writes nothing, dev-release.mjs)" "$SIM" "ran=dev-release,e2e,ios,$BUILDJOBS group=client-dev-publish cancel=false"
 csim "$DISPATCH_BRANCH" '{"publish":false,"force":false}' "$SAME"
 check "manual check run on a branch → quick + full tests, both builds, nothing published; the branch's own group" "$SIM" "ran=e2e,ios,$BUILDJOBS group=client-refs/heads/feature/issue-628 cancel=true"
 csim "$PUSH_MAIN" '{}' "$CHANGED"
@@ -1691,6 +1748,12 @@ csim "$NIGHT" '{}' "$CHANGED" '{"results":{"package-windows":"failure"}}'
 check "nightly, the Windows build failed → report (and nothing published)" "$(job_of report-failure):$(job_of dev-release):$(job_of size)" "success:skipped:skipped"
 csim "$NIGHT" '{}' "$CHANGED" '{"results":{"dev-release":"failure"}}'
 check "nightly, the publish step failed → report" "$(job_of report-failure)" "success"
+csim "$NIGHT" '{}' "$CHANGED" '{"results":{"e2e":"failure"}}'
+check "nightly, the full tests failed → report, and the development build still went out (GitHub#785)" "$(job_of report-failure):$(job_of dev-release)" "success:success"
+csim "$NIGHT" '{}' "$SAME" '{"results":{"e2e":"failure"}}'
+check "nightly, nothing new, the full tests failed → report" "$(job_of report-failure):$(job_of dev-release)" "success:skipped"
+csim "$WEEK" '{}' "$SAME" '{"results":{"e2e":"failure"}}'
+check "weekly, the full tests failed → no nightly report (as before)" "$(job_of report-failure)" "skipped"
 csim "$NIGHT" '{}' "$CHANGED"
 check "nightly, all green → no report" "$(job_of report-failure):$(job_of dev-release)" "skipped:success"
 csim "$NIGHT" '{}' "$CHANGED" '{"results":{"package-windows":"failure"},"cancelled":true}'
@@ -1866,6 +1929,38 @@ has "没取到这次要发的版本号" "$(body_of 1)" "no version (the mode job
 rf_repo; rf_jobs "client quick tests (Linux)=failure:Both quick-test jobs passed"
 run_report "test=failure package=skipped package-windows=skipped size=skipped dev-release=skipped"
 has "失败在发布之前" "$(body_of 1)" "failed before publishing → says so"
+echo "-- the nightly full tests failed: said as such, with the tests that were red (GitHub#785)"
+FAILED_LIST="$(printf '%s\n' 'app.spec.ts:449 hands an issue to the agent' 'graph.spec.ts:511 [webkit] graph › empty spot')"
+rf_repo; rf_jobs "client full tests (Linux)=failure:UI tests (Playwright on WebKit, real window + real back end)"
+RF_MODE_BUILD=false RF_E2E_FAILED="$FAILED_LIST" run_report "e2e=failure test=skipped package=skipped package-windows=skipped size=skipped dev-release=skipped"
+B="$(body_of 1)"
+check "nothing new, only the full tests red → one issue, with the dispatch label" "$RC:$(n_issues):$(labels_of 1)" "0:1:pending/agent"
+has "完整界面测试红了" "$B" "… says the full tests are red"
+has "- \`app.spec.ts:449 hands an issue to the agent\`" "$B" "… names the first red test"
+has "- \`graph.spec.ts:511 [webkit] graph › empty spot\`" "$B" "… and the second"
+has "没有构建、也没有发布开发版" "$B" "… and that no development build was made that night"
+lacks "这次要发的" "$B" "… never talks of a version this run tried to publish"
+lacks "失败在发布之前" "$B" "… nor of failing before publishing"
+has "client full tests (Linux)](" "$B" "… the failed job in the table"
+rf_repo; rf_jobs "client full tests (Linux)=failure:UI tests (Playwright on WebKit, real window + real back end)"
+RF_E2E_FAILED="$FAILED_LIST" run_report "e2e=failure"
+B="$(body_of 1)"
+has "完整界面测试红了" "$B" "a built night, only the full tests red → says so"
+has "这一晚照常交给 Mac 发布" "$B" "… and that the development build went out regardless"
+has "0.5.3-dev.640" "$B" "… naming its version"
+lacks "没有完整发出" "$B" "… never 'it did not go out'"
+rf_repo; rf_jobs "client full tests (Linux)=failure:UI tests (Playwright on WebKit, real window + real back end)" "dmg (arm64)=failure:Build the app (Tauri), its update package, and the dmg"
+RF_E2E_FAILED="$FAILED_LIST" run_report "e2e=failure package=failure size=skipped dev-release=skipped"
+B="$(body_of 1)"
+has "完整界面测试红了" "$B" "full tests and a build red → the full tests said"
+has "失败在发布之前" "$B" "… and the build's own sentence as before"
+has "这次要发的 \`0.5.3-dev.640\` 没有完整发出" "$B" "… with the version it tried"
+rf_repo; rf_jobs "client full tests (Linux)=failure:Set up job"
+RF_MODE_BUILD=false RF_E2E_FAILED= run_report "e2e=failure"
+has "没取到红的是哪几项" "$(body_of 1)" "the job handed on no list (it failed before the tests) → says so, points at the job"
+rf_repo; rf_jobs "client quick tests (Linux)=failure:Both quick-test jobs passed"
+run_report "test=failure package=skipped package-windows=skipped size=skipped dev-release=skipped"
+lacks "完整界面测试" "$(body_of 1)" "full tests green (or not run) → never mentioned"
 lacks "失败在发布那一步" "$(body_of 1)" "… not the publish-step sentence"
 rf_repo; rf_jobs "Windows installer (x64)=failure:A real update of the installed app"
 run_report "package-windows=failure size=skipped dev-release=skipped"
