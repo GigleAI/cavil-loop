@@ -22,6 +22,19 @@
 #   Anything that fails leaves the draft as it was; the next round starts over. A draft that waits too
 #   long is reported by the nightly run (client.yml, handover.mjs stale).
 #
+# Then the iPhone / iPad app (GitHub#780), once IOS_* below are set, from what is out on GitHub (state
+# on GitHub and App Store Connect only, scripts/app-store.mjs header):
+#     4. asks which build App Store Connect lacks (app-store.mjs plan): of the highest public
+#        development build and release, a release first
+#     5. builds it on its commit for the App Store (tauri ios build --export-method app-store-connect,
+#        signed with this Mac's Apple Distribution certificate, profiles through the API key), checks
+#        the ipa (version, build number, iPhone + iPad, export compliance, signer) and uploads it
+#        (altool, the same API key)
+#     6. moves each processed build on (app-store.mjs advance): a development build into the
+#        TestFlight group with the public link and to beta review, a release to App Store review;
+#        Apple's refusals become an issue
+#   A failure here never touches the desktop part, which is already out; the next round tries again.
+#
 # Local settings, never in the repository: a shell file at $CAVIL_MAC_RELEASE_CONF (default
 # ~/.config/cavil-mac-release/config), mode 0600, read with `source`:
 #   SIGNING_IDENTITY="Developer ID Application: …"      required
@@ -32,6 +45,11 @@
 #                         keychain opens only in the desktop session, where this runs)
 #   UPDATE_KEY_PASSWORD_FILE=…   or its password in a file, when it has one
 #   NOTARY_KEY_FILE=… NOTARY_KEY_ID=… NOTARY_ISSUER=…   App Store Connect API key: all three, or none (= no notarization)
+#                         The iPhone / iPad steps use the same key: it needs the App Manager role then
+#   IOS_TEAM_ID=…         the Apple Developer team (10 characters)                         ┐ all three, or none
+#   IOS_APP_ID=…          the app's Apple ID in App Store Connect (a number)                │ (= no iPhone / iPad);
+#   IOS_BETA_GROUP_ID=…   the external TestFlight group with the public link (its id)      ┘ they need the NOTARY_KEY_*
+#                         GITHUB_TOKEN_FILE's token then also needs Issues: read and write (Apple's refusals)
 #   WORK_DIR=…            checkout, logs, state (default ~/.local/share/cavil-mac-release)
 #   DMGBUILD_BIN=…        directory holding dmgbuild, when it is not on PATH
 #   QUIET_HOURS=HH:MM-HH:MM   no new round starts in this window (the Mac's other scheduled jobs)
@@ -45,6 +63,8 @@
 #   mac-release.sh round                          one round (what launchd runs)
 #   mac-release.sh build <commit> [<version>]     build, sign and check one commit; publishes nothing
 #                                                 (no update key set up: a throw-away one is used)
+#   mac-release.sh ios-build <commit> [<X.Y.Z> <n>]   build, sign and check the App Store ipa of one
+#                                                 commit; uploads nothing (default: its client version, n = its commit count)
 #   mac-release.sh install | uninstall            the LaunchAgent (mac-release.plist.template)
 #   mac-release.sh status                         the last rounds
 #   mac-release.sh verify <dmg>…                  codesign / Gatekeeper report of built dmgs
@@ -83,6 +103,12 @@ load_conf() {
     [ -n "${NOTARY_KEY_FILE:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER:-}" ] || die "notarization needs all three of NOTARY_KEY_FILE, NOTARY_KEY_ID, NOTARY_ISSUER"
     secret_ok "$NOTARY_KEY_FILE" "NOTARY_KEY_FILE"
     NOTARIZE=true
+  fi
+  IOS=false
+  if [ -n "${IOS_TEAM_ID:-}${IOS_APP_ID:-}${IOS_BETA_GROUP_ID:-}" ]; then
+    [ -n "${IOS_TEAM_ID:-}" ] && [ -n "${IOS_APP_ID:-}" ] && [ -n "${IOS_BETA_GROUP_ID:-}" ] || die "iPhone / iPad needs all three of IOS_TEAM_ID, IOS_APP_ID, IOS_BETA_GROUP_ID"
+    [ "$NOTARIZE" = true ] || die "iPhone / iPad needs the App Store Connect key (NOTARY_KEY_FILE, NOTARY_KEY_ID, NOTARY_ISSUER)"
+    IOS=true
   fi
   mkdir -p "$WORK_DIR/log"
 }
@@ -232,7 +258,7 @@ take_lock() {
   trap "rm -rf '$lock'" EXIT
 }
 
-# One round: the draft waiting for the Macs, built, checked, published.
+# One round: the desktop part, then the iPhone / iPad part.
 round() {
   load_conf
   if in_quiet_hours; then say "⏭ quiet hours ($QUIET_HOURS)"; return 0; fi
@@ -241,6 +267,12 @@ round() {
   # one at a time (launchd starts the next round on time even if this one, or a hand-run build, still goes)
   take_lock || { say "⏭ a round or a build is still going"; return 0; }
   secret_ok "${GITHUB_TOKEN_FILE:-}" GITHUB_TOKEN_FILE
+  desktop_round
+  ios_round
+}
+
+# The desktop part of a round: the draft waiting for the Macs, built, checked, published.
+desktop_round() {
   local job
   # handover.mjs reads the release list (drafts are visible only to a token that can write)
   checkout origin/main
@@ -268,6 +300,99 @@ round() {
     fi
   )
   say "✅ $tag published: https://github.com/$REPO/releases/tag/$tag"
+}
+
+# ---- iPhone / iPad (GitHub#780) ----------------------------------------------------------------
+
+# app-store.mjs with the App Store Connect key and the GitHub token; nothing secret on its command line.
+asc() {
+  GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE")" ASC_KEY_FILE="$NOTARY_KEY_FILE" ASC_KEY_ID="$NOTARY_KEY_ID" ASC_ISSUER="$NOTARY_ISSUER" \
+    ASC_APP_ID="$IOS_APP_ID" ASC_BETA_GROUP_ID="$IOS_BETA_GROUP_ID" node "$CLIENT/scripts/app-store.mjs" "$@" --repo "$REPO" --git "$WORK_DIR/repo"
+}
+
+# Build, sign and check the App Store ipa of <commit> as version <X.Y.Z>, build number <n>, into $IPA.
+ios_build() {
+  local sha="$1" short="$2" n="$3"
+  checkout "$sha"
+  cd "$CLIENT"
+  [ -f src-tauri/Info.ios.plist ] || die "$sha has no src-tauri/Info.ios.plist: too old for the App Store"
+  npm ci --no-audit --no-fund >/dev/null
+  # the App Store takes X.Y.Z only; a development build goes on the train of the release it leads to
+  node scripts/release-version.mjs write "$short"
+  npx tauri ios init --ci
+  npx tauri icon build/icon.png
+  say "== iOS: build and sign $short ($n)"
+  (
+    export APPLE_DEVELOPMENT_TEAM="$IOS_TEAM_ID" APPLE_API_KEY="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER" APPLE_API_KEY_PATH="$NOTARY_KEY_FILE"
+    npx tauri ios build --export-method app-store-connect --ci --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$n\"}}}"
+  )
+  local ipa
+  ipa="$(find src-tauri/gen/apple/build -name '*.ipa' | head -n1)"
+  [ -n "$ipa" ] || die "no .ipa under src-tauri/gen/apple/build"
+  mkdir -p "$WORK_DIR/ios"
+  IPA="$WORK_DIR/ios/Cavil-Loop-$short-$n.ipa"
+  cp "$ipa" "$IPA"
+  ios_check "$IPA" "$short" "$n"
+  git checkout -q -- .
+}
+
+# What App Store Connect would refuse, checked before the upload: version and build number, one app for
+# iPhone and iPad, export compliance answered, signed for distribution by this team.
+ios_check() {
+  local ipa="$1" short="$2" n="$3" tmp plist got
+  tmp="$(mktemp -d)"
+  unzip -q "$ipa" -d "$tmp"
+  local app
+  app="$(find "$tmp/Payload" -maxdepth 1 -name '*.app' | head -n1)"
+  [ -n "$app" ] || { rm -rf "$tmp"; die "no Payload/*.app in $ipa"; }
+  plist="$app/Info.plist"
+  got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+  [ "$got" = "$short" ] || { rm -rf "$tmp"; die "ipa version is $got, expected $short"; }
+  got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+  [ "$got" = "$n" ] || { rm -rf "$tmp"; die "ipa build number is $got, expected $n"; }
+  got="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d ' ' | grep -E '^[0-9]+$' | sort | tr '\n' ' ')"
+  [ "$got" = "1 2 " ] || { rm -rf "$tmp"; die "UIDeviceFamily is [$got], expected iPhone (1) and iPad (2)"; }
+  got="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null || echo missing)"
+  [ "$got" = false ] || { rm -rf "$tmp"; die "ITSAppUsesNonExemptEncryption is $got, expected false (src-tauri/Info.ios.plist)"; }
+  got="$(codesign -dvv "$app" 2>&1)"
+  grep -q '^Authority=Apple Distribution' <<<"$got" || { rm -rf "$tmp"; die "the app is not signed for distribution: $(grep '^Authority' <<<"$got" | head -n1)"; }
+  grep -q "^TeamIdentifier=$IOS_TEAM_ID\$" <<<"$got" || { rm -rf "$tmp"; die "the app is not signed by team $IOS_TEAM_ID"; }
+  rm -rf "$tmp"
+  say "✅ ipa checked: $short ($n), iPhone + iPad, export compliance answered, Apple Distribution of $IOS_TEAM_ID"
+}
+
+# Upload an ipa to App Store Connect. altool finds the key by its name in a directory: a copy of its
+# own, removed right after. The verdict is read from the output, never the exit code alone.
+ios_upload() {
+  local keys out
+  keys="$(mktemp -d)"
+  chmod 700 "$keys"
+  cp "$NOTARY_KEY_FILE" "$keys/AuthKey_$NOTARY_KEY_ID.p8"
+  out="$(API_PRIVATE_KEYS_DIR="$keys" xcrun altool --upload-app --type ios --file "$1" --apiKey "$NOTARY_KEY_ID" --apiIssuer "$NOTARY_ISSUER" 2>&1)" || true
+  rm -rf "$keys"
+  printf '%s\n' "$out"
+  grep -qiE 'UPLOAD SUCCEEDED|No errors uploading' <<<"$out" || die "upload of $(basename "$1") failed (see above)"
+}
+
+# The iPhone / iPad part of a round.
+ios_round() {
+  [ "$IOS" = true ] || { say "⏭ iPhone / iPad not set up (IOS_* in $CONF): skipped"; return 0; }
+  local job
+  checkout origin/main
+  job="$(asc plan)"
+  if [ "$job" != null ]; then
+    local tag sha short n
+    tag="$(node -p 'JSON.parse(process.argv[1]).tag' "$job")"
+    sha="$(node -p 'JSON.parse(process.argv[1]).sha' "$job")"
+    short="$(node -p 'JSON.parse(process.argv[1]).short' "$job")"
+    n="$(node -p 'JSON.parse(process.argv[1]).build' "$job")"
+    say "== iOS: $tag on $sha as $short ($n)"
+    ios_build "$sha" "$short" "$n"
+    ios_upload "$IPA"
+    say "✅ iOS: $short ($n) uploaded; App Store Connect processes it, a later round moves it on"
+    checkout origin/main
+  fi
+  asc advance
 }
 
 install_agent() {
@@ -315,6 +440,18 @@ case "$cmd" in
     build_all "$sha" "$version" "$keymode"
     say "✅ built and checked $version ($sha), nothing published: $OUT"
     ;;
+  ios-build)
+    [ -n "${1:-}" ] || die "usage: mac-release.sh ios-build <commit> [<X.Y.Z> <n>]"
+    load_conf
+    [ "$IOS" = true ] || die "iPhone / iPad is not set up (IOS_* in $CONF)"
+    take_lock || die "a round or another build is going; try again when it is done"
+    checkout "$1"
+    sha="$(git -C "$WORK_DIR/repo" rev-parse HEAD)"
+    short="${2:-$(node -p "require('$CLIENT/package.json').version")}"
+    n="${3:-$(git -C "$WORK_DIR/repo" rev-list --count "$sha")}"
+    ios_build "$sha" "$short" "$n"
+    say "✅ built and checked $IPA ($sha), nothing uploaded"
+    ;;
   verify) load_conf; verify "$@" ;;
   install) install_agent ;;
   uninstall) uninstall_agent ;;
@@ -323,5 +460,5 @@ case "$cmd" in
     launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E 'state|last exit' || echo "$LABEL not loaded"
     ls -t "$WORK_DIR/log/"20*.log 2>/dev/null | head -1 | xargs -I{} tail -20 {}
     ;;
-  *) sed -n '2,45p' "$0"; exit 2 ;;
+  *) sed -n '2,64p' "$0"; exit 2 ;;
 esac

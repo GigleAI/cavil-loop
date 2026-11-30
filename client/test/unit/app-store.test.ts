@@ -1,0 +1,401 @@
+// The iPhone / iPad app on TestFlight and the App Store (scripts/app-store.mjs, GitHub#780): which build
+// goes up, what is submitted where, and how Apple's refusals reach GitHub — against a fake App Store
+// Connect (test/unit/fake-asc.ts), in-process and, for the command line, over loopback HTTP.
+import { describe, expect, it } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync, chmodSync as chmodFile } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { advance, ascClient, ascToken, buildVerdict, itemMark, MARKER, plan, readOnly, report, REPORT_LABEL, shortVersion, targets, whatsNew } from '../../scripts/app-store.mjs';
+import { devFiles } from '../../scripts/dev-release.mjs';
+import { fakeFetch, serve, world, type AscWorld } from './fake-asc';
+import { tempDir } from './helpers';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(here, '../../scripts/app-store.mjs');
+const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+const sha = (c: string) => c.repeat(40);
+const asset = (name: string) => ({ name, state: 'uploaded', size: 10 });
+let rid = 1;
+/** a public, complete client release on GitHub */
+const rel = (v: string, s: string, over: Record<string, unknown> = {}) => ({
+  id: rid++,
+  tag_name: `client/v${v}`,
+  draft: false,
+  prerelease: v.includes('-dev.'),
+  published_at: '2026-11-29T00:00:00Z',
+  target_commitish: s,
+  body: `开发版\n\n### 更新内容\n\n- 收件箱里的 PR 跟着它的 issue\n- [链接](https://example.invalid) 去掉了`,
+  assets: devFiles(v).map(asset),
+  ...over,
+});
+const asc = (w: AscWorld) => ascClient({ fetch: fakeFetch(w) as any, token: () => 'tok' });
+/** commit counts by commit (a release's build number); every commit has the iOS setup unless listed in `old` */
+const repo = (counts: Record<string, number>, old: string[] = []) => ({ count: (s: string) => counts[s] ?? NaN, hasIos: (s: string) => !old.includes(s) });
+const quiet = () => {
+  const lines: string[] = [];
+  return Object.assign((m: string) => void lines.push(m), { lines });
+};
+
+describe('which versions go out', () => {
+  it('the App Store version string: the release a development build leads to, a release itself', () => {
+    expect(shortVersion('0.5.3-dev.640')).toBe('0.5.3');
+    expect(shortVersion('0.5.3')).toBe('0.5.3');
+    for (const v of ['0.5', 'v0.5.3', '0.5.3-rc.1', '']) expect(shortVersion(v), v).toBeNull();
+  });
+
+  it('targets: the highest public complete development build and release, a release first', () => {
+    const list = [
+      rel('0.5.3-dev.640', sha('a')),
+      rel('0.5.3-dev.650', sha('b')),
+      rel('0.5.3-dev.660', sha('c'), { assets: devFiles('0.5.3-dev.660').slice(1).map(asset) }), // incomplete
+      rel('0.5.3-dev.670', sha('d'), { draft: true, published_at: null }), // a draft
+      rel('0.5.2', sha('e')),
+      rel('0.5.1', sha('f')),
+      { id: 99, tag_name: 'v2026.11.30', draft: false, prerelease: false, target_commitish: sha('9'), assets: [] }, // the daemon's
+    ];
+    const t = targets(list);
+    expect(t.unsure).toEqual([]);
+    expect(t.list.map((x) => [x.channel, x.version, x.sha])).toEqual([
+      ['stable', '0.5.2', sha('e')],
+      ['dev', '0.5.3-dev.650', sha('b')],
+    ]);
+    expect(t.list[1].notes).toBe('- 收件箱里的 PR 跟着它的 issue\n- 链接 去掉了');
+  });
+
+  it('a client release whose draft / pre-release flags cannot be read: nothing is decided', () => {
+    expect(targets([rel('0.5.2', sha('e')), rel('0.5.3', sha('f'), { prerelease: undefined })]).unsure).toEqual(['client/v0.5.3']);
+  });
+
+  it("What's New: the 更新内容 section, plain, at most 4000 characters", () => {
+    expect(whatsNew('x\n### 更新内容\n\n## a\n<!-- m -->\n- b')).toBe('a\n\n- b');
+    expect(whatsNew('只有正文')).toBe('只有正文');
+    expect(whatsNew(`### 更新内容\n${'长'.repeat(5000)}`)).toHaveLength(4000);
+  });
+
+  it('a build number on its train: present, to upload, superseded by a higher one, unknown', () => {
+    const b = (id: string, version: unknown) => ({ id, attributes: { version } });
+    expect(buildVerdict([b('1', '639'), b('2', '640')], 640)).toMatchObject({ state: 'present', build: { id: '2' } });
+    expect(buildVerdict([b('1', '639')], 640)).toEqual({ state: 'upload' });
+    expect(buildVerdict([], 640)).toEqual({ state: 'upload' });
+    expect(buildVerdict([b('1', '641'), b('2', '650.1')], 640)).toEqual({ state: 'superseded', by: '650.1' });
+    expect(buildVerdict([b('1', 'abc')], 640).state).toBe('unknown');
+  });
+});
+
+describe('plan: the one build to upload', () => {
+  it('a release first, then the development build; a build already there is not uploaded again', async () => {
+    const w = world();
+    const releases = [rel('0.5.2', sha('e')), rel('0.5.3-dev.650', sha('b'))];
+    const log = quiet();
+    expect(await plan({ asc: asc(w), app: w.app, releases, ...repo({ [sha('e')]: 600 }), log })).toEqual({ channel: 'stable', tag: 'client/v0.5.2', version: '0.5.2', sha: sha('e'), short: '0.5.2', build: '600' });
+    w.builds.push({ id: 'b600', train: '0.5.2', version: '600', processingState: 'PROCESSING', beta: 'PROCESSING' });
+    expect(await plan({ asc: asc(w), app: w.app, releases, ...repo({ [sha('e')]: 600 }), log })).toEqual({ channel: 'dev', tag: 'client/v0.5.3-dev.650', version: '0.5.3-dev.650', sha: sha('b'), short: '0.5.3', build: '650' });
+    w.builds.push({ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'IN_BETA_TESTING' });
+    expect(await plan({ asc: asc(w), app: w.app, releases, ...repo({ [sha('e')]: 600 }), log })).toBeNull();
+    expect(w.writes).toEqual([]);
+  });
+
+  it('a release on a commit that already went to TestFlight reuses that build', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'IN_BETA_TESTING' }] });
+    const releases = [rel('0.5.3', sha('b')), rel('0.5.3-dev.650', sha('b'))];
+    expect(await plan({ asc: asc(w), app: w.app, releases, ...repo({ [sha('b')]: 650 }), log: quiet() })).toBeNull();
+  });
+
+  it('a commit without the iOS release setup, and a train that already has a higher build: skipped, said why', async () => {
+    const w = world({ builds: [{ id: 'b700', train: '0.5.3', version: '700', processingState: 'VALID', beta: 'IN_BETA_TESTING' }] });
+    const log = quiet();
+    const releases = [rel('0.5.2', sha('e')), rel('0.5.3-dev.650', sha('b'))];
+    expect(await plan({ asc: asc(w), app: w.app, releases, ...repo({ [sha('e')]: 600 }, [sha('e')]), log })).toBeNull();
+    expect(log.lines.join('\n')).toMatch(/client\/v0\.5\.2：eeeeeee 还没有 iOS 发布设置/);
+    expect(log.lines.join('\n')).toMatch(/client\/v0\.5\.3-dev\.650：0\.5\.3 上已有更高的构建 700/);
+  });
+
+  it('every page of a long build list is read', async () => {
+    const w = world({ pageSize: 1, builds: ['1', '2', '3'].map((n) => ({ id: `b${n}`, train: '0.5.3', version: n, processingState: 'VALID', beta: 'IN_BETA_TESTING' })) });
+    const got = await plan({ asc: asc(w), app: w.app, releases: [rel('0.5.3-dev.3', sha('b'))], ...repo({}), log: quiet() });
+    expect(got).toBeNull(); // build 3 is on the third page
+  });
+});
+
+describe('advance: TestFlight', () => {
+  const dev = () => [rel('0.5.3-dev.650', sha('b'))];
+  it('a processed build: into the public-link group, What to Test written, submitted to beta review — once', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    expect(await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() })).toEqual([]);
+    expect(w.groupBuilds).toEqual(['b650']);
+    expect(w.betaLocs).toMatchObject([{ build: 'b650', locale: 'zh-Hans', whatsNew: '- 收件箱里的 PR 跟着它的 issue\n- 链接 去掉了' }]);
+    expect(w.betaSubs).toMatchObject([{ build: 'b650' }]);
+    expect(w.builds[0].beta).toBe('WAITING_FOR_BETA_REVIEW');
+    const n = w.writes.length;
+    await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() });
+    expect(w.writes.length).toBe(n);
+  });
+
+  it('submitted by someone else between the read and the write: not submitted twice', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'READY_FOR_BETA_SUBMISSION' }] });
+    w.on = (m, p) => {
+      if (m === 'POST' && p === '/v1/betaBuildLocalizations') w.builds[0].beta = 'WAITING_FOR_BETA_REVIEW';
+    };
+    await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() });
+    expect(w.betaSubs).toEqual([]);
+    expect(w.writes).not.toContain('POST /v1/betaAppReviewSubmissions');
+  });
+
+  it('still processing, or a state word it does not know: no write', async () => {
+    for (const [processingState, beta] of [['PROCESSING', 'PROCESSING'], ['VALID', 'SOMETHING_NEW']]) {
+      const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState, beta }] });
+      expect(await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() })).toEqual([]);
+      expect(w.writes, beta).toEqual([]);
+    }
+  });
+
+  it('rejected in beta review, or a build Apple found invalid: a problem to report', async () => {
+    const w = world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'BETA_REJECTED' }] });
+    expect(await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() })).toEqual([{ key: 'beta:b650', what: 'TestFlight 测试版审核没通过', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'BETA_REJECTED' }]);
+    w.builds[0].processingState = 'INVALID';
+    expect((await advance({ asc: asc(w), app: w.app, group: w.group, releases: dev(), ...repo({}), log: quiet() }))[0].key).toBe('build:b650');
+    expect(w.writes).toEqual([]);
+  });
+});
+
+describe('advance: the App Store', () => {
+  const stable = () => [rel('0.5.3', sha('b'))];
+  const built = (over: Partial<AscWorld> = {}) => world({ builds: [{ id: 'b650', train: '0.5.3', version: '650', processingState: 'VALID', beta: 'IN_BETA_TESTING' }], ...over });
+  const go = (w: AscWorld, log = quiet()) => advance({ asc: asc(w), app: w.app, group: w.group, releases: stable(), ...repo({ [sha('b')]: 650 }), log });
+
+  it("the first version: created (released on approval), the build attached, no What's New, submitted", async () => {
+    const w = built();
+    expect(await go(w)).toEqual([]);
+    expect(w.versions).toMatchObject([{ versionString: '0.5.3', state: 'WAITING_FOR_REVIEW', build: 'b650' }]);
+    expect(w.versions[0].locs.every((l) => l.whatsNew === null)).toBe(true);
+    expect(w.subs).toMatchObject([{ state: 'WAITING_FOR_REVIEW', items: [w.versions[0].id] }]);
+    const n = w.writes.length;
+    await go(w);
+    expect(w.writes.length).toBe(n);
+  });
+
+  it("a later version gets What's New in every language", async () => {
+    const w = built({ versions: [{ id: 'old', versionString: '0.5.2', state: 'READY_FOR_SALE', build: 'b600', locs: [] }] });
+    await go(w);
+    const v = w.versions.find((x) => x.versionString === '0.5.3')!;
+    expect(v.locs.map((l) => l.whatsNew)).toEqual(['- 收件箱里的 PR 跟着它的 issue\n- 链接 去掉了', '- 收件箱里的 PR 跟着它的 issue\n- 链接 去掉了']);
+    expect(v.state).toBe('WAITING_FOR_REVIEW');
+  });
+
+  it('another version not through yet, a higher version, or a state word it does not know: no write', async () => {
+    for (const versions of [
+      [{ id: 'o', versionString: '0.5.2', state: 'WAITING_FOR_REVIEW', build: null, locs: [] }],
+      [{ id: 'o', versionString: '0.6.0', state: 'READY_FOR_SALE', build: null, locs: [] }],
+      [{ id: 'o', versionString: '0.5.2', state: 'SOMETHING_NEW', build: null, locs: [] }],
+    ]) {
+      const w = built({ versions });
+      await go(w);
+      expect(w.writes, versions[0].state).toEqual([]);
+    }
+  });
+
+  it('the version changes state between the reads and the submit: not submitted', async () => {
+    const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'PREPARE_FOR_SUBMISSION', build: 'b650', locs: [] }] });
+    w.on = (m, p) => {
+      if (m === 'GET' && p === '/v1/reviewSubmissions') w.versions[0].state = 'DEVELOPER_REJECTED';
+    };
+    await go(w);
+    expect(w.writes).toEqual([]);
+  });
+
+  it('rejected: a problem to report, nothing written', async () => {
+    const w = built({ versions: [{ id: 'mine', versionString: '0.5.3', state: 'REJECTED', build: 'b650', locs: [] }] });
+    expect(await go(w)).toEqual([{ key: 'store:mine:REJECTED', what: 'App Store 审核没通过', tag: 'client/v0.5.3', short: '0.5.3', n: 650, state: 'REJECTED' }]);
+    expect(w.writes).toEqual([]);
+  });
+
+  it('one channel failing does not stop the other', async () => {
+    const w = built();
+    w.builds.push({ id: 'b660', train: '0.5.4', version: '660', processingState: 'VALID', beta: 'BETA_REJECTED' });
+    w.on = (m, p) => {
+      if (p === '/v1/apps/6700000001/appStoreVersions') throw new Error('boom');
+    };
+    const out = await advance({ asc: asc(w), app: w.app, group: w.group, releases: [...stable(), rel('0.5.4-dev.660', sha('c'))], ...repo({ [sha('b')]: 650 }), log: quiet() }).catch((e) => e);
+    // the fake throws inside fetch: that is the store channel's failure, the TestFlight verdict still comes
+    expect(Array.isArray(out) ? out.map((p: any) => p.key) : out).toEqual(['beta:b660']);
+    expect((out as any).failed).toBe(true);
+  });
+
+  it('re-reading a verdict never writes', async () => {
+    const w = built();
+    await advance({ asc: readOnly(asc(w)), app: w.app, group: w.group, releases: stable(), ...repo({ [sha('b')]: 650 }), log: quiet() });
+    expect(w.writes).toEqual([]);
+  });
+});
+
+describe('the bearer token and the client', () => {
+  it('ES256 over header.payload, App Store Connect audience, 20 minutes', () => {
+    const t = ascToken({ keyId: 'KEY123', issuer: 'iss-uuid', pem: PEM, now: 1_700_000_000_000 });
+    const [h, p, s] = t.split('.');
+    const dec = (x: string) => JSON.parse(Buffer.from(x, 'base64url').toString());
+    expect(dec(h)).toEqual({ alg: 'ES256', kid: 'KEY123', typ: 'JWT' });
+    expect(dec(p)).toEqual({ iss: 'iss-uuid', iat: 1_700_000_000, exp: 1_700_001_200, aud: 'appstoreconnect-v1' });
+    expect(verify('sha256', Buffer.from(`${h}.${p}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url'))).toBe(true);
+  });
+
+  it('a next link off App Store Connect is never followed (the key would go with it)', async () => {
+    const w = world({ pageSize: 1, nextOrigin: 'https://elsewhere.invalid', builds: ['1', '2'].map((n) => ({ id: `b${n}`, train: '0.5.3', version: n, processingState: 'VALID', beta: 'X' })) });
+    await expect(asc(w).all(`/v1/builds?filter[app]=${w.app}&filter[preReleaseVersion.version]=0.5.3`)).rejects.toThrow(/不认识的地址/);
+    expect(w.tokens).toHaveLength(1);
+  });
+
+  it("Apple's error comes back in words", async () => {
+    await expect(asc(world()).get('/v1/nothing')).rejects.toThrow(/404：NOT_FOUND route GET \/v1\/nothing/);
+  });
+});
+
+// ---- reporting ---------------------------------------------------------------------------------
+
+/** an in-memory GitHub for report(): issues with comments, the token's own login */
+function fakeGh(issues: any[] = [], login = 'luosky-bot-pusher') {
+  const calls: string[][] = [];
+  const gh = (a: string[], input?: string) => {
+    calls.push(a);
+    if (a[1] === 'user') return `${login}\n`;
+    let m: RegExpExecArray | null;
+    if (a[1] === '--paginate' && (m = /issues\?state=all&creator=([^&]+)/.exec(a[3]))) return JSON.stringify([issues.filter((i) => i.user === decodeURIComponent(m![1]))]);
+    if (a[1] === '--paginate' && (m = /issues\/(\d+)\/comments/.exec(a[3]))) return JSON.stringify([issues.find((i) => i.number === Number(m![1])).comments.map((body: string) => ({ body }))]);
+    if (a[1] === '-X' && (m = /issues\/(\d+)\/comments$/.exec(a[3]))) {
+      issues.find((i) => i.number === Number(m![1])).comments.push(JSON.parse(input!).body);
+      return '{}';
+    }
+    if (a[1] === '-X' && /issues$/.test(a[3])) {
+      const b = JSON.parse(input!);
+      const number = 100 + issues.length;
+      issues.push({ number, state: 'open', user: login, title: b.title, body: b.body, labels: b.labels, comments: [] });
+      return JSON.stringify({ number });
+    }
+    throw new Error(`fake gh: ${a.join(' ')}`);
+  };
+  return { gh, calls, issues };
+}
+const problem = { key: 'beta:b650', what: 'TestFlight 测试版审核没通过', tag: 'client/v0.5.3-dev.650', short: '0.5.3', n: 650, state: 'BETA_REJECTED' };
+const yes = async () => true;
+
+describe('report: Apple refused something', () => {
+  it('no issue yet: one, by the token’s account, labelled for a person, carrying the marker and the key', async () => {
+    const g = fakeGh([{ number: 5, state: 'open', user: 'someone-else', body: MARKER, comments: [] }]);
+    expect(await report({ gh: g.gh, repo: 'GigleAI/cavil-loop', problems: [problem], still: yes, log: quiet() })).toEqual([{ key: 'beta:b650', action: 'created', issue: 101 }]);
+    const made = g.issues.find((i) => i.number === 101);
+    expect(made.labels).toEqual([REPORT_LABEL]);
+    expect(made.body).toContain(MARKER);
+    expect(made.body).toContain(itemMark('beta:b650'));
+    expect(made.body).toContain('0.5.3（构建 650）');
+  });
+
+  it('an open report already: one comment on it; the same key again: nothing', async () => {
+    const g = fakeGh([{ number: 7, state: 'open', user: 'luosky-bot-pusher', body: `${MARKER}\n${itemMark('build:b1')}`, comments: [] }]);
+    expect(await report({ gh: g.gh, repo: 'R/r', problems: [problem], still: yes, log: quiet() })).toEqual([{ key: 'beta:b650', action: 'commented', issue: 7 }]);
+    expect(await report({ gh: g.gh, repo: 'R/r', problems: [problem], still: yes, log: quiet() })).toEqual([{ key: 'beta:b650', action: 'known' }]);
+    expect(g.issues[0].comments).toHaveLength(1);
+  });
+
+  it('reported once in an issue closed since: not again', async () => {
+    const g = fakeGh([{ number: 7, state: 'closed', user: 'luosky-bot-pusher', body: MARKER, comments: [itemMark('beta:b650')] }]);
+    expect(await report({ gh: g.gh, repo: 'R/r', problems: [problem], still: yes, log: quiet() })).toEqual([{ key: 'beta:b650', action: 'known' }]);
+    expect(g.calls.some((c) => c[1] === '-X')).toBe(false);
+  });
+
+  it('no longer rejected when read again right before the write: nothing written', async () => {
+    const g = fakeGh();
+    expect(await report({ gh: g.gh, repo: 'R/r', problems: [problem], still: async () => false, log: quiet() })).toEqual([{ key: 'beta:b650', action: 'gone' }]);
+    expect(g.calls.some((c) => c[1] === '-X')).toBe(false);
+  });
+});
+
+// ---- the command line, against the fake over loopback and a fake gh ---------------------------
+
+describe('the command line', () => {
+  function setup(w: AscWorld, releases: unknown[], issues: unknown[] = []) {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'key.p8'), PEM);
+    // a checkout: one commit carrying the iOS setup
+    const git = join(dir, 'repo');
+    mkdirSync(join(git, 'client/src-tauri'), { recursive: true });
+    writeFileSync(join(git, 'client/src-tauri/Info.ios.plist'), '<plist/>');
+    const g = (...a: string[]) => spawnSync('git', a, { cwd: git, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    g('init', '-q', '-b', 'main');
+    g('add', '-A');
+    g('commit', '-qm', 'one');
+    const head = g('rev-parse', 'HEAD').stdout.trim();
+    const state = join(dir, 'gh.json');
+    writeFileSync(state, JSON.stringify({ releases: releases.map((r: any) => ({ ...r, target_commitish: head })), issues, calls: [] }));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/usr/bin/env node
+const fs = require('fs'); const f = process.env.FAKE_GH_STATE; const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+const a = process.argv.slice(2); st.calls.push(a); const save = () => fs.writeFileSync(f, JSON.stringify(st));
+let input = ''; try { if (a.includes('--input')) input = fs.readFileSync(0, 'utf8'); } catch {}
+if (a[1] === 'user') { save(); console.log('luosky-bot-pusher'); process.exit(0); }
+if (a[1] === '--paginate' && /\\/releases\\?/.test(a[3])) { save(); console.log(JSON.stringify([st.releases])); process.exit(0); }
+if (a[1] === '--paginate' && /\\/issues\\?state=all/.test(a[3])) { save(); console.log(JSON.stringify([st.issues])); process.exit(0); }
+if (a[1] === '--paginate' && /\\/comments/.test(a[3])) { save(); console.log(JSON.stringify([[]])); process.exit(0); }
+if (a[1] === '-X' && /\\/issues$/.test(a[3])) { const b = JSON.parse(input); st.issues.push({ number: 900, state: 'open', body: b.body, title: b.title, labels: b.labels }); save(); console.log('{"number":900}'); process.exit(0); }
+save(); process.stderr.write('fake gh: ' + a.join(' ')); process.exit(1);
+`,
+    );
+    chmodFile(join(bin, 'gh'), 0o755);
+    return { dir, git, head, state, bin };
+  }
+  const run = async (w: AscWorld, s: ReturnType<typeof setup>, cmd: string, over: Record<string, string> = {}) => {
+    const srv = await serve(w);
+    try {
+      // not spawnSync: the fake App Store Connect answers from this very process
+      const child = spawn('node', [SCRIPT, cmd, '--repo', 'GigleAI/cavil-loop', '--git', s.git], {
+        env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: srv.url, ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'KEY123', ASC_ISSUER: 'iss', ASC_APP_ID: w.app, ASC_BETA_GROUP_ID: w.group, ...over },
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => (stdout += d));
+      child.stderr.on('data', (d) => (stderr += d));
+      const status = await new Promise<number | null>((ok) => child.on('close', ok));
+      return { status, stdout, stderr };
+    } finally {
+      await srv.close();
+    }
+  };
+
+  it('plan prints the build to upload, numbered by the commit count', async () => {
+    const w = world();
+    const s = setup(w, [rel('0.5.3', 'x')]);
+    const r = await run(w, s, 'plan');
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({ channel: 'stable', tag: 'client/v0.5.3', version: '0.5.3', sha: s.head, short: '0.5.3', build: '1' });
+    // signed with the key it was given
+    const [h, p, sig] = w.tokens[0].replace('Bearer ', '').split('.');
+    expect(verify('sha256', Buffer.from(`${h}.${p}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url'))).toBe(true);
+  });
+
+  it('advance submits and reports, through the real gh and App Store Connect calls', async () => {
+    const w = world({ builds: [{ id: 'b1', train: '0.5.3', version: '1', processingState: 'VALID', beta: 'BETA_REJECTED' }] });
+    const s = setup(w, [rel('0.5.3-dev.1', 'x')]);
+    const r = await run(w, s, 'advance');
+    expect(r.status, r.stderr).toBe(0);
+    const st = JSON.parse(readFileSync(s.state, 'utf8'));
+    expect(st.issues).toMatchObject([{ number: 900, labels: ['pending/human'] }]);
+    expect(st.issues[0].body).toContain(itemMark('beta:b1'));
+  });
+
+  it('App Store Connect may only be replaced by a loopback address; missing settings and arguments are refused', async () => {
+    const w = world();
+    const s = setup(w, []);
+    const bad = spawnSync('node', [SCRIPT, 'plan', '--repo', 'R/r', '--git', s.git], { encoding: 'utf8', env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_STATE: s.state, ASC_BASE_URL: 'https://evil.invalid', ASC_KEY_FILE: join(s.dir, 'key.p8'), ASC_KEY_ID: 'K', ASC_ISSUER: 'I', ASC_APP_ID: '1' } });
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toMatch(/只能是本机回环地址/);
+    const none = spawnSync('node', [SCRIPT, 'plan', '--repo', 'R/r', '--git', s.git], { encoding: 'utf8', env: { ...process.env, ASC_KEY_FILE: '' } });
+    expect(none.status).toBe(1);
+    expect(none.stderr).toMatch(/ASC_KEY_FILE 没设/);
+    expect(spawnSync('node', [SCRIPT, 'plan'], { encoding: 'utf8' }).status).toBe(2);
+  });
+});

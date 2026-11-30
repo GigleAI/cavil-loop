@@ -2,7 +2,8 @@
 # GitHub#778: the iPhone / iPad app on the simulator. Run on a Mac with Xcode (CI: client.yml's `ios` job):
 #   1. Tauri's Xcode project (src-tauri/gen/apple, generated here and never committed: tauri.conf.json is
 #      its one source) and the app built for the Apple-silicon simulator
-#   2. the built app says it is one app for iPhone and iPad (UIDeviceFamily 1 and 2)
+#   2. the built app says it is one app for iPhone and iPad (UIDeviceFamily 1 and 2) and answers export
+#      compliance (ITSAppUsesNonExemptEncryption false, from src-tauri/Info.ios.plist; GitHub#780)
 #   3. one iPhone and one iPad simulator picked
 #   4. on each in turn (booted, the app installed, checked, shut down) test/device/first-use.test.ts: sign in against the fake GitHub, read, 收件箱 shown (the
 #      iPhone in the narrow layout, the full-screen iPad in the wide one); a second start finds the
@@ -34,12 +35,16 @@ app="$(find src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head
 [ -n "$app" ] || { echo "❌ no .app under src-tauri/gen/apple/build"; find src-tauri/gen/apple/build -maxdepth 4 | head -50; exit 1; }
 echo "built: $app"
 
-echo "== 2. one app for iPhone and iPad"
+echo "== 2. one app for iPhone and iPad, export compliance answered"
 plist="$app/Info.plist"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
 family="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d ' ' | grep -E '^[0-9]+$' | sort | tr '\n' ' ')"
 echo "bundle id: $bundle; device family: $family"
 [ "$family" = "1 2 " ] || { echo "❌ UIDeviceFamily is [$family], expected iPhone (1) and iPad (2)"; exit 1; }
+# GitHub#780: export compliance answered in the app itself (src-tauri/Info.ios.plist), or every App Store upload waits for it
+crypto="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null || echo missing)"
+echo "ITSAppUsesNonExemptEncryption: $crypto"
+[ "$crypto" = false ] || { echo "❌ ITSAppUsesNonExemptEncryption is [$crypto], expected false (src-tauri/Info.ios.plist)"; exit 1; }
 
 echo "== 3. which iPhone and iPad simulators"
 pick() {

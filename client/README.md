@@ -42,6 +42,7 @@ src-tauri/   Tauri 外壳（Rust）
                         接上 daemon（daemon_connect.rs，#315：来源列表里仓库的「接上 daemon」——找本机已有的同仓库目录、克隆、选 agent、按 agent 预检、代跑 setup.sh 并把输出边跑边交给窗口；选目录用 Tauri 官方 dialog 插件，只由后台调用）
                         远程 daemon（remote.rs，#387：设置页「远程 daemon」——配对、读另一台机器的状态、停启、日志最后 200 行、取消配对；自己的一条 HTTPS 路径，和发 GitHub 请求的 http.rs / engine.rs 分开，不碰 GitHub 凭据；每台机器的钥匙在钥匙串里，窗口拿不到）
   crates/harness/       测试专用：把后台本体接到 stdin/stdout，单元测试和界面测试都驱动它（发布的 App 里没有）
+  Info.ios.plist        并进 iOS App 的 Info.plist：出口合规答「不用非豁免加密」（#780，见 app-store/README.md）
   tauri.conf.json       窗口的 Content-Security-Policy、打包设置；plugins.updater.pubkey 是更新包签名公钥（#184，空着时 App 不能自我更新、发版拒绝）
 test/
   unit/        vitest：数据层 + controller，对着本地假 GitHub 走真 HTTP；后台是真实的 Rust 子进程（test/support/harness.ts）
@@ -65,7 +66,8 @@ scripts/
   mac-update-check.sh   CI 的 Mac 机器上：装在「应用程序」里的旧版真实更新到新版，被改过的更新包被拒（#184）；旧版是开发版时在开发版渠道上更新到下一个开发版（#215）
   dev-version.mjs       开发版的版本号 X.Y.(Z+1)-dev.N，打包前写进三处版本号（#215）
   release-version.mjs   正式版的版本号（#576）：每周发版定下一个版本、核对标签、打包前按标签写进三处版本号
-  mac-release.sh        维护者自己的 Mac 上：Mac 的两种包在这里打包、用 Developer ID 签名（开 hardened runtime；有公证密钥时公证）、跑 Mac 的检查，再写 latest.json 发布；launchd 每 10 分钟一轮（mac-release.plist.template）。本机设置和密钥文件见它的开头，都不进仓库
+  mac-release.sh        维护者自己的 Mac 上：Mac 的两种包在这里打包、用 Developer ID 签名（开 hardened runtime；有公证密钥时公证）、跑 Mac 的检查，再写 latest.json 发布；之后设了 IOS_* 时出 iPhone / iPad 的 App Store 包（Apple Distribution 签名、核对 ipa）、上传，交给 app-store.mjs 推进（#780）；launchd 每 10 分钟一轮（mac-release.plist.template）。本机设置和密钥文件见它的开头，都不进仓库
+  app-store.mjs         iPhone / iPad 版的 TestFlight 和 App Store（#780）：按 GitHub 上已发出的最高开发版 / 正式版，定那台 Mac 这一轮出哪个 iOS 包（plan），再把处理好的构建送进 TestFlight 公开链接组和测试版审核、正式版送 App Store 审核，Apple 拒了开 issue（advance）；只用 App Store Connect 接口和 gh，Mac 本机不记状态。上架资料和维护者做一次的设置在 app-store/README.md
   handover.mjs          Actions 和那台 Mac 之间的交接：Actions 测完、打好 Windows 后留一个只带 Windows 文件的草稿发版，Mac 补上自己的包和 latest.json 再发布；每晚检查有没有草稿等了超过 12 小时
   dev-release.mjs       把 main 上的开发版发成预发布，只留最近 10 个（#215）；`devFiles` / `--files` 是开发版必须带齐的文件清单，`buildState` 给每个文件一个结论——在（已上传完、大小不为 0）/ 不在（没有、上传失败留下的同名占位 `starter` / `open`、大小为 0）/ 读不出（缺状态或大小、不认识的状态词、同名不止一个、有文件没名字，或整份文件列表读不出）；发版本身读不出是不是草稿、是不是预发布时也一样什么都不写——一版只要有读不出的就整体算读不出；发布、发完读回、每晚判断、给人的只读核对 `--check <版本号>` 都用它。已公开但不完整的版本一律不改（维护者在 PR #630 选了 B），这次运行报失败、什么都不写，等下一个提交发更高的版本盖过它；从没公开过的草稿（没有发布时间、还没有标签）换上这一次构建的全部文件后发布，公开过又改回草稿的、读不出是哪一种的也不改；新建发版页和补齐草稿前都先读标签，标签已在或读不到就不写，发布后标签必须指向这次构建的提交；读不出时读第二次，仍读不出就什么都不写。每晚失败报告核对的是这次要发的那一版（构建模式给出的 `dev_version`），不是最新的那一版（#628）
   dev-plan.mjs          每晚开发版要不要出：上一个已发的开发版带齐了文件、之后客户端没改动、也没有版本更高却没公开的开发版（标签在、发版页不公开）才不出；上一版已公开却没带齐（或标签不在发版记下的提交上）时，同一个提交不出，有新提交就发更高的版本；读不到、比不出都算要出（#628）
@@ -75,6 +77,8 @@ scripts/
   release-command.mjs   放行命令只在这里定义一次；网页 / 背景源文件 / 发版说明里的副本由 test/unit/dmg.test.ts 逐字对拍
   render-dmg-background.cjs  把 build/dmg-background.html 渲染成 dmg 窗口背景图（改了 HTML 后手动重跑，产物入库）
   icon.mjs              App 图标：`node scripts/icon.mjs build` 从 build/icon-source.png 生成 build/icon.png；`check-app` 在 CI 的 Mac 机器上核对打出的 App 用的确实是它；`node scripts/icon.mjs docs` 用同一张原图生成仓库文档用的 logo（../docs/logo/logo.png，README 顶部）和 GitHub 仓库分享卡片（../docs/logo/social-preview.png，#310），同样是生成物，不要手改
+app-store/
+  README.md             iPhone / iPad 版上架：两条线各发到哪、维护者做一次的设置、App Store 上架资料的文字（#780）
 build/
   dmg-background.html / background.png / background@2x.png   dmg 窗口背景（写着两种放行办法）
   复制放行命令.html      dmg 里唯一的说明文件（#228）：双击用浏览器打开，点「复制」拿到放行命令，也写着「系统设置 → 仍要打开」的完整步骤（纯静态、无外部资源）
@@ -341,7 +345,7 @@ rm -f "$L.open" "$L.all" "$L.list"
 - **打开链接**：iOS 上不能起 `open`；交给 Tauri 的打开链接插件，在 App 上面弹出系统的浏览器页（Safari 的视图）。放行规则仍只有后台一处（`engine.rs` 的 `open_external` / `is_allowed_external`）。
 - **Xcode 工程不进仓库**：`src-tauri/gen/apple` 每次由 `tauri ios init` 从 `tauri.conf.json` 生成（已在 `.gitignore`），图标也从 `build/icon.png` 生成。以后要改 Info.plist 的（后台刷新等），加在 `tauri.conf.json` 或它认的 `Info.ios.plist` 里，不去改生成的工程。
 - **检查**：`client.yml` 的 `ios` 任务（和快速测试同时跑，PR 上就有）先把外壳编译到 iOS 真机目标，桌面专用代码漏进手机编译当场变红；再跑 `scripts/ios-sim-check.sh`：建模拟器版、确认是 iPhone + iPad 通用 App、在一台 iPhone 和一台 iPad 模拟器上各跑 `test/device/first-use.test.ts`——App 以 `--smoke-test=signin:GigleAI/cavil-loop` 在测试模式下启动（环境变量经 `SIMCTL_CHILD_` 交给 App，GitHub 指向本机的假 GitHub），窗口照 `src/app/smoke.ts` 走一遍首次使用（用 App 自带的 Client ID 登录，检查替人在假 GitHub 上批准；加来源、读到条目、打开收件箱），报一行 `CAVIL_SMOKE_OK … signin=fresh; items=N; inbox shown, layout=narrow|wide`；iPhone 必须是窄布局、iPad 全屏必须是宽布局。再启动一次必须是 `signin=kept`（凭据从钥匙串读回，假 GitHub 没收到第二个设备码），最后在 App 的数据目录里逐个文件找令牌，一个都不许有。之后同一份配置再普通地启动一次（定时同步调成一小时一次，测试模式把外壳设过的每个图标数字记进 App 临时目录的文件）：先在从没决定过权限时启动，必须真的问了人、没人回答时一次都不算设好、系统图标上没有这个数；再用 applesimutils 像人在系统设置里那样关掉通知，必须报「没得到允许」且不再问；再打开，系统图标上读回的数必须等于假 GitHub 上「带待处理标签、作者或指派人是当前账号」的条数；把系统设置 App 切到前台，在假 GitHub 上给一条打开的 issue 加标签并指派给当前账号，再把 App 切回来——20 秒内必须有新的读取，图标数字加一。这个流程只在测试模式下、而且实际要用的 API 和网页两个地址都指向本机回环时才走（`platform.rs` 的 `smoke_signin_allowed`：测试模式下少给一个地址时 `select` 仍用 github.com，所以单看测试模式不够），否则外壳在打开任何配置之前就报 `CAVIL_SMOKE_FAIL` 退出；Linux 的设备测试对两个都缺、缺一个、正式地址三种情况各启动一次真 App 核对。同一个检查在 Linux 上对桌面 App 也能跑（`CAVIL_DEVICE=linux`，默认），本机改了这条流程先这样试。
-- 签名、上传 TestFlight / App Store 是 #780，后台刷新提醒是 #779，都不在这里。
+- **发到 TestFlight / App Store**（#780）：在维护者的 Mac 上签名、上传（`scripts/mac-release.sh`），之后由 `scripts/app-store.mjs` 推进；流程、版本号怎么定、维护者做一次的设置和上架资料都在 [app-store/README.md](app-store/README.md)。App Store 截图由 `test/e2e/store-screenshots.spec.ts` 按 App Store Connect 要的两种尺寸从真实窗口渲染（`CAVIL_STORE_SHOTS=1` 才跑）。后台刷新提醒是 #779，不在这里。
 
 ## 快捷键（#192）
 
