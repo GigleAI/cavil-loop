@@ -1903,30 +1903,46 @@ export class Controller {
 
   /**
    * GitHub#779: the phone's system woke the app in the background for a short while (about 30 s): one ordinary round —
-   * the same reads, the same "what became pending", the same notifications and icon number as in front — then, once
-   * everything that round handed to the shell is answered, the shell is told it is done. A start still under way is
-   * waited for first (the system may have launched the app for this). Not signed in, or 「后台提醒」 off: done at once,
-   * not finished. Cut short by the system, the round is simply frozen with the app and goes on when it runs again.
+   * the same reads, the same "what became pending", the same icon number as in front — then the notifications it
+   * decided are handed to the shell marked with the run, and the shell is told the run is done. Who owns what, at every
+   * step (one rule: the newest wake-up owns the round and the held notifications; an older one only ends itself):
+   *   wake-up              `bgRun` = this run at once — from then on every notification decided is held, not sent
+   *   start under way      waited for (the system may have launched the app for this run)
+   *   not signed in / off  done, not finished; `bgRun` let go if still this run's
+   *   the round            the one sync round (`syncNow`): a newer wake-up during it shares it and queues one more read
+   *   after the round      a newer wake-up came meanwhile (`bgRun` is not this run): done, not finished, nothing touched —
+   *                        the newer one hands over what is held
+   *   hand-over            the shell's earlier answers are waited for first (a notification refused for an earlier run
+   *                        is back among the held ones by then), then every held one goes out marked with this run; the
+   *                        shell hands it to the system only while the run is open (src-tauri/src/bg_refresh.rs
+   *                        `deliver`, after the permission question too) — refused ones come back to the held ones
+   *   done                 finished only when the round read every source and nothing was refused
+   *   sign-out             the held ones are dropped with the account (`dropMirror`)
+   * Whatever stays held goes out with the next round, background or in front (`observePending`), checked again first.
    */
   private async backgroundRound(run: number): Promise<void> {
     let finished = false;
+    this.bgRun = run;
+    const mine = () => this.bgRun === run;
     try {
       await this.started;
-      if (this.signedIn && this.state.backgroundRefresh) {
-        this.bgRun = run;
-        try {
-          await this.syncNow();
-        } finally {
-          this.bgRun = null;
+      if (mine() && this.signedIn && this.state.backgroundRefresh) {
+        await this.syncNow();
+        if (mine()) {
+          await this.desktopSettled();
+          if (mine()) {
+            this.bgRun = null;
+            for (const make of this.held.splice(0)) this.notify(make, run);
+            await this.desktopSettled();
+            const s = this.state.sync;
+            finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok) && this.held.length === 0;
+          }
         }
-        // what this round (and any earlier one) decided goes out now, marked with the run; refused ones stay held
-        for (const make of this.held.splice(0)) this.notify(make, run);
-        await this.desktopSettled();
-        const s = this.state.sync;
-        finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok) && this.held.length === 0;
       }
     } catch {
       finished = false;
+    } finally {
+      if (mine()) this.bgRun = null;
     }
     await this.deps.desktop?.backgroundDone?.(run, finished).catch(() => false);
   }

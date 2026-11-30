@@ -397,10 +397,28 @@ fn expire() -> Option<u64> {
     Some(id)
 }
 
-/// Run `id` is still open: a notification it sends may be shown (`desktop::desktop_notify`).
+/// GitHub#779: one notification of background run `run`. The permission question is waited for as `notify` does; the
+/// request goes to the system only if the run is still open then, in one step with that check (`bg_refresh::deliver`).
+/// None: the run was over, nothing handed over.
 #[cfg(target_os = "ios")]
-pub fn bg_is_open(id: u64) -> bool {
-    RUNS.lock().unwrap().as_ref().is_some_and(|r| r.is_open(id))
+pub async fn notify_in_run(run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), String>> {
+    if !bundled() {
+        return Some(Err(cavil_core::i18n::tr("未打包的开发版不能发系统通知", &[])));
+    }
+    let asked = async {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_permission()).await;
+    };
+    let answered = crate::bg_refresh::deliver(&RUNS, run, asked, || add_request(id, title, body)).await?;
+    Some(match tokio::time::timeout(std::time::Duration::from_secs(15), answered).await {
+        Ok(Ok(r)) => r,
+        _ => Err(cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[])),
+    })
+}
+
+/// GitHub#779, test mode (no real notification): the same one-step check, with nothing to ask and nothing handed over.
+#[cfg(target_os = "ios")]
+pub async fn record_in_run(run: u64) -> bool {
+    crate::bg_refresh::deliver(&RUNS, run, async {}, || ()).await.is_some()
 }
 
 /// The window finished run `id` (`finished`: the round read through). False: that run is not open any more.

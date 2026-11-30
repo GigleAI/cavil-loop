@@ -59,7 +59,7 @@ interface Harness {
    * does), each run the window said done (with how many notifications were shown by then), the notifications refused
    * because their run was no longer open, and each 「后台提醒」 told to the shell
    */
-  bg: { open: number | null; done: { run: number; finished: boolean; alerts: number }[]; refused: Alert[]; settings: boolean[] };
+  bg: { open: number | null; done: { run: number; finished: boolean; alerts: number }[]; refused: Alert[]; settings: boolean[]; /** called once, at the next refusal */ onRefuse?: () => void };
   /** notifications about single items, as `repo#N` */
   items(): string[];
   /** notifications of any other kind (there must be none since GitHub#251) */
@@ -87,7 +87,7 @@ async function signedIn(
   const itemCleared: string[] = [];
   const opened: string[] = [];
   const loginItem = { on: opts.loginItem === undefined ? false : opts.loginItem, sets: [] as boolean[] };
-  const bg = { open: null as number | null, done: [] as { run: number; finished: boolean; alerts: number }[], refused: [] as Alert[], settings: [] as boolean[] };
+  const bg = { open: null as number | null, done: [] as { run: number; finished: boolean; alerts: number }[], refused: [] as Alert[], settings: [] as boolean[], onRefuse: undefined as (() => void) | undefined };
   const endpoints = { api: fake.api, web: fake.web };
   const backend = new HarnessBackend({ db: join(dir, 'cache.sqlite'), endpoints, credentials, now: () => clock.t, sleep: async () => {}, opened });
   backends.push(backend);
@@ -97,6 +97,9 @@ async function signedIn(
       // GitHub#779: the shell shows a background run's notification only while that run is open
       if (run !== undefined && run !== bg.open) {
         bg.refused.push(a);
+        const then = bg.onRefuse;
+        bg.onRefuse = undefined;
+        then?.();
         return { ok: false, error: 'run over', expired: true };
       }
       alerts.push(a);
@@ -1777,6 +1780,51 @@ describe('a phone woken in the background: one round, then done (GitHub#779)', (
     wake(h, 2);
     expect(await doneOf(h, 2)).toEqual({ run: 2, finished: true, alerts: 0 });
     expect(h.items()).toEqual([]);
+  });
+
+  it('a newer wake-up while the older one still reads: the newer shows the item once, the older ends unfinished (review round 2)', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the first round reading');
+    // the system ended the older run and opened a newer one
+    wake(h, 2);
+    await settle();
+    release();
+    const second = await doneOf(h, 2);
+    const first = await doneOf(h, 1);
+    expect(first).toMatchObject({ run: 1, finished: false });
+    expect(second).toEqual({ run: 2, finished: true, alerts: 1 });
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
+    // nothing was handed over under the older run
+    expect(h.bg.refused).toEqual([]);
+    // and not again later
+    h.clock.t += 60_000;
+    wake(h, 3);
+    expect(await doneOf(h, 3)).toEqual({ run: 3, finished: true, alerts: 1 });
+  });
+
+  it('a newer wake-up that begins as the older run\'s notification is refused: the newer shows it once', async () => {
+    const h = await signedIn({ sources: [PROJECT_URL, REPO], capabilities: PHONE });
+    await h.c.start();
+    await landed(h);
+    setLabel(OPEN_NEW, true, h.clock);
+    h.clock.t += 60_000;
+    const release = fake.hold('/api/');
+    wake(h, 1);
+    await waitUntil(() => h.c.getState().sync.syncing, 'the round reading');
+    // the system ends run 1 while it reads; the moment the shell refuses its notification, run 2 begins
+    h.bg.open = null;
+    h.bg.onRefuse = () => wake(h, 2);
+    release();
+    expect(await doneOf(h, 1)).toMatchObject({ run: 1, finished: false, alerts: 0 });
+    expect(h.bg.refused.length).toBe(1);
+    expect(await doneOf(h, 2)).toEqual({ run: 2, finished: true, alerts: 1 });
+    expect(h.items()).toEqual([key(OPEN_NEW)]);
   });
 
   it('「后台提醒」 off: the shell is told, a wake-up reads nothing and is done as not finished; the setting is kept', async () => {

@@ -380,16 +380,21 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
 
 // ---- commands the window calls (src/backend/tauri.ts, tauriDesktop) -------------------
 
-/// GitHub#779: background run `run` is still open (crate::bg_refresh); only a phone has such runs.
-fn background_open(run: u64) -> bool {
+/// GitHub#779: one notification of background run `run`. None: the run was over when it would have been handed to the
+/// system (checked after the permission question, in one step with the hand-over: crate::bg_refresh::deliver), so it
+/// was not. Only a phone has background runs: elsewhere always None.
+#[allow(unused_variables)]
+async fn send_in_run(d: &Desktop, run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), String>> {
     #[cfg(target_os = "ios")]
     {
-        crate::apple::bg_is_open(run)
+        if d.hooks.record.is_some() || d.hooks.refuse.is_some() {
+            return crate::apple::record_in_run(run).await.then(|| d.hooks.refuse.clone().map_or(Ok(()), Err));
+        }
+        crate::apple::notify_in_run(run, id, title, body).await
     }
     #[cfg(not(target_os = "ios"))]
     {
-        let _ = run;
-        false
+        None
     }
 }
 
@@ -398,16 +403,18 @@ fn background_open(run: u64) -> bool {
 #[tauri::command]
 pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Option<u64>) -> Result<Value, String> {
     let d = app.state::<Desktop>();
-    if let Some(r) = run {
-        if !background_open(r) {
-            d.record(json!({ "op": "notifyExpired", "run": r, "alert": alert }));
-            return Ok(json!({ "ok": false, "error": cavil_core::i18n::tr("系统已结束这次后台运行，这条提醒留到下次", &[]), "expired": true }));
-        }
-    }
     let id = d.notification_id(&alert);
     let title = alert["title"].as_str().unwrap_or("").to_string();
     let body = alert["body"].as_str().unwrap_or("").to_string();
-    let result: Result<(), String> = if d.hooks.record.is_some() || d.hooks.refuse.is_some() {
+    let result: Result<(), String> = if let Some(r) = run {
+        match send_in_run(&d, r, &id, &title, &body).await {
+            Some(res) => res,
+            None => {
+                d.record(json!({ "op": "notifyExpired", "run": r, "alert": alert }));
+                return Ok(json!({ "ok": false, "error": cavil_core::i18n::tr("系统已结束这次后台运行，这条提醒留到下次", &[]), "expired": true }));
+            }
+        }
+    } else if d.hooks.record.is_some() || d.hooks.refuse.is_some() {
         match &d.hooks.refuse {
             Some(r) => Err(r.clone()),
             None => Ok(()),

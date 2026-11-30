@@ -7,10 +7,29 @@
 //   - the system's task is completed exactly once: by the window's "done" for the run still open, or by the system's
 //     "time is up" (then as not finished) — whichever comes first; the other one finds nothing left to complete
 //   - a new wake-up while an older one is still open completes the older one first, as not finished
+//   - a notification of a run is handed to the system (`deliver`) only while that run is open: checked after every wait
+//     (the permission question can take up to a minute) and under the same lock the system's "time is up" takes, so
+//     the check and the hand-over are one step — the run either was open when the system took it, or it is refused
 // A run cut short sends nothing of its own: the window holds the notifications a background round decides and hands
-// them over only at its end, each marked with the run; the shell shows one only while that run `is_open`. Refused,
-// they stay with the window and go out with its next round (src/app/controller.ts `held`). A source counts only once it
-// was read completely (src/data/pending.ts), so "not finished" is never read as "nothing new".
+// them over only at its end, each marked with the run. Refused, they stay with the window and go out with its next
+// round (src/app/controller.ts `held`). A source counts only once it was read completely (src/data/pending.ts), so "not
+// finished" is never read as "nothing new".
+
+use std::future::Future;
+use std::sync::Mutex;
+
+/// Hand one notification of run `id` over: first `ask` (the system's permission question, however long it takes), then
+/// `submit` — called only if `id` is still open, holding the lock the system's "time is up" also takes. None: the run
+/// was over by then and nothing was handed over.
+pub async fn deliver<T, R>(runs: &Mutex<Option<Runs<T>>>, id: u64, ask: impl Future<Output = ()>, submit: impl FnOnce() -> R) -> Option<R> {
+    ask.await;
+    let held = runs.lock().unwrap();
+    if held.as_ref().is_some_and(|r| r.is_open(id)) {
+        Some(submit())
+    } else {
+        None
+    }
+}
 
 /// The open run, if any, and the number the next one gets.
 pub struct Runs<T> {
@@ -55,6 +74,43 @@ impl<T> Runs<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn a_notification_whose_run_ends_during_the_permission_question_is_not_handed_over_and_the_next_run_hands_it_over() {
+        let runs: Mutex<Option<Runs<&str>>> = Mutex::new(Some(Runs::default()));
+        let submitted = AtomicUsize::new(0);
+        let (a, _) = runs.lock().unwrap().as_mut().unwrap().start("a");
+        // the question is on screen: its answer is held back
+        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+        let sending = deliver(&runs, a, async move {
+            let _ = answered.await;
+        }, || submitted.fetch_add(1, Ordering::SeqCst));
+        tokio::pin!(sending);
+        // it is waiting for the answer (did happen: the delivery started and has not finished)
+        assert!(futures_poll_once(sending.as_mut()).await.is_none());
+        // time is up meanwhile
+        assert_eq!(runs.lock().unwrap().as_mut().unwrap().expire(), Some((a, "a")));
+        answer.send(()).unwrap();
+        assert_eq!(sending.await, None);
+        assert_eq!(submitted.load(Ordering::SeqCst), 0);
+        // the next run: the same notification goes over, once
+        let (b, _) = runs.lock().unwrap().as_mut().unwrap().start("b");
+        assert_eq!(deliver(&runs, b, async {}, || submitted.fetch_add(1, Ordering::SeqCst)).await, Some(0));
+        assert_eq!(submitted.load(Ordering::SeqCst), 1);
+        // an older run's notification, after a newer run began: refused
+        assert_eq!(deliver(&runs, a, async {}, || submitted.fetch_add(1, Ordering::SeqCst)).await, None);
+        assert_eq!(submitted.load(Ordering::SeqCst), 1);
+    }
+
+    /// polls the future once: Some(output) if it finished, None if it is still waiting
+    async fn futures_poll_once<F: Future + Unpin>(mut f: F) -> Option<F::Output> {
+        std::future::poll_fn(|cx| std::task::Poll::Ready(match std::pin::Pin::new(&mut f).poll(cx) {
+            std::task::Poll::Ready(v) => Some(v),
+            std::task::Poll::Pending => None,
+        }))
+        .await
+    }
 
     #[test]
     fn a_run_is_completed_once_by_whichever_comes_first() {
