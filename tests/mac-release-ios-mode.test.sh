@@ -15,6 +15,11 @@
 #   · 写错的值：整轮拒绝，app-store.mjs 一次都不起
 #   · 维护者 Mac 上还是 #791 时装的旧脚本（不认识这个设置、不传它）：主干上的新 app-store.mjs 拒绝运行，
 #     不读发版列表、不碰 App Store Connect——不管设置里写没写 IOS_TESTFLIGHT
+#   · 同一台 Mac 从头到尾按 client/app-store/README.md 第 8 步的字面走一遍（复审第 2 轮问题 1）：维护者的
+#     真 git 仓库里先装 #791 时的脚本；照文档写三行设置 → 旧任务那一轮不公开；`git pull && bash
+#     scripts/mac-release.sh install` 真的换上新脚本、重新登记 launchd；`status` 看得到内部方式那一轮；
+#     写错值时 install 和那一轮都拒绝、已装的脚本和设置不被动；改回来接着走；删掉方式那行 → 下一轮跳过；
+#     三行全删 → 回到「没设置」。launchctl / plutil 是记账的假程序（本机没有 launchd）
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -72,6 +77,17 @@ case "$1" in
   */app-store.mjs) echo "ASC_TESTFLIGHT=${ASC_TESTFLIGHT-<unset>} $2" >> "$FAKE_LOG.node" ;;
 esac
 exec "$REAL_NODE" "$@"
+EOF
+  cat > "$bin/launchctl" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$FAKE_LOG.launchctl"
+case "$1" in print) echo "	state = waiting" ;; esac
+exit 0
+EOF
+  cat > "$bin/plutil" <<'EOF'
+#!/bin/bash
+# -lint <plist>: the file must be there and every placeholder filled in
+[ -s "$2" ] && ! grep -q '@[A-Z]*@' "$2"
 EOF
   chmod +x "$bin"/*
   printf 'tok\n' > "$h/secret/token"
@@ -139,6 +155,75 @@ for case in old-half old-internal; do
   chk "$case：app-store.mjs 说缺 ASC_TESTFLIGHT" "$(logged "$case" 'ASC_TESTFLIGHT 没设')" 1
   chk "$case：没读发版列表（什么都没上传、没提交）" "$(calls "$case" gh)" ""
 done
+
+echo "== 同一台 Mac：按 README 第 8 步的字面从旧安装切到内部方式，再退回"
+L="$SANDBOX/life"
+mac life
+LH="$L/home"
+lenv() { env -i HOME="$LH" LANG=C.UTF-8 CAVIL_MAC_RELEASE_CONF="$L/config" FAKE_SRC="$REPO_DIR" FAKE_LOG="$L/calls" REAL_NODE="$REAL_NODE" "$@"; }
+# 维护者 Mac 上的仓库：真 git，origin 先是 #791 时的 client/scripts，之后多一个提交换成本分支的
+G() { GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null git "$@"; }
+mkdir -p "$L/up"
+G init -q -b main "$L/up"
+git -C "$REPO_DIR" archive "$OLD_COMMIT" client/scripts | tar -x -C "$L/up"
+G -C "$L/up" add -A && G -C "$L/up" commit -qm old
+G clone -q "$L/up" "$L/mac-repo"
+rm -rf "$L/up/client/scripts" && cp -R "$REPO_DIR/client/scripts" "$L/up/client/"
+G -C "$L/up" add -A && G -C "$L/up" commit -qm new
+INSTALLED="$L/work/bin/mac-release.sh"
+# launchd 跑的就是已装的那份：plist 里写的路径
+lround() { rm -f "$L/work/log/"20*.log "$L/calls.node" "$L/calls.gh"; local rc=0; lenv bash "$INSTALLED" round >"$L/out.log" 2>&1 || rc=$?; cat "$L/out.log" "$L/work/log/"20*.log > "$L/round.log" 2>/dev/null; echo "$rc"; }
+lhas() { grep -c -- "$1" "$L/round.log" 2>/dev/null || true; }
+
+# 起点：#791 时装好的 Mac（还没写 iPhone 设置）
+( cd "$L/mac-repo/client" && lenv bash scripts/mac-release.sh install ) >/dev/null 2>&1
+chk "起点：装的是 #791 时的脚本" "$(cmp -s "$INSTALLED" "$OLD_SCRIPT" && echo same || echo diff)" same
+chk "起点：launchd 登记了 plist" "$(grep -c '^bootstrap gui/' "$L/calls.launchctl")" 1
+
+# 第 8 步第一段：写三行设置（还没装新脚本）
+printf '%s\n' "$TEAM" "$APP" 'IOS_TESTFLIGHT="internal"' >> "$L/config"
+rc="$(lround)"
+chk "写好设置、旧脚本那一轮：iPhone 段失败退出（不公开）" "$([ "$rc" != 0 ] && echo yes || echo no)" yes
+chk "旧脚本那一轮：新程序说缺方式" "$(lhas 'ASC_TESTFLIGHT 没设')" 1
+chk "旧脚本那一轮：没读发版列表" "$(cat "$L/calls.gh" 2>/dev/null)" ""
+
+# 第 8 步第二段：照字面 git pull && install
+pull_rc=0
+( cd "$L/mac-repo/client" && G pull -q && lenv bash scripts/mac-release.sh install ) >"$L/install.log" 2>&1 || pull_rc=$?
+chk "git pull && install：退出 0" "$pull_rc" 0
+chk "install 之后：已装的是新脚本" "$(cmp -s "$INSTALLED" "$REPO_DIR/client/scripts/mac-release.sh" && echo same || echo diff)" same
+chk "install 之后：launchd 先退掉旧的、再登记一次" "$(grep -c '^bootout gui/' "$L/calls.launchctl")/$(grep -c '^bootstrap gui/' "$L/calls.launchctl")" 2/2
+chk "install 之后：plist 指向已装的那份脚本" "$(grep -c "$INSTALLED" "$LH/Library/LaunchAgents/dev.gigle.cavil-mac-release.plist")" 1
+
+rc="$(lround)"
+chk "新脚本那一轮：跑完" "$rc" 0
+chk "新脚本那一轮：plan / advance 带着 internal" "$(tr '\n' '|' < "$L/calls.node")" "ASC_TESTFLIGHT=internal plan|ASC_TESTFLIGHT=internal advance|"
+chk "新脚本那一轮：确实读了发版列表" "$(grep -c releases "$L/calls.gh")" 2
+# 核验：status 看得到这一轮
+lenv bash "$INSTALLED" status > "$L/status.log" 2>&1
+chk "status：看到内部方式那一轮" "$(grep -c '内部验证模式' "$L/status.log")" 1
+
+# 写错值：install 和那一轮都拒绝，已装的脚本、设置原样
+sed -i 's/^IOS_TESTFLIGHT=.*/IOS_TESTFLIGHT="Internal"/' "$L/config"
+cp "$L/config" "$L/config.bad"
+bad_rc=0; ( cd "$L/mac-repo/client" && lenv bash scripts/mac-release.sh install ) >/dev/null 2>&1 || bad_rc=$?
+chk "写错值：install 拒绝" "$([ "$bad_rc" != 0 ] && echo yes || echo no)" yes
+chk "写错值：install 没再动 launchd" "$(grep -c '^bootstrap gui/' "$L/calls.launchctl")" 2
+chk "写错值：已装的仍是新脚本" "$(cmp -s "$INSTALLED" "$REPO_DIR/client/scripts/mac-release.sh" && echo same || echo diff)" same
+chk "写错值：那一轮拒绝" "$(lround)" 1
+chk "写错值：没起 app-store.mjs" "$(cat "$L/calls.node" 2>/dev/null)" ""
+chk "写错值：设置文件没被改" "$(cmp -s "$L/config" "$L/config.bad" && echo same || echo diff)" same
+sed -i 's/^IOS_TESTFLIGHT=.*/IOS_TESTFLIGHT="internal"/' "$L/config"
+chk "改回 internal：下一轮又带着 internal 跑" "$(lround)/$(head -1 "$L/calls.node")" "0/ASC_TESTFLIGHT=internal plan"
+
+# 退回：只删方式那行 → 跳过；三行全删 → 没设置
+sed -i '/^IOS_TESTFLIGHT=/d' "$L/config"
+chk "删掉方式那行：这一轮跑完" "$(lround)" 0
+chk "删掉方式那行：跳过并说缺 IOS_TESTFLIGHT" "$(lhas 'IOS_TESTFLIGHT not set')" 1
+chk "删掉方式那行：没起 app-store.mjs" "$(cat "$L/calls.node" 2>/dev/null)" ""
+chk "删掉方式那行：桌面那一段照跑" "$(lhas 'nothing waits for the Macs')" 1
+sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$L/config"
+chk "三行全删：回到没设置" "$(lround)/$(lhas 'iPhone / iPad not set up')" "0/1"
 
 echo
 echo "结果：$pass 通过 / $fail 失败"

@@ -45,6 +45,8 @@ iPhone / iPad 版和 Mac 包一样在维护者的 Mac 上签名、上传（`scri
    git pull && bash scripts/mac-release.sh install
    ```
 
+   ⚠️ 已经设过 `IOS_TEAM_ID` / `IOS_APP_ID`、还没有 `IOS_TESTFLIGHT` 的 Mac：主干更新到有这一行的版本后，iPhone / iPad 这一段会暂停（旧脚本那一轮失败退出，新脚本那一轮跳过），直到写明 `internal` 或 `public` 并装上新脚本；桌面包不受影响。
+
    之后改设置不用重装，下一轮就按新设置走。要退回：删掉这三行（或只删 `IOS_TESTFLIGHT`），下一轮起这一段跳过，已经在 App Store Connect 上的不受影响。
 
 9. **出第一个包**：和平常出开发版一样——GitHub → Actions → Client → Run workflow，分支选 `main`，勾 `publish`。Actions 测完交给 Mac，Mac 那一轮先出桌面包、发开发版，下一轮（10 分钟内）给这个开发版出 iPhone / iPad 包并上传；App Store Connect 处理完（十几分钟到一小时）后的那一轮建「公开链接」组、放进去、提交测试版审核。`bash scripts/mac-release.sh status` 里依次出现 `✅ ipa checked: ai.gigle.cavil.client.ios …`、`✅ iOS: … uploaded`、`已提交 TestFlight 测试版审核` 就是走通了；想先只出包不上传，可以先跑 `bash scripts/mac-release.sh ios-build origin/main`（最后一行 `✅ built and checked …, nothing uploaded`）。
