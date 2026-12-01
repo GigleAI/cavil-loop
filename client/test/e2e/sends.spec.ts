@@ -133,11 +133,24 @@ test('GitHub#489: a reply — the box empties at once and the panel may go; refu
 
   // ---- 4. a restart: still there, with its text ----
   await app.close();
+  // GitHub#796: the restarted app checks it by itself (its first sync round). That check's read is held, so it is
+  // seen running, then answered before the request lands: it finds nothing, the notice stays not sure, and the
+  // proof below is the click's — never a race between the click and that round
+  const from = env.fake.log.length;
+  const checkRead = (e: (typeof env.fake.log)[number]) => e.operation === 'CavilOpRecords' && e.variables?.number === N;
+  const releaseCheck = env.fake.holdWhen(checkRead);
   app = await launchApp(env);
   page = app.page;
   await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 });
   await expect(said(page).first()).toHaveAttribute('data-state', 'unknown', { timeout: 15_000 });
   await expect(said(page).first().getByTestId('send-text')).toContainText('可能已经发出去了');
+  await expect.poll(() => env.fake.log.slice(from).filter(checkRead).length, { timeout: 15_000 }).toBe(1);
+  await expect(said(page).first()).toHaveAttribute('data-kind', 'busy');
+  await expect(said(page).first().getByTestId('send-notice-text')).toContainText('正在查证');
+  releaseCheck();
+  await expect(said(page).first().getByTestId('send-notice-text')).toContainText('还没查到', { timeout: 15_000 });
+  await expect(said(page).first()).toHaveAttribute('data-state', 'unknown');
+  await expect(said(page).first().getByTestId('send-retry')).toBeVisible();
   // the request lands now; the next check proves it: done, the text gone, exactly one comment, one request
   late.land();
   expect(onGitHub('可能已经发出去了')).toBe(1);
@@ -147,6 +160,8 @@ test('GitHub#489: a reply — the box empties at once and the panel may go; refu
   await expect(said(page).first().getByTestId('send-text')).toHaveCount(0);
   expect(posts().length).toBe(before + 1);
   expect(onGitHub('可能已经发出去了')).toBe(1);
+  // that proof was the click's read, the one after the start-up check
+  expect(env.fake.log.slice(from).filter(checkRead).length).toBe(2);
   await shot(page, '489-04-proven-after-restart');
   await app.close();
 });
