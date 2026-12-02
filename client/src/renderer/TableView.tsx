@@ -23,6 +23,7 @@ import { useRepoDrag } from './repoDrag';
 import { RepoWebLink } from './RepoWebLink';
 import { t, tKey, zhKey } from '../shared/i18n';
 import { Verbatim, verbatimParts } from './Verbatim';
+import { useNarrow } from './narrow';
 
 /** a table column's heading, in the window's language */
 export function columnLabel(c: TableColumn): string {
@@ -225,6 +226,10 @@ function whyText(why: string): string {
 function ListLine({ kind, lists, count }: { kind: SpecialSlice; lists: TableLists; count: number }) {
   const [custom, setCustom] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
+  // GitHub#800: on a phone 收件箱's line is one line, cut short; a tap shows it whole (最近完成's has its own controls)
+  const narrow = useNarrow();
+  const [whole, setWhole] = useState(false);
+  const folds = narrow && kind === 'inbox';
   const choices = DONE_DAYS_CHOICES.includes(lists.days) ? DONE_DAYS_CHOICES : [...DONE_DAYS_CHOICES, lists.days].sort((a, b) => a - b);
   const apply = () => {
     const n = Number((custom ?? '').trim());
@@ -237,7 +242,14 @@ function ListLine({ kind, lists, count }: { kind: SpecialSlice; lists: TableList
     setBad(false);
   };
   return (
-    <div className="list-line small muted" data-testid="list-line" data-kind={kind}>
+    <div
+      className="list-line small muted"
+      data-testid="list-line"
+      data-kind={kind}
+      data-whole={folds && !whole ? 'no' : undefined}
+      aria-expanded={folds ? whole : undefined}
+      onClick={folds ? () => setWhole(!whole) : undefined}
+    >
       {!lists.viewerKnown ? (
         <span data-testid="list-no-viewer">{t('还没读到登录账号，暂时列不出和我有关的条目')}</span>
       ) : kind === 'inbox' ? (

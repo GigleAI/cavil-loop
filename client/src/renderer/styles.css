@@ -123,8 +123,16 @@
 /* ---- base ---- */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* GitHub#800: an app, not a page — nothing scrolls the window sideways, a double tap never zooms, and iOS keeps
+   the text size it was given (index.html turns pinch zoom off) */
+html, body { overflow-x: clip; touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 body { background: var(--canvas); color: var(--fg); font: 13px/1.45 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC', 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; }
 .app { height: 100%; display: flex; flex-direction: column; }
+/* GitHub#800: the page covers the whole screen (index.html, viewport-fit=cover): the status bar, a landscape notch and
+   the home indicator are kept clear here — 0 on a desktop. The narrow layout's bottom bar, reply box and sheets keep
+   the bottom clear themselves (their background reaches under the indicator), so only the wide layout pads it. */
+.app { box-sizing: border-box; padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) 0 env(safe-area-inset-left, 0); }
+.app[data-layout='wide'] { padding-bottom: env(safe-area-inset-bottom, 0); }
 a { color: var(--accent); }
 .icon { flex: none; display: inline-block; vertical-align: middle; }
 button { font: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--ctl); color: var(--fg); font-weight: 500; cursor: pointer; white-space: nowrap; }
@@ -554,10 +562,13 @@ table.items th, table.items td.col-updated, table.items td.col-subIssues, table.
 .pr-bar.mergeable { box-shadow: inset 3px 0 0 var(--state-open-fg); }
 .timeline-tools { display: flex; align-items: center; gap: 8px; margin: 14px 16px 6px; }
 .timeline-tools b { font-size: 13px; }
-.timeline { flex: 1; min-height: 320px; display: flex; padding: 0 16px; }
-.timeline iframe { flex: 1; width: 100%; min-height: 320px; border: none; background: var(--surface); }
+.timeline { flex: 1; min-height: 120px; display: flex; padding: 0 16px; }
+.timeline iframe { flex: 1; width: 100%; min-height: 120px; border: none; background: var(--surface); }
 /* GitHub#322: the whole card takes a click into the box (DetailPanel.tsx); it shows where the keyboard is */
 .reply { margin: 8px 16px 14px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); cursor: text; }
+/* GitHub#800: the reply box and its buttons stay on screen whatever the panel holds above them — the discussion
+   (120 at least, above) scrolls; before, a 320-tall discussion and a notice pushed the buttons below an iPad's screen */
+.detail > .reply { position: sticky; bottom: 0; z-index: 4; }
 .reply:has(> textarea:focus) { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-subtle); }
 .reply button, .reply select, .reply a, .reply [tabindex] { cursor: revert; }
 /* about four lines (REPLY_MIN_PX in DetailPanel.tsx); the height follows the text from there; long words wrap, never a sideways scroll */
@@ -1301,11 +1312,29 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .app[data-layout='narrow'] table.items { width: auto !important; }
 .app[data-layout='narrow'] table.items thead, .app[data-layout='narrow'] table.items colgroup { display: none; }
 .app[data-layout='narrow'] table.items, .app[data-layout='narrow'] table.items tbody, .app[data-layout='narrow'] table.items tr, .app[data-layout='narrow'] table.items td { display: block; width: auto !important; max-width: none !important; }
-.app[data-layout='narrow'] table.items tr:not(.group-head):not(.repo-head) { position: relative; margin: 0 12px 8px; padding: 8px 12px; background: var(--raised); border: 1px solid var(--border-muted); border-radius: 8px; box-shadow: var(--shadow-sm); }
+.app[data-layout='narrow'] table.items tr:not(.group-head):not(.repo-head) { position: relative; margin: 0 12px 8px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--border-muted); border-radius: 8px; box-shadow: var(--shadow-sm); }
 .app[data-layout='narrow'] table.items td { border: none; padding: 2px 0; background: transparent !important; overflow-wrap: anywhere; white-space: normal; }
 .app[data-layout='narrow'] table.items td:empty { display: none; }
-.app[data-layout='narrow'] table.items td.row-no { position: absolute; left: 0; top: 10px; width: 26px !important; padding: 0 6px 0 0; }
-.app[data-layout='narrow'] table.items tr:has(> td.row-no) { padding-left: 30px; }
+/* GitHub#800: a card is three lines — the title, the labels, then everything else small on one line (PR, time,
+   iteration…); the row number (no use on a phone) and the repository (the title's ref says it) are left out */
+.app[data-layout='narrow'] table.items tr[data-testid='row'] { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.app[data-layout='narrow'] table.items tr[data-testid='row'] > td { padding: 0; }
+.app[data-layout='narrow'] table.items tr[data-testid='row'] > td.title-cell { flex: 1 1 100%; padding: 0 !important; font-size: 14.5px; line-height: 1.4; }
+.app[data-layout='narrow'] table.items tr[data-testid='row'] > td.col-labels { order: 1; flex: 1 1 100%; }
+.app[data-layout='narrow'] table.items tr[data-testid='row'] > td:not(.title-cell):not(.col-labels) { order: 2; font-size: 12px; color: var(--muted); }
+.app[data-layout='narrow'] table.items tr[data-testid='row'] > td[data-editing] { order: 1; flex: 1 1 100%; font-size: inherit; color: inherit; }
+.app[data-layout='narrow'] table.items tr[data-testid='row'] > td:has(> [data-verbatim]:only-child:empty) { display: none; }
+.app[data-layout='narrow'] table.items td.row-no, .app[data-layout='narrow'] table.items td.col-repo { display: none; }
+/* a PR under its issue sits in a little */
+.app[data-layout='narrow'] table.items tr[data-testid='row']:not([data-depth='0']) { margin-left: 32px; }
+/* a label with no × to tap is only a word: small (a label with one needs the touchscreen's 32, below) */
+.app[data-layout='narrow'] .label:not(:has(.label-x)) { height: 22px; padding: 0 8px; font-size: 12px; }
+.app[data-layout='narrow'] .labels:not(:has(button)) { gap: 4px; padding-block: 0; }
+/* 收件箱's line: one line, cut short; a tap shows it whole (TableView.tsx ListLine) */
+.app[data-layout='narrow'] .list-line[data-whole='no'] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* lighter top row and slices: no frame around the icon buttons, only the slice picked has a background */
+.app[data-layout='narrow'] .topbar .icon-btn, .app[data-layout='narrow'] .search.mini { border-color: transparent; background: transparent; box-shadow: none; }
+.app[data-layout='narrow'] .slice:not(.on) { border-color: transparent; background: transparent; }
 .app[data-layout='narrow'] table.items .group-head td, .app[data-layout='narrow'] table.items .repo-head td { position: static; padding: 12px 12px 6px; background: transparent; box-shadow: none; }
 .app[data-layout='narrow'] .list-line { padding: 6px 12px; border: none; }
 /* a detail covers the window; 「‹」 goes back; no width to drag, no way into a tab */
@@ -1314,8 +1343,12 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .app[data-layout='narrow'] .detail-resize, .app[data-layout='narrow'] [data-testid='detail-open-tab'], .app[data-layout='narrow'] [data-testid='detail-close'] { display: none; }
 .app[data-layout='narrow'] .detail-head { padding: 6px 8px 4px; }
 .app[data-layout='narrow'] .detail-title-row { margin: 0 12px 8px; }
-/* the reply box stays at the bottom of the screen while the discussion scrolls above it */
-.app[data-layout='narrow'] .reply { position: sticky; bottom: 0; z-index: 4; margin: 8px 0 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
+/* GitHub#800: the folded fields, one line (DetailPanel.tsx); a tap unfolds them */
+.fields-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; margin: 0 12px 8px; padding: 8px 12px; min-height: 44px; border: 1px solid var(--border-muted); border-radius: 8px; background: transparent; font-weight: 400; font-size: 12.5px; color: var(--muted); white-space: normal; text-align: left; }
+.fields-summary .fields-summary-text { flex: 1 1 auto; min-width: 0; }
+.fields-summary > .icon { flex: none; margin-left: auto; color: var(--fg); }
+/* the reply box (kept at the bottom by `.detail > .reply`) runs edge to edge, under the home indicator */
+.app[data-layout='narrow'] .reply { margin: 8px 0 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
 .app[data-layout='narrow'] .reply textarea { min-height: 44px; max-height: 30vh; }
 .app[data-layout='narrow'] .reply .row.end { flex-wrap: wrap; gap: 6px; }
 .app[data-layout='narrow'] .reply .row.end > .spacer { display: none; }
@@ -1361,11 +1394,22 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
   .app button.label-plus::before { content: ''; position: absolute; inset: 12px 10px; border: 1px dashed var(--border); border-radius: 999px; pointer-events: none; }
   /* a table group's head grows with its 44 fold button instead of letting it reach into the first row */
   .app table.items .group-head td { height: auto; }
+  /* GitHub#800: a repository's head is exactly its 44 fold button tall, and a group under it sticks just below it
+     (with 42 + padding the head grew to 66, and the group stuck at 75 lay over its fold button on an iPad) */
+  .app table.items .repo-head td { height: 44px; padding-block: 0; }
+  .app table.items .repo-head td > button { vertical-align: middle; }
+  .app table.items tbody.in-repo .group-head td { top: 77px; }
   /* a colour dot: the dot stays its size in the middle of its 44 box */
   .app button.tally-swatch { padding: 15px; background-clip: content-box; }
   .app button.tally-swatch[aria-pressed='true'] { outline-offset: -13px; }
   .search { height: 44px; }
   .card { -webkit-touch-callout: none; }
+  /* GitHub#800: iOS zooms the page into any text box under 16 points it puts the cursor in */
+  .app input:not([type='checkbox']):not([type='radio']), .app select, .app textarea { font-size: 16px !important; }
+  /* the fold arrows (a table's groups and repositories, the board's repository lanes) big enough to see */
+  .app table.items .group-head button.link, .app table.items .repo-head button.link, .app .lane-mark, .app .fold-run-mark { font-size: 20px; line-height: 1; }
+  /* no keyboard to press the keys shown next to the buttons */
+  .app kbd { display: none; }
 }
 @media (hover: none) {
   /* what shows only under a hovering mouse is always there */

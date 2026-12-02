@@ -239,14 +239,18 @@ Make the window narrower than 640 points and it switches to a phone-style layout
 | 看板 / 表格 / 依赖图 (board / table / graph) buttons in the view bar, ⚙ in the top row | a bar at the bottom: 收件箱 (inbox), 看板 (board), 表格 (table), 设置 (settings); the inbox entry shows how many items wait for you |
 | the view bar (column mode, 只看我的, the switches, the counts) under the top row | behind 「⋯」 at the right of the top row |
 | several columns side by side | one column at a time: swipe sideways, or tap a column's name in the row above the board |
-| the detail in a floating panel beside the board | the detail covers the window; 「‹」 goes back; the reply box stays at the bottom |
-| every button of the reply row | 交给 agent, 托管 and 发送 stay; preview, 等前置…, the GitHub page and closing the issue are under 「更多」 (more) |
-| the table's rows | each row a card; 收件箱 / 最近完成 / the repositories in a row you scroll sideways |
+| the detail in a floating panel beside the board | the detail covers the window; 「‹」 goes back; the reply box stays at the bottom; the labels, milestone and board fields are one summary line until you tap it |
+| every button of the reply row, and the head's buttons for the GitHub page, the fields and refreshing | 交给 agent, 托管 and 发送 stay; preview, 等前置…, the GitHub page, showing or folding the fields, refreshing the item and closing the issue are under 「更多」 (more) |
+| the table's rows | each row a card of three lines: the title, the labels, then the linked PR, the time and the rest in small type; 收件箱 / 最近完成 / the repositories in a row you scroll sideways |
+| removing or adding a label right on a board card | the card's labels are only shown, small; change them in the detail |
+| up to three notices at the top, the rest behind 「还有 N 条」 (N more) | one notice, the rest behind 「还有 N 条」 |
 | settings with a contents list on the left | one column |
 
 - A window that starts in the narrow layout opens on 收件箱. What you pick in the narrow layout is the same view the wide one uses, so widening the window keeps it.
 - **Moving a card without dragging**: hold a finger on a card (or right-click it with a mouse) and choose 「移到…」 (move to…), then the column. It does exactly what dropping the card there does.
-- **On a touchscreen** (any layout), every button has a tap area of at least 44 × 44 points that belongs to it alone (label chips get taller so that removing and adding a label each have their own area), and the small buttons that otherwise appear only under the mouse pointer — removing or adding a label on a card — are always shown.
+- **On a touchscreen** (any layout), every button has a tap area of at least 44 × 44 points that belongs to it alone (label chips get taller so that removing and adding a label each have their own area), and the small buttons that otherwise appear only under the mouse pointer — removing or adding a label on a card — are always shown. The fold arrows are larger, and the keys printed next to buttons are left out.
+- **On an iPhone or iPad** the app does not zoom (pinch or double tap) and never scrolls sideways; tapping a text box does not zoom into it. The app fills the screen and keeps its content clear of the status bar and the home indicator.
+- In any layout, the reply box and its buttons stay at the bottom of the detail: when a notice or the fields take room, the discussion above them gets shorter and scrolls.
 
 </details>
 

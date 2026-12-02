@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, BoardData, EditMark } from '../shared/types';
 import { ISSUE_CLOSE_REASONS, type IssueCloseReason, type ItemDetail, type MergeMethod, type RepoAssignees, type RepoOptions, type WriteAction, type WriteResult } from '../shared/actions';
 import { writesEnabled } from '../data/board';
@@ -1161,10 +1161,17 @@ export function DetailPanel({
     if (readyRender !== frame.render) return;
     frameRef.current?.contentWindow?.postMessage({ cavil: 'keys', render: frame.render, fwd: JSON.parse(fwdKeys) }, '*');
   }, [readyRender, frame.render, fwdKeys]);
-  // GitHub#260: the labels / milestone / board fields can be folded away; remembered on this machine
-  const [fieldsShown, setFieldsShown] = useState(state.view.detailFields);
+  // GitHub#777: the narrow layout — the detail covers the window, 「‹」 goes back, the less used reply buttons sit in 「更多」
+  const narrow = useNarrow();
+  // GitHub#260: the labels / milestone / board fields can be folded away; remembered on this machine.
+  // GitHub#800: on a phone they start folded each time — one summary line, a tap unfolds them — and that
+  // choice is not remembered (it would fold them in the wide layout too)
+  const [fieldsPref, setFieldsPref] = useState(state.view.detailFields);
+  const [phoneFields, setPhoneFields] = useState(false);
+  const fieldsShown = narrow ? phoneFields : fieldsPref;
   const showFields = (v: boolean) => {
-    setFieldsShown(v);
+    if (narrow) return setPhoneFields(v);
+    setFieldsPref(v);
     void Promise.resolve(api().setView({ detailFields: v })).catch(() => undefined);
   };
   // ---- keyboard (GitHub#192): each key presses a button, behind that button's own enabled condition ----
@@ -1327,8 +1334,6 @@ export function DetailPanel({
   const closeRef = useRef(float?.onClose ?? null);
   closeRef.current = float?.onClose ?? null;
   const floating = float !== null;
-  // GitHub#777: the narrow layout — the detail covers the window, 「‹」 goes back, the less used reply buttons sit in 「更多」
-  const narrow = useNarrow();
   const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
     if (!floating) return;
@@ -1732,7 +1737,8 @@ export function DetailPanel({
         <span className="head-actions">
         {/* GitHub#457: in the floating panel, the way into a tab of this app sits next to the way out to the
             browser — a button with words for the one, the GitHub mark for the other (GitHub#505: same plain style) */}
-        {float?.onOpenTab ? (
+        {/* GitHub#800: in the narrow layout these three are in 「更多」, so the head keeps to one line */}
+        {narrow ? null : float?.onOpenTab ? (
           <>
             {/* on a narrow panel the words go (the icon and the tooltip stay), so the buttons keep to one line inside it */}
             <button
@@ -1760,6 +1766,7 @@ export function DetailPanel({
             <Icon name="ext" />
           </button>
         )}
+        {!narrow && (
         <button
           className={`icon-btn fields-btn${fieldsShown ? ' on' : ''}`}
           data-testid="fields-toggle"
@@ -1771,6 +1778,7 @@ export function DetailPanel({
         >
           <Icon name="sliders" />
         </button>
+        )}
         {noticeCount > 0 && (
           <DetailNotices count={noticeCount} tone={noticeTone}>
             {note && note.kind !== 'ok' && <ResultBanner note={note} testid="action-result" />}
@@ -1790,6 +1798,7 @@ export function DetailPanel({
           </DetailNotices>
         )}
         {/* clickable while reading too (GitHub#217): a newer read supersedes the one in flight */}
+        {!narrow && (
         <button
           className={`icon-btn${loading ? ' spinning' : ''}`}
           onClick={refreshHere}
@@ -1800,6 +1809,7 @@ export function DetailPanel({
         >
           <Icon name="refresh" />
         </button>
+        )}
         {hideButton}
         </span>
       </div>
@@ -1850,6 +1860,35 @@ export function DetailPanel({
         </div>
       )}
 
+      {narrow && !fieldsShown && (
+        // GitHub#800: a phone's folded fields — what they hold, in one line; a tap unfolds them
+        <button className="fields-summary" data-testid="fields-summary" aria-expanded={false} aria-label={t('显示标签、里程碑、看板字段')} onClick={() => showFields(true)}>
+          {item.labels.map((l) => (
+            <span key={l.name} className="label" style={labelStyle(l.color, isDark)} data-testid="summary-label">
+              <Verbatim from="github">{l.name}</Verbatim>
+            </span>
+          ))}
+          <span className="fields-summary-text">
+            {[
+              item.milestone ? <Verbatim key="ms" from="github">{item.milestone.title}</Verbatim> : t('无里程碑'),
+              ...item.projects.flatMap((m) => {
+                const p = metaOf(m.projectKey);
+                if (!p) return [];
+                return [
+                  ...(p.hasIterationField ? [m.iteration ? <Verbatim key={`i:${m.projectKey}`} from="github">{m.iteration.title}</Verbatim> : t('无迭代')] : []),
+                  ...(p.statusFieldId && m.status ? [<Verbatim key={`s:${m.projectKey}`} from="github">{m.status}</Verbatim>] : []),
+                ];
+              }),
+            ].map((x, i) => (
+              <Fragment key={i}>
+                {i > 0 && ' · '}
+                {x}
+              </Fragment>
+            ))}
+          </span>
+          <Icon name="chevron" />
+        </button>
+      )}
       {fieldsShown && (
       <section className="detail-fields" data-testid="detail-fields">
         <div className="field-row">
@@ -2286,6 +2325,13 @@ export function DetailPanel({
             {detailRead && blockedBtn}
             <button data-testid="detail-more-web" onClick={() => void api().openExternal(item.url)}>
               {t('在 GitHub 网页上看')}
+            </button>
+            {/* GitHub#800: from the head, so it keeps to one line */}
+            <button data-testid="detail-more-refresh" onClick={refreshHere}>
+              {t('刷新这一条')}
+            </button>
+            <button data-testid="detail-more-fields" aria-pressed={fieldsShown} onClick={() => showFields(!fieldsShown)}>
+              {fieldsShown ? t('收起标签、里程碑、看板字段') : t('显示标签、里程碑、看板字段')}
             </button>
             {closeIssueBtn}
             {reopenIssueBtn}

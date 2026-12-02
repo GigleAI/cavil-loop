@@ -30,9 +30,12 @@ import { KEEPS_PANEL } from './outsideClick';
 import { t, translate, zhKey } from '../shared/i18n';
 import { tNode } from './tNode';
 import { Verbatim } from './Verbatim';
+import { useNarrow } from './narrow';
 
 /** how many notices show before the rest fold behind 「还有 N 条」 */
 export const NOTICE_SHOWN = 3;
+/** GitHub#800: on a phone the notices took up to half the screen — one shows, the rest fold the same way */
+export const NOTICE_SHOWN_NARROW = 1;
 
 type Entry = { id: string; order: number; node: React.ReactNode };
 
@@ -51,6 +54,7 @@ export function NoticeArea({
   const seen = useRef(new Map<string, number>());
   const next = useRef({ n: 0 });
   const [all, setAll] = useState(false);
+  const narrow = useNarrow();
   const openFloat = (key: string) => open(key, 'float');
   const entries: Entry[] = [];
   for (const r of state.ops) {
@@ -99,14 +103,15 @@ export function NoticeArea({
   const order = noticeOrder(entries, seen.current, next.current);
   if (!entries.length) return null;
   const byId = new Map(entries.map((e) => [e.id, e]));
-  const more = order.length - NOTICE_SHOWN;
-  const shown = all || more <= 0 ? order : order.slice(0, NOTICE_SHOWN);
+  const limit = narrow ? NOTICE_SHOWN_NARROW : NOTICE_SHOWN;
+  const more = order.length - limit;
+  const shown = all || more <= 0 ? order : order.slice(0, limit);
   return (
     <div className="notice-area" data-testid="notice-area" data-count={order.length} role="region" aria-label={t('操作结果')} {...{ [KEEPS_PANEL]: '' }}>
       {shown.map((id) => byId.get(id)!.node)}
       {more > 0 && (
         <button className="link notice-more" data-testid="notice-more" data-more={more} aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? t('收起，只看最新 3 条') : t('还有 {n} 条', { n: more })}
+          {all ? t('收起，只看最新 {n} 条', { n: limit }) : t('还有 {n} 条', { n: more })}
         </button>
       )}
     </div>

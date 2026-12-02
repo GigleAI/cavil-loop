@@ -446,3 +446,189 @@ test('GitHub#777 desktop: a window made narrower than the narrow layout\'s edge 
   await expect(page.locator(`[data-testid="column"][data-key="${targetKey}"] [data-testid="card"][data-key="${keyOf(PENDING[1])}"]`)).toHaveCount(1);
   await app.close();
 });
+
+// ---- GitHub#800: a phone's cards, labels and detail made smaller; no zoom, no sideways scroll; the reply buttons on screen ----
+
+/** fully inside the visible window, and a tap at its centre reaches it (not something laid over it) */
+const onScreen = (l: Locator) =>
+  l.evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    const h = window.visualViewport?.height ?? innerHeight;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { top: Math.round(r.top), bottom: Math.round(r.bottom), shown: r.top >= 0 && r.bottom <= h + 0.5 && r.left >= 0 && r.right <= innerWidth + 0.5, hit: hit === e || e.contains(hit) };
+  });
+const fontPx = (l: Locator) => l.evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+const closes = (n: number) => env.fake.log.filter((l: any) => l.method === 'PATCH' && l.path.endsWith(`/repos/GigleAI/cavil-loop/issues/${n}`)).map((l: any) => l.status);
+
+/** close the item the detail shows while the repository is read-only for the account: GitHub refuses, a notice says so */
+async function refusedClose(page: Page, n: number, viaMore: boolean) {
+  const d = page.getByTestId('detail');
+  await expect(d).toHaveAttribute('data-key', keyOf(n));
+  await expect(d.getByTestId(viaMore ? 'detail-more' : 'close-issue')).toBeEnabled({ timeout: 15_000 });
+  env.fake.state.w.readOnlyRepos.add('gigleai/cavil-loop');
+  if (viaMore) await d.getByTestId('detail-more').tap();
+  await page.getByTestId('close-issue').tap();
+  await page.getByTestId('confirm-ok').tap();
+  await expect.poll(() => closes(n), { timeout: 15_000 }).toEqual([403]);
+  env.fake.state.w.readOnlyRepos.delete('gigleai/cavil-loop');
+}
+
+test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways scroll, 16-point text boxes, a one-line detail head and folded fields, one notice, the reply buttons always on screen', async () => {
+  const app = await launchApp(env, { device: 'iphone' });
+  const page = app.page;
+  await expect.poll(() => layout(page)).toBe('narrow');
+  // the page declares no zoom and the whole screen (the home indicator / status bar are kept clear by the stylesheet)
+  const vp = (await page.locator('meta[name="viewport"]').getAttribute('content'))!;
+  for (const part of ['maximum-scale=1', 'user-scalable=no', 'viewport-fit=cover']) expect(vp).toContain(part);
+  await signIn(page, true);
+  // a text box on a touchscreen is 16 points (iOS zooms into a smaller one)
+  expect(await fontPx(page.getByTestId('source-input'))).toBeGreaterThanOrEqual(16);
+
+  // ---- 收件箱: each card is the title, then its labels, then one small line of the rest ----
+  await page.getByTestId('narrow-nav-inbox').tap();
+  for (const n of PENDING) await expect(page.locator(`[data-testid="row"][data-key="${keyOf(n)}"]`)).toBeVisible({ timeout: 15_000 });
+  for (const n of PENDING) {
+    const row = page.locator(`[data-testid="row"][data-key="${keyOf(n)}"]`);
+    const cells = await row.evaluate((tr) =>
+      [...tr.children].map((td) => {
+        const r = td.getBoundingClientRect();
+        return { cls: td.className.split(' ')[0], shown: r.width > 0 && r.height > 0, top: r.top, bottom: r.bottom };
+      }),
+    );
+    const shown = cells.filter((c) => c.shown);
+    const title = shown.find((c) => c.cls === 'title-cell')!;
+    const labels = shown.find((c) => c.cls === 'col-labels')!;
+    const rest = shown.filter((c) => c !== title && c !== labels);
+    // no row number, no repository column (the title's ref names it)
+    expect(shown.map((c) => c.cls)).not.toContain('row-no');
+    expect(shown.map((c) => c.cls)).not.toContain('col-repo');
+    expect(labels.top).toBeGreaterThanOrEqual(title.bottom - 0.5);
+    expect(rest.length).toBeGreaterThan(0);
+    for (const c of rest) {
+      expect(c.top).toBeGreaterThanOrEqual(labels.bottom - 0.5);
+      expect(Math.abs(c.top - rest[0].top)).toBeLessThan(4);
+    }
+    // the label is a word, not a 32-point touch target (it has no × here)
+    expect((await row.locator('.label').first().boundingBox())!.height).toBeLessThanOrEqual(24);
+  }
+  // the card with a two-line title: 183 points before GitHub#800 (the design's measurement), now within 130
+  const second = (await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[1])}"]`).boundingBox())!;
+  expect(second.height).toBeLessThanOrEqual(130);
+  // the fold arrow is big enough to see
+  expect(await fontPx(page.getByTestId('group-toggle').first())).toBeGreaterThanOrEqual(20);
+  // 收件箱's line is one line, cut short; a tap shows it whole
+  const line = page.getByTestId('list-line');
+  await expect(line).toHaveAttribute('data-whole', 'no');
+  const oneLine = (await line.boundingBox())!.height;
+  await line.tap();
+  await expect(line).not.toHaveAttribute('data-whole', 'no');
+  expect((await line.boundingBox())!.height).toBeGreaterThan(oneLine);
+  expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  await shot(page, 'mobile-800-01-iphone-inbox');
+
+  // ---- 详情: the head is one line; the fields are one summary line until tapped ----
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"] [data-testid="title-cell"]`).tap();
+  const detail = page.getByTestId('detail');
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  for (const id of ['detail-open-web', 'fields-toggle', 'detail-refresh']) await expect(detail.getByTestId(id)).toHaveCount(0);
+  expect((await detail.locator('.detail-head').boundingBox())!.height).toBeLessThanOrEqual(56);
+  await expect(detail.getByTestId('detail-fields')).toHaveCount(0);
+  const summary = detail.getByTestId('fields-summary');
+  await expect(summary).toContainText('pending/human');
+  expect(await fontPx(detail.getByTestId('reply-input'))).toBeGreaterThanOrEqual(16);
+  expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  await shot(page, 'mobile-800-02-iphone-detail');
+  // the three buttons from the head are in 「更多」
+  await detail.getByTestId('detail-more').tap();
+  const sheet = page.getByTestId('detail-more-sheet');
+  await expect(sheet.getByTestId('detail-more-web')).toBeVisible();
+  await expect(sheet.getByTestId('detail-more-fields')).toBeVisible();
+  const reads = env.fake.log.length;
+  await sheet.getByTestId('detail-more-refresh').tap();
+  await expect(sheet).toHaveCount(0);
+  // it reads the item again
+  await expect.poll(() => env.fake.log.length).toBeGreaterThan(reads);
+  // a tap on the summary unfolds the fields; a label is removed from there, on GitHub
+  await summary.tap();
+  const fields = detail.getByTestId('detail-fields');
+  await expect(fields).toBeVisible();
+  await expect(detail.getByTestId('fields-summary')).toHaveCount(0);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  let from = writes().length;
+  await fields.locator('[data-testid="label-remove"][data-label="pending/human"]').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`DELETE /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels/pending%2Fhuman`);
+  // folded again from 「更多」
+  await detail.getByTestId('detail-more').tap();
+  await page.getByTestId('detail-more-fields').tap();
+  await expect(detail.getByTestId('detail-fields')).toHaveCount(0);
+
+  // ---- notices: on a phone one shows, the rest behind 「还有 N 条」; the reply buttons stay on screen ----
+  await refusedClose(page, PENDING[0], true);
+  await page.getByTestId('narrow-back').tap();
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[1])}"] [data-testid="title-cell"]`).tap();
+  await refusedClose(page, PENDING[1], true);
+  const area = page.getByTestId('notice-area');
+  await expect(area).toHaveAttribute('data-count', '2');
+  await expect(area.getByTestId('op-notice')).toHaveCount(1);
+  await expect(area.getByTestId('notice-more')).toHaveAttribute('data-more', '1');
+  for (const id of ['reply-send', 'hand-back']) expect(await onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
+  // the fields unfolded and the keyboard up (the visible window 500 points tall): still on screen
+  await detail.getByTestId('fields-summary').tap();
+  await expect(detail.getByTestId('detail-fields')).toBeVisible();
+  await detail.getByTestId('reply-input').tap();
+  await page.setViewportSize({ width: 390, height: 500 });
+  for (const id of ['reply-send', 'hand-back']) await expect.poll(() => onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
+  expect(await noSideScroll(page)).toBe(true);
+  await shot(page, 'mobile-800-03-iphone-notice-keyboard');
+  // and a tap there does its work on GitHub
+  from = writes().length;
+  await detail.getByTestId('hand-back').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[1]}/labels`);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // ---- 看板: a card's labels are only shown (no × / ＋ on a phone) ----
+  await page.getByTestId('narrow-nav-board').tap();
+  await expect(page.locator('[data-testid="card"]').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-testid="card"] .label').first()).toBeVisible();
+  await expect(page.getByTestId('card-label-remove')).toHaveCount(0);
+  await expect(page.getByTestId('card-label-add')).toHaveCount(0);
+  expect((await page.locator('[data-testid="card"] .label').first().boundingBox())!.height).toBeLessThanOrEqual(24);
+  expect(await noSideScroll(page)).toBe(true);
+  await shot(page, 'mobile-800-04-iphone-board');
+  await app.close();
+});
+
+test('GitHub#800 iPad: a notice above the detail leaves its reply buttons on screen and tappable; no key hints on a touchscreen', async () => {
+  const app = await launchApp(env, { device: 'ipad' });
+  const page = app.page;
+  await expect.poll(() => layout(page)).toBe('wide');
+  await signIn(page, false);
+  await page.getByTestId('back').tap();
+  await page.locator('[data-testid="layout"] button[data-value="table"]').tap();
+  const row = page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"] [data-testid="title-cell"]`).first();
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  await row.tap();
+  const detail = page.getByTestId('detail');
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  // the fields shown (the wide layout remembers the choice; shown by default) and nothing else above: on screen
+  await expect(detail.getByTestId('detail-fields')).toBeVisible();
+  for (const id of ['reply-send', 'hand-back', 'close-issue']) expect(await onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
+  await expect(detail.locator('kbd:visible')).toHaveCount(0);
+  // GitHub refuses a close: a notice above the page; the buttons are still on screen
+  await refusedClose(page, PENDING[0], false);
+  await expect(page.getByTestId('notice-area').getByTestId('op-notice')).toHaveCount(1);
+  for (const id of ['reply-send', 'hand-back', 'close-issue']) await expect.poll(() => onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
+  await shot(page, 'mobile-800-05-ipad-notice');
+  expect(await noSideScroll(page)).toBe(true);
+  expect(await smallButtons(page)).toEqual([]);
+  expect(await hitConflicts(page)).toEqual([]);
+  const from = writes().length;
+  await detail.getByTestId('hand-back').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`);
+  await app.close();
+});
