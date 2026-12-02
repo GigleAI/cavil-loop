@@ -3,8 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <!-- GitHub#778: a phone's web view lays a page out 980 points wide unless told otherwise — an iPhone
-         got the wide layout. The window is as wide as the device; desktop windows ignore this. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+         got the wide layout. The window is as wide as the device; desktop windows ignore this.
+         GitHub#800: no pinch zoom (an app, not a page: a zoomed window ran the tabs off the screen and scrolled
+         sideways), and the page covers the whole screen — under the status bar and the home indicator, which
+         styles.css keeps clear with env(safe-area-inset-*); without it iOS left a white strip under the bottom bar. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <!-- The page's Content-Security-Policy is set by the app (src-tauri/tauri.conf.json → app.security.csp);
          the UI tests' bridge sends the same policy (test/e2e/bridge.ts reads it from there). -->
     <title>Cavil Loop</title>

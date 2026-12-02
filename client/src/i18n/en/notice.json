@@ -159,7 +159,7 @@
   "客户端在发出前关掉了，没有发出": "the client was closed before sending; not sent",
   "：": ": ",
   "操作结果": "Results",
-  "收起，只看最新 3 条": "Collapse, show only the latest 3",
+  "收起，只看最新 {n} 条": "Collapse, show only the latest {n}",
   "还有 {n} 条": {
     "one": "{n} more",
     "other": "{n} more"

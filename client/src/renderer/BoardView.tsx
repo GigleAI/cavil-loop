@@ -97,6 +97,10 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
   const tone = stateTone(it.kind, it.state, it.stateReason, it.isDraft ?? null);
   const iterations = it.projects.filter((m) => m.iteration).map((m) => m.iteration!.title);
   const [adding, setAdding] = useState<RepoOptions | null>(null);
+  // GitHub#800: on a phone a card's labels are only shown — their × / ＋ need a 44-point box each, which made
+  // every label 32 tall; labels are changed in the detail (its fields), as in the table's cards
+  const narrow = useNarrow();
+  const labelEdit = ops.canWrite && !narrow;
   // GitHub#777: a finger held still on the card opens 「移到…」 (a finger cannot drag); the click that ends that press opens nothing
   const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
   const movable = ops.canWrite && !card.carried;
@@ -196,7 +200,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
         {it.labels.map((l) => (
           <span key={l.name} className={`label${it.edits?.some((m) => m.label === l.name && ['saving', 'verifying', 'observing'].includes(m.status)) ? ' pending' : ''}`} style={labelStyle(l.color, ops.dark)}>
             <Verbatim from="github">{l.name}</Verbatim>
-            {ops.canWrite && (
+            {labelEdit && (
               <button
                 className="label-x"
                 data-testid="card-label-remove"
@@ -210,7 +214,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
             )}
           </span>
         ))}
-        {ops.canWrite &&
+        {labelEdit &&
           (adding ? (
             <select
               data-testid="card-label-add-select"
