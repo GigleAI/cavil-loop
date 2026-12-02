@@ -4,7 +4,7 @@
 // is sent, and the credential is only ever attached to requests for `api`.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport};
@@ -65,12 +65,35 @@ pub struct HttpResponse {
 pub struct Policy {
     pub budget: Duration,
     pub delays: Vec<Duration>,
+    /// GitHub#802: the most one try of a read may take, from looking up the name to the last byte of the
+    /// body (None = all the budget that is left, as a write always gets). A read stuck on a connection
+    /// that went dead (the machine slept, the network changed) gives up after this and is tried again on
+    /// a new connection, with the rest of the budget.
+    pub read_attempt: Option<Duration>,
 }
+
+/// GitHub#802: one try of an ordinary read takes at most this long. GitHub stops a GraphQL query of its
+/// own after about 10 s, and a REST page answers in far less; with the 30 s budget a stuck first try
+/// still leaves about as long again for the second.
+pub const READ_ATTEMPT: Duration = Duration::from_secs(15);
 
 impl Default for Policy {
     fn default() -> Policy {
-        Policy { budget: Duration::from_secs(30), delays: [200, 500, 1000, 2000].iter().map(|ms| Duration::from_millis(*ms)).collect() }
+        Policy { budget: Duration::from_secs(30), delays: [200, 500, 1000, 2000].iter().map(|ms| Duration::from_millis(*ms)).collect(), read_attempt: Some(read_attempt()) }
     }
+}
+
+static READ_ATTEMPT_OVERRIDE: OnceLock<Duration> = OnceLock::new();
+
+/// The limit of one read's try: READ_ATTEMPT unless the test entry set a shorter one.
+fn read_attempt() -> Duration {
+    READ_ATTEMPT_OVERRIDE.get().copied().unwrap_or(READ_ATTEMPT)
+}
+
+/// GitHub#802: called only by the test entry (the harness, with its own command-line switch) before any
+/// request is sent, so its tests need not wait 15 s for a stuck try. Refused once set.
+pub fn install_read_attempt(d: Duration) -> Result<(), String> {
+    READ_ATTEMPT_OVERRIDE.set(d).map_err(|_| "read attempt limit already in place".to_string())
 }
 
 /// Send one request. Err = no complete answer at all (connection, timeout, malformed or cut-off response).
@@ -97,6 +120,8 @@ struct Broke {
     phase: Phase,
     /// a lost or cut-off connection (worth another try), not e.g. a body over the size limit
     network: bool,
+    /// GitHub#802: the try ran out of the time it was given (no answer, or the body stopped coming)
+    timed_out: bool,
     message: String,
 }
 
@@ -115,11 +140,11 @@ struct Broke {
 /// was not written. The budget wins over the count: an attempt only gets the time that is left, and when
 /// less time is left than the next wait, the request stops with the tries it made.
 pub fn send_with(req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, String> {
-    send_on(agent(), req, policy)
+    send_on(pool(), req, policy)
 }
 
-fn send_on(agent: &ureq::Agent, req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, String> {
-    send_as(agent, req, policy, &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body })
+fn send_on(pool: &Pool, req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, String> {
+    send_as(pool, req, policy, &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body })
 }
 
 /// The body of an ordinary answer: text, at most 64 MB.
@@ -136,9 +161,15 @@ pub struct BytesResponse {
 }
 
 /// GitHub#395: one GET whose body is read as bytes, at most `limit` of them. Same pool and same retry
-/// rule as `send` (a GET is a read). Err = no complete answer at all.
+/// rule as `send` (a GET is a read), except that one try may use all the budget left (GitHub#802: an
+/// image of up to 10 MB on a slow line may need more than one read's limit). Err = no complete answer at all.
 pub async fn send_bytes(req: HttpRequest, limit: u64) -> Result<BytesResponse, String> {
-    tokio::task::spawn_blocking(move || send_bytes_with(&req, limit, &Policy::default())).await.map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || send_bytes_with(&req, limit, &bytes_policy())).await.map_err(|e| e.to_string())?
+}
+
+/// GitHub#802: an image's try may take all the budget left (see `send_bytes`)
+fn bytes_policy() -> Policy {
+    Policy { read_attempt: None, ..Policy::default() }
 }
 
 pub fn send_bytes_with(req: &HttpRequest, limit: u64, policy: &Policy) -> Result<BytesResponse, String> {
@@ -147,15 +178,27 @@ pub fn send_bytes_with(req: &HttpRequest, limit: u64, policy: &Policy) -> Result
         Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
         Err(e) => Err(e),
     };
-    send_as(agent(), req, policy, &read).map(|(status, headers, body)| BytesResponse { status, headers, body })
+    send_as(pool(), req, policy, &read).map(|(status, headers, body)| BytesResponse { status, headers, body })
 }
 
 type Answer<T> = (u16, Vec<(String, String)>, T);
 
-fn send_as<T>(agent: &ureq::Agent, req: &HttpRequest, policy: &Policy, body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, String> {
+fn send_as<T>(pool: &Pool, req: &HttpRequest, policy: &Policy, body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, String> {
     let read = is_read(req);
     let clock = retry_clock();
-    retry_loop(policy, read, clock.as_ref(), &mut |left| attempt(agent, req, left, body))
+    retry_loop(policy, read, clock.as_ref(), &mut |time| {
+        let agent = pool.get();
+        let r = attempt(&agent, req, time, body);
+        // GitHub#802: a try that ran out of time may have sat on a dead connection, and the other idle
+        // ones may be just as dead (the machine slept): the next try, and every later request, start on
+        // new connections
+        if let Err(b) = &r {
+            if b.timed_out {
+                pool.renew(&agent);
+            }
+        }
+        r
+    })
 }
 
 /// GitHub#649: where the retry loop takes its time from and how it waits. The application always
@@ -230,14 +273,17 @@ pub fn install_retry_clock(c: std::sync::Arc<dyn RetryClock>) -> Result<(), Stri
     RETRY_CLOCK.set(c).map_err(|_| "retry clock already in place".to_string())
 }
 
-/// GitHub#364 / #649: the one retry loop. `attempt` gets the time that is left and makes one try;
-/// the loop decides from the clock whether there is time for the next wait and another try.
+/// GitHub#364 / #649: the one retry loop. `attempt` gets the time it may take — what is left of the
+/// budget, and for a read at most `read_attempt` (GitHub#802) — and makes one try; the loop decides
+/// from the clock whether there is time for the next wait and another try.
 fn retry_loop<T>(policy: &Policy, read: bool, clock: &dyn RetryClock, attempt: &mut dyn FnMut(Duration) -> Result<T, Broke>) -> Result<T, String> {
     let started = clock.start();
     let mut retries = 0usize;
+    let cap = if read { policy.read_attempt } else { None };
     loop {
         let left = policy.budget.saturating_sub(clock.elapsed(&started));
-        let broke = match attempt(left) {
+        let time = cap.map_or(left, |c| left.min(c));
+        let broke = match attempt(time) {
             Ok(r) => return Ok(r),
             Err(b) => b,
         };
@@ -421,14 +467,38 @@ fn build_agent(resolver: impl Resolver) -> ureq::Agent {
     ureq::Agent::with_parts(config, NoteConnectFailure(DefaultConnector::default()), NoteLookupFailure(resolver))
 }
 
-/// One agent for the whole process: its pool is what lets requests share connections.
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| build_agent(DefaultResolver::default()))
+/// One agent for the whole process at a time: its pool is what lets requests share connections.
+/// GitHub#802: replaced by a new one (with an empty pool) when a try runs out of time.
+struct Pool {
+    current: RwLock<Arc<ureq::Agent>>,
+    make: Box<dyn Fn() -> ureq::Agent + Send + Sync>,
+}
+
+impl Pool {
+    fn new(make: impl Fn() -> ureq::Agent + Send + Sync + 'static) -> Pool {
+        Pool { current: RwLock::new(Arc::new(make())), make: Box::new(make) }
+    }
+    fn get(&self) -> Arc<ureq::Agent> {
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// Put a new agent in place of `old` — only while `old` is still the current one, so that several
+    /// tries timing out together replace it once. Requests still running on `old` keep it until they end;
+    /// its idle connections go with it.
+    fn renew(&self, old: &Arc<ureq::Agent>) {
+        let mut cur = self.current.write().unwrap_or_else(|e| e.into_inner());
+        if Arc::ptr_eq(&cur, old) {
+            *cur = Arc::new((self.make)());
+        }
+    }
+}
+
+fn pool() -> &'static Pool {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    POOL.get_or_init(|| Pool::new(|| build_agent(DefaultResolver::default())))
 }
 
 fn attempt<T>(a: &ureq::Agent, req: &HttpRequest, left: Duration, read_body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, Broke> {
-    let local = |message: String| Broke { phase: Phase::Connect, network: false, message };
+    let local = |message: String| Broke { phase: Phase::Connect, network: false, timed_out: false, message };
     let mut b = ureq::http::Request::builder().method(req.method.as_str()).uri(req.url.as_str());
     for (k, v) in &req.headers {
         b = b.header(k.as_str(), v.as_str());
@@ -446,7 +516,7 @@ fn attempt<T>(a: &ureq::Agent, req: &HttpRequest, left: Duration, read_body: &dy
     };
     let mut res = res.map_err(|e| {
         let phase = if UNSENT.with(|f| f.get()) { Phase::Connect } else { Phase::BeforeHead };
-        Broke { phase, network: is_network(&e), message: e.to_string() }
+        Broke { phase, network: is_network(&e), timed_out: matches!(e, ureq::Error::Timeout(_)), message: e.to_string() }
     })?;
     let status = res.status().as_u16();
     let headers = res
@@ -454,7 +524,7 @@ fn attempt<T>(a: &ureq::Agent, req: &HttpRequest, left: Duration, read_body: &dy
         .iter()
         .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
         .collect();
-    let body = read_body(res.body_mut()).map_err(|e| Broke { phase: Phase::InBody, network: is_network(&e), message: e.to_string() })?;
+    let body = read_body(res.body_mut()).map_err(|e| Broke { phase: Phase::InBody, network: is_network(&e), timed_out: matches!(e, ureq::Error::Timeout(_)), message: e.to_string() })?;
     Ok((status, headers, body))
 }
 
@@ -543,6 +613,10 @@ mod tests {
         CutChunked,
         /// read the request, never answer
         Hang,
+        /// GitHub#802: 200 declaring 1000 bytes, send 500, then nothing more (the connection stays open)
+        Stall,
+        /// GitHub#802: a complete 200, this many ms after reading the request
+        Late(u64),
     }
 
     struct Fake {
@@ -630,6 +704,17 @@ mod tests {
                     std::thread::sleep(Duration::from_secs(90));
                     return;
                 }
+                Act::Stall => {
+                    let _ = write!(w, "HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n{}", "x".repeat(500));
+                    let _ = w.flush();
+                    std::thread::sleep(Duration::from_secs(90));
+                    return;
+                }
+                Act::Late(ms) => {
+                    std::thread::sleep(Duration::from_millis(ms));
+                    let b = format!("ok{n}");
+                    let _ = write!(w, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{b}", b.len());
+                }
             }
         }
     }
@@ -654,7 +739,13 @@ mod tests {
 
     /// the default rule with short waits (the count and the budget are the real ones)
     fn quick() -> Policy {
-        Policy { budget: Duration::from_secs(30), delays: vec![Duration::from_millis(10); 4] }
+        Policy { budget: Duration::from_secs(30), delays: vec![Duration::from_millis(10); 4], read_attempt: Some(READ_ATTEMPT) }
+    }
+
+    /// a pool whose agents look names up through `FlakyLookup` (one shared count of lookups)
+    fn flaky_pool(fail: usize, calls: &Arc<AtomicUsize>) -> Pool {
+        let calls = calls.clone();
+        Pool::new(move || build_agent(FlakyLookup { fail, calls: calls.clone() }))
     }
 
     fn req(method: &str, url: String, body: Option<&str>) -> HttpRequest {
@@ -813,7 +904,7 @@ mod tests {
         for method in ["POST", "PATCH", "DELETE", "GET"] {
             let f = fake(vec![]);
             let calls = Arc::new(AtomicUsize::new(0));
-            let a = build_agent(FlakyLookup { fail: 1, calls: calls.clone() });
+            let a = flaky_pool(1, &calls);
             let r = send_on(&a, &req(method, f.url("/api/repos/o/r/issues"), Some("{}")), &quick()).unwrap();
             assert_eq!(r.status, 200, "{method}");
             assert_eq!(calls.load(Ordering::SeqCst), 2, "{method}: looked up again");
@@ -822,7 +913,7 @@ mod tests {
         // every lookup failing: a write is still tried the full five times, and says so
         let f = fake(vec![]);
         let calls = Arc::new(AtomicUsize::new(0));
-        let a = build_agent(FlakyLookup { fail: usize::MAX, calls: calls.clone() });
+        let a = flaky_pool(usize::MAX, &calls);
         let e = send_on(&a, &req("POST", f.url("/x"), Some("{}")), &quick()).unwrap_err();
         assert_eq!(calls.load(Ordering::SeqCst), 5);
         assert!(f.reqs().is_empty());
@@ -834,8 +925,8 @@ mod tests {
         // one agent: a failed lookup on one request, then a write cut after it was sent
         let f = fake(vec![Act::Close]);
         let calls = Arc::new(AtomicUsize::new(0));
-        let a = build_agent(FlakyLookup { fail: 1, calls: calls.clone() });
-        assert!(send_on(&a, &req("POST", f.url("/w"), Some("{}")), &Policy { budget: Duration::from_secs(5), delays: vec![] }).is_err());
+        let a = flaky_pool(1, &calls);
+        assert!(send_on(&a, &req("POST", f.url("/w"), Some("{}")), &Policy { budget: Duration::from_secs(5), delays: vec![], read_attempt: None }).is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(f.reqs().is_empty(), "no retry allowed: nothing sent");
         assert!(send_on(&a, &req("POST", f.url("/w"), Some("{}")), &quick()).is_err());
@@ -861,7 +952,7 @@ mod tests {
         let noise = std::thread::spawn(move || {
             let mut n = 0;
             while !st.load(Ordering::SeqCst) {
-                let _ = send_with(&req("POST", format!("http://127.0.0.1:{closed}/x"), Some("{}")), &Policy { budget: Duration::from_secs(5), delays: vec![] });
+                let _ = send_with(&req("POST", format!("http://127.0.0.1:{closed}/x"), Some("{}")), &Policy { budget: Duration::from_secs(5), delays: vec![], read_attempt: None });
                 n += 1;
             }
             n
@@ -876,19 +967,136 @@ mod tests {
     }
 
     #[test]
-    fn the_time_budget_wins_over_the_count() {
-        // the server never answers: the first try uses up the whole 30 s, nothing is left to retry with
+    fn a_write_that_gets_no_answer_uses_the_whole_budget_once() {
+        // no limit of its own for a write's try (GitHub#802 caps reads only): it waits out the budget, sent once
         let f = fake(vec![Act::Hang; 5]);
         let t = Instant::now();
-        let e = send_with(&req("GET", f.url("/api/x"), None), &Policy::default()).unwrap_err();
-        assert!(t.elapsed() < Duration::from_secs(32), "took {:?}", t.elapsed());
-        let n = f.reqs().len();
-        assert!((1..5).contains(&n), "{n} requests");
-        if n == 1 {
-            assert!(!e.contains("已自动重试"), "{e}");
-        } else {
-            assert!(e.ends_with(&format!("（已自动重试 {} 次）", n - 1)), "{e}");
+        let e = send_on(&own_pool(), &req("POST", f.url("/api/repos/o/r/issues"), Some("{}")), &short(2000, 500)).unwrap_err();
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(1900) && took < Duration::from_millis(2600), "took {took:?}");
+        assert_eq!(f.reqs().len(), 1);
+        assert!(e.contains("timeout") && !e.contains("已自动重试"), "{e}");
+    }
+
+    // ---- GitHub#802: one read's try has a limit of its own; past it, a new connection ----
+    // (scaled down: a 2-3 s budget and a 1 s limit stand for the real 30 s and 15 s)
+
+    /// a budget, a read's limit (ms) and short waits
+    fn short(budget_ms: u64, read_ms: u64) -> Policy {
+        Policy { budget: Duration::from_millis(budget_ms), delays: vec![Duration::from_millis(10); 4], read_attempt: Some(Duration::from_millis(read_ms)) }
+    }
+
+    fn own_pool() -> Pool {
+        Pool::new(|| build_agent(DefaultResolver::default()))
+    }
+
+    #[test]
+    fn a_read_stuck_on_a_pooled_connection_is_sent_again_on_a_new_one_at_the_limit() {
+        let f = fake(vec![Act::Answer(200), Act::Hang, Act::Answer(200)]);
+        let p = own_pool();
+        send_on(&p, &req("GET", f.url("/a"), None), &short(3000, 1000)).unwrap();
+        assert_eq!(f.conns(), 1);
+        let t = Instant::now();
+        let r = send_on(&p, &req("GET", f.url("/b"), None), &short(3000, 1000)).unwrap();
+        let took = t.elapsed();
+        assert_eq!(r.body, "ok2", "the answer of the second try");
+        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1800), "gave up at the limit, not the budget: {took:?}");
+        assert_eq!(f.reqs(), vec!["GET /a", "GET /b", "GET /b"]);
+        assert_eq!(f.conns(), 2, "the second try came on a new connection");
+    }
+
+    #[test]
+    fn a_read_whose_body_stops_coming_is_sent_again_on_a_new_connection_at_the_limit() {
+        let f = fake(vec![Act::Stall, Act::Answer(200)]);
+        let p = own_pool();
+        let t = Instant::now();
+        let r = send_on(&p, &req("GET", f.url("/api/x"), None), &short(3000, 1000)).unwrap();
+        let took = t.elapsed();
+        assert_eq!(r.body, "ok1", "only the second, whole answer is handed back");
+        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1800), "{took:?}");
+        assert_eq!(f.reqs().len(), 2);
+        assert_eq!(f.conns(), 2);
+    }
+
+    /// The system resolver after a pause on its first lookup (a name lookup or connect that takes long).
+    #[derive(Debug)]
+    struct SlowLookup(Arc<AtomicUsize>);
+
+    impl Resolver for SlowLookup {
+        fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            DefaultResolver::default().resolve(uri, config, timeout)
         }
+    }
+
+    #[test]
+    fn a_slow_start_counts_against_the_same_limit_and_the_second_try_gets_the_rest() {
+        // try 1: 0.7 s looking up, then no answer — it still ends at the 1 s limit; try 2 gets the ~1 s left and is answered
+        let f = fake(vec![Act::Hang, Act::Late(600)]);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let p = Pool::new(move || build_agent(SlowLookup(c.clone())));
+        let t = Instant::now();
+        let r = send_on(&p, &req("GET", f.url("/api/x"), None), &short(2000, 1000)).unwrap();
+        let took = t.elapsed();
+        assert_eq!(r.body, "ok1");
+        assert!(took >= Duration::from_millis(1550) && took < Duration::from_millis(2000), "{took:?}");
+        assert_eq!(f.reqs().len(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the second try looked the name up again, on a new agent");
+    }
+
+    #[test]
+    fn a_read_that_never_gets_an_answer_stops_within_the_budget() {
+        // 2 s budget, 1 s limit: two tries (the second gets what is left), then the error says so
+        let f = fake(vec![Act::Hang; 5]);
+        let t = Instant::now();
+        let e = send_on(&own_pool(), &req("GET", f.url("/api/x"), None), &short(2000, 1000)).unwrap_err();
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(1900) && took < Duration::from_millis(2600), "took {took:?}");
+        assert_eq!(f.reqs().len(), 2);
+        assert_eq!(f.conns(), 2);
+        assert!(e.ends_with("（已自动重试 1 次）"), "{e}");
+    }
+
+    #[test]
+    fn a_slow_answer_within_the_limit_is_taken_as_it_is() {
+        let f = fake(vec![Act::Late(600)]);
+        let r = send_on(&own_pool(), &req("GET", f.url("/api/x"), None), &short(3000, 1000)).unwrap();
+        assert_eq!(r.body, "ok0");
+        assert_eq!(f.reqs().len(), 1);
+    }
+
+    #[test]
+    fn a_new_pool_after_a_timeout_leaves_a_request_already_running_alone() {
+        // a write is answered late on the old pool while a read times out and renews it
+        let f = fake(vec![Act::Answer(200), Act::Hang, Act::Answer(200)]);
+        let p = Arc::new(own_pool());
+        send_on(&p, &req("GET", f.url("/warm"), None), &short(3000, 1000)).unwrap();
+        let old = p.get();
+        let slow = fake(vec![Act::Late(1500)]);
+        let (p2, url) = (p.clone(), slow.url("/api/repos/o/r/issues"));
+        let write = std::thread::spawn(move || send_on(&p2, &req("POST", url, Some("{}")), &short(3000, 1000)));
+        let r = send_on(&p, &req("GET", f.url("/b"), None), &short(3000, 1000)).unwrap();
+        assert_eq!(r.body, "ok2");
+        assert!(!Arc::ptr_eq(&old, &p.get()), "the pool was renewed");
+        let w = write.join().unwrap().unwrap();
+        assert_eq!((w.status, w.body.as_str()), (200, "ok0"), "the write on the old pool still got its answer");
+        assert_eq!(slow.reqs().len(), 1);
+        // a later request goes out on the new pool: it reuses the connection the retry made there
+        let before = f.conns();
+        assert_eq!(send_on(&p, &req("GET", f.url("/c"), None), &short(3000, 1000)).unwrap().body, "ok3");
+        assert_eq!(f.conns(), before);
+        assert_eq!(f.conns(), 2, "the warm-up connection, then the retry's");
+    }
+
+    #[test]
+    fn the_default_limits_are_the_designed_ones() {
+        let d = Policy::default();
+        assert_eq!((d.budget, d.read_attempt), (Duration::from_secs(30), Some(Duration::from_secs(15))));
+        assert_eq!(bytes_policy().read_attempt, None, "an image's try is not capped");
+        assert_eq!(bytes_policy().budget, d.budget);
     }
 
     #[test]
@@ -964,7 +1172,7 @@ mod tests {
     }
 
     fn broke(phase: Phase) -> Broke {
-        Broke { phase, network: true, message: "reset".into() }
+        Broke { phase, network: true, timed_out: false, message: "reset".into() }
     }
 
     /// Runs the loop against made-up attempts: each takes `took[i]` ms and fails in `how[i]`.
@@ -979,6 +1187,31 @@ mod tests {
             Err(broke(how[i.min(how.len() - 1)]))
         });
         (r, n, clock.waits())
+    }
+
+    #[test]
+    fn a_read_try_gets_at_most_its_limit_and_a_write_try_all_that_is_left() {
+        // GitHub#802, real numbers: 30 s budget, 15 s per read try, the first wait 0.2 s
+        for (read, want) in [(true, vec![15_000u64, 14_800]), (false, vec![30_000])] {
+            let clock = HandClock::new();
+            let mut given = vec![];
+            let r = retry_loop(&Policy { read_attempt: Some(READ_ATTEMPT), ..Policy::default() }, read, &clock, &mut |time| {
+                given.push(time.as_millis() as u64);
+                clock.pass(time);
+                Err::<(), _>(Broke { phase: Phase::BeforeHead, network: true, timed_out: true, message: "timeout: global".into() })
+            });
+            assert_eq!(given, want, "read: {read}");
+            assert!(r.is_err());
+        }
+        // no limit set: a read's first try gets the whole budget, as before
+        let clock = HandClock::new();
+        let mut given = vec![];
+        let _ = retry_loop(&Policy { read_attempt: None, ..Policy::default() }, true, &clock, &mut |time| {
+            given.push(time.as_millis() as u64);
+            clock.pass(time);
+            Err::<(), _>(broke(Phase::BeforeHead))
+        });
+        assert_eq!(given, vec![30_000]);
     }
 
     #[test]
