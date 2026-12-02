@@ -163,9 +163,11 @@ export interface FakeState {
   /**
    * GitHub#364: break the answer of a request after it was read (and acted on): `close` = the
    * connection drops before a byte of answer; `cut` = the head and half the body go out, then
-   * the connection drops. Asked once per answer; null = answer honestly.
+   * the connection drops. GitHub#802: `hang` = not a byte of answer, the connection stays open;
+   * `stall` = the head and half the body go out, then nothing more, the connection stays open.
+   * Asked once per answer; null = answer honestly.
    */
-  breakAnswer: ((e: LoggedRequest) => 'close' | 'cut' | null) | null;
+  breakAnswer: ((e: LoggedRequest) => 'close' | 'cut' | 'hang' | 'stall' | null) | null;
   /**
    * GitHub#374: answer an API request (GraphQL: operation + variables filled) this way instead of
    * honestly — a 5xx, a rate limit with its headers, …; null = honestly. Asked once per request.
@@ -261,7 +263,9 @@ export interface LoggedRequest {
   /** parsed JSON body of a REST request that has one */
   body?: unknown;
   /** GitHub#364: how `breakAnswer` broke this request's answer */
-  broken?: 'close' | 'cut';
+  broken?: 'close' | 'cut' | 'hang' | 'stall';
+  /** GitHub#802: which connection it came on (1 = the first the fake accepted) */
+  conn?: number;
 }
 
 export interface FakeGitHub {
@@ -386,6 +390,9 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
   enrich(store);
   const log: LoggedRequest[] = [];
   const sockets = new Set<Socket>();
+  // GitHub#802: each accepted connection's number, for `LoggedRequest.conn`
+  const connNo = new WeakMap<Socket, number>();
+  let conns = 0;
   let grantSeq = 0;
 
   const server: Server = createServer(async (req, res) => {
@@ -399,7 +406,7 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
     }
     const url = new URL(req.url ?? '/', 'http://x');
     const auth = (req.headers.authorization as string | undefined) ?? null;
-    const entry: LoggedRequest = { method: req.method ?? 'GET', path: url.pathname + url.search, auth, status: 0 };
+    const entry: LoggedRequest = { method: req.method ?? 'GET', path: url.pathname + url.search, auth, status: 0, conn: connNo.get(req.socket) };
     log.push(entry);
     if (url.pathname === '/api/user') entry.operation = 'user';
     // GitHub#545: GitHub's clock, and the quota every API answer draws on, in its headers
@@ -432,6 +439,16 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
       if (how === 'close' || (how === 'cut' && (!chunk || chunk.length < 2))) {
         entry.broken = 'close';
         req.socket.destroy();
+        return res;
+      }
+      if (how === 'hang' || (how === 'stall' && (!chunk || chunk.length < 2))) {
+        entry.broken = 'hang';
+        return res;
+      }
+      if (how === 'stall' && chunk) {
+        entry.broken = 'stall';
+        if (!res.headersSent) res.setHeader('Content-Length', String(chunk.length));
+        res.write(chunk.subarray(0, Math.floor(chunk.length / 2)));
         return res;
       }
       if (how === 'cut' && chunk) {
@@ -995,6 +1012,7 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
     send(404, { message: 'Not Found' });
   });
   server.on('connection', (s) => {
+    connNo.set(s, ++conns);
     sockets.add(s);
     s.on('close', () => sockets.delete(s));
   });

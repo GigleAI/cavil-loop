@@ -15,10 +15,11 @@
 // The daemon section runs only when the test sets CAVIL_CLIENT_TEST_DAEMON_HOME / _PATH (and
 // optionally _ENV, _CLONE) in the harness's environment; otherwise it is off.
 //
-//   cavil-harness --db <file> --api <loopback url> --web <loopback url> [--memory-credentials] [--keychain-bin <stand-in for /usr/bin/security>] [--virtual-retry-clock]
+//   cavil-harness --db <file> --api <loopback url> --web <loopback url> [--memory-credentials] [--keychain-bin <stand-in for /usr/bin/security>] [--virtual-retry-clock] [--read-attempt-ms <n>]
 //
 // With --virtual-retry-clock (GitHub#649) the connection retries of cavil_core::http wait on a virtual
 // clock: nothing sleeps, each wait counts against the budget and is sent as {"ev": "retryWait", "ms": n}.
+// With --read-attempt-ms (GitHub#802) one try of a read gives up after n ms instead of 15 s.
 //
 // With --keychain-bin the back end uses its real macOS keychain store (against the
 // stand-in executable); `test.cred.get|set|clear` then call that store directly.
@@ -158,6 +159,14 @@ async fn main() {
         };
         if let Err(e) = cavil_core::http::install_retry_clock(Arc::new(cavil_core::http::VirtualClock::new(Box::new(report)))) {
             eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
+    // GitHub#802: --read-attempt-ms — a read stuck on a connection is tried again after n ms, not 15 s
+    if let Some(ms) = arg(&args, "--read-attempt-ms") {
+        let set = ms.parse::<u64>().map_err(|e| e.to_string()).and_then(|ms| cavil_core::http::install_read_attempt(std::time::Duration::from_millis(ms)));
+        if let Err(e) = set {
+            eprintln!("--read-attempt-ms: {e}");
             std::process::exit(2);
         }
     }

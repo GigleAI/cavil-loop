@@ -31,7 +31,7 @@ async function until(c: Controller, pred: (s: AppState) => boolean, what: string
   await waitUntil(() => pred(c.getState()), what, () => ({ phase: c.getState().phase, login: c.getState().login }));
 }
 
-async function signedIn(beforeLogin: () => void = () => {}) {
+async function signedIn(beforeLogin: () => void = () => {}, opts: { readAttemptMs?: number } = {}) {
   const clock = { t: FIXTURE_NOW };
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
@@ -45,6 +45,7 @@ async function signedIn(beforeLogin: () => void = () => {}) {
       clock.t += ms;
       await new Promise((r) => setTimeout(r, 5));
     },
+    ...(opts.readAttemptMs !== undefined ? { readAttemptMs: opts.readAttemptMs } : {}),
   });
   backends.push(b);
   const c = await createController({ backend: b, endpoints, now: () => clock.t, defaultClientId: fake.state.oauthClientId });
@@ -232,5 +233,53 @@ describe('retry waits on the virtual clock (GitHub#649)', () => {
     // a complete answer is never the back end's to retry
     expect(b.retryWaits).toEqual([]);
     expect(c.getState().sync.sources.find((s) => s.sourceKey === 'repo:gigleai/cavil-loop')!.ok).toBe(false);
+  }, 60_000);
+});
+
+// GitHub#802: a read that gets no answer, or whose body stops coming, no longer waits out the whole
+// 30 s budget: its try gives up at the read's own limit (15 s in the application; here 500 ms through the
+// harness switch) and the read goes out again on a new connection. The real controller, the real back
+// end, and the fake GitHub holding the answer back with the connection left open.
+describe('a read stuck on its connection (GitHub#802)', () => {
+  const isList = (e: LoggedRequest) => e.method === 'GET' && e.path.startsWith(`/api/repos/${REPO}/issues?`) && e.path.includes('state=open');
+
+  for (const how of ['hang', 'stall'] as const) {
+    it(`${how}: given up at the limit, sent again on a new connection, and the round succeeds`, async () => {
+      let n = 0;
+      const { c, b } = await signedIn(
+        () => {
+          fake.state.breakAnswer = (e) => (isList(e) && n++ === 0 ? how : null);
+        },
+        { readAttemptMs: 500 },
+      );
+      await until(c, (s) => !s.sync.syncing && s.sync.sources.length > 0, 'first round over');
+      const list = fake.log.filter(isList);
+      expect(list).toHaveLength(2);
+      expect(list[0].broken).toBe(how);
+      expect(list[1].broken).toBeUndefined();
+      expect(list[1].conn).toBeDefined();
+      expect(list[1].conn).not.toBe(list[0].conn);
+      expect(b.retryWaits).toEqual([200]);
+      const src = c.getState().sync.sources.find((s) => s.sourceKey === 'repo:gigleai/cavil-loop')!;
+      expect(src.ok).toBe(true);
+    }, 60_000);
+  }
+
+  it('no answer ever: each try gives up at the limit on a new connection, five tries, the round fails saying so', async () => {
+    const { c, b } = await signedIn(
+      () => {
+        fake.state.breakAnswer = (e) => (isList(e) ? 'hang' : null);
+      },
+      { readAttemptMs: 500 },
+    );
+    await until(c, (s) => !s.sync.syncing && s.sync.sources.length > 0, 'first round over');
+    const list = fake.log.filter(isList);
+    expect(list).toHaveLength(5);
+    expect(list.every((e) => e.broken === 'hang')).toBe(true);
+    expect(new Set(list.map((e) => e.conn)).size).toBe(5);
+    expect(b.retryWaits).toEqual([200, 500, 1000, 2000]);
+    const src = c.getState().sync.sources.find((s) => s.sourceKey === 'repo:gigleai/cavil-loop')!;
+    expect(src.ok).toBe(false);
+    expect(src.error).toContain('已自动重试 4 次');
   }, 60_000);
 });
