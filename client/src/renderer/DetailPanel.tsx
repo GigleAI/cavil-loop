@@ -1235,13 +1235,34 @@ export function DetailPanel({
   // is worked out again whenever the text, the item or the panel's size changes (a smaller window, a
   // narrower panel that wraps more). Only a real drag of the box's own corner — a press on the box whose
   // release leaves it at another height — is kept, as the least it shrinks back to.
+  // GitHub#804: the reply card stays at the bottom over the discussion (`.detail > .reply`, GitHub#800), so it
+  // also grows only into the room the discussion can give up while keeping its least height (`.timeline`
+  // min-height in styles.css, read from there); never below REPLY_MIN_PX — when even that does not fit, the
+  // panel scrolls and the discussion comes out from under the card.
   const replyAuto = useRef<{ set: number; dragged: number }>({ set: 0, dragged: 0 });
   const fitReply = () => {
     const el = replyBox.current;
     if (!el) return;
     const a = replyAuto.current;
+    const panel = panelRef.current;
+    let max = Math.max(REPLY_MIN_PX, Math.round((panel?.clientHeight ?? 0) * 0.4));
+    const tl = panel?.querySelector<HTMLElement>(':scope > .timeline');
+    const card = el.closest<HTMLElement>('.reply');
+    if (panel && tl && card && panel.contains(card)) {
+      // measured with the box at its least height: where the discussion starts, where the panel's visible
+      // content ends, and what the card holds besides the box
+      el.style.height = `${REPLY_MIN_PX}px`;
+      const ps = getComputedStyle(panel);
+      const cs = getComputedStyle(card);
+      const px = (v: string) => parseFloat(v) || 0;
+      const top = tl.getBoundingClientRect().top + panel.scrollTop;
+      const bottom =
+        panel.getBoundingClientRect().top + panel.clientTop + panel.scrollTop + panel.clientHeight - px(ps.paddingBottom);
+      const room =
+        bottom - top - px(getComputedStyle(tl).minHeight) - px(cs.marginTop) - px(cs.marginBottom) - (card.offsetHeight - el.offsetHeight);
+      max = Math.max(REPLY_MIN_PX, Math.min(max, Math.floor(room)));
+    }
     el.style.height = 'auto';
-    const max = Math.max(REPLY_MIN_PX, Math.round((panelRef.current?.clientHeight ?? 0) * 0.4));
     const want = Math.min(Math.max(el.scrollHeight, a.dragged, REPLY_MIN_PX), Math.max(max, a.dragged));
     el.style.height = `${want}px`;
     a.set = el.offsetHeight;
@@ -1253,8 +1274,30 @@ export function DetailPanel({
     const panel = panelRef.current;
     if (!panel || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => fitRef.current());
-    ro.observe(panel);
-    return () => ro.disconnect();
+    // GitHub#804: the room also changes when something in the panel changes height while the panel keeps its size —
+    // the fields folded / unfolded, a title that wraps, a notice, the PR line, the preview, the buttons wrapping. Watch
+    // every part of the panel but the discussion (it only takes what is left) and the reply card (it follows the box),
+    // and every part of the card but the box itself; watch again when parts come and go.
+    const mo = new MutationObserver(() => watch());
+    const watch = () => {
+      ro.disconnect();
+      ro.observe(panel);
+      for (const c of Array.from(panel.children)) {
+        if (c.classList.contains('timeline')) continue;
+        if (!c.classList.contains('reply')) {
+          ro.observe(c);
+          continue;
+        }
+        for (const p of Array.from(c.children)) if (p.tagName !== 'TEXTAREA') ro.observe(p);
+        mo.observe(c, { childList: true });
+      }
+    };
+    mo.observe(panel, { childList: true });
+    watch();
+    return () => {
+      mo.disconnect();
+      ro.disconnect();
+    };
   }, []);
   const replyPress = () => {
     const done = () => {

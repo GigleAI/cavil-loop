@@ -250,7 +250,7 @@ Make the window narrower than 640 points and it switches to a phone-style layout
 - **Moving a card without dragging**: hold a finger on a card (or right-click it with a mouse) and choose 「移到…」 (move to…), then the column. It does exactly what dropping the card there does.
 - **On a touchscreen** (any layout), every button has a tap area of at least 44 × 44 points that belongs to it alone (label chips get taller so that removing and adding a label each have their own area), and the small buttons that otherwise appear only under the mouse pointer — removing or adding a label on a card — are always shown. The fold arrows are larger, and the keys printed next to buttons are left out.
 - **On an iPhone or iPad** the app does not zoom (pinch or double tap) and never scrolls sideways; tapping a text box does not zoom into it. The app fills the screen and keeps its content clear of the status bar and the home indicator.
-- In any layout, the reply box and its buttons stay at the bottom of the detail: when a notice or the fields take room, the discussion above them gets shorter and scrolls.
+- In any layout, the reply box and its buttons stay at the bottom of the detail: when a notice or the fields take room, the discussion above them gets shorter and scrolls. A growing reply box only grows into the room the discussion can spare; when the window is too short for everything, scroll the detail down and the discussion comes out from under the reply box.
 
 </details>
 

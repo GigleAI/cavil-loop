@@ -260,3 +260,50 @@ test('GitHub#653: 引用回复 quotes an entry without its hidden markers, or th
   await page.waitForTimeout(300);
   await expect(reply).toHaveValue('');
 });
+
+// GitHub#804: the reply card stays at the bottom over the discussion (GitHub#800); a long quote grew the box past the
+// discussion's top and covered it, so clicks into the discussion landed on the card. The box now grows only into the
+// room the discussion can give up — worked out again when anything in the panel changes height with the window the
+// same size (here: the fields folded and unfolded after the quote).
+test('GitHub#804: a long quote never puts the reply box over the discussion — grown while the fields are folded, then the fields unfolded and folded again (same window size)', async () => {
+  env.fake.state.w.comments.set(KEY, [
+    { id: 'C-loop', url: `https://github.com/${REPO}/issues/${N}#c1`, createdAt: '2026-11-02T01:00:00Z', bodyHTML: '', body: LOOP_SOURCE, author: { login: 'user-3' } },
+  ]);
+  const { page } = await launchApp(env);
+  await signIn(page);
+  const row = page.locator(`[data-testid="row"][data-key="${KEY}"] [data-testid="title-cell"]`).first();
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await row.click();
+  const detail = page.getByTestId('detail');
+  await expect(page.getByTestId('timeline-frame')).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
+  await detail.getByTestId('unfold-toggle').click();
+  // the fields folded first: the box grows into the room they left
+  await detail.getByTestId('fields-toggle').click();
+  await expect(detail.getByTestId('detail-fields')).toHaveCount(0);
+  await page.frameLocator('[data-testid="timeline-frame"]').locator('details.entry[data-entry="C-loop"] button[data-quote]').click();
+  await expect(detail.getByTestId('reply-input')).toHaveValue(/方案已更新/);
+  const size = page.viewportSize();
+  /** how far the reply card reaches over the discussion (≤ 0: not at all), how far the panel scrolls, whether the fields show */
+  const room = () =>
+    page.evaluate(() => {
+      const f = document.querySelector('[data-testid="timeline-frame"]')!.getBoundingClientRect();
+      const r = document.querySelector('[data-testid="reply"]')!.getBoundingClientRect();
+      const d = document.querySelector('[data-testid="detail"]') as HTMLElement;
+      const box = document.querySelector('[data-testid="reply-input"]') as HTMLElement;
+      return {
+        fields: !!document.querySelector('[data-testid="detail-fields"]'),
+        covered: Math.round(f.bottom - r.top) > 0,
+        scrolls: d.scrollHeight - d.clientHeight > 1,
+        // the box really grew (more than its least height, REPLY_MIN_PX) and holds the rest by scrolling
+        grown: box.offsetHeight > 96,
+      };
+    });
+  const clear = (fields: boolean) => ({ fields, covered: false, scrolls: false, grown: true });
+  await expect.poll(room, { timeout: 5_000 }).toEqual(clear(false));
+  // unfolded, the window the same size: the box gives the room back
+  await detail.getByTestId('fields-toggle').click();
+  await expect.poll(room, { timeout: 5_000 }).toEqual(clear(true));
+  await detail.getByTestId('fields-toggle').click();
+  await expect.poll(room, { timeout: 5_000 }).toEqual(clear(false));
+  expect(page.viewportSize()).toEqual(size);
+});
