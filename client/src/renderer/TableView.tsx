@@ -1202,7 +1202,7 @@ export function TableView({
                   <span className={lists.inbox > 0 ? 'count hot' : 'count'} data-testid="slice-inbox-count">{lists.inbox}</span>
                 </span>
               </button>
-              <button className={flat === 'done' ? 'slice on' : 'slice'} data-testid="slice-done" title={flat === 'done' ? t('再点一次回到全部条目') : t('最近 {n} 天内更新、已完成的条目；只列「只看我的」范围内的', { n: lists.days })} onClick={() => api().setView({ table: { slice: flat === 'done' ? null : SLICE_DONE } })}>
+              <button className={flat === 'done' ? 'slice on' : 'slice'} data-testid="slice-done" title={flat === 'done' ? t('再点一次回到全部条目') : t('{label}（{key}）', { label: t('最近 {n} 天内更新、已完成的条目；只列「只看我的」范围内的', { n: lists.days }), key: keyText('viewDone') })} onClick={() => api().setView({ table: { slice: flat === 'done' ? null : SLICE_DONE } })}>
                 <span className="slice-name">{t('最近完成')}</span> <span className="count" data-testid="slice-done-count">{lists.done}</span>
               </button>
               {/* the repository list hidden: its 「全部」 goes with it, so the way back to the ordinary table stays here */}

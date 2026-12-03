@@ -149,11 +149,18 @@ describe('which keys are not taken', () => {
   it('⌘⇧3 / ⌘⇧4 are refused on macOS only', () => {
     expect(keyProblem('viewTable', { key: '4', ...MS }, true)).not.toBeNull();
     expect(keyProblem('search', { key: '4', ...MS }, false)).toBeNull();
-    // GitHub#813: elsewhere Ctrl+Shift+4 is 切到收件箱's own key now — refused only as a conflict with it
-    const r = changeKey({}, 'search', { key: '4', ...MS }, false);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.why).toContain(shortcutName('viewInbox'));
-    expect(changeKey({}, 'search', { key: '6', ...MS }, false).ok).toBe(true);
+    expect(changeKey({}, 'search', { key: '4', ...MS }, false).ok).toBe(true);
+  });
+  it('GitHub#813: ⌘1 … ⌘9 are all taken by default — ⌘1/2/3 by the table\'s lists, ⌘4 … ⌘9 by the tabs', () => {
+    for (const [d, owner] of [['1', 'viewInbox'], ['2', 'viewDone'], ['3', 'viewAll'], ['4', 'tabAt'], ['9', 'tabAt']] as const) {
+      const r = changeKey({}, 'search', { key: d, mod: true }, true);
+      expect(r.ok, `⌘${d}`).toBe(false);
+      if (!r.ok) expect(r.why, `⌘${d}`).toContain(shortcutName(owner));
+    }
+    // 切到收件箱 moved elsewhere: ⌘1 is free for another shortcut, and is no tab key either
+    const moved = changeKey({}, 'viewInbox', { key: 'i', mod: true, shift: true }, true);
+    expect(moved.ok).toBe(true);
+    if (moved.ok) expect(changeKey(moved.keys, 'search', { key: '1', mod: true }, true).ok).toBe(true);
   });
   it('not a key at all: refused, nothing changes', () => {
     for (const bad of [null as unknown, 'a', { key: '' }, { key: 'A' }, { key: 'a', mod: 'yes' }, { key: ' ' }, []])

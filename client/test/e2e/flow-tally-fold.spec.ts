@@ -272,7 +272,8 @@ test('GitHub#634 (PR #640 review rounds 1–3): Esc belongs to the fold only whe
   await toggle(page).focus();
   await page.keyboard.press('Enter');
   await expect(pop(page)).toBeVisible();
-  await page.keyboard.press('Control+2');
+  // the next-tab key (GitHub#813: ⌘2 went to 最近完成; ⌘N for a tab starts at ⌘4)
+  await page.keyboard.press('Control+Shift+BracketRight');
   await expect(page.getByTestId('tab')).toHaveAttribute('data-front', 'yes');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('tab-home')).toHaveAttribute('data-front', 'yes');

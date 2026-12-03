@@ -9,7 +9,7 @@
 // changes — the `tab*` block in `client/src/app/controller.ts`, `App.tsx` / `TabBar.tsx`, the macOS
 // menu's ⌘W in `client/src-tauri/src/lib.rs` + `desktop::close_key`; GitHub#442: the floating panel
 // as the default way to open an item — `openItem` in `App.tsx`, the `float` mode of `DetailPanel.tsx`,
-// `outsideClick.ts`, `panelWidth.ts`, the right-click menu `OpenMenu.tsx`, ⌘1…⌘9 = `tabAt` in
+// `outsideClick.ts`, `panelWidth.ts`, the right-click menu `OpenMenu.tsx`, ⌘4…⌘9 = `tabAt` in
 // `tabs.ts`, the layouts on ⌘⇧1/2/3 in `shortcuts.ts`) → `cd client && npx vitest run
 // test/unit/tabs.test.ts test/unit/tabs-controller.test.ts test/unit/shortcuts.test.ts
 // test/unit/outsideClick.test.ts && npm run test:e2e -- tabs` (the controller file ~45 s: real back
@@ -338,8 +338,8 @@ export function stepTab(keys: string[], active: string, by: 1 | -1): string {
 }
 
 /**
- * ⌘1 … ⌘9 (GitHub#442), as in a browser: `n` counts from the left, the home tab being 1; 9 is always
- * the last tab. null = no such tab (the key does nothing then).
+ * ⌘N (GitHub#442), as in a browser: `n` counts from the left, the home tab being 1; 9 is always
+ * the last tab. GitHub#813: only ⌘4 … ⌘9 call it now (⌘1 … ⌘3 go to the table's lists). null = no such tab (the key does nothing then).
  */
 export function tabAt(keys: string[], n: number): string | null {
   if (!Number.isInteger(n) || n < 1 || n > 9) return null;
