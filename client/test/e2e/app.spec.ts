@@ -6252,6 +6252,11 @@ test('GitHub#260: the detail starts under the view bar and never moves — bars 
   // a click into the discussion (an isolated frame: its clicks never reach the window) puts them away too (PR #269 review round 1)
   await toggle.click();
   await expect(detail.getByTestId('detail-notices')).toBeVisible();
+  // GitHub#804: with the notices open this panel is too short for everything; the reply card stays at the bottom
+  // (GitHub#800) and the discussion comes out from under it once the panel is scrolled down — as a person would
+  await detail.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
   await page.frameLocator('[data-testid="timeline-frame"]').locator('body').click({ position: { x: 20, y: 60 } });
   await expect(detail.getByTestId('detail-notices')).toBeHidden();
   // the narrowest panel (360 px): every head button and the open notices stay inside it, nothing scrolls sideways
