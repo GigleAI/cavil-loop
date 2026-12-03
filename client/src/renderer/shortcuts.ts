@@ -73,7 +73,7 @@ export type ShortcutId =
   | 'findBarPrev'
   | 'findBarClose';
 
-/** `range`: the keys are one run (⌘1 … ⌘9), shown on screen as its first and last key */
+/** `range`: the keys are one run (⌘4 … ⌘9), shown on screen as its first and last key */
 export type Shortcut = { id: ShortcutId; scope: Scope; keys: KeySpec[]; label: string; range?: boolean };
 
 const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -519,7 +519,7 @@ export function resolve(e: KeyLike, ctx: KeyContext): ShortcutId | null {
   return resolveKey(e, ctx)?.id ?? null;
 }
 
-/** `resolve`, with the key that matched (GitHub#442: ⌘1…⌘9 are one shortcut, the digit says which tab) */
+/** `resolve`, with the key that matched (GitHub#442: ⌘4…⌘9 are one shortcut, the digit says which tab) */
 export function resolveKey(e: KeyLike, ctx: KeyContext): { id: ShortcutId; spec: KeySpec } | null {
   if (composing(e)) return null;
   if (!ctx.signedIn) return null;

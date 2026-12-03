@@ -7,7 +7,7 @@ import { composing, frameAllowed, resolveKey, typingOf, type KeyLike, type KeySp
 /**
  * A handler returns false when the key did nothing it should keep from the page (it is then left
  * to the browser); anything else means "handled". Handlers are the buttons' own actions behind the
- * buttons' own enabled conditions. `spec` is the key that matched (GitHub#442: one shortcut, ⌘1…⌘9).
+ * buttons' own enabled conditions. `spec` is the key that matched (GitHub#442: one shortcut, ⌘4…⌘9).
  */
 type Handler = (spec: KeySpec) => boolean | void;
 

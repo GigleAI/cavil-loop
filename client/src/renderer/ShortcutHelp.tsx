@@ -41,7 +41,7 @@ export function ShortcutHelp({ onClose, onEdit }: { onClose: () => void; onEdit?
                       <td>{tKey(s.label)}</td>
                       <td className="keys">
                         {s.range ? (
-                          // GitHub#442: one run of keys (⌘1 … ⌘9), its first and last
+                          // GitHub#442: one run of keys (⌘4 … ⌘9), its first and last
                           <span>
                             <Keys parts={keyParts(s.keys[0], mac)} />
                             <span className="muted"> … </span>
