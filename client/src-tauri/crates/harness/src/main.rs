@@ -170,6 +170,13 @@ async fn main() {
             std::process::exit(2);
         }
     }
+    // GitHub#807: --log-dir — where the sync log is written (without it, nowhere)
+    if let Some(d) = arg(&args, "--log-dir") {
+        if let Err(e) = cavil_core::synclog::install(std::path::PathBuf::from(d)) {
+            eprintln!("--log-dir: {e}");
+            std::process::exit(2);
+        }
+    }
     let keychain: Option<Arc<MacKeychainStore>> = arg(&args, "--keychain-bin").map(|bin| Arc::new(MacKeychainStore { bin }));
     let credentials: Arc<dyn CredentialStore> = match &keychain {
         Some(k) => k.clone(),

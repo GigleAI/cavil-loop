@@ -37,6 +37,92 @@ export interface GitHubErrorMeta {
   stopped?: boolean;
   /** GitHub#559: the codes of a validation answer's `errors` (e.g. `already_exists`) */
   codes?: string[];
+  /** GitHub#807: a request that got no complete answer — where it broke, as the back end said (fixed words) */
+  phase?: LogPhase;
+  /** GitHub#807: … and whether it ran out of time there */
+  timedOut?: boolean;
+}
+
+/**
+ * GitHub#807: the sync log. Each request a client with a sink sends is one line: what it was for
+ * (`RequestTag`, set by the side that sends it), which try, how long it took, and how it ended — in
+ * fixed words only. The back end checks the shape and writes it (src-tauri/crates/core/src/synclog.rs,
+ * which also lists the words); a credential, a header, a URL's query, GraphQL variables, an answer's
+ * body or GitHub's own words have no field to go in.
+ */
+export type LogStage =
+  | 'viewer'
+  | 'board-count'
+  | 'change-check'
+  | 'board-items'
+  | 'repo-open'
+  | 'repo-recent'
+  | 'repo-closed-pending'
+  | 'repo-closed'
+  | 'relations'
+  | 'relations-more'
+  | 'loop-blocked'
+  | 'changes'
+  | 'detail'
+  | 'notifications'
+  | 'item-refresh'
+  | 'other';
+export type LogResult = 'ok' | 'http' | 'graphql' | 'rate-limited' | 'held' | 'stopped' | 'cancelled' | 'timeout' | 'network' | 'other';
+export type LogPhase = 'connect' | 'head' | 'body' | 'whole';
+
+/** what a request was for */
+export interface RequestTag {
+  /** the sync round (the controller's count) */
+  round?: number;
+  /** the round is a refresh by hand */
+  hand?: boolean;
+  /** a source's key (`repo:owner/name`, `project:org/owner/3`) */
+  source?: string;
+  stage?: LogStage;
+  /** the page within the stage, from 1 */
+  page?: number;
+  /** one item (`owner/name#12`): the detail, a re-read, an item's relation pages */
+  item?: string;
+}
+
+export interface SyncLogLine extends RequestTag {
+  try?: number;
+  /** ms the request waited for its turn in the send queue */
+  queued?: number;
+  ms?: number;
+  result?: LogResult;
+  status?: number;
+  gql?: string[];
+  phase?: LogPhase;
+  /** a source's end of round */
+  outcome?: 'read' | 'unchanged' | 'failed';
+  /** the source's requests answered this round */
+  pages?: number;
+  /** a failed source: how its read ended */
+  error?: LogResult;
+}
+
+export type LogSink = (line: SyncLogLine) => void;
+
+/** what one request's ending says in the log's words */
+export function logFailure(e: unknown): Pick<SyncLogLine, 'result' | 'status' | 'gql' | 'phase'> {
+  if (!(e instanceof GitHubError)) return { result: 'other' };
+  if (e instanceof RateLimitError) return e.sent ? { result: 'rate-limited', ...(e.status !== undefined ? { status: e.status } : {}) } : { result: 'held' };
+  if (e.meta.stopped) return { result: 'stopped' };
+  if (e.meta.cancelled) return { result: 'cancelled' };
+  if (e.kind === 'network') return { result: e.meta.timedOut ? 'timeout' : 'network', ...(e.meta.phase ? { phase: e.meta.phase } : {}) };
+  if (e.kind === 'graphql') {
+    const gql = (e.meta.gqlTypes ?? []).filter((x) => /^[A-Z_]{1,40}$/.test(x)).slice(0, 10);
+    return { result: 'graphql', ...(gql.length ? { gql } : {}) };
+  }
+  return { result: 'http', ...(e.status !== undefined ? { status: e.status } : {}) };
+}
+
+/** GitHub#807: filled in by `send` for the log line of the try it belongs to */
+interface Probe {
+  /** when the request left the queue (epoch ms) */
+  sentAt?: number;
+  status?: number;
 }
 
 export class GitHubError extends Error {
@@ -397,6 +483,62 @@ export class GitHubClient {
     private readonly reads?: ReadOptions,
   ) {}
 
+  /** GitHub#807: what this client's requests are for (see `tagged`) */
+  private tag: RequestTag = {};
+  /** GitHub#807: where their log lines go (none = not logged) */
+  private sink: LogSink | undefined = undefined;
+  /** GitHub#807: the requests of one source answered so far (shared by every view tagged under it) */
+  private tally: { pages: number } | null = null;
+
+  /**
+   * GitHub#807: this client, its requests tagged with `tag` on top of the tags it has (and logged to
+   * `sink` when given). Everything else — the round, the gate, the queue — is the same client's.
+   * Tagging a `source` starts that source's count of answered requests.
+   */
+  tagged(tag: RequestTag, sink?: LogSink): GitHubClient {
+    const view = Object.create(this) as GitHubClient;
+    view.tag = { ...this.tag, ...tag };
+    if (sink) view.sink = sink;
+    if (tag.source !== undefined) view.tally = { pages: 0 };
+    return view;
+  }
+
+  /** GitHub#807: a line of the log with this client's tags (a failing sink never fails a read) */
+  private log(line: SyncLogLine): void {
+    if (!this.sink) return;
+    try {
+      this.sink({ ...this.tag, ...line });
+    } catch {
+      /* the log is never in the way */
+    }
+  }
+
+  /** GitHub#807: the end of this client's source for the round — one line with its count of answered requests */
+  noteSource(outcome: 'read' | 'unchanged' | 'failed', ms: number, e?: unknown): void {
+    this.log({ outcome, ms, pages: this.tally?.pages ?? 0, ...(outcome === 'failed' ? { error: logFailure(e).result } : {}) });
+  }
+
+  /** GitHub#807: one try, logged with its number, its time and how it ended (`write`: not logged — the log is of reads) */
+  private async logged<T>(n: number, read: (probe: Probe) => Promise<T>, write = false): Promise<T> {
+    if (!this.sink || write) return read({});
+    const probe: Probe = {};
+    const asked = Date.now();
+    const timing = () => {
+      const end = Date.now();
+      const sent = probe.sentAt ?? end;
+      return { try: n, queued: Math.max(0, sent - asked), ms: Math.max(0, end - sent) };
+    };
+    try {
+      const v = await read(probe);
+      if (this.tally) this.tally.pages++;
+      this.log({ ...timing(), result: 'ok', ...(probe.status !== undefined ? { status: probe.status } : {}) });
+      return v;
+    } catch (e) {
+      this.log({ ...timing(), ...logFailure(e) });
+      throw e;
+    }
+  }
+
   /** GitHub#755: the queue stops waiting for an answer when the round is given up on or its read time is up (made once, on first use) */
   private unwaitedSignal: AbortSignal | undefined | null = null;
   private get unwaited(): AbortSignal | undefined {
@@ -418,11 +560,11 @@ export class GitHubClient {
    * GitHub#374: one read, asked again after each of `retryDelaysMs` while the answer is a
    * temporary failure (only for the sync's client; everything else is one try, as before).
    */
-  private async again<T>(read: () => Promise<T>): Promise<T> {
+  private async again<T>(read: (probe: Probe) => Promise<T>): Promise<T> {
     const delays = this.reads?.retryDelaysMs ?? [];
     for (let i = 0; ; i++) {
       try {
-        return await read();
+        return await this.logged(i + 1, read);
       } catch (e) {
         if (i >= delays.length || !isTransient(e) || this.cancelled?.aborted || this.reads?.deadline?.aborted) throw e;
         // GitHub#755: the wait is part of reading — the read time of a refresh by hand running out ends it at once.
@@ -442,7 +584,7 @@ export class GitHubClient {
     e.gateSaid = this.reads.gate.said;
   }
 
-  private async send(url: string, init: RequestInit, notModifiedOk = false): Promise<Response> {
+  private async send(url: string, init: RequestInit, notModifiedOk = false, probe: Probe = {}): Promise<Response> {
     const ended = this.ended();
     if (ended) throw ended;
     this.reads?.gate.check();
@@ -452,6 +594,7 @@ export class GitHubClient {
     let refused: GitHubError | null = null;
     const gql = /\/graphql(?:$|\?)/.test(url);
     const go = async (): Promise<Response> => {
+      probe.sentAt = Date.now();
       const r = await this.fetchImpl(url, {
         ...init,
         headers: {
@@ -463,6 +606,7 @@ export class GitHubClient {
         },
         signal: init.signal ?? timeoutSignal(30_000),
       });
+      probe.status = r.status;
       if (r.status === 401 || (notModifiedOk && r.status === 304)) return r;
       if (!r.ok) {
         refused = await refusalOf(r);
@@ -506,7 +650,12 @@ export class GitHubClient {
       // GitHub#755: the queue stopped waiting because the read time is up (not because the round was dropped)
       if (e instanceof GitHubError && e.meta.cancelled && !this.cancelled?.aborted && this.reads?.deadline?.aborted) throw stoppedError();
       if (e instanceof GitHubError) throw e;
-      throw outsideError('network', zhKey('无法连接 GitHub：{why}'), { why: { text: (e as Error).message, from: 'system' } });
+      const unreached = outsideError('network', zhKey('无法连接 GitHub：{why}'), { why: { text: (e as Error).message, from: 'system' } });
+      // GitHub#807: where it broke, when the back end said (proxyFetch)
+      const where = e as { phase?: unknown; timedOut?: unknown };
+      if (where.phase === 'connect' || where.phase === 'head' || where.phase === 'body' || where.phase === 'whole') unreached.meta.phase = where.phase;
+      if (where.timedOut === true) unreached.meta.timedOut = true;
+      throw unreached;
     }
     if (res.status === 401) throw await refusalOf(res);
     if (notModifiedOk && res.status === 304) return res;
@@ -516,10 +665,10 @@ export class GitHubClient {
 
   async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
     // a write is never asked twice (the first may have landed)
-    return /^\s*mutation\b/.test(query) ? this.graphqlOnce<T>(query, variables) : this.again(() => this.graphqlOnce<T>(query, variables));
+    return /^\s*mutation\b/.test(query) ? this.logged(1, (p) => this.graphqlOnce<T>(query, variables, p), true) : this.again((p) => this.graphqlOnce<T>(query, variables, p));
   }
 
-  private async graphqlOnce<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  private async graphqlOnce<T>(query: string, variables: Record<string, unknown>, probe?: Probe): Promise<T> {
     const res = await this.send(
       `${this.endpoints.api}/graphql`,
       {
@@ -527,6 +676,8 @@ export class GitHubClient {
         body: JSON.stringify({ query, variables }),
         headers: { 'Content-Type': 'application/json' },
       },
+      false,
+      probe,
     );
     let body: { data?: T; errors?: { message: string; type?: string }[] };
     try {
@@ -561,28 +712,42 @@ export class GitHubClient {
    * or null for an empty answer (204). Errors carry GitHub's own message.
    */
   async rest<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T | null> {
-    const res = await this.send(`${this.endpoints.api}${path}`, {
-      method,
-      ...(body !== undefined ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
-    });
-    if (res.status === 204) return null;
-    const text = await res.text().catch(() => '');
-    if (!text) return null;
-    try {
-      return JSON.parse(text) as T;
-    } catch (e) {
-      throw outsideError('network', zhKey('GitHub 回应不完整：{why}'), { why: { text: (e as Error).message, from: 'system' } });
-    }
+    return this.logged(1, async (probe) => {
+      const res = await this.send(
+        `${this.endpoints.api}${path}`,
+        {
+          method,
+          ...(body !== undefined ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
+        },
+        false,
+        probe,
+      );
+      if (res.status === 204) return null;
+      const text = await res.text().catch(() => '');
+      if (!text) return null;
+      try {
+        return JSON.parse(text) as T;
+      } catch (e) {
+        throw outsideError('network', zhKey('GitHub 回应不完整：{why}'), { why: { text: (e as Error).message, from: 'system' } });
+      }
+    }, method !== 'GET');
   }
 
   /** POST that answers with text (GitHub's markdown renderer). */
   async restText(path: string, body: unknown): Promise<string> {
-    const res = await this.send(`${this.endpoints.api}${path}`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json', Accept: 'text/html' },
-    });
-    return res.text();
+    return this.logged(1, async (probe) => {
+      const res = await this.send(
+        `${this.endpoints.api}${path}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers: { 'Content-Type': 'application/json', Accept: 'text/html' },
+        },
+        false,
+        probe,
+      );
+      return res.text();
+    }, true);
   }
 
   /**
@@ -596,7 +761,7 @@ export class GitHubClient {
   async conditional(method: 'GET' | 'HEAD', pathOrUrl: string, etag: string | null): Promise<ConditionalAnswer> {
     const url = /^https?:/.test(pathOrUrl) ? pathOrUrl : `${this.endpoints.api}${pathOrUrl}`;
     if (new URL(url).origin !== new URL(this.endpoints.api).origin) throw outsideError('http', zhKey('拒绝跟随指向其他主机的链接：{url}'), { url: { text: url, from: 'github' } });
-    const res = await this.again(() => this.send(url, { method, ...(etag ? { headers: { 'If-None-Match': etag } } : {}) }, true));
+    const res = await this.again((p) => this.send(url, { method, ...(etag ? { headers: { 'If-None-Match': etag } } : {}) }, true, p));
     const tag = res.headers.get('etag');
     const next = nextLink(res.headers.get('link'));
     // GitHub#558: GitHub's own clock (the Date header, whole seconds), null when it did not say
@@ -621,24 +786,28 @@ export class GitHubClient {
     return { status: 200, etag: tag!, next, body, serverAt, pollSecs };
   }
 
-  /** GET a REST list endpoint and follow every `Link: rel="next"` page. */
+  /** GET a REST list endpoint and follow every `Link: rel="next"` page (GitHub#807: each page logged under its number). */
   async restList<T>(path: string): Promise<T[]> {
     const out: T[] = [];
     let url: string | null = `${this.endpoints.api}${path}`;
     const origin = new URL(this.endpoints.api).origin;
-    while (url) {
+    for (let n = 1; url; n++) {
       if (new URL(url).origin !== origin) throw outsideError('http', zhKey('拒绝跟随指向其他主机的分页链接：{url}'), { url: { text: url, from: 'github' } });
       const at: string = url;
-      const res = await this.again(() => this.send(at, { method: 'GET' }));
-      let page: unknown;
-      try {
-        page = await res.json();
-      } catch (e) {
-        throw outsideError('network', zhKey('GitHub 回应不完整：{why}'), { why: { text: (e as Error).message, from: 'system' } });
-      }
-      if (!Array.isArray(page)) throw outsideError('http', zhKey('GitHub 列表接口回应不是数组：{path}'), { path: { text: path, from: 'github' } });
-      out.push(...(page as T[]));
-      url = nextLink(res.headers.get('link'));
+      const pageClient = this.tagged({ page: n });
+      const { list, next } = await pageClient.again(async (p) => {
+        const res = await pageClient.send(at, { method: 'GET' }, false, p);
+        let page: unknown;
+        try {
+          page = await res.json();
+        } catch (e) {
+          throw outsideError('network', zhKey('GitHub 回应不完整：{why}'), { why: { text: (e as Error).message, from: 'system' } });
+        }
+        if (!Array.isArray(page)) throw outsideError('http', zhKey('GitHub 列表接口回应不是数组：{path}'), { path: { text: path, from: 'github' } });
+        return { list: page as T[], next: nextLink(res.headers.get('link')) };
+      });
+      out.push(...list);
+      url = next;
     }
     return out;
   }

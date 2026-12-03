@@ -104,6 +104,43 @@ pub async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
     tokio::task::spawn_blocking(move || send_with(&req, &Policy::default())).await.map_err(|e| e.to_string())?
 }
 
+/// GitHub#807: `send`, with where a request that got no complete answer broke (for the sync log).
+pub async fn send_detailed(req: HttpRequest) -> Result<HttpResponse, SendError> {
+    tokio::task::spawn_blocking(move || {
+        send_as(pool(), &req, &Policy::default(), &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body })
+    })
+    .await
+    .map_err(|e| SendError { message: e.to_string(), phase: Phase::Connect, timed_out: false, whole: false })?
+}
+
+/// GitHub#807: a request that got no complete answer — the message as before, and where it broke, as
+/// fixed words the sync log takes (never read out of the message).
+#[derive(Debug)]
+pub struct SendError {
+    pub message: String,
+    phase: Phase,
+    /// the last try ran out of the time it was given
+    pub timed_out: bool,
+    /// that try had only what was left of the request's whole budget (or a write's one try): the
+    /// request as a whole ran out of time, not one try of it
+    whole: bool,
+}
+
+impl SendError {
+    /// "connect" (name lookup, connection, TLS), "head" (sent, no answer head), "body" (the body did
+    /// not arrive whole), "whole" (the request's whole time budget ran out)
+    pub fn phase_word(&self) -> &'static str {
+        if self.whole {
+            return "whole";
+        }
+        match self.phase {
+            Phase::Connect => "connect",
+            Phase::BeforeHead => "head",
+            Phase::InBody => "body",
+        }
+    }
+}
+
 /// Where an attempt broke. Only `Connect` proves that not one byte of the request was written.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
@@ -144,7 +181,7 @@ pub fn send_with(req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, Str
 }
 
 fn send_on(pool: &Pool, req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, String> {
-    send_as(pool, req, policy, &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body })
+    send_as(pool, req, policy, &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body }).map_err(|e| e.message)
 }
 
 /// The body of an ordinary answer: text, at most 64 MB.
@@ -178,15 +215,15 @@ pub fn send_bytes_with(req: &HttpRequest, limit: u64, policy: &Policy) -> Result
         Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
         Err(e) => Err(e),
     };
-    send_as(pool(), req, policy, &read).map(|(status, headers, body)| BytesResponse { status, headers, body })
+    send_as(pool(), req, policy, &read).map(|(status, headers, body)| BytesResponse { status, headers, body }).map_err(|e| e.message)
 }
 
 type Answer<T> = (u16, Vec<(String, String)>, T);
 
-fn send_as<T>(pool: &Pool, req: &HttpRequest, policy: &Policy, body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, String> {
+fn send_as<T>(pool: &Pool, req: &HttpRequest, policy: &Policy, body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, SendError> {
     let read = is_read(req);
     let clock = retry_clock();
-    retry_loop(policy, read, clock.as_ref(), &mut |time| {
+    retry_loop_detailed(policy, read, clock.as_ref(), &mut |time| {
         let agent = pool.get();
         let r = attempt(&agent, req, time, body);
         // GitHub#802: a try that ran out of time may have sat on a dead connection, and the other idle
@@ -276,7 +313,12 @@ pub fn install_retry_clock(c: std::sync::Arc<dyn RetryClock>) -> Result<(), Stri
 /// GitHub#364 / #649: the one retry loop. `attempt` gets the time it may take — what is left of the
 /// budget, and for a read at most `read_attempt` (GitHub#802) — and makes one try; the loop decides
 /// from the clock whether there is time for the next wait and another try.
+#[cfg(test)]
 fn retry_loop<T>(policy: &Policy, read: bool, clock: &dyn RetryClock, attempt: &mut dyn FnMut(Duration) -> Result<T, Broke>) -> Result<T, String> {
+    retry_loop_detailed(policy, read, clock, attempt).map_err(|e| e.message)
+}
+
+fn retry_loop_detailed<T>(policy: &Policy, read: bool, clock: &dyn RetryClock, attempt: &mut dyn FnMut(Duration) -> Result<T, Broke>) -> Result<T, SendError> {
     let started = clock.start();
     let mut retries = 0usize;
     let cap = if read { policy.read_attempt } else { None };
@@ -295,7 +337,11 @@ fn retry_loop<T>(policy: &Policy, read: bool, clock: &dyn RetryClock, attempt: &
                 clock.wait(wait);
                 retries += 1;
             }
-            _ => return Err(with_retries(broke.message, retries)),
+            _ => {
+                // GitHub#807: a try held to its own limit timed out; one that had only the rest of the budget ran the whole request out
+                let whole = broke.timed_out && cap.map_or(true, |c| time < c);
+                return Err(SendError { message: with_retries(broke.message, retries), phase: broke.phase, timed_out: broke.timed_out, whole });
+            }
         }
     }
 }
@@ -1212,6 +1258,35 @@ mod tests {
             Err::<(), _>(broke(Phase::BeforeHead))
         });
         assert_eq!(given, vec![30_000]);
+    }
+
+    /// GitHub#807: where a request that got no answer broke, in the sync log's words: each try takes all
+    /// the time it is given and fails in `phase` (timed out or not).
+    fn ended(read: bool, cap_ms: Option<u64>, phase: Phase, timed_out: bool) -> (&'static str, bool) {
+        let clock = HandClock::new();
+        let policy = Policy { read_attempt: cap_ms.map(Duration::from_millis), ..Policy::default() };
+        let e = retry_loop_detailed(&policy, read, &clock, &mut |time| {
+            clock.pass(time);
+            Err::<(), _>(Broke { phase, network: true, timed_out, message: "x".into() })
+        })
+        .unwrap_err();
+        (e.phase_word(), e.timed_out)
+    }
+
+    #[test]
+    fn where_a_request_broke_in_the_words_of_the_sync_log() {
+        // each read try held to its own limit (1 s of the 30 s budget): the place it timed out
+        assert_eq!(ended(true, Some(1000), Phase::Connect, true), ("connect", true));
+        assert_eq!(ended(true, Some(1000), Phase::BeforeHead, true), ("head", true));
+        assert_eq!(ended(true, Some(1000), Phase::InBody, true), ("body", true));
+        // the real limits: the second try has only 14.8 s of the budget left, less than its 15 s — the whole request ran out
+        assert_eq!(ended(true, Some(15_000), Phase::BeforeHead, true), ("whole", true));
+        // a write's one try has the whole budget
+        assert_eq!(ended(false, Some(15_000), Phase::BeforeHead, true), ("whole", true));
+        // broken, not out of time: where it broke, whatever time was left
+        assert_eq!(ended(true, Some(15_000), Phase::Connect, false), ("connect", false));
+        assert_eq!(ended(true, Some(15_000), Phase::BeforeHead, false), ("head", false));
+        assert_eq!(ended(false, None, Phase::InBody, false), ("body", false));
     }
 
     #[test]

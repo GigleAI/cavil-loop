@@ -100,7 +100,10 @@ export async function completeRelations<T extends GqlRelationFields>(client: Git
       variables[`${name}After`] = want.includes(name) ? out[name]!.pageInfo.endCursor : null;
       if (want.includes(name) && !out[name]!.pageInfo.endCursor) throw new GitHubError('graphql', t('{item} 的关系分页缺少游标', { item: what }));
     }
-    const data = await client.graphql<{ node: (Partial<Record<ListName, GqlRelationList | null>> & { __typename?: string }) | null }>(ISSUE_RELATIONS_QUERY, variables);
+    // GitHub#807: the item's own pages, under their own stage in the log
+    const data = await client
+      .tagged({ stage: 'relations-more', item: what, page: page + 1 })
+      .graphql<{ node: (Partial<Record<ListName, GqlRelationList | null>> & { __typename?: string }) | null }>(ISSUE_RELATIONS_QUERY, variables);
     for (const name of want) {
       const more = data.node?.[name];
       if (!more || !Array.isArray(more.nodes) || !more.pageInfo) throw new GitHubError('graphql', t('{item} 的关系后续页没有读到', { item: what }));
@@ -126,7 +129,8 @@ export async function fetchNodesBatch<T>(
   const out: ((T & { __typename?: string }) | null)[] = [];
   for (let at = 0; at < ids.length; at += size) {
     const batch = ids.slice(at, at + size);
-    const data = await client.graphql<{ nodes: ((T & { __typename?: string }) | null)[] }>(query, { ids: batch });
+    // GitHub#807: each batch is a page in the log
+    const data = await client.tagged({ page: at / size + 1 }).graphql<{ nodes: ((T & { __typename?: string }) | null)[] }>(query, { ids: batch });
     if (!Array.isArray(data.nodes) || data.nodes.length !== batch.length) throw new GitHubError('graphql', t('批量读关系：回应的条数和请求的不一致'));
     out.push(...data.nodes);
   }

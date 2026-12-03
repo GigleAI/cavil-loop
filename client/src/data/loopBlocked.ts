@@ -176,6 +176,8 @@ const nodeType = (it: Item) => (it.kind === 'pr' ? 'PullRequest' : 'Issue');
  */
 export async function readLoopBlocked(client: GitHubClient, items: Item[], label: LabelFor): Promise<void> {
   if (label === '') return;
+  // GitHub#807: the log's stage (the batches are its pages)
+  client = client.tagged({ stage: 'loop-blocked', page: undefined, item: undefined });
   const wanted = items.filter((it) => loopCandidate(it, labelAt(label, it.repo)));
   const missingId = wanted.find((it) => !it.nodeId);
   if (missingId) throw new GitHubError('http', t('{item} 缺少读前置登记要用的 id', { item: `${missingId.repo}#${missingId.number}` }));

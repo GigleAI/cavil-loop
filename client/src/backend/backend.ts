@@ -54,6 +54,9 @@ interface Proxied {
   body?: string;
   error?: 'stale' | 'refused' | 'network';
   message?: string;
+  /** GitHub#807: with 'network' — where the request broke (connect / head / body / whole) and whether it ran out of time */
+  phase?: string;
+  timeout?: boolean;
 }
 
 /**
@@ -71,7 +74,8 @@ export function proxyFetch(backend: Backend, session: number): FetchLike {
       headers,
       ...(typeof init?.body === 'string' ? { body: init.body } : {}),
     });
-    if (r.error) throw new Error(r.message ?? r.error);
+    // GitHub#807: the back end's words for where it broke go along (GitHubClient puts them in the sync log)
+    if (r.error) throw Object.assign(new Error(r.message ?? r.error), { phase: r.phase, timedOut: r.timeout === true });
     const status = r.status ?? 0;
     const body = status === 204 || status === 205 || status === 304 ? null : (r.body ?? '');
     return new Response(body, { status, headers: r.headers ?? [] });

@@ -27,6 +27,8 @@ export interface FreshItem {
 }
 
 export async function fetchItem(client: GitHubClient, repo: string, number: number, now: number = Date.now(), loopLabel: string = ''): Promise<FreshItem> {
+  // GitHub#807: the log's stage and item
+  client = client.tagged({ stage: 'item-refresh', item: `${repo}#${number}` });
   const [owner, name] = repo.split('/');
   const data = await client.graphql<{ repository: { issueOrPullRequest: (GqlContent & { projectItems?: { nodes: GqlProjectItem[] } }) | null } | null }>(
     ITEM_REFRESH_QUERY,

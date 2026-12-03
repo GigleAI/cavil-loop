@@ -924,7 +924,7 @@ impl Engine {
                 k != "authorization" && k != "cookie" && k != "host"
             })
             .collect();
-        http::send(HttpRequest { method, url: req.url, headers: api_headers(&token, &extra), body: req.body })
+        http::send_detailed(HttpRequest { method, url: req.url, headers: api_headers(&token, &extra), body: req.body })
             .await
             .map_err(RequestError::Network)
     }
@@ -998,7 +998,8 @@ enum Durable {
 pub enum RequestError {
     Stale,
     Refused(String),
-    Network(String),
+    /// GitHub#807: with where the request broke (the sync log's words)
+    Network(http::SendError),
 }
 
 fn failure_status(f: Failure) -> &'static str {

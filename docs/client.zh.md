@@ -24,6 +24,7 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 - [窄窗口和触屏](#窄窗口和触屏)
 - [快捷键](#快捷键)
 - [网络、凭据和离线](#网络凭据和离线)
+- [同步日志](#同步日志)
 - [更新](#更新)
 - [语言](#语言)
 - [可选：接上 daemon](#可选接上-daemon)
@@ -295,6 +296,51 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 - **凭据**：登录凭据存在 macOS 钥匙串（Windows 上存在 Windows 凭据管理器，名字是 `dev.luosky.cavil-loop.client/github-oauth`，配对远程机器的钥匙也在旁边），只在 App 的后台使用，窗口里的页面拿不到。退出登录会清掉凭据和本机缓存。
 - **离线**：断网时照样能看上次同步下来的内容，顶栏写明数据是什么时候的；修改入口变灰。
 - **隐私政策**：[privacy.zh.md](privacy.zh.md)——App 不收集任何数据。
+
+</details>
+
+## 同步日志
+
+客户端把每个读 GitHub 的请求记进本机的一个日志文件：一个请求一行，每个来源每轮读完再记一行结果。同步慢、某个来源读不出来时，用它查是哪个来源、哪一步、第几页、卡在哪里。一直开着，只写在本机，不上传；登录凭据、请求地址和参数、GitHub 返回的内容和原话都不会写进去。
+
+文件位置：macOS 是 `~/Library/Logs/dev.luosky.cavil-loop.client/sync.log`；Windows 是 `%LOCALAPPDATA%\dev.luosky.cavil-loop.client\logs\sync.log`；Linux 是 `~/.local/share/dev.luosky.cavil-loop.client/logs/sync.log`。超过 5 MB 时整个文件改名为 `sync.log.1`（替换掉更早的那份），所以最多两份。
+
+<details><summary>细节：每一行写了什么</summary>
+
+每行是一个 JSON 对象，没有值的字段不写：
+
+| 字段 | 意思 |
+|---|---|
+| `t` | 写下这一行的时间（UTC） |
+| `round` | 第几轮同步（App 启动后从 1 数起）；详情、单条重读不在同步轮里，没有这一项 |
+| `hand` | `true` = 这一轮是点了刷新按钮 |
+| `source` | 数据来源：`repo:<owner>/<仓库>` 或 `project:<org 或 user>/<owner>/<编号>` |
+| `stage` | 这个请求在读什么，见下表 |
+| `page` | 这一步的第几页，从 1 数起 |
+| `item` | 单个条目，`<owner>/<仓库>#<编号>`（详情、单条重读、一条的关系续页） |
+| `try` | 客户端第几次发这个请求（GitHub 返回 5xx 时会再问）；连接断了由 App 后台自己重连，不另算一次 |
+| `queued` | 排队等发出的毫秒数（同步的请求一次只发一个） |
+| `ms` | 从发出到结束的毫秒数 |
+| `result` | 怎么结束的，见下表 |
+| `status` | GitHub 回答的 HTTP 状态码 |
+| `gql` | GraphQL 错误的类型（如 `NOT_FOUND`），不写 GitHub 的原话 |
+| `phase` | 没收到完整回答时断在哪：`connect` 连接（查地址、建连接、TLS）、`head` 已发出但没等到回答、`body` 回答没收全、`whole` 这个请求 30 秒的总时间用完 |
+| `outcome` | 来源的结果行：`read` 读完、`unchanged` 确认没变、`failed` 失败 |
+| `pages` | 结果行：这个来源这一轮收到回答的请求数 |
+| `error` | 结果行：失败的来源最后是怎么结束的（取值同 `result`） |
+
+`stage` 的取值：`viewer` 登录账号核对、`board-count` 看板计数、`change-check` 变化检查、`board-items` 看板条目、`repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` 仓库的打开的、最近 14 天的、已关闭且等人处理的、全部已关闭的四个列表、`relations` 关系和订阅状态的批量读、`relations-more` 一条的关系续页、`loop-blocked` 等前置登记、`changes` 只读变化、`detail` 详情、`notifications` 通知、`item-refresh` 重读单条。
+
+`result` 的取值：`ok` 成功、`http` GitHub 回了错误状态码、`graphql` GraphQL 错误、`rate-limited` 限流、`held` 限流期间没发出就停下、`stopped` 点刷新的读取时限到了、`cancelled` 这一轮被新的一轮取代、`timeout` 超时、`network` 网络错误、`other` 其他。
+
+例：
+
+```json
+{"t":"2026-12-03T12:01:07.412Z","round":41,"hand":true,"source":"repo:gigleai/cavil-loop","stage":"repo-closed","page":3,"try":1,"queued":0,"ms":15002,"result":"timeout","phase":"head"}
+{"t":"2026-12-03T12:01:22.890Z","round":41,"hand":true,"source":"repo:gigleai/cavil-loop","outcome":"failed","ms":121480,"pages":2,"error":"stopped"}
+```
+
+只记读取，不记修改（改标签、发评论这类请求不进日志）。
 
 </details>
 

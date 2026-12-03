@@ -69,7 +69,7 @@ export interface RoundExtra {
 
 /** GitHub#545: who the credential belongs to — REST /user with the last version tag (a 304 is not counted against the quota) */
 async function whoAmI(client: GitHubClient, known: ViewerTag | null): Promise<Viewer> {
-  const a = await client.conditional('GET', '/user', known?.etag ?? null);
+  const a = await client.tagged({ stage: 'viewer' }).conditional('GET', '/user', known?.etag ?? null);
   if (a.status === 304) {
     if (!known) throw new GitHubError('http', t('登录账号检查回了 304，但没有上一次的记录'));
     return { tag: { login: known.login, etag: a.etag }, serverAt: a.serverAt };
@@ -138,6 +138,8 @@ export async function syncRound(
     if (extra.byChanges) serverAt = who.serverAt;
   } catch (e) {
     const err = e as GitHubError;
+    // GitHub#807: every source ends here, unread
+    for (const s of sources) client.tagged({ source: s.key }).noteSource('failed', 0, err);
     const authFailed = err instanceof GitHubError && err.kind === 'auth';
     const offline = !(err instanceof GitHubError) || err.kind === 'network';
     const limited = err instanceof RateLimitError;
@@ -172,13 +174,14 @@ export async function syncRound(
   const clockMissing = extra.byChanges && serverAt === null;
   // GitHub#374: a rate limit here closed the read gate — every source below then fails at its first read, sending nothing
   const counts = checking
-    ? await boardCounts(client, sources).catch((e) => {
+    ? await boardCounts(client.tagged({ stage: 'board-count' }), sources).catch((e) => {
         if (e instanceof RateLimitError) return new Map<string, number>();
         throw e;
       })
     : new Map<string, number>();
   type Outcome = { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' };
-  const readOne = async (src: SourceConfig): Promise<Outcome> => {
+  // GitHub#807: `client` here is tagged with the source, so every request it makes is logged under it
+  const readOne = async (src: SourceConfig, client: GitHubClient): Promise<Outcome> => {
     const prev = previous.get(src.key);
     // GitHub#569: a repository is read under its own names; a board's items under each one's repository's
     const pendingLabel = src.kind === 'repo' ? labelAt(pendingFor, `${src.owner}/${src.name}`) : '';
@@ -200,7 +203,7 @@ export async function syncRound(
         // GitHub#545: a board read by changes also asks each of its repositories (an issue's own change
         // does not always move its board item); one read in full keeps the check it had before
         const repos = src.kind === 'project' && byChanges && prev ? prev.items.map((it) => it.repo) : [];
-        checked = await checkSource(client, src, usable, counts, repos);
+        checked = await checkSource(client.tagged({ stage: 'change-check' }), src, usable, counts, repos);
       } catch (e) {
         // GitHub#374: rate limited — no full read now (it would be refused, or spend what is left)
         if (e instanceof RateLimitError) throw e;
@@ -247,7 +250,20 @@ export async function syncRound(
     return { kind: 'read', snap };
   };
   // the sources go on side by side, as before; their requests still leave one at a time (GitHub#545: the send queue)
-  const results = await Promise.allSettled(sources.map((src) => readOne(src).finally(onSourceDone)));
+  // GitHub#807: each source's requests are logged under it, and its end with one more line
+  const logged = async (src: SourceConfig): Promise<Outcome> => {
+    const own = client.tagged({ source: src.key });
+    const began = Date.now();
+    try {
+      const o = await readOne(src, own);
+      own.noteSource(o.kind, Date.now() - began);
+      return o;
+    } catch (e) {
+      own.noteSource('failed', Date.now() - began, e);
+      throw e;
+    }
+  };
+  const results = await Promise.allSettled(sources.map((src) => logged(src).finally(onSourceDone)));
   results.forEach((r, i) => {
     const src = sources[i];
     if (r.status === 'fulfilled' && r.value.kind === 'unchanged') {

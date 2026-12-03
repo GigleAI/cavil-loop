@@ -93,6 +93,8 @@ export interface RawDetail {
 /** Read the whole detail (all pages) or throw: a half-read discussion is never shown as complete. */
 export async function fetchRawDetail(client: GitHubClient, repo: string, number: number): Promise<RawDetail> {
   const [owner, name] = repo.split('/');
+  // GitHub#807: the log's stage and item (each page under its number)
+  client = client.tagged({ stage: 'detail', item: `${repo}#${number}` });
   const comments: GqlComment[] = [];
   const reviews: GqlReview[] = [];
   let commentsAfter: string | null = null;
@@ -103,7 +105,7 @@ export async function fetchRawDetail(client: GitHubClient, repo: string, number:
   let mergeMethods: MergeMethod[] = [];
   for (let page = 0; withComments || withReviews; page++) {
     if (page >= MAX_PAGES) throw new GitHubError('http', t('评论分页超过 {n} 页，已停止', { n: MAX_PAGES }));
-    const data: GqlDetailResponse = await client.graphql<GqlDetailResponse>(ITEM_DETAIL_QUERY, {
+    const data: GqlDetailResponse = await client.tagged({ page: page + 1 }).graphql<GqlDetailResponse>(ITEM_DETAIL_QUERY, {
       owner,
       name,
       number,

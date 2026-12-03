@@ -19,6 +19,7 @@ pub mod release_image;
 pub mod remote;
 pub mod remote_host;
 pub mod store;
+pub mod synclog;
 pub mod theme;
 pub mod toast;
 pub mod update;

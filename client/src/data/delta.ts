@@ -136,6 +136,8 @@ export async function readBoardChanges(
   loopLabel: LabelFor,
 ): Promise<DeltaResult> {
   if (count === null) return { kind: 'full', why: 'count' };
+  // GitHub#807: the log's stage (the relation / registration reads below tag their own)
+  client = client.tagged({ stage: 'changes' });
   const meta: ProjectMeta = snap.project!;
   const since = sinceOf(snap, src);
   const byItemId = new Map(snap.items.map((it) => [it.projects[0]!.itemId, it]));
@@ -245,6 +247,8 @@ export async function readRepoChanges(
 ): Promise<DeltaResult> {
   const pending = pendingLabel.trim();
   if ((snap.pendingLabel ?? '') !== pending) return { kind: 'full', why: 'pending-label' };
+  // GitHub#807: the log's stage (the relation / registration reads tag their own)
+  client = client.tagged({ stage: 'changes' });
   const repo = `${src.owner}/${src.name}`;
   const since = sinceOf(snap, src);
   const byKey = new Map(snap.items.map((it) => [it.key, it]));
