@@ -488,21 +488,32 @@ export async function fetchRepo(
       items.set(it.key, it);
       done.push(it);
     }
-    if (done.length) onPage?.({ items: done, sent });
+    // a list that failed ends the read: nothing of the other lists is handed out after it
+    if (done.length && !broken) onPage?.({ items: done, sent });
   };
   // a page's number is taken just before its request goes out (the first at the start, each next one once the page before is done)
   // the snapshot lists them in the lists' order (open, recent, closed pending, closed), whichever page finished first
   const order: string[][] = [[], [], [], []];
+  // GitHub#808: one list failing fails the read; the others stop at their next page (the read returns, or
+  // throws, only once none of them can hand out anything more)
+  let broken = false;
   const list = async (at: number, stage: LogStage, path: string, keepOnly?: (r: RestIssue) => boolean): Promise<void> => {
     let sent = nextSent();
-    await client.tagged({ stage }).restList<RestIssue>(path, async (raw) => {
-      const page = keepOnly ? raw.filter(keepOnly) : raw;
-      for (const r of page) order[at].push(itemKey(repo, r.number));
-      await take(page, sent);
-      sent = nextSent();
-    });
+    try {
+      await client.tagged({ stage }).restList<RestIssue>(path, async (raw) => {
+        if (broken) return 'stop';
+        const page = keepOnly ? raw.filter(keepOnly) : raw;
+        for (const r of page) order[at].push(itemKey(repo, r.number));
+        await take(page, sent);
+        sent = nextSent();
+        return broken ? 'stop' : undefined;
+      });
+    } catch (e) {
+      broken = true;
+      throw e;
+    }
   };
-  await Promise.all([
+  const lists = await Promise.allSettled([
     // GitHub#807: each list under its own stage in the log
     list(0, 'repo-open', `${base}?state=open&per_page=100`),
     list(1, 'repo-recent', `${base}?state=all&since=${encodeURIComponent(since)}&per_page=100`),
@@ -514,6 +525,8 @@ export async function fetchRepo(
     // GitHub#718: the history read — every closed item, however old (it holds the closed pending ones too)
     keep ? Promise.resolve() : list(3, 'repo-closed', `${base}?state=closed&per_page=100`),
   ]);
+  const failed = lists.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
   const fresh = [...new Set(order.flat())].map((k) => items.get(k)!);
   // GitHub#718: what `prev` holds beyond these lists is kept as it was read, except
   //   - an open item: it was closed (then it is in the recent list), deleted or transferred

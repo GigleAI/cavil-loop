@@ -74,6 +74,11 @@ export interface RoundExtra {
   adopt?: (login: string) => Promise<boolean>;
   /** GitHub#808: a page of a source's read is complete: show it now (adds and updates only) */
   onPage?: (src: SourceConfig, page: SourcePage) => void;
+  /**
+   * GitHub#808: how many items of this source the pages handed out so far really landed (saved and shown) —
+   * waits for those pages' writes. The one count a failed source's status and log line give; absent = none landed.
+   */
+  landed?: (src: SourceConfig) => Promise<number>;
   /** GitHub#808: a source's read is over — read whole (land it now, without waiting for the others), confirmed unchanged or failed */
   onSource?: (src: SourceConfig, outcome: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }, status: SourceStatus) => Promise<void>;
 }
@@ -216,14 +221,7 @@ export async function syncRound(
       })
     : new Map<string, number>();
   type Outcome = { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' };
-  // GitHub#808: the items each source's pages handed out this round (its partial refresh, when it then fails)
-  const landed = new Map<string, Set<string>>();
-  const pageSink = (src: SourceConfig) => (page: SourcePage) => {
-    const keys = landed.get(src.key) ?? new Set<string>();
-    landed.set(src.key, keys);
-    for (const it of page.items) keys.add(it.key);
-    extra.onPage?.(src, page);
-  };
+  const pageSink = (src: SourceConfig) => (page: SourcePage) => extra.onPage?.(src, page);
   // GitHub#807: `client` here is tagged with the source, so every request it makes is logged under it
   const readOne = async (src: SourceConfig, client: GitHubClient): Promise<Outcome> => {
     const prev = previous.get(src.key);
@@ -313,7 +311,8 @@ export async function syncRound(
     try {
       o = await readOne(src, own);
     } catch (e) {
-      const n = landed.get(src.key)?.size ?? 0;
+      // GitHub#808: what its pages really landed (their writes done), not what they handed out
+      const n = extra.landed ? await extra.landed(src).catch(() => 0) : 0;
       own.noteSource('failed', Date.now() - began, e, n);
       await over(src, { kind: 'failed' }, failedStatus(src, e, n));
       throw e;

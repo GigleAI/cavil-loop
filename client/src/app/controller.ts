@@ -448,6 +448,10 @@ interface LandCtx {
   inRead: boolean;
   /** the first page write that failed (the round's end reports it, as it reports a source's) */
   writeFailed: { reason: string; error?: unknown } | null;
+  /** per source: the items its pages really landed (written and shown) — the one count "已更新 N 条" says */
+  committed: Map<string, Set<string>>;
+  /** per source: its page writes started (a failed source's count waits for them) */
+  sourceWrites: Map<string, Promise<unknown>[]>;
 }
 
 /**
@@ -2149,6 +2153,9 @@ export class Controller {
         rows: [{ ...snap, items, ...(ids ? { boardItemIds: ids } : {}) }],
         commit: (keep: (sourceKey: string) => boolean) => {
           if (!keep(src.key)) return;
+          const landedKeys = ctx.committed.get(src.key) ?? new Set<string>();
+          ctx.committed.set(src.key, landedKeys);
+          for (const k of marks.keys()) landedKeys.add(k);
           for (const [k, m] of marks) {
             this.landMarks.set(`${src.key}\n${k}`, m);
             const rk = `${src.key}\n${k}`;
@@ -2163,7 +2170,9 @@ export class Controller {
       this.feedSnapshots(r.rows, ctx.issuedAt);
       this.set({});
     });
-    ctx.writes.push(write.catch(() => {}));
+    const settled = write.catch(() => {});
+    ctx.writes.push(settled);
+    ctx.sourceWrites.set(src.key, [...(ctx.sourceWrites.get(src.key) ?? []), settled]);
   }
 
   /**
@@ -2738,6 +2747,8 @@ export class Controller {
       storing: 0,
       inRead: true,
       writeFailed: null,
+      committed: new Map(),
+      sourceWrites: new Map(),
     };
     // GitHub#808: the sources read whole, as they landed (in the order they ended)
     const landings: Awaited<ReturnType<Controller['landSnapshots']>>[] = [];
@@ -2761,8 +2772,24 @@ export class Controller {
     // GitHub#808: the sources still reading GitHub. The read time of a refresh by hand counts only while one is:
     // once every source's read is over, what is left is saving, which is never counted (see ReadBudget)
     let reading = sources.length;
-    const landSource = async (src: SourceConfig, o: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }, st: SourceStatus): Promise<void> => {
+    const readOver = new Set<string>();
+    const readEnds = (key: string) => {
+      if (readOver.has(key)) return;
+      readOver.add(key);
       if (--reading === 0) budget?.pause();
+    };
+    // GitHub#808: a failed source's count: its read is over; wait for its own page writes (only its own: the
+    // others go on), then count what they really landed — a page not saved, or refused, adds nothing
+    const landedOf = async (src: SourceConfig): Promise<number> => {
+      readEnds(src.key);
+      for (let n = -1; n !== (ctx.sourceWrites.get(src.key)?.length ?? 0); ) {
+        n = ctx.sourceWrites.get(src.key)?.length ?? 0;
+        await Promise.all(ctx.sourceWrites.get(src.key) ?? []);
+      }
+      return ctx.committed.get(src.key)?.size ?? 0;
+    };
+    const landSource = async (src: SourceConfig, o: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }, st: SourceStatus): Promise<void> => {
+      readEnds(src.key);
       if (!ctx.live() || !current(src.key)) return;
       if (o.kind === 'read') {
         // GitHub#229: an item re-read after this round started keeps that newer copy
@@ -2797,6 +2824,7 @@ export class Controller {
         ...(this.deps.boardFullReadEveryMs !== undefined ? { boardFullReadEveryMs: this.deps.boardFullReadEveryMs } : {}),
         adopt,
         onPage: (src, page) => this.landPage(ctx, src, page),
+        landed: landedOf,
         onSource: landSource,
       },
     );

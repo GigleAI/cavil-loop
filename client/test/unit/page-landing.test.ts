@@ -45,7 +45,10 @@ afterEach(async () => {
   await fake.close();
 });
 
-async function ready(opts: { sources?: string[]; readAttemptMs?: number; seed?: (cache: Cache) => void; noStart?: boolean } = {}) {
+/** a back-end call the test answers itself (undefined = the real back end answers) */
+type Intercept = (cmd: string, args: any, real: () => Promise<any>) => Promise<any> | undefined;
+
+async function ready(opts: { sources?: string[]; readAttemptMs?: number; seed?: (cache: Cache) => void; noStart?: boolean; intercept?: { fn: Intercept | null } } = {}) {
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
@@ -63,7 +66,10 @@ async function ready(opts: { sources?: string[]; readAttemptMs?: number; seed?: 
     ...(opts.readAttemptMs !== undefined ? { readAttemptMs: opts.readAttemptMs } : {}),
   });
   backends.push(harness);
-  const c = await createController({ backend: harness, endpoints, now: () => clock.t, defaultClientId: '', followUpSyncMs: 600_000, readRetryDelaysMs: [0, 0] });
+  const backend = opts.intercept
+    ? { call: (cmd: string, args?: Record<string, unknown>) => opts.intercept!.fn?.(cmd, args, () => harness.call(cmd, args)) ?? harness.call(cmd, args) }
+    : harness;
+  const c = await createController({ backend, endpoints, now: () => clock.t, defaultClientId: '', followUpSyncMs: 600_000, readRetryDelaysMs: [0, 0] });
   controllers.push(c);
   for (const s of opts.sources ?? [PROJECT_URL]) c.addSource(s);
   if (!opts.noStart) {
@@ -244,6 +250,62 @@ describe('a refresh by hand whose read fails half way (a full read)', () => {
       for (const x of stale) expect(itemIn(onDisk(cache, REPO_KEY), x)!.title).toBe(`new ${x}`);
       expect(statusOf(c, REPO_KEY)).toMatchObject({ ok: true });
       expect(statusOf(c, REPO_KEY).landed).toBeUndefined();
+    }, 60_000);
+  }
+
+  // PR #810 review round 2, problem 4: "已更新 N 条" counts only what really landed (written and shown)
+  for (const how of ['the page save is slow', 'the page save is refused'] as const) {
+    it(`${how}, then page 2 fails: the status never counts more than the board and the disk show`, async () => {
+      const gate = { fn: null as Intercept | null };
+      const { c, cache, clock } = await ready({ sources: [REPO], intercept: gate });
+      await round(c, clock);
+      const before = onDisk(cache, REPO_KEY)!;
+      fake.state.restPageSize = 5;
+      clock.t += MIN;
+      const changed = retitleOpen(clock.t - 30_000);
+      fake.state.answerOverride = (e) => (isRepoList(e) && pageOf(e) === 2 ? { status: 502, body: { message: 'Server Error' } } : null);
+      // a page's save: this source's snapshot that keeps its old read time
+      const isPageSave = (cmd: string, args: any) => cmd === 'replaceSnapshots' && (args?.snapshots ?? []).some((x: any) => x.sourceKey === REPO_KEY && x.fetchedAt === before.fetchedAt);
+      let release: () => void = () => {};
+      let held = 0;
+      gate.fn = (cmd, args, real) => {
+        if (!isPageSave(cmd, args)) return undefined;
+        if (how === 'the page save is refused') return Promise.resolve({ written: false });
+        if (held++ > 0) return undefined;
+        return new Promise<void>((r) => (release = r)).then(real);
+      };
+      const newShown = () => changed.filter((x) => itemIn(shownIn(c, REPO_KEY), x)!.title === `new ${x}`).length;
+      const newOnDisk = () => changed.filter((x) => itemIn(onDisk(cache, REPO_KEY), x)!.title === `new ${x}`).length;
+      const counted = () => statusOf(c, REPO_KEY).landed ?? 0;
+      const done = c.reread();
+      if (how === 'the page save is slow') {
+        await until(() => held === 1, 'the first page save is held');
+        // page 2 failed meanwhile (asked for, refused): nothing landed yet, nothing counted
+        await until(() => fake.log.some((e) => isRepoList(e) && pageOf(e) === 2 && e.status === 502), 'page 2 was refused');
+        await new Promise((r) => setTimeout(r, 200));
+        expect(newShown()).toBe(0);
+        expect(newOnDisk()).toBe(0);
+        expect(counted()).toBe(0);
+        release();
+      }
+      await done;
+      await c.settled();
+      gate.fn = null;
+      // the status, the board and the disk say the same
+      expect(statusOf(c, REPO_KEY)).toMatchObject({ ok: false, dataFrom: before.fetchedAt });
+      expect(counted()).toBe(newShown());
+      expect(newOnDisk()).toBe(newShown());
+      if (how === 'the page save is slow') expect(newShown()).toBeGreaterThan(0);
+      else {
+        expect(newShown()).toBe(0);
+        expect(statusOf(c, REPO_KEY).landed).toBeUndefined();
+      }
+      // control: GitHub and the disk answer again — the whole read lands every new title
+      fake.state.answerOverride = null;
+      await c.reread();
+      expect(newShown()).toBe(changed.length);
+      expect(newOnDisk()).toBe(changed.length);
+      expect(statusOf(c, REPO_KEY)).toMatchObject({ ok: true });
     }, 60_000);
   }
 
@@ -474,6 +536,8 @@ describe('one rule for every landing: the controller\'s own landing paths, drive
       storing: 0,
       inRead: true,
       writeFailed: null,
+      committed: new Map(),
+      sourceWrites: new Map(),
     };
   }
   const page = async (c: Controller, ctx: ReturnType<typeof ctxOf>, key: string, items: Item[], sent: number) => {
