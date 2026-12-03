@@ -317,7 +317,7 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 | `source` | 数据来源：`repo:<owner>/<仓库>` 或 `project:<org 或 user>/<owner>/<编号>` |
 | `stage` | 这个请求在读什么，见下表 |
 | `page` | 这一步的第几页，从 1 数起 |
-| `item` | 单个条目，`<owner>/<仓库>#<编号>`（详情、单条重读、一条的关系续页） |
+| `item` | 单个条目，`<owner>/<仓库>#<编号>`（详情、单条重读、一条的关系续页）；变化检查探的仓库，`<owner>/<仓库>` |
 | `try` | 客户端第几次发这个请求（GitHub 返回 5xx 时会再问）；连接断了由 App 后台自己重连，不另算一次 |
 | `queued` | 排队等发出的毫秒数（同步的请求一次只发一个） |
 | `ms` | 从发出到结束的毫秒数 |
@@ -329,7 +329,7 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 | `pages` | 结果行：这个来源这一轮收到回答的请求数 |
 | `error` | 结果行：失败的来源最后是怎么结束的（取值同 `result`） |
 
-`stage` 的取值：`viewer` 登录账号核对、`board-count` 看板计数、`change-check` 变化检查、`board-items` 看板条目、`repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` 仓库的打开的、最近 14 天的、已关闭且等人处理的、全部已关闭的四个列表、`relations` 关系和订阅状态的批量读、`relations-more` 一条的关系续页、`loop-blocked` 等前置登记、`changes` 只读变化、`detail` 详情、`notifications` 通知、`item-refresh` 重读单条。
+`stage` 的取值：`viewer` 登录账号核对、`board-count` 看板计数、`change-check-fields` / `change-check` / `change-check-repo` 变化检查的看板字段列表、看板条目列表（分页）、仓库探测、`board-items` 看板条目、`repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` 仓库的打开的、最近 14 天的、已关闭且等人处理的、全部已关闭的四个列表、`relations` 关系和订阅状态的批量读、`relations-more` 一条的关系续页、`loop-blocked` 等前置登记、`changes` 只读变化、`detail` 详情、`notifications` 通知、`item-refresh` 重读单条。
 
 `result` 的取值：`ok` 成功、`http` GitHub 回了错误状态码、`graphql` GraphQL 错误、`rate-limited` 限流、`held` 限流期间没发出就停下、`stopped` 点刷新的读取时限到了、`cancelled` 这一轮被新的一轮取代、`timeout` 超时、`network` 网络错误、`other` 其他。
 

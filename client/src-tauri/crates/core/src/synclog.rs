@@ -25,6 +25,8 @@ const STAGES: &[&str] = &[
     "viewer",
     "board-count",
     "change-check",
+    "change-check-fields",
+    "change-check-repo",
     "board-items",
     "repo-open",
     "repo-recent",

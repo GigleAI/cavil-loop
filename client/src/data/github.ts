@@ -54,6 +54,8 @@ export type LogStage =
   | 'viewer'
   | 'board-count'
   | 'change-check'
+  | 'change-check-fields'
+  | 'change-check-repo'
   | 'board-items'
   | 'repo-open'
   | 'repo-recent'
@@ -81,7 +83,7 @@ export interface RequestTag {
   stage?: LogStage;
   /** the page within the stage, from 1 */
   page?: number;
-  /** one item (`owner/name#12`): the detail, a re-read, an item's relation pages */
+  /** one item (`owner/name#12`): the detail, a re-read, an item's relation pages; or one repository (`owner/name`): its change-check probe */
   item?: string;
 }
 
@@ -761,29 +763,32 @@ export class GitHubClient {
   async conditional(method: 'GET' | 'HEAD', pathOrUrl: string, etag: string | null): Promise<ConditionalAnswer> {
     const url = /^https?:/.test(pathOrUrl) ? pathOrUrl : `${this.endpoints.api}${pathOrUrl}`;
     if (new URL(url).origin !== new URL(this.endpoints.api).origin) throw outsideError('http', zhKey('拒绝跟随指向其他主机的链接：{url}'), { url: { text: url, from: 'github' } });
-    const res = await this.again((p) => this.send(url, { method, ...(etag ? { headers: { 'If-None-Match': etag } } : {}) }, true, p));
-    const tag = res.headers.get('etag');
-    const next = nextLink(res.headers.get('link'));
-    // GitHub#558: GitHub's own clock (the Date header, whole seconds), null when it did not say
-    const date = Date.parse(res.headers.get('date') ?? '');
-    const serverAt = Number.isFinite(date) ? date : null;
-    // GitHub#713: the notification inbox says how often it may be asked (X-Poll-Interval, seconds)
-    const pollRaw = Number(res.headers.get('x-poll-interval'));
-    const pollSecs = Number.isFinite(pollRaw) && pollRaw > 0 ? pollRaw : null;
-    // an answer without a version tag says nothing checkable — "not modified" included (PR #272 review round 1)
-    if ((res.status === 304 || res.status === 200) && !tag) throw new GitHubError('http', t('变化检查：HTTP {status} 的回答没有版本标记', { status: res.status }), res.status);
-    if (res.status === 304) return { status: 304, etag: tag!, next, body: null, serverAt, pollSecs };
-    // only a plain 200 says "this is the current version"; any other success is not checkable
-    if (res.status !== 200) throw new GitHubError('http', t('变化检查收到意外的 HTTP {status}', { status: res.status }), res.status);
-    let body: unknown = null;
-    if (method === 'GET') {
-      try {
-        body = await res.json();
-      } catch (e) {
-        throw outsideError('network', zhKey('GitHub 回应不完整：{why}'), { why: { text: (e as Error).message, from: 'system' } });
+    // GitHub#807: the answer is checked and read inside the logged try, so its line says how the read really ended
+    return this.again(async (p): Promise<ConditionalAnswer> => {
+      const res = await this.send(url, { method, ...(etag ? { headers: { 'If-None-Match': etag } } : {}) }, true, p);
+      const tag = res.headers.get('etag');
+      const next = nextLink(res.headers.get('link'));
+      // GitHub#558: GitHub's own clock (the Date header, whole seconds), null when it did not say
+      const date = Date.parse(res.headers.get('date') ?? '');
+      const serverAt = Number.isFinite(date) ? date : null;
+      // GitHub#713: the notification inbox says how often it may be asked (X-Poll-Interval, seconds)
+      const pollRaw = Number(res.headers.get('x-poll-interval'));
+      const pollSecs = Number.isFinite(pollRaw) && pollRaw > 0 ? pollRaw : null;
+      // an answer without a version tag says nothing checkable — "not modified" included (PR #272 review round 1)
+      if ((res.status === 304 || res.status === 200) && !tag) throw new GitHubError('http', t('变化检查：HTTP {status} 的回答没有版本标记', { status: res.status }), res.status);
+      if (res.status === 304) return { status: 304, etag: tag!, next, body: null, serverAt, pollSecs };
+      // only a plain 200 says "this is the current version"; any other success is not checkable
+      if (res.status !== 200) throw new GitHubError('http', t('变化检查收到意外的 HTTP {status}', { status: res.status }), res.status);
+      let body: unknown = null;
+      if (method === 'GET') {
+        try {
+          body = await res.json();
+        } catch (e) {
+          throw outsideError('network', zhKey('GitHub 回应不完整：{why}'), { why: { text: (e as Error).message, from: 'system' } });
+        }
       }
-    }
-    return { status: 200, etag: tag!, next, body, serverAt, pollSecs };
+      return { status: 200, etag: tag!, next, body, serverAt, pollSecs };
+    });
   }
 
   /** GET a REST list endpoint and follow every `Link: rel="next"` page (GitHub#807: each page logged under its number). */

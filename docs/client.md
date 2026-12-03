@@ -317,7 +317,7 @@ Each line is one JSON object; a field without a value is left out:
 | `source` | the data source: `repo:<owner>/<repository>` or `project:<org or user>/<owner>/<number>` |
 | `stage` | what the request reads, see below |
 | `page` | the page within that step, from 1 |
-| `item` | one item, `<owner>/<repository>#<number>` (the detail, a single re-read, one item's further relation pages) |
+| `item` | one item, `<owner>/<repository>#<number>` (the detail, a single re-read, one item's further relation pages); a repository the change check probes, `<owner>/<repository>` |
 | `try` | the client's try of this request (it asks again after a 5xx); a dropped connection is retried by the app's back end itself and is not another try |
 | `queued` | ms the request waited for its turn (the sync's requests go out one at a time) |
 | `ms` | ms from sending to the end |
@@ -329,7 +329,7 @@ Each line is one JSON object; a field without a value is left out:
 | `pages` | end line: the source's requests answered this round |
 | `error` | end line: how a failed source ended (the same words as `result`) |
 
-`stage`: `viewer` the account check, `board-count` the board count, `change-check` the change check, `board-items` a board's items, `repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` a repository's four lists (open, the last 14 days, closed and waiting for a human, every closed one), `relations` the batch read of relations and subscriptions, `relations-more` one item's further relation pages, `loop-blocked` prerequisite registrations, `changes` the read of changes only, `detail` the detail, `notifications` notifications, `item-refresh` a single item's re-read.
+`stage`: `viewer` the account check, `board-count` the board count, `change-check-fields` / `change-check` / `change-check-repo` the change check of a board's field list, of a board's item list (paged), of a repository, `board-items` a board's items, `repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` a repository's four lists (open, the last 14 days, closed and waiting for a human, every closed one), `relations` the batch read of relations and subscriptions, `relations-more` one item's further relation pages, `loop-blocked` prerequisite registrations, `changes` the read of changes only, `detail` the detail, `notifications` notifications, `item-refresh` a single item's re-read.
 
 `result`: `ok`, `http` (GitHub answered an error status), `graphql` (a GraphQL error), `rate-limited`, `held` (held back by a rate limit, not sent), `stopped` (a refresh by hand ran out of its read time), `cancelled` (the round was replaced by a newer one), `timeout`, `network`, `other`.
 

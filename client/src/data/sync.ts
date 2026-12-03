@@ -203,7 +203,7 @@ export async function syncRound(
         // GitHub#545: a board read by changes also asks each of its repositories (an issue's own change
         // does not always move its board item); one read in full keeps the check it had before
         const repos = src.kind === 'project' && byChanges && prev ? prev.items.map((it) => it.repo) : [];
-        checked = await checkSource(client.tagged({ stage: 'change-check' }), src, usable, counts, repos);
+        checked = await checkSource(client, src, usable, counts, repos);
       } catch (e) {
         // GitHub#374: rate limited — no full read now (it would be refused, or spend what is left)
         if (e instanceof RateLimitError) throw e;

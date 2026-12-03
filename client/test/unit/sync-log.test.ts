@@ -10,7 +10,12 @@
 //   5. A GraphQL error: its type, never GitHub's words.
 //   6. A refresh by hand stopped by its time limit: the stopped read and the source's end, as by hand.
 //   7. The detail panel's read, and GitHub unreachable (nothing listening: the connection never comes up).
+//   7b. The change check (PR #809 review round 1): the board's field list, each item page by its
+//      number, each repository probe; a page that fails — refused, or answered without a version tag — is
+//      logged on that page and never as a success.
 //   8. Nothing private: no credential, no cursor, no address with its query, no answer's text.
+// Every entry (conditional read, REST list, GraphQL) logs how the read finally ended, its answer's
+// checks and parsing included (PR #809 review round 1), checked side by side without the back end.
 // The front end's mapping of each place a request can break (connect / head / body / the whole budget,
 // timed out or not) is checked without the back end at the end; the back end's own side of it in
 // src-tauri/crates/core/src/http.rs and synclog.rs.
@@ -69,7 +74,7 @@ afterEach(async () => {
 
 const logDir = () => join(dir, 'logs');
 
-async function boot(opts: { board?: boolean; readAttemptMs?: number; before?: () => void; retryDelaysMs?: number[] } = {}) {
+async function boot(opts: { board?: boolean; readAttemptMs?: number; before?: () => void; retryDelaysMs?: number[]; fullReadEveryMs?: number } = {}) {
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
@@ -97,7 +102,8 @@ async function boot(opts: { board?: boolean; readAttemptMs?: number; before?: ()
     defaultClientId: '',
     followUpSyncMs: 600_000,
     readRetryDelaysMs: opts.retryDelaysMs ?? [0, 0],
-    fullReadEveryMs: 0,
+    // 0 = no change check (every round reads in full); the change-check cases set it
+    fullReadEveryMs: opts.fullReadEveryMs ?? 0,
   });
   controllers.push(c);
   c.addSource(REPO);
@@ -338,5 +344,127 @@ describe('the window maps where the back end says a request broke (no back end)'
     expect(got).toEqual([expect.objectContaining({ try: 1, result: 'ok', status: 200 })]);
     await new GitHubClient(ep, null, proxyFetch(ok, 1)).graphql('query CavilY { x }', {});
     expect(got).toHaveLength(1);
+  });
+});
+
+describe('the change check (PR #809 review round 1)', () => {
+  const BOARD_STORE = 'org/gigleai/11';
+  /** the board grown to 200 items: its REST item list (what the change check reads) has two pages */
+  function twoPageBoard() {
+    const pages = fake.state.projects.get(BOARD_STORE)!;
+    const all = pages.flatMap((p) => p.items.nodes);
+    const extra = Array.from({ length: 200 - all.length }, (_, i) => {
+      const copy = JSON.parse(JSON.stringify(all[0]));
+      copy.id = `PVTI_log_${i}`;
+      copy.content.number = 70_000 + i;
+      copy.content.id = `I_log_${i}`;
+      return copy;
+    });
+    const nodes = [...all, ...extra];
+    const page = (from: number, to: number, cursor: string, more: boolean) => ({ ...pages[0], items: { totalCount: 0, pageInfo: { hasNextPage: more, endCursor: cursor }, nodes: nodes.slice(from, to) } });
+    fake.state.projects.set(BOARD_STORE, [page(0, 100, 'cursor-1', true), page(100, 200, 'cursor-2', false)]);
+  }
+  const itemPages = (e: LoggedRequest) => e.method === 'HEAD' && /\/projectsV2\/11\/items/.test(e.path);
+  const secondPage = (e: LoggedRequest) => itemPages(e) && /[?&]after=100(&|$)/.test(e.path);
+
+  it("each request under its own stage: the board's field list, its item list's pages 1 and 2; the repository's probe", async () => {
+    const { c } = await boot({ board: true, fullReadEveryMs: 600_000, before: twoPageBoard });
+    await ended(1, REPO_KEY, BOARD_KEY());
+    expect(c.getBoardData().items.length).toBeGreaterThanOrEqual(200);
+    const from = fake.log.length;
+    await c.syncNow();
+    await ended(2, REPO_KEY, BOARD_KEY());
+    const board = requests(2).filter((l) => l.source === BOARD_KEY());
+    expect(board.filter((l) => l.stage === 'change-check-fields')).toEqual([expect.objectContaining({ page: 1, try: 1, result: 'ok' })]);
+    // one line per item page GitHub was asked for, numbered as asked
+    const asked = fake.log.slice(from).filter(itemPages);
+    expect(asked).toHaveLength(2);
+    expect(board.filter((l) => l.stage === 'change-check').map((l) => [l.page, l.result])).toEqual([
+      [1, 'ok'],
+      [2, 'ok'],
+    ]);
+    const repo = requests(2).filter((l) => l.source === REPO_KEY && l.stage === 'change-check-repo');
+    expect(repo).toEqual([expect.objectContaining({ page: 1, item: REPO, result: 'ok' })]);
+  });
+
+  for (const [what, fault, want] of [
+    ['answered without a version tag', 'no-etag', [{ try: 1, result: 'http', status: 200 }]],
+    [
+      'refused with a 502 (asked three times)',
+      { status: 502 },
+      [
+        { try: 1, result: 'http', status: 502 },
+        { try: 2, result: 'http', status: 502 },
+        { try: 3, result: 'http', status: 502 },
+      ],
+    ],
+  ] as const) {
+    it(`page 2 ${what}: logged on page 2, never as a success; page 1 ok`, async () => {
+      const { c } = await boot({ board: true, fullReadEveryMs: 600_000, before: twoPageBoard });
+      await ended(1, REPO_KEY, BOARD_KEY());
+      fake.state.checkFault = (e) => (secondPage(e) ? (fault as never) : null);
+      const from = fake.log.length;
+      await c.syncNow();
+      await ended(2, REPO_KEY, BOARD_KEY());
+      expect(fake.log.slice(from).filter(secondPage).length).toBe(want.length);
+      const check = requests(2).filter((l) => l.source === BOARD_KEY() && l.stage === 'change-check');
+      expect(check.filter((l) => l.page === 1)).toEqual([expect.objectContaining({ try: 1, result: 'ok' })]);
+      expect(check.filter((l) => l.page === 2)).toEqual(want.map((w) => expect.objectContaining(w)));
+      // a check that could not tell sends the board to a full read, which succeeds
+      expect(requests(2).some((l) => l.source === BOARD_KEY() && l.stage === 'board-items' && l.result === 'ok')).toBe(true);
+      expect(endOf(BOARD_KEY(), 2)).toMatchObject({ outcome: 'read' });
+    });
+  }
+});
+
+describe('every entry logs how the read finally ended, its checks and parsing included (no back end)', () => {
+  const EP = { api: 'https://api.github.com', web: 'https://github.com' };
+  /** a client whose every request gets `answer`, logging into `got` */
+  function over(answer: () => Response) {
+    const got: SyncLogLine[] = [];
+    const client = new GitHubClient(EP, null, async () => answer()).tagged({ stage: 'notifications' }, (l) => got.push(l));
+    return { client, got };
+  }
+  const entries = {
+    conditional: (c: GitHubClient) => c.conditional('GET', '/notifications', null),
+    restList: (c: GitHubClient) => c.restList('/notifications'),
+    graphql: (c: GitHubClient) => c.graphql('query CavilY { x }', {}),
+  };
+
+  it('a 200 whose body is not JSON: every entry throws and logs one failed line ("network"), none says ok', async () => {
+    for (const [name, call] of Object.entries(entries)) {
+      const { client, got } = over(() => new Response('not-json', { status: 200, headers: { etag: 'v1' } }));
+      await expect(call(client), name).rejects.toThrow();
+      expect(got, name).toEqual([expect.objectContaining({ try: 1, result: 'network' })]);
+    }
+  });
+
+  it('a 200 missing what the entry needs (a version tag / an array / data): one failed line, none says ok', async () => {
+    const cases: [keyof typeof entries, () => Response, string][] = [
+      ['conditional', () => new Response('[]', { status: 200 }), 'http'],
+      ['restList', () => new Response('{}', { status: 200 }), 'http'],
+      ['graphql', () => new Response('{}', { status: 200 }), 'graphql'],
+    ];
+    for (const [name, answer, result] of cases) {
+      const { client, got } = over(answer);
+      await expect(entries[name](client), name).rejects.toThrow();
+      expect(got, name).toEqual([expect.objectContaining({ try: 1, result })]);
+    }
+  });
+
+  it('a well-formed answer: one ok line each; a 304 with its version tag is ok too', async () => {
+    const answers: Record<keyof typeof entries, () => Response> = {
+      conditional: () => new Response('[]', { status: 200, headers: { etag: 'v1' } }),
+      restList: () => new Response('[]', { status: 200 }),
+      graphql: () => new Response('{"data":{"x":1}}', { status: 200 }),
+    };
+    for (const [name, call] of Object.entries(entries) as [keyof typeof entries, (c: GitHubClient) => Promise<unknown>][]) {
+      const { client, got } = over(answers[name]);
+      await call(client);
+      expect(got, name).toEqual([expect.objectContaining({ try: 1, result: 'ok', status: 200 })]);
+    }
+    const { client, got } = over(() => new Response(null, { status: 304, headers: { etag: 'v1' } }));
+    expect((await client.conditional('GET', '/notifications', 'v1')).status).toBe(304);
+    expect(got).toEqual([expect.objectContaining({ try: 1, result: 'ok', status: 304 })]);
   });
 });

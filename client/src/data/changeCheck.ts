@@ -78,7 +78,8 @@ async function checkBoard(client: GitHubClient, src: Board, old: SourceCheck | n
   // the field list: its ids go into the item list's URL (REST lists only the fields asked for)
   const fieldsUrl = `${boardBase(src)}/fields?per_page=100`;
   const oldFields = old?.fields && old.fields.url === fieldsUrl ? old.fields : null;
-  const fa = await client.conditional('GET', fieldsUrl, oldFields?.etag ?? null);
+  // GitHub#807: the log tells the field list, each item page and each repository probe apart
+  const fa = await client.tagged({ stage: 'change-check-fields', page: 1 }).conditional('GET', fieldsUrl, oldFields?.etag ?? null);
   let fieldIds: string;
   let fields: PageTag;
   let changed = false;
@@ -105,7 +106,7 @@ async function checkBoard(client: GitHubClient, src: Board, old: SourceCheck | n
     if (i >= MAX_CHECK_PAGES) throw new GitHubError('http', t('变化检查：看板超过 {max} 页', { max: MAX_CHECK_PAGES }));
     const was: PageTag | undefined = old?.pages[i];
     const prior: PageTag | null = was && was.url === url ? was : null;
-    const a = await client.conditional('HEAD', url, prior?.etag ?? null);
+    const a = await client.tagged({ stage: 'change-check', page: i + 1 }).conditional('HEAD', url, prior?.etag ?? null);
     if (a.status === 304) {
       if (!prior) throw new GitHubError('http', t('变化检查：条目列表回了 304，但没有上一次的记录'));
       pages.push(prior);
@@ -134,7 +135,8 @@ async function checkBoard(client: GitHubClient, src: Board, old: SourceCheck | n
 async function probeRepo(client: GitHubClient, owner: string, name: string, olds: PageTag[] | null): Promise<{ tag: PageTag; unchanged: boolean }> {
   const url = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues?state=all&sort=updated&direction=desc&per_page=1`;
   const prior = olds?.find((p) => p.url === url) ?? null;
-  const a = await client.conditional('HEAD', url, prior?.etag ?? null);
+  // GitHub#807: one probe per repository, its own stage in the log (`item` names the repository)
+  const a = await client.tagged({ stage: 'change-check-repo', page: 1, item: `${owner}/${name}` }).conditional('HEAD', url, prior?.etag ?? null);
   if (a.status === 304) {
     if (!prior) throw new GitHubError('http', t('变化检查：仓库回了 304，但没有上一次的记录'));
     return { tag: prior, unchanged: true };
