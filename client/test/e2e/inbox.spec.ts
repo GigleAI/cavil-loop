@@ -513,3 +513,78 @@ test('GitHub#773: a listed PR brings its issue along in 「收件箱」 — fade
   await expect(page.getByTestId('slice-inbox-count')).toHaveText('2');
   await app.close();
 });
+
+test('GitHub#813: ⌃⌘4 / ⌃⌘5 (Ctrl+Shift+4 / 5 elsewhere) go to 收件箱 / 全部 from any page — not while the shortcut list is up; the buttons say their keys', async () => {
+  const { page, close } = await launchApp(env);
+  await ready(page);
+  // the window under test is not a Mac: Ctrl+Shift+N, as the layout keys
+  const INBOX = 'Control+Shift+4';
+  const ALL = 'Control+Shift+5';
+  const layoutNow = () => page.locator('[data-testid="layout"] button.on').getAttribute('data-value');
+  const sliceNow = () => page.evaluate(async () => (await (window as any).cavil.get()).state.view.table.slice as string | null);
+  const blur = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+  // ---- from the board: one key, straight into 收件箱 (layout and group change together) ----
+  await page.locator('[data-testid="layout"] button[data-value="board"]').click();
+  await expect(page.getByTestId('board')).toBeVisible();
+  await blur();
+  await page.keyboard.press(INBOX);
+  await expect(page.getByTestId('table')).toBeVisible();
+  expect(await layoutNow()).toBe('table');
+  await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
+  expect(await sliceNow()).toBe('@inbox');
+  await expect(page.getByTestId('list-line')).toBeVisible();
+  // pressed again it stays (the button's "click again to go back" is the mouse's)
+  await page.keyboard.press(INBOX);
+  await page.waitForTimeout(200);
+  await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
+  // ⌃⌘5: 全部 — no group picked, every item
+  await page.keyboard.press(ALL);
+  await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveClass(/on/);
+  await expect(page.getByTestId('slice-inbox')).not.toHaveClass(/on/);
+  expect(await sliceNow()).toBeNull();
+  await expect(page.getByTestId('list-line')).toHaveCount(0);
+  // from a repository's group too
+  await page.locator('[data-testid="slice"][data-value]:not([data-value=""])').first().click();
+  expect(await sliceNow()).not.toBeNull();
+  await blur();
+  await page.keyboard.press(ALL);
+  await expect.poll(sliceNow).toBeNull();
+
+  // ---- the tooltips name the keys ----
+  await expect(page.getByTestId('slice-inbox')).toHaveAttribute('title', /（Ctrl\+Shift\+4）$/);
+  await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveAttribute('title', /（Ctrl\+Shift\+5）$/);
+
+  // ---- the shortcut list up: the key does nothing; closed, it goes ----
+  await page.keyboard.press('?');
+  await expect(page.getByTestId('shortcut-help')).toBeVisible();
+  const rows = await page.getByTestId('shortcut-help').getByTestId('shortcut-row').evaluateAll((rs) => rs.map((r) => r.getAttribute('data-id')));
+  expect(rows.slice(rows.indexOf('viewBoard'), rows.indexOf('viewBoard') + 5)).toEqual(['viewBoard', 'viewTable', 'viewGraph', 'viewInbox', 'viewAll']);
+  await page.keyboard.press(INBOX);
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId('shortcut-help')).toBeVisible();
+  expect(await sliceNow()).toBeNull();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('shortcut-help')).toHaveCount(0);
+  await page.keyboard.press(INBOX);
+  await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
+
+  // ---- from a detail tab in front: home comes forward, showing 全部 ----
+  await page.locator('[data-testid="row"] [data-testid="title-cell"]').first().click({ modifiers: ['Control'] });
+  await expect(page.getByTestId('tab-home')).toHaveAttribute('data-front', 'no');
+  await blur();
+  await page.keyboard.press(ALL);
+  await expect(page.getByTestId('tab-home')).toHaveAttribute('data-front', 'yes');
+  await expect(page.getByTestId('table')).toBeVisible();
+  await expect.poll(sliceNow).toBeNull();
+
+  // ---- from the settings page: back to the board page, in 收件箱 ----
+  await page.getByTestId('open-settings').click();
+  await expect(page.getByTestId('settings')).toBeVisible();
+  await blur();
+  await page.keyboard.press(INBOX);
+  await expect(page.getByTestId('settings')).toHaveCount(0);
+  await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
+  await shot(page, 'inbox-813-keys');
+  await close();
+});

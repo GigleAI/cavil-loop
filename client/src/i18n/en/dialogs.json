@@ -16,6 +16,8 @@
   "切到看板（在别的页面会先回到看板）": "Switch to the board (from other pages, goes back to the board first)",
   "切到表格（在别的页面会先回到看板）": "Switch to the table (from other pages, goes back to the board first)",
   "切到依赖图（在别的页面会先回到看板）": "Switch to the dependency view (from other pages, goes back to the board first)",
+  "切到收件箱（表格左栏的收件箱；在别的页面会先回到看板）": "Go to Inbox (in the table's left column; from other pages, goes back to the board first)",
+  "切到全部条目（表格不选分组；在别的页面会先回到看板）": "Go to every item (the table with no group picked; from other pages, goes back to the board first)",
   "关掉当前标签页（在首页时：macOS 关窗，别的系统不做事）": "Close the current tab (on the home tab: closes the window on macOS, does nothing elsewhere)",
   "下一个标签页": "Next tab",
   "上一个标签页": "Previous tab",
