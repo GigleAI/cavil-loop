@@ -198,8 +198,12 @@ describe('merging with GitHub relations, and what a registration may name', () =
       [K(61), 'open', 'pr'],
       [K(45, OTHER.toLowerCase()), 'open', 'issue'],
     ]);
-    // #60 / #61 came from the read itself, #45 / #99 (outside the source) were asked for one by one; #56 naming itself is ignored
-    expect(ops().filter((o) => o === 'CavilLoopEnd')).toHaveLength(2);
+    // #45 / #99 (outside the source) were asked for one by one; #56 naming itself is ignored. #60 / #61 are in the
+    // source: taken from the read when their list page was already complete, asked for one by one otherwise
+    // (GitHub#808: each page's registrations are read with the page, before the other lists are done)
+    const asked = ops().filter((o) => o === 'CavilLoopEnd').length;
+    expect(asked).toBeGreaterThanOrEqual(2);
+    expect(asked).toBeLessThanOrEqual(4);
     const g = buildGraph(snap.items, snap.items, BLOCKED);
     expect(g.nodes.get(K(60))!.kind).toBe('pr');
     expect(g.nodes.get(K(60))!.item).not.toBeNull(); // in the source (GitHub#718: its whole history)

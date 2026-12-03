@@ -1,11 +1,13 @@
 // Read one source (a Project or a repository) completely, or throw.
-// A source is all-or-nothing: a failure on any page means the caller keeps
-// that source's previous snapshot. Never return a partial list.
+// The snapshot returned is all-or-nothing: a failure on any page throws, never a partial list.
+// GitHub#808: each page's items are handed out (`onPage`) as soon as they are complete, so the caller
+// can show them before the read ends; a page only adds and updates — dropping an item needs the
+// whole read (what a page does not list says nothing).
 
 import { parseStateReason } from '../shared/stateTone';
 import type { Item, ItemState, Iteration, LinkedPr, ProjectMembership, ProjectMeta, SavedView, SourceConfig, SourceSnapshot, ViewField } from '../shared/types';
 import { itemKey } from '../shared/sources';
-import { GitHubClient, GitHubError } from './github';
+import { GitHubClient, GitHubError, type LogStage } from './github';
 import { t } from '../shared/i18n';
 import { ISSUE_RELATIONS_BATCH_QUERY, PROJECT_ITEMS_QUERY } from './queries';
 import { bodyIssueRefs } from './prNest';
@@ -15,6 +17,25 @@ import { loopKnown, readLoopBlocked, type LabelFor } from './loopBlocked';
 import { hasLabel } from './pending';
 
 export const STATUS_FIELD_NAME = 'Status';
+
+/**
+ * GitHub#808: one page of a source's read, its items complete (relations, how the signed-in account
+ * stands to them, the loop's registrations).
+ */
+export interface SourcePage {
+  items: Item[];
+  /** the order its request went out in (larger = later): the same round's two copies of one item are told apart by it */
+  sent: number;
+  /** a board's metadata (every page of a board's full read carries it) */
+  project?: ProjectMeta;
+}
+export type PageSink = (page: SourcePage) => void;
+
+let sentSeq = 0;
+/** GitHub#808: the next request's place in the order the reads' requests go out in (`SourcePage.sent`) */
+export function nextSent(): number {
+  return ++sentSeq;
+}
 export const REPO_RECENT_DAYS = 14;
 /**
  * GitHub#718: a repository source reads its whole history (every issue / PR, open or closed) at least
@@ -211,6 +232,8 @@ export async function fetchProject(
   loopLabel: LabelFor = '',
   /** GitHub#545: GitHub's clock at the start of this round (null = not known: no read of changes can start from this snapshot) */
   serverAt: number | null = null,
+  /** GitHub#808: each page's items, once complete */
+  onPage?: PageSink,
 ): Promise<SourceSnapshot> {
   let after: string | null = null;
   const boardItemIds: string[] = [];
@@ -220,6 +243,7 @@ export async function fetchProject(
     if (page >= MAX_PROJECT_PAGES) throw new GitHubError('http', t('Project 分页超过 {max} 页，已停止', { max: MAX_PROJECT_PAGES }));
     // GitHub#807: the board's page, for the log (an item's relation pages tag their own)
     const pageClient = client.tagged({ stage: 'board-items', page: page + 1 });
+    const sent = nextSent();
     const data: GqlProjectResponse = await pageClient.graphql<GqlProjectResponse>(PROJECT_ITEMS_QUERY, {
       owner: src.owner,
       number: src.number,
@@ -261,6 +285,7 @@ export async function fetchProject(
         views: (p.views?.nodes ?? []).map(toSavedView),
       };
     }
+    const pageItems: Item[] = [];
     for (const node of p.items.nodes) {
       boardItemIds.push(node.id);
       if (node.isArchived || !node.content) continue;
@@ -269,14 +294,19 @@ export async function fetchProject(
       const c = await withRelations(pageClient, node.content);
       const it = contentToItem(c, [readMembership(meta, node.id, node.fieldValues.nodes, node.updatedAt)], [src.key], now);
       if (it && !it.relations) throw new GitHubError('graphql', t('{item} 的关系没有读全', { item: `${it.repo}#${it.number}` }));
-      if (it) items.set(it.key, serverAt !== null ? { ...it, seenAt: serverAt } : it);
+      if (!it) continue;
+      const kept = serverAt !== null ? { ...it, seenAt: serverAt } : it;
+      items.set(kept.key, kept);
+      pageItems.push(kept);
     }
+    // GitHub#429: part of the same read — a failure fails the source (its previous snapshot stays).
+    // GitHub#808: per page, so the page can be shown whole; a prerequisite on an earlier page is not read again
+    await readLoopBlocked(client, pageItems, loopLabel, [...items.values()]);
+    onPage?.({ items: pageItems, sent, project: meta });
     if (!p.items.pageInfo.hasNextPage) break;
     if (!p.items.pageInfo.endCursor) throw new GitHubError('graphql', t('Project 分页缺少游标'));
     after = p.items.pageInfo.endCursor;
   }
-  // GitHub#429: part of the same read — a failure fails the source (its previous snapshot stays)
-  await readLoopBlocked(client, [...items.values()], loopLabel);
   return {
     sourceKey: src.key,
     fetchedAt: now,
@@ -413,38 +443,69 @@ export async function fetchRepo(
   serverAt: number | null = null,
   /** GitHub#718: the source's previous snapshot (absent = none: the read is a history read) */
   prev?: SourceSnapshot,
+  /** GitHub#808: each list page's items, once complete */
+  onPage?: PageSink,
 ): Promise<SourceSnapshot> {
   const repo = `${src.owner}/${src.name}`;
   const base = `/repos/${encodeURIComponent(src.owner)}/${encodeURIComponent(src.name)}/issues`;
   const pending = pendingLabel.trim();
   const keep = historyKept(prev, now, loopLabel, pending) ? prev : null;
   const since = new Date(now - REPO_RECENT_DAYS * 86_400_000).toISOString();
-  const [open, recent, closedPending, history] = await Promise.all([
+  const carries = (r: RestIssue) => r.labels.some((l) => (typeof l === 'string' ? l : l.name).toLowerCase() === pending.toLowerCase());
+  // GitHub#808: every page is completed (relations, subscription, registrations) and handed out before the
+  // list goes on. An item two lists both give is completed once — again only for a copy GitHub updated later
+  // (`claimed`, set before the first await, so two lists' pages in flight never both take the same copy).
+  const items = new Map<string, Item>();
+  const claimed = new Map<string, string>();
+  const take = async (page: RestIssue[], sent: number): Promise<void> => {
+    const picked: Item[] = [];
+    const related = new Map<string, boolean>();
+    for (const r of page) {
+      const it = restToItem(repo, r, src.key);
+      const had = claimed.get(it.key);
+      if (had !== undefined && !(had < it.updatedAt)) continue;
+      claimed.set(it.key, it.updatedAt);
+      picked.push(it);
+      related.set(it.key, hasRelations(r));
+    }
+    if (!picked.length) return;
+    await completeRepoItems(client, repo, picked, related, now, batchSize, loopLabel, pending, [...items.values()]);
+    const done: Item[] = [];
+    for (const it of picked) {
+      const cur = items.get(it.key);
+      // a later copy completed first: this one is not shown over it
+      if (cur && !(cur.updatedAt < it.updatedAt)) continue;
+      if (serverAt !== null) it.seenAt = serverAt;
+      items.set(it.key, it);
+      done.push(it);
+    }
+    if (done.length) onPage?.({ items: done, sent });
+  };
+  // a page's number is taken just before its request goes out (the first at the start, each next one once the page before is done)
+  // the snapshot lists them in the lists' order (open, recent, closed pending, closed), whichever page finished first
+  const order: string[][] = [[], [], [], []];
+  const list = async (at: number, stage: LogStage, path: string, keepOnly?: (r: RestIssue) => boolean): Promise<void> => {
+    let sent = nextSent();
+    await client.tagged({ stage }).restList<RestIssue>(path, async (raw) => {
+      const page = keepOnly ? raw.filter(keepOnly) : raw;
+      for (const r of page) order[at].push(itemKey(repo, r.number));
+      await take(page, sent);
+      sent = nextSent();
+    });
+  };
+  await Promise.all([
     // GitHub#807: each list under its own stage in the log
-    client.tagged({ stage: 'repo-open' }).restList<RestIssue>(`${base}?state=open&per_page=100`),
-    client.tagged({ stage: 'repo-recent' }).restList<RestIssue>(`${base}?state=all&since=${encodeURIComponent(since)}&per_page=100`),
+    list(0, 'repo-open', `${base}?state=open&per_page=100`),
+    list(1, 'repo-recent', `${base}?state=all&since=${encodeURIComponent(since)}&per_page=100`),
     // GitHub's `labels` takes a comma-separated list (items carrying all of them): a name with a comma
     // in it cannot be asked for whole — GitHub would answer for its parts and never return an item
     // carrying the whole name (PR #481 review round 1). Such a name reads every closed item instead;
     // either answer is filtered here to the items really carrying the whole name.
-    pending && keep ? client.tagged({ stage: 'repo-closed-pending' }).restList<RestIssue>(closedPendingPath(base, pending)) : Promise.resolve([] as RestIssue[]),
+    pending && keep ? list(2, 'repo-closed-pending', closedPendingPath(base, pending), carries) : Promise.resolve(),
     // GitHub#718: the history read — every closed item, however old (it holds the closed pending ones too)
-    keep ? Promise.resolve([] as RestIssue[]) : client.tagged({ stage: 'repo-closed' }).restList<RestIssue>(`${base}?state=closed&per_page=100`),
+    keep ? Promise.resolve() : list(3, 'repo-closed', `${base}?state=closed&per_page=100`),
   ]);
-  const carries = (r: RestIssue) => r.labels.some((l) => (typeof l === 'string' ? l : l.name).toLowerCase() === pending.toLowerCase());
-  const listed = [...open, ...recent, ...closedPending.filter(carries), ...history];
-  const items = new Map<string, Item>();
-  const related = new Map<string, boolean>();
-  for (const r of listed) {
-    const it = restToItem(repo, r, src.key);
-    const prevIt = items.get(it.key);
-    if (!prevIt || prevIt.updatedAt < it.updatedAt) {
-      items.set(it.key, it);
-      related.set(it.key, hasRelations(r));
-    }
-  }
-  await completeRepoItems(client, repo, [...items.values()], related, now, batchSize, loopLabel, pending);
-  const fresh = [...items.values()].map((it) => (serverAt !== null ? { ...it, seenAt: serverAt } : it));
+  const fresh = [...new Set(order.flat())].map((k) => items.get(k)!);
   // GitHub#718: what `prev` holds beyond these lists is kept as it was read, except
   //   - an open item: it was closed (then it is in the recent list), deleted or transferred
   //   - a closed one carrying the pending label: the pending list holds every closed item carrying it,
@@ -479,6 +540,8 @@ export async function completeRepoItems(
   batchSize: number,
   loopLabel: LabelFor,
   pending: string,
+  /** GitHub#808: items of the same read already complete (a prerequisite among them is not read again) */
+  context: Item[] = [],
 ): Promise<void> {
   const items = new Map(list.map((it) => [it.key, it]));
   // GitHub#349: the list says only how many relations an issue has; the ones that have any are
@@ -513,7 +576,7 @@ export async function completeRepoItems(
     it.relationsAt = now;
   }
   // GitHub#429: part of the same read — a failure fails the source (its previous snapshot stays)
-  await readLoopBlocked(client, [...items.values()], loopLabel);
+  await readLoopBlocked(client, [...items.values()], loopLabel, context);
 }
 
 /** GitHub#545: a REST issue / PR of a repository list → the source's item (relations etc. filled in by completeRepoItems) */
@@ -531,6 +594,10 @@ export function fetchSource(
   serverAt: number | null = null,
   /** GitHub#718: the source's previous snapshot (a repository keeps its older closed items from it) */
   prev?: SourceSnapshot,
+  /** GitHub#808: each page's items, once complete */
+  onPage?: PageSink,
 ): Promise<SourceSnapshot> {
-  return src.kind === 'project' ? fetchProject(client, src, now, loopLabel, serverAt) : fetchRepo(client, src, now, RELATION_BATCH_SIZE, loopLabel, pendingLabel, serverAt, prev);
+  return src.kind === 'project'
+    ? fetchProject(client, src, now, loopLabel, serverAt, onPage)
+    : fetchRepo(client, src, now, RELATION_BATCH_SIZE, loopLabel, pendingLabel, serverAt, prev, onPage);
 }

@@ -189,21 +189,29 @@ describe('the steps that are never cut are never counted', () => {
   it('saving what was read after the limit: not cut, waited for however long, then answered', async () => {
     const { c, clock, backend } = await boot({ board: true });
     const boardKey = boardStatus(c).sourceKey;
+    const boardBefore = boardStatus(c).dataFrom!;
     clock.by(5);
-    backend.hold(afterBoard(c));
-    backend.hold((cmd) => cmd === 'replaceSnapshots');
+    // GitHub#808: the board is saved as soon as it is read whole (its pages before that keep its old read time);
+    // the repository's next request after that is held (the requests leave one at a time: held earlier, it would hold the board's too)
+    let saving = false;
+    backend.hold((cmd, args) => {
+      const hit = cmd === 'replaceSnapshots' && ((args?.snapshots ?? []) as { sourceKey: string; fetchedAt: number }[]).some((x) => x.sourceKey === boardKey && x.fetchedAt > boardBefore);
+      if (hit) saving = true;
+      return hit;
+    });
+    backend.hold((cmd, args) => saving && cmd === 'request' && String(args?.url ?? '').includes('/repos/GigleAI/cavil-loop/'));
     const answered = track(c.reread());
-    await waitUntil(() => backend.held() === 1, 'the repository read is held, the board read');
+    await waitUntil(() => backend.held() === 2, 'the board read whole and its save held, the repository read held');
     clock.by(LIMIT_S);
-    await waitUntil(() => backend.held() === 2, 'the save is held');
+    await breathe();
     expect(c.getState().sync.manual).toEqual({ claimed: true, step: 'store' });
     clock.by(60); // a slow save: a minute more
     await breathe();
     expect(answered.done).toBe(false);
-    // only the save goes on (the held read stays held: its answer is no longer waited for)
-    backend.releaseOne(); // the oldest: the read (lands nowhere)
-    backend.releaseOne(); // the save
+    // the save goes on; the held read's answer is no longer waited for (it lands nowhere)
+    backend.releaseOne(); // the oldest: the save
     await waitUntil(() => answered.done, 'answered once the save is done');
+    backend.releaseOne(); // the read
     expect(fetchedInCache(boardKey)).toBe(boardStatus(c).dataFrom); // the save did complete
     expect(repoStatus(c).stopped).toBe(true);
   });

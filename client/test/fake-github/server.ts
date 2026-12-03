@@ -863,7 +863,8 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
         if (!day) return send(422, { message: 'fake: unsupported q' });
         const from = Date.parse(`${day}T00:00:00Z`);
         const all = pages.flatMap((p) => p.items.nodes).filter((n: any) => Date.parse(n.updatedAt ?? n.content?.updatedAt ?? '1970-01-01T00:00:00Z') >= from);
-        const per = Math.min(Number(url.searchParams.get('per_page') ?? 30), 100);
+        // GitHub#808: pages as small as the test sets (100 by default, GitHub's largest)
+        const per = Math.min(Number(url.searchParams.get('per_page') ?? 30), state.restPageSize);
         const pg = Number(url.searchParams.get('page') ?? 1);
         const slice = all.slice((pg - 1) * per, pg * per);
         const headers: Record<string, string> = {};

@@ -2,7 +2,7 @@ import type { SourceConfig, SourceSnapshot, SourceStatus } from '../shared/types
 import { GitHubClient, GitHubError, RateLimitError, failureInput, isStopped } from './github';
 import { t } from '../shared/i18n';
 import { classifyFailure } from '../shared/readFailure';
-import { fetchSource, repoHistoryDue } from './fetchSources';
+import { fetchSource, repoHistoryDue, type SourcePage } from './fetchSources';
 import { BOARD_FULL_READ_EVERY_MS, boardCounts, checkSource, FULL_READ_EVERY_MS, type CheckResult, type SourceCheck } from './changeCheck';
 import { deltaReady, readBoardChanges, readRepoChanges, unstableItems } from './delta';
 import { relationsKnown } from './relations';
@@ -37,6 +37,8 @@ export interface SyncRound {
   deltaTried: Map<string, boolean>;
   /** GitHub#545: the viewer check's version tag (REST /user, a 304 costs nothing); null = none this round */
   viewerTag: ViewerTag | null;
+  /** GitHub#808: `adopt` refused the viewer (session over, the cache could not be bound to it): no source was read */
+  stale?: boolean;
 }
 
 /** GitHub#545: who the credential belongs to, with the version tag of GitHub's answer saying so */
@@ -65,6 +67,15 @@ export interface RoundExtra {
   forceFull: Set<string>;
   /** how often a board read by changes is read in full anyway (tests shorten it) */
   boardFullReadEveryMs?: number;
+  /**
+   * GitHub#808: who-am-I answered — bind the cache to this account before anything is read; false = it could
+   * not be (session over, the database refused): the round reads no source.
+   */
+  adopt?: (login: string) => Promise<boolean>;
+  /** GitHub#808: a page of a source's read is complete: show it now (adds and updates only) */
+  onPage?: (src: SourceConfig, page: SourcePage) => void;
+  /** GitHub#808: a source's read is over — read whole (land it now, without waiting for the others), confirmed unchanged or failed */
+  onSource?: (src: SourceConfig, outcome: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }) => Promise<void>;
 }
 
 /** GitHub#545: who the credential belongs to — REST /user with the last version tag (a 304 is not counted against the quota) */
@@ -85,9 +96,11 @@ export function pendingKnown(src: SourceConfig, snap: SourceSnapshot, label: str
 }
 
 /**
- * One sync round. Each source is read completely or not at all: a source
- * whose read failed anywhere (any page) keeps its previous snapshot as-is,
- * so a failure never looks like "items disappeared".
+ * One sync round. Each source's snapshot is replaced only by a complete read: a source whose read
+ * failed anywhere (any page) keeps its previous snapshot, so a failure never looks like "items
+ * disappeared". GitHub#808: the pages it did read are handed out as they come (`extra.onPage`: added
+ * and updated, never dropped), and a source read whole is handed out at once (`extra.onSource`); its
+ * failed status counts the items its pages showed (`landed`).
  *
  * GitHub#261: before reading a source, the change check asks GitHub whether it
  * changed since the snapshot in `previous` (changeCheck.ts). Confirmed unchanged =
@@ -117,15 +130,19 @@ export async function syncRound(
   // GitHub#401: the source's organisation, for a failure GitHub's words do not name one in
   const orgOf = (s: SourceConfig) => (s.kind === 'project' ? (s.ownerType === 'org' ? s.owner : undefined) : s.owner);
   // GitHub#755: the one way a failed source is said — after who-am-I failed (every source) or its own read failed
-  const failedStatus = (s: SourceConfig, e: unknown): SourceStatus => ({
-    sourceKey: s.key,
-    ok: false,
-    error: (e as Error).message,
-    dataFrom: previous.get(s.key)?.fetchedAt ?? null,
-    rateLimited: e instanceof RateLimitError,
-    failure: classifyFailure(failureInput(e), orgOf(s), s.kind === 'project'),
-    ...(isStopped(e) ? { stopped: true } : {}),
-  });
+  const failedStatus = (s: SourceConfig, e: unknown, landed = 0): SourceStatus => {
+    const prev = previous.get(s.key);
+    return {
+      sourceKey: s.key,
+      ok: false,
+      error: (e as Error).message,
+      dataFrom: prev && !prev.partial ? prev.fetchedAt : null,
+      rateLimited: e instanceof RateLimitError,
+      failure: classifyFailure(failureInput(e), orgOf(s), s.kind === 'project'),
+      ...(isStopped(e) ? { stopped: true } : {}),
+      ...(landed > 0 ? { landed } : {}),
+    };
+  };
 
   let viewer: string | null = null;
   let viewerTag: ViewerTag | null = null;
@@ -160,6 +177,25 @@ export async function syncRound(
     };
   }
 
+  // GitHub#808: the cache belongs to this account before any page of this round may land in it
+  if (extra.adopt && !(await extra.adopt(viewer))) {
+    return {
+      snapshots: keep(),
+      replaced: [],
+      status: [],
+      offline: false,
+      offlineReason: null,
+      authFailed: false,
+      viewer,
+      checks: new Map(),
+      unchanged: [],
+      held: false,
+      keepRecords: [],
+      deltaTried: new Map(),
+      viewerTag,
+      stale: true,
+    };
+  }
   const snapshots = keep();
   const replaced: SourceSnapshot[] = [];
   const status: SourceStatus[] = [];
@@ -180,6 +216,14 @@ export async function syncRound(
       })
     : new Map<string, number>();
   type Outcome = { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' };
+  // GitHub#808: the items each source's pages handed out this round (its partial refresh, when it then fails)
+  const landed = new Map<string, Set<string>>();
+  const pageSink = (src: SourceConfig) => (page: SourcePage) => {
+    const keys = landed.get(src.key) ?? new Set<string>();
+    landed.set(src.key, keys);
+    for (const it of page.items) keys.add(it.key);
+    extra.onPage?.(src, page);
+  };
   // GitHub#807: `client` here is tagged with the source, so every request it makes is logged under it
   const readOne = async (src: SourceConfig, client: GitHubClient): Promise<Outcome> => {
     const prev = previous.get(src.key);
@@ -228,8 +272,8 @@ export async function syncRound(
       try {
         const d =
           src.kind === 'project'
-            ? await readBoardChanges(client, src, prev, serverAt!, counts.get(src.key) ?? null, now, loopLabel)
-            : await readRepoChanges(client, src, prev, serverAt!, now, loopLabel, pendingLabel);
+            ? await readBoardChanges(client, src, prev, serverAt!, counts.get(src.key) ?? null, now, loopLabel, pageSink(src))
+            : await readRepoChanges(client, src, prev, serverAt!, now, loopLabel, pendingLabel, undefined, pageSink(src));
         if (d.kind === 'read') {
           checks.set(src.key, { ...checked.record, snapshotAt: d.snap.fetchedAt, fullAt: usable.fullAt });
           return { kind: 'read', snap: d.snap };
@@ -244,24 +288,35 @@ export async function syncRound(
         throw e;
       }
     }
-    const snap = await fetchSource(client, src, now, loopLabel, pendingLabel, serverAt, prev);
+    const snap = await fetchSource(client, src, now, loopLabel, pendingLabel, serverAt, prev, pageSink(src));
     // the tags were taken before this read began: a change in between is seen again next round
     if (checked) checks.set(src.key, { ...checked.record, snapshotAt: snap.fetchedAt, fullAt: now });
     return { kind: 'read', snap };
   };
   // the sources go on side by side, as before; their requests still leave one at a time (GitHub#545: the send queue)
   // GitHub#807: each source's requests are logged under it, and its end with one more line
+  // GitHub#808: and its result is handed out as soon as it is over (a failure of the caller's landing is the caller's)
+  const over = async (src: SourceConfig, o: Outcome | { kind: 'failed' }) => {
+    try {
+      await extra.onSource?.(src, o);
+    } catch {
+      /* the caller says so itself */
+    }
+  };
   const logged = async (src: SourceConfig): Promise<Outcome> => {
     const own = client.tagged({ source: src.key });
     const began = Date.now();
+    let o: Outcome;
     try {
-      const o = await readOne(src, own);
-      own.noteSource(o.kind, Date.now() - began);
-      return o;
+      o = await readOne(src, own);
     } catch (e) {
-      own.noteSource('failed', Date.now() - began, e);
+      own.noteSource('failed', Date.now() - began, e, landed.get(src.key)?.size ?? 0);
+      await over(src, { kind: 'failed' });
       throw e;
     }
+    own.noteSource(o.kind, Date.now() - began);
+    await over(src, o);
+    return o;
   };
   const results = await Promise.allSettled(sources.map((src) => logged(src).finally(onSourceDone)));
   results.forEach((r, i) => {
@@ -279,7 +334,7 @@ export async function syncRound(
       checks.delete(src.key);
       const err = r.reason as Error;
       if (err instanceof GitHubError && err.kind === 'auth') authFailed = true;
-      status.push(failedStatus(src, err));
+      status.push(failedStatus(src, err, landed.get(src.key)?.size ?? 0));
     }
   });
   return { snapshots, replaced, status, offline: false, offlineReason: null, authFailed, viewer, checks, unchanged, held: false, keepRecords, deltaTried, viewerTag };

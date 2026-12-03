@@ -245,8 +245,9 @@ describe('a board: only the changed items are read again', () => {
       expect(new Set(idsAsked(sent))).toEqual(new Set([nodeOf(a).id, nodeOf(b).id]));
     }
     expect(shownOf(cache, PROJECT_KEY)).toEqual(await fullReadNow(PROJECT_KEY, clock.t));
-    // each round: the count (1) and one read by id (1) in the fake's accounting
-    expect(points).toBe(3 * 2);
+    // each round: the count (1) and one read by id per list that showed a change (GitHub#808: each list page's
+    // changes are read and shown before the next list is asked) — the board's (a) and the repository's (b)
+    expect(points).toBe(3 * 3);
   });
 
   it('read less than 10 s after its change: the next round reads it once more even though every check says "not modified"', async () => {
@@ -298,7 +299,9 @@ describe('a board: only the changed items are read again', () => {
     for (const n of all.slice(0, 101)) n.updatedAt = new Date(clock.t + 30_000).toISOString();
     const sent = await round(c, clock);
     expect(boardFullReads(sent)).toBe(1);
-    expect(byIds(sent)).toHaveLength(0);
+    // GitHub#808: the first list page (100 changed items) was read and shown; the 101st on the next page made it a full read
+    expect(byIds(sent)).toHaveLength(1);
+    expect(idsAsked(sent)).toHaveLength(100);
   });
 
   it('the read by id keeps failing: after 3 rounds the board is read in full, then by changes again', async () => {

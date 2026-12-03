@@ -96,12 +96,14 @@ export interface SyncLogLine extends RequestTag {
   status?: number;
   gql?: string[];
   phase?: LogPhase;
-  /** a source's end of round */
-  outcome?: 'read' | 'unchanged' | 'failed';
+  /** a source's end of round (GitHub#808: `partial` = failed after some of its pages were shown) */
+  outcome?: 'read' | 'unchanged' | 'failed' | 'partial';
   /** the source's requests answered this round */
   pages?: number;
   /** a failed source: how its read ended */
   error?: LogResult;
+  /** GitHub#808: the items its pages showed before the read ended */
+  landed?: number;
 }
 
 export type LogSink = (line: SyncLogLine) => void;
@@ -515,9 +517,13 @@ export class GitHubClient {
     }
   }
 
-  /** GitHub#807: the end of this client's source for the round — one line with its count of answered requests */
-  noteSource(outcome: 'read' | 'unchanged' | 'failed', ms: number, e?: unknown): void {
-    this.log({ outcome, ms, pages: this.tally?.pages ?? 0, ...(outcome === 'failed' ? { error: logFailure(e).result } : {}) });
+  /**
+   * GitHub#807: the end of this client's source for the round — one line with its count of answered requests.
+   * GitHub#808: a failed read that had shown `landed` items (> 0) ends as `partial`.
+   */
+  noteSource(outcome: 'read' | 'unchanged' | 'failed', ms: number, e?: unknown, landed = 0): void {
+    const said = outcome === 'failed' && landed > 0 ? 'partial' : outcome;
+    this.log({ outcome: said, ms, pages: this.tally?.pages ?? 0, ...(outcome === 'failed' ? { error: logFailure(e).result } : {}), ...(landed > 0 ? { landed } : {}) });
   }
 
   /** GitHub#807: one try, logged with its number, its time and how it ended (`write`: not logged — the log is of reads) */
@@ -791,8 +797,12 @@ export class GitHubClient {
     });
   }
 
-  /** GET a REST list endpoint and follow every `Link: rel="next"` page (GitHub#807: each page logged under its number). */
-  async restList<T>(path: string): Promise<T[]> {
+  /**
+   * GET a REST list endpoint and follow every `Link: rel="next"` page (GitHub#807: each page logged under its number).
+   * GitHub#808: `onPage` gets each page as it comes, before the next one is asked for (awaited); 'stop' ends the
+   * list there — what was read so far is returned.
+   */
+  async restList<T>(path: string, onPage?: (page: T[], n: number) => Promise<void | 'stop'>): Promise<T[]> {
     const out: T[] = [];
     let url: string | null = `${this.endpoints.api}${path}`;
     const origin = new URL(this.endpoints.api).origin;
@@ -812,6 +822,7 @@ export class GitHubClient {
         return { list: page as T[], next: nextLink(res.headers.get('link')) };
       });
       out.push(...list);
+      if (onPage && (await onPage(list, n)) === 'stop') break;
       url = next;
     }
     return out;

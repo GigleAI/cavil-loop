@@ -43,7 +43,8 @@ const STAGES: &[&str] = &[
 ];
 const RESULTS: &[&str] = &["ok", "http", "graphql", "rate-limited", "held", "stopped", "cancelled", "timeout", "network", "other"];
 const PHASES: &[&str] = &["connect", "head", "body", "whole"];
-const OUTCOMES: &[&str] = &["read", "unchanged", "failed"];
+// GitHub#808: `partial` = the read failed after some of its pages were shown (`landed` items)
+const OUTCOMES: &[&str] = &["read", "unchanged", "failed", "partial"];
 
 /// One line as the window sends it. Every field is optional; unknown ones are refused. The numeric
 /// fields are parsed only to refuse a value of another type (the line is written as it came).
@@ -70,6 +71,8 @@ struct Line {
     outcome: Option<String>,
     pages: Option<u64>,
     error: Option<String>,
+    /// GitHub#808: items its pages showed before the read ended
+    landed: Option<u64>,
 }
 
 fn word(v: &Option<String>, allowed: &[&str], name: &str) -> Result<(), String> {
@@ -197,8 +200,12 @@ mod tests {
         let line = json!({ "round": 41, "hand": true, "source": "repo:gigleai/cavil-loop", "stage": "repo-closed", "page": 3, "try": 1, "queued": 0, "ms": 15002, "result": "timeout", "phase": "head" });
         log.write(&line, 1_796_299_267_412).unwrap();
         log.write(&json!({ "round": 41, "source": "repo:gigleai/cavil-loop", "outcome": "failed", "pages": 2, "ms": 121480, "error": "stopped" }), 1_796_299_282_890).unwrap();
+        // GitHub#808: a read that failed after some pages were shown
+        log.write(&json!({ "round": 41, "source": "repo:gigleai/cavil-loop", "outcome": "partial", "pages": 2, "landed": 187, "ms": 121480, "error": "timeout" }), 1_796_299_282_891).unwrap();
         let got = lines(&d.join(FILE));
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[2]["outcome"], "partial");
+        assert_eq!(got[2]["landed"], 187);
         assert_eq!(got[0]["t"], "2026-12-03T12:01:07.412Z");
         assert_eq!(got[0]["stage"], "repo-closed");
         assert_eq!(got[0]["phase"], "head");
@@ -225,6 +232,7 @@ mod tests {
             json!({ "outcome": "partial-ish" }),
             json!("a string"),
             json!({ "page": "three" }),
+            json!({ "landed": "many" }),
         ];
         for b in bad {
             assert!(log.write(&b, 0).is_err(), "{b}");
