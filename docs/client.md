@@ -24,6 +24,7 @@ The Cavil Loop client is a desktop app (macOS, Windows) for managing GitHub issu
 - [Narrow windows and touchscreens](#narrow-windows-and-touchscreens)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Network, credentials and offline use](#network-credentials-and-offline-use)
+- [Sync log](#sync-log)
 - [Updates](#updates)
 - [Language](#language)
 - [Optional: connect the daemon](#optional-connect-the-daemon)
@@ -295,6 +296,51 @@ By default the client talks to GitHub only, and the sign-in credential stays in 
 - **Credentials**: the sign-in credential is kept in the macOS keychain (on Windows: Windows Credential Manager, under the name `dev.luosky.cavil-loop.client/github-oauth`; keys of paired remote machines next to it) and used only by the app's back end; the pages in the window cannot read it. Signing out removes the credential and the local cache.
 - **Offline**: the last synced data stays readable, the top bar says how old it is, and changes are greyed out.
 - **Privacy policy**: [privacy.md](privacy.md) — the app collects no data.
+
+</details>
+
+## Sync log
+
+The client records every read it sends to GitHub in a log file on this machine: one line per request, and one more line per source when a round has read it. When syncing is slow or a source cannot be read, it tells which source, which step, which page and where it got stuck. It is always on, stays on this machine and is never uploaded; the sign-in credential, request addresses and parameters, and what GitHub answered (its text included) are never written to it.
+
+Where it is: macOS `~/Library/Logs/dev.luosky.cavil-loop.client/sync.log`; Windows `%LOCALAPPDATA%\dev.luosky.cavil-loop.client\logs\sync.log`; Linux `~/.local/share/dev.luosky.cavil-loop.client/logs/sync.log`. Past 5 MB the whole file is renamed to `sync.log.1` (replacing the older one), so there are at most two.
+
+<details><summary>Details: what each line says</summary>
+
+Each line is one JSON object; a field without a value is left out:
+
+| Field | Meaning |
+|---|---|
+| `t` | when the line was written (UTC) |
+| `round` | the sync round (counted from 1 after the app starts); a detail read or a single item's re-read is not part of a round and has none |
+| `hand` | `true` = the round is a refresh by hand |
+| `source` | the data source: `repo:<owner>/<repository>` or `project:<org or user>/<owner>/<number>` |
+| `stage` | what the request reads, see below |
+| `page` | the page within that step, from 1 |
+| `item` | one item, `<owner>/<repository>#<number>` (the detail, a single re-read, one item's further relation pages); a repository the change check probes, `<owner>/<repository>` |
+| `try` | the client's try of this request (it asks again after a 5xx); a dropped connection is retried by the app's back end itself and is not another try |
+| `queued` | ms the request waited for its turn (the sync's requests go out one at a time) |
+| `ms` | ms from sending to the end |
+| `result` | how it ended, see below |
+| `status` | the HTTP status GitHub answered |
+| `gql` | the GraphQL error types (e.g. `NOT_FOUND`), never GitHub's words |
+| `phase` | where a request without a complete answer broke: `connect` (name lookup, connection, TLS), `head` (sent, no answer came), `body` (the answer did not arrive whole), `whole` (the request's 30 s in total ran out) |
+| `outcome` | a source's end line: `read`, `unchanged` (confirmed unchanged) or `failed` |
+| `pages` | end line: the source's requests answered this round |
+| `error` | end line: how a failed source ended (the same words as `result`) |
+
+`stage`: `viewer` the account check, `board-count` the board count, `change-check-fields` / `change-check` / `change-check-repo` the change check of a board's field list, of a board's item list (paged), of a repository, `board-items` a board's items, `repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` a repository's four lists (open, the last 14 days, closed and waiting for a human, every closed one), `relations` the batch read of relations and subscriptions, `relations-more` one item's further relation pages, `loop-blocked` prerequisite registrations, `changes` the read of changes only, `detail` the detail, `notifications` notifications, `item-refresh` a single item's re-read.
+
+`result`: `ok`, `http` (GitHub answered an error status), `graphql` (a GraphQL error), `rate-limited`, `held` (held back by a rate limit, not sent), `stopped` (a refresh by hand ran out of its read time), `cancelled` (the round was replaced by a newer one), `timeout`, `network`, `other`.
+
+Example:
+
+```json
+{"t":"2026-12-03T12:01:07.412Z","round":41,"hand":true,"source":"repo:gigleai/cavil-loop","stage":"repo-closed","page":3,"try":1,"queued":0,"ms":15002,"result":"timeout","phase":"head"}
+{"t":"2026-12-03T12:01:22.890Z","round":41,"hand":true,"source":"repo:gigleai/cavil-loop","outcome":"failed","ms":121480,"pages":2,"error":"stopped"}
+```
+
+Only reads are recorded; changes (a label, a comment, …) are not.
 
 </details>
 

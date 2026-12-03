@@ -109,9 +109,12 @@ pub async fn dispatch(e: &Arc<Engine>, cmd: &str, a: Value) -> Result<Value, Str
                 Ok(r) => json!({ "status": r.status, "headers": r.headers, "body": r.body }),
                 Err(RequestError::Stale) => json!({ "error": "stale", "message": tr("还没有登录", &[]) }),
                 Err(RequestError::Refused(m)) => json!({ "error": "refused", "message": m }),
-                Err(RequestError::Network(m)) => json!({ "error": "network", "message": m }),
+                // GitHub#807: where it broke, as fixed words, for the sync log
+                Err(RequestError::Network(f)) => json!({ "error": "network", "message": f.message, "phase": f.phase_word(), "timeout": f.timed_out }),
             })
         }
+        // GitHub#807: one line of the sync log, composed by the window; checked and written in synclog.rs
+        "syncLog" => crate::synclog::write(a.get("line").unwrap_or(&Value::Null)).map(|_| Value::Null),
         // GitHub#395: a release attachment image of the discussion — only an attachment's API address is accepted
         "releaseImage" => Ok(e.release_image(u(&a, "session")?, s(&a, "url")?).await),
         // GitHub#471: the language of the back end's own words (menu, messages); the window decides it

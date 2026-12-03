@@ -218,7 +218,9 @@ export async function fetchProject(
   const items = new Map<string, Item>();
   for (let page = 0; ; page++) {
     if (page >= MAX_PROJECT_PAGES) throw new GitHubError('http', t('Project 分页超过 {max} 页，已停止', { max: MAX_PROJECT_PAGES }));
-    const data: GqlProjectResponse = await client.graphql<GqlProjectResponse>(PROJECT_ITEMS_QUERY, {
+    // GitHub#807: the board's page, for the log (an item's relation pages tag their own)
+    const pageClient = client.tagged({ stage: 'board-items', page: page + 1 });
+    const data: GqlProjectResponse = await pageClient.graphql<GqlProjectResponse>(PROJECT_ITEMS_QUERY, {
       owner: src.owner,
       number: src.number,
       after,
@@ -264,7 +266,7 @@ export async function fetchProject(
       if (node.isArchived || !node.content) continue;
       // GitHub#349: the relations belong to the same snapshot — a list that cannot be read to
       // its end fails this source's read (the previous snapshot stays), it is never stored short
-      const c = await withRelations(client, node.content);
+      const c = await withRelations(pageClient, node.content);
       const it = contentToItem(c, [readMembership(meta, node.id, node.fieldValues.nodes, node.updatedAt)], [src.key], now);
       if (it && !it.relations) throw new GitHubError('graphql', t('{item} 的关系没有读全', { item: `${it.repo}#${it.number}` }));
       if (it) items.set(it.key, serverAt !== null ? { ...it, seenAt: serverAt } : it);
@@ -418,15 +420,16 @@ export async function fetchRepo(
   const keep = historyKept(prev, now, loopLabel, pending) ? prev : null;
   const since = new Date(now - REPO_RECENT_DAYS * 86_400_000).toISOString();
   const [open, recent, closedPending, history] = await Promise.all([
-    client.restList<RestIssue>(`${base}?state=open&per_page=100`),
-    client.restList<RestIssue>(`${base}?state=all&since=${encodeURIComponent(since)}&per_page=100`),
+    // GitHub#807: each list under its own stage in the log
+    client.tagged({ stage: 'repo-open' }).restList<RestIssue>(`${base}?state=open&per_page=100`),
+    client.tagged({ stage: 'repo-recent' }).restList<RestIssue>(`${base}?state=all&since=${encodeURIComponent(since)}&per_page=100`),
     // GitHub's `labels` takes a comma-separated list (items carrying all of them): a name with a comma
     // in it cannot be asked for whole — GitHub would answer for its parts and never return an item
     // carrying the whole name (PR #481 review round 1). Such a name reads every closed item instead;
     // either answer is filtered here to the items really carrying the whole name.
-    pending && keep ? client.restList<RestIssue>(closedPendingPath(base, pending)) : Promise.resolve([] as RestIssue[]),
+    pending && keep ? client.tagged({ stage: 'repo-closed-pending' }).restList<RestIssue>(closedPendingPath(base, pending)) : Promise.resolve([] as RestIssue[]),
     // GitHub#718: the history read — every closed item, however old (it holds the closed pending ones too)
-    keep ? Promise.resolve([] as RestIssue[]) : client.restList<RestIssue>(`${base}?state=closed&per_page=100`),
+    keep ? Promise.resolve([] as RestIssue[]) : client.tagged({ stage: 'repo-closed' }).restList<RestIssue>(`${base}?state=closed&per_page=100`),
   ]);
   const carries = (r: RestIssue) => r.labels.some((l) => (typeof l === 'string' ? l : l.name).toLowerCase() === pending.toLowerCase());
   const listed = [...open, ...recent, ...closedPending.filter(carries), ...history];
@@ -487,7 +490,8 @@ export async function completeRepoItems(
   const wanted = [...items.values()].filter((it) => related.get(it.key) || todo(it));
   const missingId = wanted.find((it) => !it.nodeId);
   if (missingId) throw new GitHubError('http', t('{item} 缺少读关系要用的 id', { item: `${repo}#${missingId.number}` }));
-  const nodes = await fetchNodesBatch<GqlRelationFields & GqlViewerFields>(client, ISSUE_RELATIONS_BATCH_QUERY, wanted.map((it) => it.nodeId), batchSize);
+  // GitHub#807: one batch reads the relations and how the account stands to the item (subscription) alike
+  const nodes = await fetchNodesBatch<GqlRelationFields & GqlViewerFields>(client.tagged({ stage: 'relations' }), ISSUE_RELATIONS_BATCH_QUERY, wanted.map((it) => it.nodeId), batchSize);
   for (let i = 0; i < wanted.length; i++) {
     const it = wanted[i];
     const node = nodes[i];

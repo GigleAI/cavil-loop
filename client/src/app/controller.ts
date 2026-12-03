@@ -24,7 +24,7 @@ import { listedNow, moveTab, newestCopy, normalizeTabs, summarize, tabCheckDue, 
 import { countRepos, type BoardRepoCount } from '../data/newIssueBoards';
 import { clientIdKindProblem } from '../shared/appKind';
 import { DEFAULT_GITHUB_APP_CLIENT_ID, DEFAULT_OAUTH_CLIENT_ID, FOLLOW_UP_SYNC_MS, REREAD_READ_LIMIT_MS, SYNC_INTERVAL_MS, WATCH_EVERY_MS, WATCH_FALLBACK_MS, WATCH_GAP_MS, WATCH_QUIET_TICKS } from '../shared/config';
-import { Endpoints, GitHubClient, READ_RETRY_DELAYS_MS, ReadGate, backoffStep, sayFailure } from '../data/github';
+import { Endpoints, GitHubClient, READ_RETRY_DELAYS_MS, ReadGate, backoffStep, sayFailure, type SyncLogLine } from '../data/github';
 import { mergeSnapshots } from '../data/merge';
 import { syncRound, type ViewerTag } from '../data/sync';
 import { SendQueue } from '../data/sendQueue';
@@ -1662,7 +1662,9 @@ export class Controller {
 
   /** The whole inbox (every page); null threads = GitHub says it is unchanged since `activityEtag`. Throws when any page fails. */
   private async readInbox(client: GitHubClient): Promise<{ threads: Thread[] | null; etag: string; readAt: number; skew: number; pollSecs: number | null }> {
-    const first = await client.conditional('GET', ACTIVITY_PATH, this.activityEtag);
+    // GitHub#807: the log's stage (each page under its number)
+    client = client.tagged({ stage: 'notifications' });
+    const first = await client.tagged({ page: 1 }).conditional('GET', ACTIVITY_PATH, this.activityEtag);
     const local = this.now();
     // GitHub's clock minus this machine's (the Date header, whole seconds): a source's addition,
     // taken on this machine's clock, is compared with GitHub's times only after this correction.
@@ -1674,11 +1676,11 @@ export class Controller {
     if (first.status === 304) return { threads: null, etag: first.etag, readAt, skew, pollSecs: first.pollSecs };
     const raw: unknown[] = [];
     let page = first;
-    for (;;) {
+    for (let n = 2; ; n++) {
       if (!Array.isArray(page.body)) throw new GitHubError('http', t('GitHub 通知列表的回应不是数组'));
       raw.push(...page.body);
       if (!page.next) break;
-      page = await client.conditional('GET', page.next, null);
+      page = await client.tagged({ page: n }).conditional('GET', page.next, null);
     }
     return { threads: parseThreads(raw), etag: first.etag, readAt, skew, pollSecs: first.pollSecs };
   }
@@ -1688,7 +1690,7 @@ export class Controller {
     const api = this.deps.endpoints.api;
     if (!url.startsWith(`${api}/`)) return null;
     try {
-      return parseComment(await client.rest('GET', url.slice(api.length)));
+      return parseComment(await client.tagged({ stage: 'notifications', page: undefined }).rest('GET', url.slice(api.length)));
     } catch {
       return null;
     }
@@ -2553,7 +2555,7 @@ export class Controller {
       ...(budget ? { deadline: budget.signal } : {}),
     };
     // GitHub#733: every answer this client gets (sources, notifications, comments) is this round's progress
-    const client = this.client(session, run.signal, reads, this.roundBackend(run));
+    const client = this.client(session, run.signal, reads, this.roundBackend(run)).tagged({ round: ++this.logRounds, hand: run.hand !== null });
     const forceFull = new Set(
       [...this.deltaFails].filter(([key, f]) => f.epoch === (epochAtStart.get(key) ?? 0) && f.count >= DELTA_FAILS_MAX).map(([key]) => key),
     );
@@ -2736,8 +2738,19 @@ export class Controller {
 
   /** A GitHub client whose requests the back end signs for `session`; `reads`: the sync's own (GitHub#374). */
   private client(session: number, signal?: AbortSignal, reads?: ConstructorParameters<typeof GitHubClient>[4], via: Backend = this.backend): GitHubClient {
-    return new GitHubClient(this.deps.endpoints, null, proxyFetch(via, session), signal, reads);
+    return new GitHubClient(this.deps.endpoints, null, proxyFetch(via, session), signal, reads).tagged({}, this.syncLog);
   }
+
+  /**
+   * GitHub#807: every read's line goes to the back end, which checks and writes it (sync.log). Never
+   * waited for, never a failure of anything: straight to the back end, not through a round's
+   * progress-tracking one (a log write is not GitHub answering).
+   */
+  private readonly syncLog = (line: SyncLogLine): void => {
+    void this.backend.call('syncLog', { line }).catch(() => {});
+  };
+  /** GitHub#807: the sync rounds' count, for the log */
+  private logRounds = 0;
 
   /**
    * GitHub#374: is this source (as the addition `epoch`) still waiting for its next automatic read?

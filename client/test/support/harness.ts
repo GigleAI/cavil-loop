@@ -49,6 +49,8 @@ export interface HarnessOptions {
   retryClock?: 'virtual' | 'real';
   /** GitHub#802: one try of a read gives up after this many ms (the application: 15 s) */
   readAttemptMs?: number;
+  /** GitHub#807: the folder the sync log is written to (none: no log) */
+  logDir?: string;
 }
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
@@ -74,6 +76,7 @@ export class HarnessBackend implements Backend {
     if (o.keychainBin) args.push('--keychain-bin', o.keychainBin);
     if ((o.retryClock ?? 'virtual') === 'virtual') args.push('--virtual-retry-clock');
     if (o.readAttemptMs !== undefined) args.push('--read-attempt-ms', String(o.readAttemptMs));
+    if (o.logDir !== undefined) args.push('--log-dir', o.logDir);
     this.p = spawn(harnessBin(), args, { stdio: ['pipe', 'pipe', 'pipe'], ...(o.env ? { env: { ...process.env, ...o.env } } : {}) });
     let stderr = '';
     this.p.stderr.on('data', (d) => (stderr += String(d)));

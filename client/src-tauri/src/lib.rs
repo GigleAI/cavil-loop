@@ -470,6 +470,17 @@ pub fn run() {
             } else {
                 app.path().data_dir()?.join("Cavil Loop")
             };
+            // GitHub#807: the sync log — the system's log folder for the app (macOS ~/Library/Logs/<identifier>);
+            // a throw-away or test profile keeps it inside that profile. Not having one only means no log.
+            let logs = if throwaway.is_some() || (selection.test_mode && env.contains_key("CAVIL_CLIENT_USER_DATA")) { Ok(profile.join("logs")) } else { app.path().app_log_dir() };
+            match logs {
+                Ok(d) => {
+                    if let Err(e) = cavil_core::synclog::install(d) {
+                        eprintln!("cavil: sync log: {e}");
+                    }
+                }
+                Err(e) => eprintln!("cavil: no log folder: {e}"),
+            }
             let store = Arc::new(Store::open(&profile.join("cache.sqlite")).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?);
             #[cfg(desktop)]
             let update_store = store.clone();
