@@ -4978,6 +4978,14 @@ test('GitHub#231: 托管 asks in three paragraphs (four with the 「继续」 it
   expect(writes().slice(b1)).toEqual(autopilotWrites(138));
   // GitHub#633: the panel put itself away once the client accepted 托管
   await expect(page.getByTestId('detail')).toHaveCount(0);
+  // The re-read after the writes lands a moment later and the board sorts the item just written to the top of
+  // its column: card 139 moves down by a whole card. A click taken before that and pressed after it lands
+  // on whatever is there now (GitHub#815), so the move is waited for first.
+  const firstInColumnOf = (n: number) => page.evaluate((key) => {
+    const c = document.querySelector(`[data-testid="card"][data-key="${key}"]`);
+    return (c?.closest('[data-testid="column"]')?.querySelector('[data-testid="card"]') as HTMLElement | null)?.dataset.key ?? null;
+  }, `gigleai/cavil-loop#${n}`);
+  await expect.poll(() => firstInColumnOf(139), { timeout: 15_000 }).toBe('gigleai/cavil-loop#138');
   // another item: the button has no "…", one click writes, no dialog
   await card(page, 139).click();
   await expect(quick.getByTestId('autopilot')).toHaveText('托管（自动合并）Ctrl+Shift+C');
@@ -4987,6 +4995,7 @@ test('GitHub#231: 托管 asks in three paragraphs (four with the 「继续」 it
   await expect(page.getByTestId('confirm-dialog')).toHaveCount(0);
   expect(writes().slice(b2)).toEqual(autopilotWrites(139));
   await expect(page.getByTestId('detail')).toHaveCount(0);
+  await expect.poll(() => firstInColumnOf(139), { timeout: 15_000 }).toBe('gigleai/cavil-loop#139'); // the same move, this time 139 itself
   await card(page, 139).click();
 
   // ---- 2. the detail's iteration picker: current → upcoming nearest first → ended latest first ----
@@ -7398,40 +7407,59 @@ test('GitHub#322: a click on the reply card\'s free space types into the box; R 
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('confirm-dialog')).toHaveCount(0);
 
-  // ---- 7. the box grows with its text up to 40% of the panel, then scrolls; a long word wraps ----
-  const h0 = await reply.evaluate((el) => el.getBoundingClientRect().height);
-  await reply.fill(Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 行`).join('\n'));
-  const h10 = await reply.evaluate((el) => el.getBoundingClientRect().height);
-  expect(h10).toBeGreaterThan(h0);
-  expect(await reply.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true); // all ten lines show
+  // ---- 7. the box grows with its text up to its limit, then scrolls; a long word wraps ----
+  // The limit is 40% of the panel, or less when the discussion above would drop below its own least
+  // height (GitHub#804). How much that leaves depends on the engine (Linux WebKit draws the fields
+  // taller than Chromium), so the limit is measured here and every later check is made against it —
+  // no fixed number of pixels (GitHub#815).
+  const height = () => reply.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  const allShows = () => reply.evaluate((el) => el.scrollHeight <= el.clientHeight + 1);
+  const h0 = await height();
   await reply.fill(Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 行`).join('\n'));
   const panelH = await detail.evaluate((el) => el.clientHeight);
-  const hMax = await reply.evaluate((el) => el.getBoundingClientRect().height);
+  const hMax = await height();
+  expect(hMax).toBeGreaterThan(h0);
   expect(hMax).toBeLessThanOrEqual(Math.round(panelH * 0.4) + 1);
   expect(await reply.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  // the discussion above keeps at least its own least height (GitHub#804)
+  const discussion = await detail.evaluate((el) => {
+    const t = el.querySelector(':scope > .timeline') as HTMLElement;
+    return { h: t.getBoundingClientRect().height, least: parseFloat(getComputedStyle(t).minHeight) };
+  });
+  expect(discussion.least).toBeGreaterThan(0);
+  expect(discussion.h).toBeGreaterThanOrEqual(discussion.least - 1);
+  // a few lines: taller than the empty box, under the limit, every line shows
+  await reply.fill(Array.from({ length: 6 }, (_, i) => `第 ${i + 1} 行`).join('\n'));
+  const h6 = await height();
+  expect(h6).toBeGreaterThan(h0);
+  expect(h6).toBeLessThan(hMax);
+  expect(await allShows()).toBe(true);
   await reply.fill(`https://example.com/${'a'.repeat(600)}`);
   expect(await reply.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await reply.fill('');
-  expect(await reply.evaluate((el) => el.getBoundingClientRect().height)).toBeCloseTo(h0, 0);
+  expect(await height()).toBe(h0);
 
   // ---- 7b. a smaller window: the limit follows the panel as it is now (PR #325 review round 1); a dragged height stays ----
-  const height = () => reply.evaluate((el) => Math.round(el.getBoundingClientRect().height));
   const cap = async () => Math.round((await detail.evaluate((el) => el.clientHeight)) * 0.4);
   const size0 = page.viewportSize()!;
   await reply.fill(Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 行`).join('\n'));
   const tall = await height();
-  expect(tall).toBeGreaterThan(200); // it did grow to the limit of the big window
+  expect(tall).toBe(hMax); // it did grow to the limit of the big window
   await page.setViewportSize({ width: size0.width, height: 500 });
   await expect.poll(async () => (await height()) <= (await cap()) + 1).toBe(true);
   expect(await height()).toBeLessThan(tall);
   expect(await height()).toBeGreaterThanOrEqual(96);
   await page.setViewportSize(size0);
   await expect.poll(height).toBe(tall); // and back up with the window
-  // a narrower panel wraps more lines: the height is worked out again without typing
-  await reply.fill('字'.repeat(300));
+  // a narrower panel wraps more lines: the height is worked out again without typing. The text is short
+  // enough to stay under the limit at both widths, so it is the wrapping that is checked, not the limit
+  // (measured on 1280×800: 96 → 114 px in both engines; the narrow panel's limit is 137 px in Linux WebKit)
+  await reply.fill('字'.repeat(200));
   const wide = await height();
+  expect(await allShows()).toBe(true);
   await page.setViewportSize({ width: 700, height: size0.height });
   await expect.poll(height).toBeGreaterThan(wide);
+  expect(await allShows()).toBe(true);
   await page.setViewportSize(size0);
   await expect.poll(height).toBe(wide);
   // dragging the box's own corner: that height is the least it goes back to, typing does not undo it
