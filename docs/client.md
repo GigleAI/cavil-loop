@@ -266,6 +266,7 @@ Keys follow GitHub's web pages where they can. Press `?` for the full list (also
 | ⌘R | sync now (in a detail tab: re-read that item) |
 | ⌘, | open settings |
 | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 (Control and Command together; ⌥⌘1/2/3 and ⌘⇧1/2 work too) | board / table / dependency graph |
+| ⌃⌘4 / ⌃⌘5 (⌥⌘4/5 work too) | the table's 收件箱 (inbox) / 全部 (every item, no group picked) |
 | ⌘1 … ⌘9 | go to that tab (⌘1 is home) |
 | ⌘W | close the current tab |
 | ⌘F | find text on the page (the detail's discussion included; the search box is not touched); ↩ / ⇧↩ or ⌘G / ⌘⇧G next / previous, Esc closes |

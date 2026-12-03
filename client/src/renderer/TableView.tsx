@@ -24,6 +24,7 @@ import { RepoWebLink } from './RepoWebLink';
 import { t, tKey, zhKey } from '../shared/i18n';
 import { Verbatim, verbatimParts } from './Verbatim';
 import { useNarrow } from './narrow';
+import { keyText } from './shortcuts';
 
 /** a table column's heading, in the window's language */
 export function columnLabel(c: TableColumn): string {
@@ -1194,7 +1195,7 @@ export function TableView({
           {lists && (
             <>
               {/* GitHub#760: the list already shown, clicked again, goes back to the ordinary table (as 「全部」 does) */}
-              <button className={flat === 'inbox' ? 'slice on' : 'slice'} data-testid="slice-inbox" title={flat === 'inbox' ? t('再点一次回到全部条目') : t('等人处理的条目（数字只数这些），和 GitHub 通知里还没读的、和我有关的条目（有就亮小圆点）；只列「只看我的」范围内的')} onClick={() => api().setView({ table: { slice: flat === 'inbox' ? null : SLICE_INBOX } })}>
+              <button className={flat === 'inbox' ? 'slice on' : 'slice'} data-testid="slice-inbox" title={flat === 'inbox' ? t('再点一次回到全部条目') : t('{label}（{key}）', { label: t('等人处理的条目（数字只数这些），和 GitHub 通知里还没读的、和我有关的条目（有就亮小圆点）；只列「只看我的」范围内的'), key: keyText('viewInbox') })} onClick={() => api().setView({ table: { slice: flat === 'inbox' ? null : SLICE_INBOX } })}>
                 <span className="slice-name">{t('收件箱')}</span>{' '}
                 {/* GitHub#768: the number counts what waits on the human; GitHub notifications only light a dot next to it */}
                 <span className="slice-end">
@@ -1207,7 +1208,7 @@ export function TableView({
               </button>
               {/* the repository list hidden: its 「全部」 goes with it, so the way back to the ordinary table stays here */}
               {!table.slices && (
-                <button className={flat === null ? 'slice on' : 'slice'} data-testid="slice-all" title={t('回到普通表格，列出全部条目')} onClick={() => api().setView({ table: { slice: null } })}>
+                <button className={flat === null ? 'slice on' : 'slice'} data-testid="slice-all" title={t('{label}（{key}）', { label: t('回到普通表格，列出全部条目'), key: keyText('viewAll') })} onClick={() => api().setView({ table: { slice: null } })}>
                   <span className="slice-name">{t('全部')}</span> <span className="count">{items.length}</span>
                 </button>
               )}
@@ -1217,7 +1218,7 @@ export function TableView({
           {table.slices && (
           <>
           <div className="small muted">{t('仓库')}</div>
-          <button className={table.slice === null ? 'slice on' : 'slice'} data-testid="slice" data-value="" onClick={() => api().setView({ table: { slice: null } })}>
+          <button className={table.slice === null ? 'slice on' : 'slice'} data-testid="slice" data-value="" title={t('{label}（{key}）', { label: t('列出全部条目'), key: keyText('viewAll') })} onClick={() => api().setView({ table: { slice: null } })}>
             {t('全部')} <span className="count">{items.length}</span>
           </button>
           {table.slices.map((s) => (

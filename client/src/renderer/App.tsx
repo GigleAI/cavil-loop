@@ -23,6 +23,7 @@ import { ShortcutHelp } from './ShortcutHelp';
 import { FindBar } from './FindBar';
 import { closeFind, openFind, stepFind } from './findInPage';
 import { setCustomKeys, type CustomKeys } from './shortcuts';
+import { SLICE_INBOX } from '../data/inbox';
 import type { SettingsIntent } from './EmptyGuide';
 import { t } from '../shared/i18n';
 import { handBackFor } from '../shared/repoLabels';
@@ -391,11 +392,12 @@ export function App() {
     setPage('board');
     setBoardReq({ kind, seq: ++reqSeq.current, ...(draft ? { draft } : {}) });
   };
-  const toLayout = (layout: Layout) => {
+  // GitHub#813: `slice` also picks the table's group in the same step (收件箱, or null = 全部), so no other group flashes by
+  const toLayout = (layout: Layout, slice?: string | null) => {
     setHelp(false);
     show(HOME);
     setPage('board');
-    void api().setView({ layout });
+    void api().setView(slice === undefined ? { layout } : { layout, table: { slice } });
   };
   useShortcuts({
     search: () => toBoard('search'),
@@ -404,6 +406,9 @@ export function App() {
     viewBoard: () => toLayout('board'),
     viewTable: () => toLayout('table'),
     viewGraph: () => toLayout('graph'),
+    // GitHub#813: the table's 收件箱 / 全部 buttons' own action — always go there (no "click again to go back")
+    viewInbox: () => toLayout('table', SLICE_INBOX),
+    viewAll: () => toLayout('table', null),
     // also while a round runs: starts over, like the button (GitHub#217)
     sync: () => void api().restartSync(),
     settings: () => {

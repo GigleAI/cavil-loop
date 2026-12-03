@@ -31,6 +31,8 @@ export type ShortcutId =
   | 'viewBoard'
   | 'viewTable'
   | 'viewGraph'
+  | 'viewInbox'
+  | 'viewAll'
   | 'closeTab'
   | 'nextTab'
   | 'prevTab'
@@ -109,6 +111,10 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'viewBoard', scope: 'global', keys: layoutKeys('1'), label: zhKey('切到看板（在别的页面会先回到看板）') },
   { id: 'viewTable', scope: 'global', keys: layoutKeys('2'), label: zhKey('切到表格（在别的页面会先回到看板）') },
   { id: 'viewGraph', scope: 'global', keys: layoutKeys('3'), label: zhKey('切到依赖图（在别的页面会先回到看板）') },
+  // GitHub#813: the table's 收件箱 and its 全部 (no group picked), next to the layout keys — they are places to go too.
+  // Always "go there", not a switch: the 收件箱 button's "click again to go back" stays the mouse's.
+  { id: 'viewInbox', scope: 'global', keys: layoutKeys('4'), label: zhKey('切到收件箱（表格左栏的收件箱；在别的页面会先回到看板）') },
+  { id: 'viewAll', scope: 'global', keys: layoutKeys('5'), label: zhKey('切到全部条目（表格不选分组；在别的页面会先回到看板）') },
   // GitHub#397: detail tabs. On macOS ⌘W is the menu's own key (the shell hands it to the window, see App);
   // with no tab in front it closes the window, as before.
   { id: 'closeTab', scope: 'global', keys: [{ key: 'w', mod: true }], label: zhKey('关掉当前标签页（在首页时：macOS 关窗，别的系统不做事）') },

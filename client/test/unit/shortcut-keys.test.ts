@@ -21,6 +21,7 @@ import {
   repairKeys,
   resolve,
   setCustomKeys,
+  shortcutName,
   tableFor,
   type CustomKey,
   type CustomKeys,
@@ -147,7 +148,12 @@ describe('which keys are not taken', () => {
     });
   it('⌘⇧3 / ⌘⇧4 are refused on macOS only', () => {
     expect(keyProblem('viewTable', { key: '4', ...MS }, true)).not.toBeNull();
-    expect(changeKey({}, 'search', { key: '4', ...MS }, false).ok).toBe(true);
+    expect(keyProblem('search', { key: '4', ...MS }, false)).toBeNull();
+    // GitHub#813: elsewhere Ctrl+Shift+4 is 切到收件箱's own key now — refused only as a conflict with it
+    const r = changeKey({}, 'search', { key: '4', ...MS }, false);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.why).toContain(shortcutName('viewInbox'));
+    expect(changeKey({}, 'search', { key: '6', ...MS }, false).ok).toBe(true);
   });
   it('not a key at all: refused, nothing changes', () => {
     for (const bad of [null as unknown, 'a', { key: '' }, { key: 'A' }, { key: 'a', mod: 'yes' }, { key: ' ' }, []])
