@@ -504,6 +504,19 @@ test('GitHub#773: a listed PR brings its issue along in 「收件箱」 — fade
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:pending"] [data-testid="group-count"]')).toHaveText('2');
   await expect(page.getByTestId('slice-inbox-count')).toHaveText('2');
   await shot(page, '773-inbox-carried');
+  // GitHub#820: a grouped table's guide line (a 1px background on the title cell) lines up only with a grouped
+  // table's indent; the flat list draws none under its one head — the ordinary table grouped by status does
+  const guide = (sel: string) => page.$$eval(`${sel} [data-testid="row"] [data-testid="title-cell"]`, (cs) => cs.map((c) => getComputedStyle(c).backgroundImage));
+  const inboxGuides = await guide('[data-testid="group"][data-key="flat:inbox:pending"]');
+  expect(inboxGuides).toHaveLength(4);
+  expect(inboxGuides.every((b) => b === 'none')).toBe(true);
+  await page.evaluate(() => (window as any).cavil.setView({ table: { slice: null, groupBy: 'status' } }));
+  await expect(page.locator('[data-testid="row-no"]')).toHaveCount(0);
+  await expect.poll(async () => (await guide('[data-testid="group"]')).length).toBeGreaterThan(0);
+  const tableGuides = await guide('[data-testid="group"]');
+  expect(tableGuides.every((b) => b.startsWith('linear-gradient'))).toBe(true);
+  await page.getByTestId('slice-inbox').click();
+  await expect.poll(() => groupKeys(page, 'flat:inbox:pending')).toEqual(want);
 
   // 「PR 放在 issue 下」 off: the PRs alone, at the top level, as before
   await page.evaluate(() => (window as any).cavil.setView({ prsUnderIssues: false }));

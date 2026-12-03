@@ -999,7 +999,8 @@ export function TableView({
     return (
     <tbody
       key={g.key}
-      className={[inRepo ? 'in-repo' : '', heads ? 'grouped' : '', over === g.key ? 'drop-over' : ''].filter(Boolean).join(' ') || undefined}
+      // GitHub#820: 'grouped' draws the group's guide line, which lines up only with a grouped table's indent; a flat list (收件箱's one head) gets none
+      className={[inRepo ? 'in-repo' : '', grouping !== 'none' ? 'grouped' : '', over === g.key ? 'drop-over' : ''].filter(Boolean).join(' ') || undefined}
       data-testid="group"
       data-key={g.key}
       data-title={g.title}
