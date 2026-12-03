@@ -195,7 +195,7 @@ A click on a card or a table row opens its details in a panel floating on the ri
 - **The floating panel** is by default as wide as leaves the list behind about 15 characters of title, following the window (drag the left edge to change the width, which is then remembered; double-click the edge to go back to the default). It shows body, discussion, labels, assignees, iteration, status, milestone; a PR also has its checks and the merge button.
 - **Mermaid diagrams in a discussion** are drawn on this computer and shown as a picture (light / dark following the window); the source is folded under it in "流程图原文" (diagram source), where it can be copied and ⌘F finds it. A source with an error says the diagram could not be drawn and shows the source unfolded, with "在 GitHub 打开" (open on GitHub). The "预览" (preview) under the reply box does the same. The other blocks GitHub's web page draws itself (maps, 3D models) are not drawn by the client: they show as ordinary code blocks, with a line saying only GitHub's web page draws them.
 - **In the dependency graph** a click on a node only shows its summary; a double-click, or "打开详情" (open details) in the summary, opens the panel; a node outside the current sources has only the summary and "open on GitHub", no details.
-- **Tabs**: ⌘-click, right-click → "在新标签页打开" (open in new tab), or "在标签页打开" (open in tab) at the top right of the panel. The tabs sit in the window's top row (right of the logo), "首页" (home) being the board / table / graph, and scroll sideways when there are more than fit; ⌘1 … ⌘9 switch tabs. Open tabs come back after a restart.
+- **Tabs**: ⌘-click, right-click → "在新标签页打开" (open in new tab), or "在标签页打开" (open in tab) at the top right of the panel. The tabs sit in the window's top row (right of the logo), "首页" (home) being the board / table / graph, and scroll sideways when there are more than fit; ⌘4 … ⌘9 switch tabs (home counts as the first). Open tabs come back after a restart.
 - **Unsent text** in a reply box stays with its tab / panel when you switch away and back; closing a tab that holds unsent text asks first.
 
 </details>
@@ -266,8 +266,8 @@ Keys follow GitHub's web pages where they can. Press `?` for the full list (also
 | ⌘R | sync now (in a detail tab: re-read that item) |
 | ⌘, | open settings |
 | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 (Control and Command together; ⌥⌘1/2/3 and ⌘⇧1/2 work too) | board / table / dependency graph |
-| ⌃⌘4 / ⌃⌘5 (⌥⌘4/5 work too) | the table's 收件箱 (inbox) / 全部 (every item, no group picked) |
-| ⌘1 … ⌘9 | go to that tab (⌘1 is home) |
+| ⌘1 / ⌘2 / ⌘3 | the table's 收件箱 (inbox) / 最近完成 (recently done) / 全部 (every item, no group picked) |
+| ⌘4 … ⌘9 | go to the tab at that place (home counts as the first, ⌘9 is the last) |
 | ⌘W | close the current tab |
 | ⌘F | find text on the page (the detail's discussion included; the search box is not touched); ↩ / ⇧↩ or ⌘G / ⌘⇧G next / previous, Esc closes |
 | `L` / `A` / `M` / `R` in details | labels / assignees / milestone / jump to the reply box (with words selected in the discussion: quote them into it) |
@@ -279,7 +279,7 @@ Keys follow GitHub's web pages where they can. Press `?` for the full list (also
 Settings → "快捷键" (shortcuts), click "改" (change) on a row and press the new key; Esc cancels. One action gets one key, and its old keys stop working (for example "new issue" has `C` and ⌘N by default; after a change neither creates an issue any more). Changed rows are marked "已改" (changed); "恢复默认" (restore default) puts the old keys back, and "全部恢复默认" (restore all) at the top of the section does it for every row. The shortcut list (`?`) marks changed keys the same way, and its "在设置里改快捷键 →" (change shortcuts in Settings) link goes straight to the section. Changes stay on this computer.
 
 - **A clash is not saved**: when the new key is the key of another action that works at the same time, nothing is saved and the clash is named. Restoring one action whose default key another action now has is refused the same way: change or restore that other action first.
-- **Fixed keys**: Esc, ↩, the arrows, ⌘1 … ⌘9, ⌘W and the zoom keys. Keys the system or text editing uses are not taken either (⌘Q / ⌘H / ⌘M, ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z, and ⌘⇧3 / ⌘⇧4 / ⌘⇧5 on macOS). "Preview" in the reply box and the two buttons of the new-issue window need a key with ⌘.
+- **Fixed keys**: Esc, ↩, the arrows, ⌘4 … ⌘9, ⌘W and the zoom keys. Keys the system or text editing uses are not taken either (⌘Q / ⌘H / ⌘M, ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z, and ⌘⇧3 / ⌘⇧4 / ⌘⇧5 on macOS). "Preview" in the reply box and the two buttons of the new-issue window need a key with ⌘.
 - **A single key without ⌘** works only while the cursor is not in a text field; a detail action changed to such a key does nothing in the reply box or the discussion.
 - A saved key that cannot be used when the app starts (say a newer version gives another action the same default key) is set back to its default, and the settings page names it and says why.
 

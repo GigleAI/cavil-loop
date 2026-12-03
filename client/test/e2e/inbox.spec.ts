@@ -514,12 +514,13 @@ test('GitHub#773: a listed PR brings its issue along in 「收件箱」 — fade
   await app.close();
 });
 
-test('GitHub#813: ⌃⌘4 / ⌃⌘5 (Ctrl+Shift+4 / 5 elsewhere) go to 收件箱 / 全部 from any page — not while the shortcut list is up; the buttons say their keys', async () => {
+test('GitHub#813: ⌘1 / ⌘2 / ⌘3 (Ctrl+1 / 2 / 3 elsewhere) go to 收件箱 / 最近完成 / 全部 from any page, the discussion included — not while the shortcut list is up; the buttons say their keys', async () => {
   const { page, close } = await launchApp(env);
   await ready(page);
-  // the window under test is not a Mac: Ctrl+Shift+N, as the layout keys
-  const INBOX = 'Control+Shift+4';
-  const ALL = 'Control+Shift+5';
+  // the window under test is not a Mac: Ctrl+N
+  const INBOX = 'Control+1';
+  const DONE = 'Control+2';
+  const ALL = 'Control+3';
   const layoutNow = () => page.locator('[data-testid="layout"] button.on').getAttribute('data-value');
   const sliceNow = () => page.evaluate(async () => (await (window as any).cavil.get()).state.view.table.slice as string | null);
   const blur = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -538,10 +539,24 @@ test('GitHub#813: ⌃⌘4 / ⌃⌘5 (Ctrl+Shift+4 / 5 elsewhere) go to 收件箱
   await page.keyboard.press(INBOX);
   await page.waitForTimeout(200);
   await expect(page.getByTestId('slice-inbox')).toHaveClass(/on/);
-  // ⌃⌘5: 全部 — no group picked, every item
+  // ⌘2: 最近完成, and it stays there too
+  await page.keyboard.press(DONE);
+  await expect(page.getByTestId('slice-done')).toHaveClass(/on/);
+  await expect(page.getByTestId('slice-inbox')).not.toHaveClass(/on/);
+  expect(await sliceNow()).toBe('@done');
+  await page.keyboard.press(DONE);
+  await page.waitForTimeout(200);
+  expect(await sliceNow()).toBe('@done');
+  // from the board again: 最近完成 in one step
+  await page.locator('[data-testid="layout"] button[data-value="board"]').click();
+  await blur();
+  await page.keyboard.press(DONE);
+  await expect(page.getByTestId('slice-done')).toHaveClass(/on/);
+  expect(await layoutNow()).toBe('table');
+  // ⌘3: 全部 — no group picked, every item
   await page.keyboard.press(ALL);
   await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveClass(/on/);
-  await expect(page.getByTestId('slice-inbox')).not.toHaveClass(/on/);
+  await expect(page.getByTestId('slice-done')).not.toHaveClass(/on/);
   expect(await sliceNow()).toBeNull();
   await expect(page.getByTestId('list-line')).toHaveCount(0);
   // from a repository's group too
@@ -550,16 +565,22 @@ test('GitHub#813: ⌃⌘4 / ⌃⌘5 (Ctrl+Shift+4 / 5 elsewhere) go to 收件箱
   await blur();
   await page.keyboard.press(ALL);
   await expect.poll(sliceNow).toBeNull();
+  // the keys of the first version do nothing any more
+  await page.keyboard.press('Control+Shift+4');
+  await page.waitForTimeout(300);
+  expect(await sliceNow()).toBeNull();
 
   // ---- the tooltips name the keys ----
-  await expect(page.getByTestId('slice-inbox')).toHaveAttribute('title', /（Ctrl\+Shift\+4）$/);
-  await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveAttribute('title', /（Ctrl\+Shift\+5）$/);
+  await expect(page.getByTestId('slice-inbox')).toHaveAttribute('title', /（Ctrl\+1）$/);
+  await expect(page.getByTestId('slice-done')).toHaveAttribute('title', /（Ctrl\+2）$/);
+  await expect(page.locator('[data-testid="slice"][data-value=""]')).toHaveAttribute('title', /（Ctrl\+3）$/);
 
   // ---- the shortcut list up: the key does nothing; closed, it goes ----
   await page.keyboard.press('?');
   await expect(page.getByTestId('shortcut-help')).toBeVisible();
   const rows = await page.getByTestId('shortcut-help').getByTestId('shortcut-row').evaluateAll((rs) => rs.map((r) => r.getAttribute('data-id')));
-  expect(rows.slice(rows.indexOf('viewBoard'), rows.indexOf('viewBoard') + 5)).toEqual(['viewBoard', 'viewTable', 'viewGraph', 'viewInbox', 'viewAll']);
+  expect(rows.slice(rows.indexOf('viewBoard'), rows.indexOf('viewBoard') + 6)).toEqual(['viewBoard', 'viewTable', 'viewGraph', 'viewInbox', 'viewDone', 'viewAll']);
+  await expect(page.locator('[data-testid="shortcut-row"][data-id="tabAt"]')).toContainText('Ctrl4 … Ctrl9');
   await page.keyboard.press(INBOX);
   await page.waitForTimeout(300);
   await expect(page.getByTestId('shortcut-help')).toBeVisible();
@@ -577,6 +598,16 @@ test('GitHub#813: ⌃⌘4 / ⌃⌘5 (Ctrl+Shift+4 / 5 elsewhere) go to 收件箱
   await expect(page.getByTestId('tab-home')).toHaveAttribute('data-front', 'yes');
   await expect(page.getByTestId('table')).toBeVisible();
   await expect.poll(sliceNow).toBeNull();
+
+  // ---- from inside the discussion of a detail tab: the frame passes the key on ----
+  await page.getByTestId('tab').first().click();
+  await expect(page.getByTestId('tab-home')).toHaveAttribute('data-front', 'no');
+  const frameEl = page.getByTestId('timeline-frame');
+  await expect(frameEl).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
+  await page.frameLocator('[data-testid="timeline-frame"]').locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press(DONE);
+  await expect(page.getByTestId('tab-home')).toHaveAttribute('data-front', 'yes');
+  await expect(page.getByTestId('slice-done')).toHaveClass(/on/);
 
   // ---- from the settings page: back to the board page, in 收件箱 ----
   await page.getByTestId('open-settings').click();

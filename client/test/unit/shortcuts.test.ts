@@ -10,6 +10,9 @@ const idle: KeyContext = { signedIn: true, layer: 'none', typing: 'none', mac: t
 /** a digit's key as a US layout reports it with Shift / ⌥ held (GitHub#442: matched by `code`, not by this) */
 const SHIFTED_DIGIT: Record<string, string> = { '1': '!', '2': '@', '3': '#', '4': '$', '5': '%' };
 const ALT_DIGIT: Record<string, string> = { '1': '¡', '2': '™', '3': '£', '4': '¢', '5': '∞' };
+// GitHub#813: what the plain ⌘ / Ctrl digit keys do — the table's three lists, then the tab at that place
+const PLAIN: Record<string, string> = { '1': 'viewInbox', '2': 'viewDone', '3': 'viewAll', '4': 'tabAt', '5': 'tabAt', '6': 'tabAt', '7': 'tabAt', '8': 'tabAt', '9': 'tabAt' };
+const DIGIT_IDS = Object.entries(PLAIN);
 /** the event a spec describes, with ⌘ (mac) or Ctrl — as the browser reports it, `code` included */
 const eventOf = (spec: KeySpec, mod: 'meta' | 'ctrl' = 'meta'): KeyLike => {
   const digit = /^[0-9]$/.test(spec.key);
@@ -132,10 +135,13 @@ describe('resolve: who gets the key', () => {
       for (const ch of ['c', 'C', 'a', 'h', 'e']) expect(resolve(key(ch), ctx), `${where}: ${ch}`).toBeNull();
       expect(resolve(key('n', { metaKey: true }), ctx), `${where}: ⌘N`).toBe('newIssue');
       expect(resolve(key('n', { ctrlKey: true }), ctx), `${where}: Ctrl+N`).toBe('newIssue');
-      // GitHub#442: the layouts are ⌘⇧1/2/3 now, ⌘1…⌘9 pick a tab — both ⌘ keys, so they act in a field too
-      for (const [d, id] of [['1', 'viewBoard'], ['2', 'viewTable'], ['3', 'viewGraph'], ['4', 'viewInbox'], ['5', 'viewAll']] as const) {
+      // GitHub#442: the layouts are ⌘⇧1/2/3 now, ⌘N picks a tab — both ⌘ keys, so they act in a field too.
+      // GitHub#813: ⌘1/2/3 are the table's lists, ⌘4…⌘9 still pick a tab; ⌘⇧4/5 are nobody's again
+      for (const [d, id] of [['1', 'viewBoard'], ['2', 'viewTable'], ['3', 'viewGraph']] as const)
         expect(resolve(key(SHIFTED_DIGIT[d], { metaKey: true, shiftKey: true, code: `Digit${d}` }), ctx), `${where}: ⌘⇧${d}`).toBe(id);
-        expect(resolve(key(d, { metaKey: true }), ctx), `${where}: ⌘${d}`).toBe('tabAt');
+      for (const d of ['4', '5']) expect(resolve(key(SHIFTED_DIGIT[d], { metaKey: true, shiftKey: true, code: `Digit${d}` }), ctx), `${where}: ⌘⇧${d}`).toBeNull();
+      for (const [d, id] of DIGIT_IDS) {
+        expect(resolve(key(d, { metaKey: true }), ctx), `${where}: ⌘${d}`).toBe(id);
         expect(resolve(key(d), ctx), `${where}: ${d}`).toBeNull();
       }
     }
@@ -227,7 +233,7 @@ describe('resolve: who gets the key', () => {
     expect(keysOf('newIssueAutopilot')).toBe(keysOf('autopilot'));
   });
   it('GitHub#433: the keys the discussion frame passes on are exactly those of FRAME_IDS, and each resolves to its own id', () => {
-    expect([...FRAME_IDS]).toEqual(['reply', 'closeIssue', 'handBack', 'autopilot', 'blocked', 'tabAt', 'sync', 'find', 'findNext', 'findPrev']);
+    expect([...FRAME_IDS]).toEqual(['reply', 'closeIssue', 'handBack', 'autopilot', 'blocked', 'viewInbox', 'viewDone', 'viewAll', 'tabAt', 'sync', 'find', 'findNext', 'findPrev']);
     expect([...FRAME_FORWARD]).toEqual([
       { key: 'r', mod: false, shift: false, alt: false },
       { key: 'x', mod: true, shift: true, alt: false },
@@ -235,7 +241,7 @@ describe('resolve: who gets the key', () => {
       { key: 'c', mod: true, shift: true, alt: false },
       // GitHub#434: "等前置…"
       { key: 'b', mod: true, shift: true, alt: false },
-      // GitHub#442: ⌘1 … ⌘9 pick a tab from inside the discussion too
+      // GitHub#442: ⌘1 … ⌘9 act from inside the discussion too (GitHub#813: ⌘1/2/3 the table's lists, ⌘4 … ⌘9 a tab)
       ...['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => ({ key: k, mod: true, shift: false, alt: false })),
       // GitHub#442: ⌘R — in a detail tab it reads that item again
       { key: 'r', mod: true, shift: false, alt: false },
@@ -280,13 +286,15 @@ describe('keys on screen', () => {
     expect(keyText('viewTable', true)).toBe('⌃⌘2');
     expect(keyText('viewBoard', false)).toBe('Ctrl+Shift+1');
     expect(keyText('viewTable', false)).toBe('Ctrl+Shift+2');
-    // GitHub#813: 收件箱 / 全部 go on in the same run
-    expect(keyText('viewInbox', true)).toBe('⌃⌘4');
-    expect(keyText('viewInbox', false)).toBe('Ctrl+Shift+4');
-    expect(keyText('viewAll', true)).toBe('⌃⌘5');
-    expect(keyText('viewAll', false)).toBe('Ctrl+Shift+5');
-    expect(keyText('tabAt', true)).toBe('⌘1 … ⌘9');
-    expect(keyText('tabAt', false)).toBe('Ctrl+1 … Ctrl+9');
+    // GitHub#813: 收件箱 / 最近完成 / 全部 on ⌘1 / ⌘2 / ⌘3, the tabs keep ⌘4 … ⌘9
+    expect(keyText('viewInbox', true)).toBe('⌘1');
+    expect(keyText('viewInbox', false)).toBe('Ctrl+1');
+    expect(keyText('viewDone', true)).toBe('⌘2');
+    expect(keyText('viewDone', false)).toBe('Ctrl+2');
+    expect(keyText('viewAll', true)).toBe('⌘3');
+    expect(keyText('viewAll', false)).toBe('Ctrl+3');
+    expect(keyText('tabAt', true)).toBe('⌘4 … ⌘9');
+    expect(keyText('tabAt', false)).toBe('Ctrl+4 … Ctrl+9');
     // GitHub#413 / #433
     expect(keyText('closeIssue', true)).toBe('⌘⇧X');
     expect(keyText('closeIssue', false)).toBe('Ctrl+Shift+X');
@@ -299,8 +307,9 @@ describe('keys on screen', () => {
 });
 
 describe('GitHub#442: ⌘1 … ⌘9 and ⌘⇧1/2/3', () => {
-  it('⌘N picks the tab at N: one shortcut, the digit that matched says which', () => {
-    for (let n = 1; n <= 9; n++) {
+  it('⌘N picks the tab at N: one shortcut, the digit that matched says which (GitHub#813: from 4 on)', () => {
+    for (const [d, id] of DIGIT_IDS.slice(0, 3)) expect(resolveKey(key(d, { metaKey: true, code: `Digit${d}` }), idle)?.id, `⌘${d}`).toBe(id);
+    for (let n = 4; n <= 9; n++) {
       const hit = resolveKey(key(String(n), { metaKey: true, code: `Digit${n}` }), idle);
       expect(hit?.id).toBe('tabAt');
       expect(hit?.spec.key).toBe(String(n));
@@ -313,10 +322,12 @@ describe('GitHub#442: ⌘1 … ⌘9 and ⌘⇧1/2/3', () => {
     // US: ⌘⇧1 reports "!"; some systems report "1"; a French layout reports "&" for ⌘1 and "1" for ⌘⇧1
     expect(resolve(key('!', { metaKey: true, shiftKey: true, code: 'Digit1' }), idle)).toBe('viewBoard');
     expect(resolve(key('1', { metaKey: true, shiftKey: true, code: 'Digit1' }), idle)).toBe('viewBoard');
-    expect(resolve(key('&', { metaKey: true, code: 'Digit1' }), idle)).toBe('tabAt');
-    expect(resolveKey(key('é', { ctrlKey: true, code: 'Digit2' }), { ...idle, mac: false })?.spec.key).toBe('2');
+    expect(resolve(key('&', { metaKey: true, code: 'Digit1' }), idle)).toBe('viewInbox');
+    expect(resolve(key('é', { ctrlKey: true, code: 'Digit2' }), { ...idle, mac: false })).toBe('viewDone');
+    expect(resolveKey(key('(', { ctrlKey: true, code: 'Digit5' }), { ...idle, mac: false })?.spec.key).toBe('5');
     // the number pad counts as its digit
-    expect(resolveKey(key('3', { metaKey: true, code: 'Numpad3' }), idle)?.spec.key).toBe('3');
+    expect(resolveKey(key('6', { metaKey: true, code: 'Numpad6' }), idle)?.spec.key).toBe('6');
+    expect(resolve(key('3', { metaKey: true, code: 'Numpad3' }), idle)).toBe('viewAll');
     // no code reported (a forwarded key from the discussion frame): the key text decides
     expect(resolveKey(key('4', { metaKey: true }), idle)?.spec.key).toBe('4');
     // another key that reports a digit's text is not that digit
@@ -361,24 +372,24 @@ describe('GitHub#465: macOS takes ⌘⇧3 for its screenshot', () => {
 describe('GitHub#492: ⌃⌘1/2/3 are the layout keys on macOS', () => {
   const mac: KeyContext = { signedIn: true, layer: 'none', typing: 'none', mac: true };
   const other: KeyContext = { ...mac, mac: false };
-  // GitHub#813: ⌃⌘4 / ⌃⌘5 (收件箱 / 全部) are the same kind of key
-  const LAYOUT = [['1', 'viewBoard'], ['2', 'viewTable'], ['3', 'viewGraph'], ['4', 'viewInbox'], ['5', 'viewAll']] as const;
+  const LAYOUT = [['1', 'viewBoard'], ['2', 'viewTable'], ['3', 'viewGraph']] as const;
   it('on macOS ⌃⌘N switches the layout — never "the tab at N", from a field and the reply box too', () => {
     for (const [d, id] of LAYOUT)
       for (const ctx of [mac, { ...mac, typing: 'other' as const }, { ...mac, typing: 'reply' as const }, { ...mac, page: 'settings' as const }])
         expect(resolveKey(key(d, { metaKey: true, ctrlKey: true, code: `Digit${d}` }), ctx)?.id, `⌃⌘${d} ${JSON.stringify(ctx)}`).toBe(id);
   });
-  it('the old keys still act on macOS, unnamed; plain ⌘N still picks a tab', () => {
+  it('the old keys still act on macOS, unnamed; plain ⌘N is the plain ⌘ key (GitHub#813: ⌘1/2/3 the table\'s lists)', () => {
     for (const [d, id] of LAYOUT) {
       expect(resolve(key(ALT_DIGIT[d], { metaKey: true, altKey: true, code: `Digit${d}` }), mac), `⌥⌘${d}`).toBe(id);
       expect(resolve(key(SHIFTED_DIGIT[d], { metaKey: true, shiftKey: true, code: `Digit${d}` }), mac), `⌘⇧${d}`).toBe(id);
-      expect(resolveKey(key(d, { metaKey: true, code: `Digit${d}` }), mac)?.id, `⌘${d}`).toBe('tabAt');
+      expect(resolveKey(key(d, { metaKey: true, code: `Digit${d}` }), mac)?.id, `⌘${d}`).toBe(PLAIN[d]);
       // a lone ⌃ still counts as the ⌘ key on macOS, as before
-      expect(resolveKey(key(d, { ctrlKey: true, code: `Digit${d}` }), mac)?.id, `⌃${d}`).toBe('tabAt');
+      expect(resolveKey(key(d, { ctrlKey: true, code: `Digit${d}` }), mac)?.id, `⌃${d}`).toBe(PLAIN[d]);
     }
   });
   it('⌃⌘ is a key of its own on macOS: no plain ⌘ shortcut takes it', () => {
-    for (const d of ['6', '9']) expect(resolve(key(d, { metaKey: true, ctrlKey: true, code: `Digit${d}` }), mac), `⌃⌘${d}`).toBeNull();
+    // GitHub#813: ⌃⌘4 / ⌃⌘5 were 收件箱 / 全部 for a while; nobody's again
+    for (const d of ['4', '5', '6', '9']) expect(resolve(key(d, { metaKey: true, ctrlKey: true, code: `Digit${d}` }), mac), `⌃⌘${d}`).toBeNull();
     expect(resolve(key('r', { metaKey: true, ctrlKey: true }), mac)).toBeNull();
     expect(resolve(key('n', { metaKey: true, ctrlKey: true }), mac)).toBeNull();
     expect(resolve(key('Z', { metaKey: true, ctrlKey: true, shiftKey: true }), mac)).toBeNull();
@@ -389,7 +400,7 @@ describe('GitHub#492: ⌃⌘1/2/3 are the layout keys on macOS', () => {
   it('elsewhere nothing changes: Ctrl+Shift+N is the layout, Ctrl + Super + N stays what it was', () => {
     for (const [d, id] of LAYOUT) {
       expect(resolve(key(SHIFTED_DIGIT[d], { ctrlKey: true, shiftKey: true, code: `Digit${d}` }), other)).toBe(id);
-      expect(resolveKey(key(d, { metaKey: true, ctrlKey: true, code: `Digit${d}` }), other)?.id).toBe('tabAt');
+      expect(resolveKey(key(d, { metaKey: true, ctrlKey: true, code: `Digit${d}` }), other)?.id).toBe(PLAIN[d]);
     }
     expect(resolve(key('r', { metaKey: true, ctrlKey: true }), other)).toBe('sync');
   });
@@ -405,10 +416,11 @@ describe('GitHub#492: ⌃⌘1/2/3 are the layout keys on macOS', () => {
 
 describe('GitHub#492: a key the discussion frame reports keeps ⌘ and ⌃ apart', () => {
   const mac: KeyContext = { signedIn: true, layer: 'none', typing: 'none', mac: true };
-  it('⌃⌘1 from the frame is ⌃⌘1, never ⌘1; ⌘1 / ⌃1 stay the tab key', () => {
+  it('⌃⌘1 from the frame is ⌃⌘1, never ⌘1; ⌘1 / ⌃1 stay the plain ⌘ key (GitHub#813: 收件箱; ⌘4 a tab)', () => {
     expect(resolve(frameEvent('1', true, false, 'Digit1', true, true), mac)).toBe('viewBoard');
-    expect(resolve(frameEvent('1', true, false, 'Digit1', true, false), mac)).toBe('tabAt');
-    expect(resolve(frameEvent('1', true, false, 'Digit1', false, true), mac)).toBe('tabAt');
+    expect(resolve(frameEvent('1', true, false, 'Digit1', true, false), mac)).toBe('viewInbox');
+    expect(resolve(frameEvent('1', true, false, 'Digit1', false, true), mac)).toBe('viewInbox');
+    expect(resolve(frameEvent('4', true, false, 'Digit4', true, false), mac)).toBe('tabAt');
     expect(resolve(frameEvent('r', true, false, 'KeyR', true, true), mac)).toBeNull();
   });
   it('a message without the two (or with values that disagree with "⌘ or ⌃") stands for ⌘ alone, as before', () => {
@@ -420,28 +432,32 @@ describe('GitHub#492: a key the discussion frame reports keeps ⌘ and ⌃ apart
   });
 });
 
-describe('GitHub#813: 收件箱 and 全部 keys', () => {
+describe('GitHub#813: ⌘1 / ⌘2 / ⌘3 go to 收件箱 / 最近完成 / 全部', () => {
   const mac: KeyContext = { signedIn: true, layer: 'none', typing: 'none', mac: true };
   const other: KeyContext = { ...mac, mac: false };
-  it('act on every signed-in page, from a field too; not before signing in', () => {
-    for (const ctx of [mac, { ...mac, typing: 'other' as const }, { ...mac, page: 'settings' as const }]) {
-      expect(resolve(key('4', { metaKey: true, ctrlKey: true, code: 'Digit4' }), ctx)).toBe('viewInbox');
-      expect(resolve(key('5', { metaKey: true, ctrlKey: true, code: 'Digit5' }), ctx)).toBe('viewAll');
+  it('act on every signed-in page, from a field and the reply box too; not before signing in', () => {
+    for (const ctx of [mac, { ...mac, typing: 'other' as const }, { ...mac, typing: 'reply' as const }, { ...mac, page: 'settings' as const }])
+      for (const [d, id] of DIGIT_IDS.slice(0, 3)) expect(resolve(key(d, { metaKey: true, code: `Digit${d}` }), ctx), `⌘${d} ${JSON.stringify(ctx)}`).toBe(id);
+    for (const [d, id] of DIGIT_IDS.slice(0, 3)) expect(resolve(key(d, { ctrlKey: true, code: `Digit${d}` }), other), `Ctrl+${d}`).toBe(id);
+    expect(resolve(key('1', { metaKey: true, code: 'Digit1' }), { ...mac, signedIn: false })).toBeNull();
+  });
+  it('the keys of the first version (⌃⌘4 / ⌃⌘5 and their unnamed twins, Ctrl+Shift+4 / 5) are nobody\'s', () => {
+    for (const d of ['4', '5']) {
+      expect(resolve(key(d, { metaKey: true, ctrlKey: true, code: `Digit${d}` }), mac), `⌃⌘${d}`).toBeNull();
+      expect(resolve(key(ALT_DIGIT[d], { metaKey: true, altKey: true, code: `Digit${d}` }), mac), `⌥⌘${d}`).toBeNull();
+      expect(resolve(key(SHIFTED_DIGIT[d], { ctrlKey: true, shiftKey: true, code: `Digit${d}` }), other), `Ctrl+Shift+${d}`).toBeNull();
     }
-    expect(resolve(key('$', { ctrlKey: true, shiftKey: true, code: 'Digit4' }), other)).toBe('viewInbox');
-    expect(resolve(key('%', { ctrlKey: true, shiftKey: true, code: 'Digit5' }), other)).toBe('viewAll');
-    expect(resolve(key('4', { metaKey: true, ctrlKey: true, code: 'Digit4' }), { ...mac, signedIn: false })).toBeNull();
   });
   it('while the shortcut list, a dialog or a picker is up they do nothing (the layer keeps its keys)', () => {
     for (const layer of ['help', 'dialog', 'picker'] as const) {
-      expect(resolve(key('4', { metaKey: true, ctrlKey: true, code: 'Digit4' }), { ...mac, layer }), layer).toBeNull();
-      expect(resolve(key('%', { ctrlKey: true, shiftKey: true, code: 'Digit5' }), { ...other, layer }), layer).toBeNull();
+      expect(resolve(key('1', { metaKey: true, code: 'Digit1' }), { ...mac, layer }), layer).toBeNull();
+      expect(resolve(key('2', { ctrlKey: true, code: 'Digit2' }), { ...other, layer }), layer).toBeNull();
     }
   });
-  it('sit right after the three layout keys in the one table, and can be changed', () => {
+  it('sit right after the three layout keys in the one table, and can be changed; the tab keys stay fixed', () => {
     const ids = SHORTCUTS.map((s) => s.id);
-    expect(ids.slice(ids.indexOf('viewBoard'), ids.indexOf('viewBoard') + 5)).toEqual(['viewBoard', 'viewTable', 'viewGraph', 'viewInbox', 'viewAll']);
-    expect(customizable('viewInbox')).toBe(true);
-    expect(customizable('viewAll')).toBe(true);
+    expect(ids.slice(ids.indexOf('viewBoard'), ids.indexOf('viewBoard') + 6)).toEqual(['viewBoard', 'viewTable', 'viewGraph', 'viewInbox', 'viewDone', 'viewAll']);
+    for (const id of ['viewInbox', 'viewDone', 'viewAll'] as const) expect(customizable(id), id).toBe(true);
+    expect(customizable('tabAt')).toBe(false);
   });
 });

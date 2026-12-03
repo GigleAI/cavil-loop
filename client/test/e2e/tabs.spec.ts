@@ -222,20 +222,22 @@ test('GitHub#442: a click opens the floating panel, ⌘ / Ctrl + click or the ri
   await shot(page, '449-01-running-dark');
   await page.emulateMedia({ colorScheme: 'light' });
 
-  // ⌘1 … ⌘9: ⌘1 is home, ⌘N the (N-1)th tab, ⌘9 the last one; past the last tab nothing moves
-  await page.keyboard.press('Control+3');
-  await expect(tab(page, B)).toHaveAttribute('data-front', 'yes');
+  // ⌘4 … ⌘9: ⌘N the tab at place N, 首页 being the first, ⌘9 the last one; past the last tab nothing moves.
+  // GitHub#813: ⌘1 / ⌘2 / ⌘3 go to the table's 收件箱 / 最近完成 / 全部 — the home tab comes forward with it
+  await page.keyboard.press('Control+4');
+  await expect(tab(page, C)).toHaveAttribute('data-front', 'yes');
   await page.keyboard.press('Control+1');
   await expect(home(page)).toHaveAttribute('data-front', 'yes');
   await page.keyboard.press('Control+9');
   await expect(tab(page, C)).toHaveAttribute('data-front', 'yes');
   await page.keyboard.press('Control+2');
-  await expect(tab(page, A)).toHaveAttribute('data-front', 'yes');
+  await expect(home(page)).toHaveAttribute('data-front', 'yes');
+  await tab(page, A).click();
   await page.keyboard.press('Control+6');
   await page.waitForTimeout(200);
   await expect(tab(page, A)).toHaveAttribute('data-front', 'yes');
-  // ⌘1 … ⌘9 no longer switch the layout: the table stays the home tab's layout
-  await page.keyboard.press('Control+1');
+  await page.keyboard.press('Control+3');
+  await expect(home(page)).toHaveAttribute('data-front', 'yes');
   await expect(page.getByTestId('table')).toBeVisible();
 
   // a click on a tab brings it to the front; the keys go round, home included
@@ -424,8 +426,10 @@ test('GitHub#442: ⌘R in a detail tab reads that item again — from the detail
   const app = await launchApp(env);
   const page = app.page;
   await signIn(page);
-  await row(page, B).click({ button: 'middle' });
-  await row(page, A).click({ modifiers: ['Control'] });
+  // GitHub#813: a third tab after A, so ⌘4 (the tab at place 4 — 首页, B, A, C) has somewhere to go
+  for (const n of [B, A, C]) await row(page, n).click({ button: 'middle' });
+  expect(await order(page)).toEqual([B, A, C]);
+  await tab(page, A).click();
   await expect(detail(page)).toHaveAttribute('data-key', K(A));
   const frameEl = page.getByTestId('timeline-frame');
   await expect(frameEl).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
@@ -455,7 +459,7 @@ test('GitHub#442: ⌘R in a detail tab reads that item again — from the detail
   await page.keyboard.press('Control+r');
   await expect.poll(() => detailReads(A)).toBeGreaterThan(before);
   await settle();
-  expect(await tabs(page).count()).toBe(2);
+  expect(await tabs(page).count()).toBe(3);
 
   // the home tab keeps "sync now": no detail is mounted, no detail is read
   await home(page).click();
@@ -478,7 +482,7 @@ test('GitHub#442: ⌘R in a detail tab reads that item again — from the detail
     { what: 'number pad ⌘1 with NumLock off ("End")', ev: { key: 'End', code: 'Numpad1', ctrlKey: true }, front: HOME_KEY },
     { what: 'a key that is no digit typing "1"', ev: { key: '1', code: 'KeyQ', ctrlKey: true }, front: K(A) },
     { what: '"1" with no key position reported', ev: { key: '1', code: '', ctrlKey: true }, front: HOME_KEY },
-    { what: 'Digit2 typing "1" (the key position decides)', ev: { key: '1', code: 'Digit2', ctrlKey: true }, front: K(B) },
+    { what: 'Digit4 typing "1" (the key position decides)', ev: { key: '1', code: 'Digit4', ctrlKey: true }, front: K(C) },
     { what: 'a named key on no digit position ("End", the End key)', ev: { key: 'End', code: 'End', ctrlKey: true }, front: K(A) },
     { what: '⌘⌥1 (Mac-only key, this is Linux)', ev: { key: '1', code: 'Digit1', ctrlKey: true, altKey: true }, front: K(A) },
     { what: '⌘⇧1 is the layout key, never a tab key from the discussion', ev: { key: '!', code: 'Digit1', ctrlKey: true, shiftKey: true }, front: 'layout' },
@@ -486,8 +490,10 @@ test('GitHub#442: ⌘R in a detail tab reads that item again — from the detail
     { what: 'composing (an input method)', ev: { key: '1', code: 'Digit1', ctrlKey: true, isComposing: true }, front: K(A) },
     { what: 'real press: Ctrl+1', press: 'Control+1', front: HOME_KEY },
     { what: 'real press: Ctrl+number pad 1', press: 'Control+Numpad1', front: HOME_KEY },
-    { what: 'real press: Ctrl+number pad 2', press: 'Control+Numpad2', front: K(B) },
-    { what: 'real press: Ctrl+9 (the last tab)', press: 'Control+9', front: K(A) },
+    { what: 'real press: Ctrl+number pad 4', press: 'Control+Numpad4', front: K(C) },
+    // GitHub#813: ⌘2 is 最近完成 — the home tab, from the discussion too
+    { what: 'real press: Ctrl+2', press: 'Control+2', front: HOME_KEY },
+    { what: 'real press: Ctrl+9 (the last tab)', press: 'Control+9', front: K(C) },
   ];
   const frontNow = async () => ((await home(page).getAttribute('data-front')) === 'yes' ? HOME_KEY : (await page.locator('[data-testid="tab"][data-front="yes"]').getAttribute('data-key'))!);
   const outcome = async (where: 'window' | 'discussion', s: Shape) => {
@@ -510,7 +516,7 @@ test('GitHub#442: ⌘R in a detail tab reads that item again — from the detail
     const inDiscussion = await outcome('discussion', s);
     if (s.front === 'layout') {
       // ⌘⇧1 in the window is "switch to the board layout" (it brings the home tab forward); the discussion forwards
-      // only ⌘1 … ⌘9, ⌘R and its own keys — so the tab stays. Two different shortcuts, judged by the one rule.
+      // only ⌘1 … ⌘9 (GitHub#813: the table's lists and the tabs), ⌘R and its own keys — so the tab stays. Two different shortcuts, judged by the one rule.
       expect({ what: s.what, inWindow, inDiscussion }).toEqual({ what: s.what, inWindow: HOME_KEY, inDiscussion: K(A) });
     } else expect({ what: s.what, inWindow, inDiscussion }).toEqual({ what: s.what, inWindow: s.front, inDiscussion: s.front });
   }
@@ -564,9 +570,11 @@ test('GitHub#492: on a Mac ⌃⌘1/2/3 switch the layout — in the window; in t
     // before GitHub#492 the discussion reported "⌘ or ⌃" only and the window read it back as ⌘2: tab B came forward
     { what: '⌃⌘2', ev: { key: '2', code: 'Digit2', metaKey: true, ctrlKey: true }, window: HOME_KEY, discussion: K(A) },
     { what: '⌃⌘1', ev: { key: '1', code: 'Digit1', metaKey: true, ctrlKey: true }, window: HOME_KEY, discussion: K(A) },
-    { what: '⌘2', ev: { key: '2', code: 'Digit2', metaKey: true }, window: K(B), discussion: K(B) },
+    // GitHub#813: ⌘2 is 最近完成 (the home tab comes forward), ⌘9 still the last tab
+    { what: '⌘2', ev: { key: '2', code: 'Digit2', metaKey: true }, window: HOME_KEY, discussion: HOME_KEY },
     { what: '⌘1', ev: { key: '1', code: 'Digit1', metaKey: true }, window: HOME_KEY, discussion: HOME_KEY },
-    { what: '⌃2 (a lone ⌃ is the ⌘ key, as before)', ev: { key: '2', code: 'Digit2', ctrlKey: true }, window: K(B), discussion: K(B) },
+    { what: '⌃2 (a lone ⌃ is the ⌘ key, as before)', ev: { key: '2', code: 'Digit2', ctrlKey: true }, window: HOME_KEY, discussion: HOME_KEY },
+    { what: '⌘4 (no fourth tab: nothing)', ev: { key: '4', code: 'Digit4', metaKey: true }, window: K(A), discussion: K(A) },
     { what: '⌃⌘9 (no ⌃⌘ key of its own: nothing)', ev: { key: '9', code: 'Digit9', metaKey: true, ctrlKey: true }, window: K(A), discussion: K(A) },
   ];
   for (const s of shapes) {

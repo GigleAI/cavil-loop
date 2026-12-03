@@ -23,7 +23,7 @@ import { ShortcutHelp } from './ShortcutHelp';
 import { FindBar } from './FindBar';
 import { closeFind, openFind, stepFind } from './findInPage';
 import { setCustomKeys, type CustomKeys } from './shortcuts';
-import { SLICE_INBOX } from '../data/inbox';
+import { SLICE_DONE, SLICE_INBOX } from '../data/inbox';
 import type { SettingsIntent } from './EmptyGuide';
 import { t } from '../shared/i18n';
 import { handBackFor } from '../shared/repoLabels';
@@ -392,7 +392,7 @@ export function App() {
     setPage('board');
     setBoardReq({ kind, seq: ++reqSeq.current, ...(draft ? { draft } : {}) });
   };
-  // GitHub#813: `slice` also picks the table's group in the same step (收件箱, or null = 全部), so no other group flashes by
+  // GitHub#813: `slice` also picks the table's group in the same step (收件箱 / 最近完成, or null = 全部), so no other group flashes by
   const toLayout = (layout: Layout, slice?: string | null) => {
     setHelp(false);
     show(HOME);
@@ -406,8 +406,9 @@ export function App() {
     viewBoard: () => toLayout('board'),
     viewTable: () => toLayout('table'),
     viewGraph: () => toLayout('graph'),
-    // GitHub#813: the table's 收件箱 / 全部 buttons' own action — always go there (no "click again to go back")
+    // GitHub#813: the table's 收件箱 / 最近完成 / 全部 buttons' own action — always go there (no "click again to go back")
     viewInbox: () => toLayout('table', SLICE_INBOX),
+    viewDone: () => toLayout('table', SLICE_DONE),
     viewAll: () => toLayout('table', null),
     // also while a round runs: starts over, like the button (GitHub#217)
     sync: () => void api().restartSync(),
@@ -424,7 +425,7 @@ export function App() {
       if (float && page === 'board') return void closeTab(FLOAT);
       return false;
     },
-    // GitHub#442: ⌘1 … ⌘9, as in a browser (⌘1 = 首页, ⌘9 = the last tab)
+    // GitHub#442: ⌘N, as in a browser (首页 counts as 1, ⌘9 = the last tab); GitHub#813: only ⌘4 … ⌘9 now
     tabAt: (spec) => {
       const to = tabAt(tabKeys, Number(spec.key));
       if (to === null || !tabKeys.length) return false;

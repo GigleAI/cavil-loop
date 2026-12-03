@@ -32,6 +32,7 @@ export type ShortcutId =
   | 'viewTable'
   | 'viewGraph'
   | 'viewInbox'
+  | 'viewDone'
   | 'viewAll'
   | 'closeTab'
   | 'nextTab'
@@ -72,7 +73,7 @@ export type ShortcutId =
   | 'findBarPrev'
   | 'findBarClose';
 
-/** `range`: the keys are one run (⌘1 … ⌘9), shown on screen as its first and last key */
+/** `range`: the keys are one run (⌘4 … ⌘9), shown on screen as its first and last key */
 export type Shortcut = { id: ShortcutId; scope: Scope; keys: KeySpec[]; label: string; range?: boolean };
 
 const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -111,17 +112,20 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'viewBoard', scope: 'global', keys: layoutKeys('1'), label: zhKey('切到看板（在别的页面会先回到看板）') },
   { id: 'viewTable', scope: 'global', keys: layoutKeys('2'), label: zhKey('切到表格（在别的页面会先回到看板）') },
   { id: 'viewGraph', scope: 'global', keys: layoutKeys('3'), label: zhKey('切到依赖图（在别的页面会先回到看板）') },
-  // GitHub#813: the table's 收件箱 and its 全部 (no group picked), next to the layout keys — they are places to go too.
-  // Always "go there", not a switch: the 收件箱 button's "click again to go back" stays the mouse's.
-  { id: 'viewInbox', scope: 'global', keys: layoutKeys('4'), label: zhKey('切到收件箱（表格左栏的收件箱；在别的页面会先回到看板）') },
-  { id: 'viewAll', scope: 'global', keys: layoutKeys('5'), label: zhKey('切到全部条目（表格不选分组；在别的页面会先回到看板）') },
+  // GitHub#813: the table's left column top to bottom — 收件箱, 最近完成, 全部 (no group picked) — on ⌘1 / ⌘2 / ⌘3, the
+  // maintainer's choice (they took the first three tab keys, see tabAt). Always "go there", not a switch: the buttons'
+  // "click again to go back" stays the mouse's.
+  { id: 'viewInbox', scope: 'global', keys: [{ key: '1', mod: true }], label: zhKey('切到收件箱（表格左栏的收件箱；在别的页面会先回到看板）') },
+  { id: 'viewDone', scope: 'global', keys: [{ key: '2', mod: true }], label: zhKey('切到最近完成（表格左栏的最近完成；在别的页面会先回到看板）') },
+  { id: 'viewAll', scope: 'global', keys: [{ key: '3', mod: true }], label: zhKey('切到全部条目（表格不选分组；在别的页面会先回到看板）') },
   // GitHub#397: detail tabs. On macOS ⌘W is the menu's own key (the shell hands it to the window, see App);
   // with no tab in front it closes the window, as before.
   { id: 'closeTab', scope: 'global', keys: [{ key: 'w', mod: true }], label: zhKey('关掉当前标签页（在首页时：macOS 关窗，别的系统不做事）') },
   { id: 'nextTab', scope: 'global', keys: [{ key: ']', mod: true, shift: true }], label: zhKey('下一个标签页') },
   { id: 'prevTab', scope: 'global', keys: [{ key: '[', mod: true, shift: true }], label: zhKey('上一个标签页') },
-  // GitHub#442: as in a browser — ⌘1 is the leftmost tab (首页), ⌘9 always the last one
-  { id: 'tabAt', scope: 'global', keys: DIGITS.map((key) => ({ key, mod: true })), range: true, label: zhKey('切到第几个标签页（1 是首页，9 是最后一个；只有首页时不做事）') },
+  // GitHub#442: as in a browser — the key's digit is the tab's place, 首页 being the first, ⌘9 always the last one.
+  // GitHub#813: ⌘1 … ⌘3 went to the table's lists above; ⌘4 … ⌘9 keep their places.
+  { id: 'tabAt', scope: 'global', keys: DIGITS.slice(3).map((key) => ({ key, mod: true })), range: true, label: zhKey('切到第几个标签页（首页算第 1 个，4 是第 4 个，9 是最后一个；没有那么多时不做事）') },
   { id: 'labels', scope: 'detail', keys: [{ key: 'l' }], label: zhKey('设置标签') },
   { id: 'milestone', scope: 'detail', keys: [{ key: 'm' }], label: zhKey('设置里程碑') },
   // GitHub#711: A, as on GitHub's own issue page
@@ -200,7 +204,7 @@ export type CustomKeys = Partial<Record<ShortcutId, CustomKey>>;
 export type DroppedKey = { id: string; name: string; why: string };
 
 /**
- * Shortcuts whose keys stay as they are: Esc / ↩ / the arrows (the same everywhere), ⌘1 … ⌘9 (one run of keys,
+ * Shortcuts whose keys stay as they are: Esc / ↩ / the arrows (the same everywhere), ⌘4 … ⌘9 (one run of keys,
  * by position), ⌘W (the macOS menu's own key, it never goes through `resolve` there).
  */
 export const FIXED_KEYS: ReadonlySet<ShortcutId> = new Set<ShortcutId>([
@@ -515,7 +519,7 @@ export function resolve(e: KeyLike, ctx: KeyContext): ShortcutId | null {
   return resolveKey(e, ctx)?.id ?? null;
 }
 
-/** `resolve`, with the key that matched (GitHub#442: ⌘1…⌘9 are one shortcut, the digit says which tab) */
+/** `resolve`, with the key that matched (GitHub#442: ⌘4…⌘9 are one shortcut, the digit says which tab) */
 export function resolveKey(e: KeyLike, ctx: KeyContext): { id: ShortcutId; spec: KeySpec } | null {
   if (composing(e)) return null;
   if (!ctx.signedIn) return null;
@@ -587,7 +591,9 @@ export function shownKeys(s: Shortcut, mac: boolean = isMac()): KeySpec[] {
  * built from this table into its text), and a forwarded key may only end in one of these ids
  * (keyboard.ts, frameKey) — every other key stays inside the frame (PR #171).
  */
-export const FRAME_IDS: readonly ShortcutId[] = ['reply', 'closeIssue', 'handBack', 'autopilot', 'blocked', 'tabAt', 'sync', 'find', 'findNext', 'findPrev'];
+// GitHub#813: the three list keys sit right before tabAt, so the default keys keep their order ⌘1 … ⌘9 (FRAME_FORWARD,
+// and with it the frame script's text and hash, is unchanged)
+export const FRAME_IDS: readonly ShortcutId[] = ['reply', 'closeIssue', 'handBack', 'autopilot', 'blocked', 'viewInbox', 'viewDone', 'viewAll', 'tabAt', 'sync', 'find', 'findNext', 'findPrev'];
 
 /**
  * Which keys may come from the discussion frame (GitHub#487): a key with ⌘ / Ctrl, or the key of 跳到回复框
