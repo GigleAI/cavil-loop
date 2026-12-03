@@ -6796,31 +6796,54 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
 
 # 托管合并检查用的「在用的复盘经验文件」（GitHub#811）：照派工读取（find_project_prompt_file）的规则，在给定提交上
 # 按 project_prompt_rels 的顺序取第一份存在且不为空的 lessons.md。结果放 AP_LESSONS（仓库内相对路径；空 = 没有选中的）。
-# 每个候选只认两种明确答案往下找：404（不存在）、普通文件且大小为 0（空文件，派工读到空内容也继续找）；普通文件且大小
-# 大于 0 就选中它。其他任何结果（请求失败、目录、链接、子模块、大小缺失或不是非负整数、提交为空）→ AP_LESSONS 为空：
-# 不认任何经验文件，所有路径照常比清单——读不到绝不放行。派工读的是目标分支、这里判的是 PR 最新提交：只放行「修改」，
-# 新建 / 删除候选（会换掉选中的那份）本身照常比清单，所以合并后派工读的仍是这一份
+# 读的是 git 树本身（GraphQL：每个候选所在目录的树条目，带文件模式和大小），一次请求读全部候选。不用内容接口：它会把
+# 仓库内的链接解引用、把目标报成普通文件（PR #817 代码复审第 1 轮），分不出「真的空文件」和「指向空文件的链接」。
+# 每个候选只认三种明确答案：目录不存在或目录里没有这个名字 → 看下一个；普通文件（模式 100644 / 100755）且大小为 0 →
+# 看下一个（派工读到空内容也继续找）；普通文件且大小大于 0 → 选中。其他任何结果（请求失败、回答带 errors、缺字段、
+# 链接、子模块、目录、同名条目不止一个、大小不是非负整数、提交为空）→ AP_LESSONS 为空：不认任何经验文件，所有路径照常
+# 比清单——读不到绝不放行。派工读的是目标分支、这里判的是 PR 最新提交：只放行「修改」，新建 / 删除候选（会换掉选中的
+# 那份）本身照常比清单，所以合并后派工读的仍是这一份。派工那边遇到链接会读到链接文字、当成非空选中它；这里一律不认，
+# 只会多交人，不会多放行
+AUTOPILOT_LESSONS_JQ='
+    if (.errors // null) != null or (.data.repository | type) != "object" then ""
+    else .data.repository as $r
+      | reduce range(0; $rels | length) as $i ({done: false, pick: ""};
+          if .done then . else
+            $rels[$i] as $p | ($p | split("/") | last) as $b | ("d\($i)") as $k
+            | (if ($r | has($k) | not) then "other"
+               elif $r[$k] == null then "absent"
+               elif ($r[$k] | type) != "object" or ($r[$k].entries | type) != "array" then "other"
+               else [$r[$k].entries[] | select(type == "object" and .name == $b)] as $m
+                 | if ($m | length) == 0 then "absent"
+                   elif ($m | length) > 1 then "other"
+                   else $m[0] as $x | ($x.object | if type == "object" then .byteSize else null end) as $sz
+                     | if ($x.mode == 33188 or $x.mode == 33261) and $x.type == "blob"
+                          and ($sz | type) == "number" and $sz >= 0 and $sz == ($sz | floor)
+                       then (if $sz > 0 then "file" else "empty" end)
+                       else "other" end
+                   end
+               end) as $kind
+            | if $kind == "file" then {done: true, pick: $p}
+              elif $kind == "other" then {done: true, pick: ""}
+              else . end
+          end)
+      | .pick
+    end'
 autopilot_lessons_pick() {   # <提交>
-    local sha="$1" rel out rc errf kind
+    local sha="$1" rel i=0 out rels q decl="" sel="" args=()
     AP_LESSONS=""
     [[ "$sha" =~ ^[0-9a-f]{7,64}$ ]] || return 0
-    errf=$(mktemp) || return 0
+    case "$REPO" in */*) ;; *) return 0 ;; esac
     while IFS= read -r rel; do
-        rc=0; out=$(gh api "repos/$REPO/contents/$rel?ref=$sha" 2>"$errf") || rc=$?
-        if [ "$rc" -ne 0 ]; then
-            grep -q 'HTTP 404' "$errf" && continue
-            break
-        fi
-        kind=$(printf '%s' "$out" | jq -r 'if type == "object" and .type == "file" and (.size | type) == "number"
-                and .size >= 0 and .size == (.size | floor) then (if .size > 0 then "file" else "empty" end)
-                else "other" end' 2>/dev/null) || kind=other
-        case "$kind" in
-            file) AP_LESSONS="$rel"; break ;;
-            empty) continue ;;
-            *) break ;;
-        esac
+        decl="$decl,\$e$i:String!"; sel="$sel d$i:object(expression:\$e$i){...T}"
+        args+=(-f "e$i=$sha:${rel%/*}"); i=$((i + 1))
     done < <(project_prompt_rels lessons.md)
-    rm -f "$errf"
+    rels=$(project_prompt_rels lessons.md | jq -Rsc 'split("\n") | map(select(. != ""))') || return 0
+    q="query cavilLessons(\$owner:String!,\$name:String!$decl){repository(owner:\$owner,name:\$name){$sel}} fragment T on Tree{entries{name mode type object{... on Blob{byteSize}}}}"
+    out=$(gh api graphql -f query="$q" -f owner="${REPO%%/*}" -f name="${REPO#*/}" "${args[@]}" 2>/dev/null) || return 0
+    AP_LESSONS=$(printf '%s' "$out" | jq -r --argjson rels "$rels" "$AUTOPILOT_LESSONS_JQ" 2>/dev/null) || AP_LESSONS=""
+    # 选中的必须正好是候选之一（防回答被改形后拿到别的值）
+    printf '%s\n' "$rels" | jq -e --arg p "$AP_LESSONS" 'index($p) != null' >/dev/null 2>&1 || AP_LESSONS=""
     return 0
 }
 

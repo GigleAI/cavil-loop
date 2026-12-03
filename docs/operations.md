@@ -1298,8 +1298,9 @@ other listed files only the others are named. No setting is needed.
   old-directory copy when both old and new exist, say) and the other prompt files next to it are matched as before.
 - Only a modification counts: adding, removing, renaming or copying a lessons file changes which copy the dispatch reads,
   and is matched as before.
-- When the state of one of these candidates cannot be read (a failed request, a directory or a link), no lessons file
-  counts and everything is matched as before — never let through because it could not be read.
+- Only regular files count: when a candidate is a link (even one pointing at a regular file), a directory or a submodule,
+  or its state cannot be read, no lessons file counts and everything is matched as before — never let through because
+  it could not be read.
 - The cost: the lessons file goes into every later dispatch and review prompt. With this, lessons changed by an autopilot
   PR reach later agents without a human reading them; the autopilot reviewer is the only check. A project whose own review
   rules keep a separate hand-to-a-human list that includes `.agents/` has to follow up on its own.

@@ -113,7 +113,7 @@ CONF
     EVN=0
     echo '{}' > "$GD/items.json"; echo '{}' > "$GD/labels.json"; echo '{}' > "$GD/events.json"
     echo '{}' > "$GD/comments.json"; echo '{"maint":"admin","helper":"read"}' > "$GD/perms.json"
-    echo '{}' > "$GD/checks.json"; echo '{}' > "$GD/files.json"; echo '{}' > "$GD/contents.json"; echo loop-bot > "$GD/me"
+    echo '{}' > "$GD/checks.json"; echo '{}' > "$GD/files.json"; echo '{}' > "$GD/trees.json"; echo loop-bot > "$GD/me"
 }
 jset() { local f="$GD/$1" e="$2"; shift 2; jq "$@" "$e" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
 ev() {   # <n> <labeled|unlabeled> <标签> <操作人>
@@ -691,13 +691,14 @@ LN=".agents/skills/cavil-loop/prompts/lessons.md"
 LO=".agents/skills/coding-agent-work-loop/prompts/lessons.md"
 LO2=".agents/skills/coding-agent-workflow/prompts/lessons.md"
 LC=".coding-agent/prompts/lessons.md"
-contents_reads() { n_calls "^gh api $R/contents/"; }
+lessons_reads() { n_calls "^gh api graphql -f query=query cavilLessons"; }
 m() { printf '{"filename":"%s","status":"modified"}' "$1"; }   # 一条「修改」记录
-# 一轮真实轮询：<改动记录 JSON 数组> <PR 最新提交上候选的状态 {"<路径>": 大小 | <原样的响应>}，没写的 = 404> [配置行…]
+# 一轮真实轮询：<改动记录 JSON 数组> <PR 最新提交上候选的 git 树条目 {"<路径>": 大小（普通文件）| <原样的条目>}，
+# 没写的 = 不存在> [配置行…]
 lessons_run() {
     local fj="$1" cj="$2"; shift 2
     fresh "${@:-$ON}"; happy; files "$fj"
-    jset contents.json '.[$h] = ($c | map_values(if type == "number" then {type: "file", size: .} else . end))' --arg h "$H1" --argjson c "$cj"
+    jset trees.json '.[$h] = $c' --arg h "$H1" --argjson c "$cj"
     tick
     if [ "$(merged)" = 1 ]; then echo merge
     elif [ "$(has_label pending/human)" = yes ]; then echo human
@@ -717,7 +718,7 @@ predict_l() {   # <在用的经验文件（空 = 不给）> <文件>
 
 got=$(lessons_run "[$(m "$LN")]" "{\"$LN\": 120}")
 chk "只有新目录一份、PR 只改它的内容 → 照常合并" "$got" merge
-chk "  到达性 · 这一轮读了候选的状态（决定时 + 合并前各一次）" "$(contents_reads)" 2
+chk "  到达性 · 这一轮读了候选的 git 树（决定时 + 合并前各一次）" "$(lessons_reads)" 2
 chk "  验算命令（--lessons）与真实轮询一致" "$(predict_l "$LN" "$LN")" "$got"
 chk "  验算命令不给 --lessons → 拦（和今天一样）" "$(predict_l "" "$LN")" human
 
@@ -755,27 +756,38 @@ $(m .agents/skills/cavil-loop/prompts/review.extra.md)|同目录的其他提示�
 $(m "sub/$LN")|子目录里的同名文件
 CASES
 
-fresh "$ON"; happy; files "[$(m "$LN")]"; : > "$GD/F_contents_${LN//\//_}"
-jset contents.json '.[$h] = {($p): {type: "file", size: 120}}' --arg h "$H1" --arg p "$LN"
+fresh "$ON"; happy; files "[$(m "$LN")]"; : > "$GD/F_graphql_lessons"
+jset trees.json '.[$h] = {($p): 120}' --arg h "$H1" --arg p "$LN"
 tick
-chk "读候选状态失败（502）→ 交人，不合并" "$(merged)/$(has_label pending/human)" "0/yes"
-fresh "$ON"; happy; files "[$(m "$LO")]"; : > "$GD/F_contents_${LN//\//_}"
-jset contents.json '.[$h] = {($p): {type: "file", size: 80}}' --arg h "$H1" --arg p "$LO"
+chk "读候选的 git 树失败（502）→ 交人，不合并" "$(merged)/$(has_label pending/human)" "0/yes"
+fresh "$ON"; happy; files "[$(m "$LN")]"
+printf '{"data":{"repository":{"d0":{"entries":[{"name":"lessons.md","mode":33188,"type":"blob","object":{"byteSize":120}}]}}},"errors":[{"message":"x"}]}' > "$GD/raw_graphql_lessons"
 tick
-chk "排在前面的候选读失败 → 不往下找，后面那份也不放行" "$(merged)/$(has_label pending/human)" "0/yes"
-chk "是目录（响应是数组）→ 交人" "$(lessons_run "[$(m "$LO")]" "{\"$LN\": [], \"$LO\": 80}")" human
-chk "是链接 → 交人" "$(lessons_run "[$(m "$LO")]" "{\"$LN\": {\"type\":\"symlink\",\"size\":5}, \"$LO\": 80}")" human
-chk "缺大小 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"type\":\"file\"}}")" human
-chk "大小不是整数 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"type\":\"file\",\"size\":\"120\"}}")" human
-chk "PR 最新提交上一份都没有（全 404）→ 交人" "$(lessons_run "[$(m "$LN")]" '{}')" human
+chk "回答带 errors（哪怕数据看着齐）→ 交人" "$(merged)/$(has_label pending/human)" "0/yes"
+fresh "$ON"; happy; files "[$(m "$LO")]"
+printf '{"data":{"repository":{"d1":{"entries":[{"name":"lessons.md","mode":33188,"type":"blob","object":{"byteSize":80}}]}}}}' > "$GD/raw_graphql_lessons"
+tick
+chk "回答缺了排在前面的候选那一项 → 不当成不存在，后面那份也不放行" "$(merged)/$(has_label pending/human)" "0/yes"
+# 复审第 1 轮的例子：新目录那份是指向空文件的链接（内容接口会把它报成大小 0 的普通文件），旧目录那份有内容
+chk "新目录那份是链接（指向空文件）、PR 改旧目录那份 → 交人" \
+    "$(lessons_run "[$(m "$LO")]" "{\"$LN\": {\"mode\":40960,\"type\":\"blob\",\"object\":{\"byteSize\":17}}, \"$LO\": 80}")" human
+chk "新目录那份是链接（指向有内容的文件）、PR 改它 → 交人" \
+    "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"mode\":40960,\"type\":\"blob\",\"object\":{\"byteSize\":17}}}")" human
+chk "可执行的普通文件（100755）→ 照常认，合并" \
+    "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"mode\":33261,\"type\":\"blob\",\"object\":{\"byteSize\":17}}}")" merge
+chk "是目录 → 交人" "$(lessons_run "[$(m "$LO")]" "{\"$LN\": {\"mode\":16384,\"type\":\"tree\",\"object\":{}}, \"$LO\": 80}")" human
+chk "是子模块 → 交人" "$(lessons_run "[$(m "$LO")]" "{\"$LN\": {\"mode\":57344,\"type\":\"commit\",\"object\":null}, \"$LO\": 80}")" human
+chk "缺大小 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"mode\":33188,\"type\":\"blob\",\"object\":{}}}")" human
+chk "大小不是整数 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"mode\":33188,\"type\":\"blob\",\"object\":{\"byteSize\":\"120\"}}}")" human
+chk "PR 最新提交上一份都没有 → 交人" "$(lessons_run "[$(m "$LN")]" '{}')" human
 
 fresh "$ON"; happy
 tick
-chk "PR 没碰任何候选 → 不读候选状态，照常合并" "$(merged)/$(contents_reads)" "1/0"
+chk "PR 没碰任何候选 → 不读候选的 git 树，照常合并" "$(merged)/$(lessons_reads)" "1/0"
 fresh; happy; files "[$(m "$LN")]"
-jset contents.json '.[$h] = {($p): {type: "file", size: 120}}' --arg h "$H1" --arg p "$LN"
+jset trees.json '.[$h] = {($p): 120}' --arg h "$H1" --arg p "$LN"
 tick
-chk "没配清单：改经验文件照旧合并，不读候选状态" "$(merged)/$(contents_reads)" "1/0"
+chk "没配清单：改经验文件照旧合并，不读候选的 git 树" "$(merged)/$(lessons_reads)" "1/0"
 
 # 派工读取（find_project_prompt_file：git 读 origin/main）和合并检查（GitHub 接口读 PR 最新提交）用同一组候选状态，
 # 选中的必须是同一份。派工那边每份写不同的内容，按读到的内容认出是哪一份；合并检查那边逐个候选试「只改它」，合并了的就是选中的
