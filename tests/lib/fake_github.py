@@ -11,6 +11,9 @@ Invoked as `gh` (via a tiny wrapper on PATH). State lives in $FAKE_GH_DIR:
   files.json      {"<pr>": [ {filename, previous_filename?} ]}   PR 详情的 changed_files 默认按它算（items 里可另写，
                   "__missing__" = 缺这个字段）；raw_pulls_<n>_files 文件 = 原样当作文件列表的响应（GitHub#337）
   checks.json     {"<sha>": {"check_runs": [...], "statuses": [...]}}
+  trees.json      {"<sha>": {"<path>": <bytes> | <tree entry without name>}}  GraphQL `cavilLessons` (GitHub#811): each
+                  `d<i>: object(expression: "<sha>:<dir>")` gets the entries listed under that dir (a number = a regular
+                  file of that size); no entry under a dir = null. F_graphql_lessons fails it; raw_graphql_lessons = verbatim answer
   edits.json      {"<pr>": [ {editedAt, deletedAt, diff, editor?} ]}  正文修改历史，倒序（GraphQL userContentEdits；
                   查询里写 issueOrPullRequest 时 issue 的也按编号从这里取，GitHub#391）
   review_comments.json / reviews.json  {"<pr>": [...]}  PR 行内评论 / review（GitHub#391；没有 = 空）
@@ -391,6 +394,28 @@ if path == "user":
     if os.path.exists(p("F_user")):
         fail("HTTP 502: injected failure (user)")
     emit({"login": me()})
+
+if path == "graphql" and "cavilLessons" in fields.get("query", ""):
+    # 托管合并检查读候选经验文件所在目录的 git 树（GitHub#811），见文件头 trees.json
+    if os.path.exists(p("F_graphql_lessons")):
+        fail("HTTP 502: injected failure (graphql lessons)")
+    if os.path.exists(p("raw_graphql_lessons")):
+        sys.stdout.write(open(p("raw_graphql_lessons")).read())
+        sys.exit(0)
+    _repo = {}
+    for _k, _v in fields.items():
+        if not (_k.startswith("e") and _k[1:].isdigit()):
+            continue
+        _sha, _, _dir = _v.partition(":")
+        _ents = []
+        for _path, _spec in sorted(load("trees.json", {}).get(_sha, {}).items()):
+            if _path.rpartition("/")[0] != _dir:
+                continue
+            _e = {"mode": 33188, "type": "blob", "object": {"byteSize": _spec}} if isinstance(_spec, int) else dict(_spec)
+            _e["name"] = _path.rpartition("/")[2]
+            _ents.append(_e)
+        _repo["d" + _k[1:]] = {"entries": _ents} if _ents else None
+    emit({"data": {"repository": _repo}})
 
 if path == "graphql" and "ClosedEvent" in fields.get("query", ""):
     # 关闭事件是谁关的（GitHub#656）：node(id) → ClosedEvent.closer。events.json 里事件的 "closer" 原样给出
