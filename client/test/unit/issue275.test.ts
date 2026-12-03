@@ -426,7 +426,8 @@ describe('what a row says after its title under a repository heading (GitHub#275
     const guest = item('o/other', 7, { kind: 'pr', linkedPrs: [], refIssues: [host.key], milestone: { title: 'M', dueOn: null } });
     const view = { ...DEFAULT_VIEW, prsUnderIssues: true, table: { ...DEFAULT_TABLE, groupBy: 'milestone' as const, sliceByRepo: true, slice: null, hierarchy: false, columns: ['title' as const] } };
     const html = renderToStaticMarkup(createElement(TableView, { items: [host, guest, sameNo], projects: [P], view, today: TODAY, now: Date.parse('2026-11-03T00:00:00Z'), onOpen: () => {} }));
-    const rows = [...html.matchAll(/data-testid="row" data-key="([^"]+)"[\s\S]*?data-testid="row-ref">([^<]*)</g)].map((m) => [m[1], m[2]]);
+    // GitHub#812: the ref is two pieces (repository, number); compare its text with the tags taken out
+    const rows = [...html.matchAll(/data-testid="row" data-key="([^"]+)"[\s\S]*?data-testid="row-ref">([\s\S]*?<span class="ref-num">[^<]*<\/span>)/g)].map((m) => [m[1], m[2].replace(/<[^>]*>/g, '')]);
     expect(rows.sort()).toEqual([
       ['o/host#10', '#10'],
       ['o/host#7', '#7'],

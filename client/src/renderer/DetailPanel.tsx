@@ -43,6 +43,7 @@ import { prStatusIcons, type PrTone } from './prStatus';
 import { getLang, t, tKey, zhKey } from '../shared/i18n';
 import { tNode } from './tNode';
 import { Verbatim, saidParts, verbatimParts } from './Verbatim';
+import { ItemRef } from './ItemRef';
 
 // Chinese keys, shown with tKey
 const METHOD_LABEL: Record<MergeMethod, string> = { merge: zhKey('合并提交（merge commit）'), squash: zhKey('压成一个提交（squash）'), rebase: zhKey('变基（rebase）') };
@@ -1716,9 +1717,7 @@ export function DetailPanel({
         {/* a detail shown from this run's memory (GitHub#229) is older than the board: the board's draft mark wins until it is read again */}
         <span className="head-info">
         <KindBadge kind={item.kind} state={item.state} reason={item.stateReason} isDraft={detail?.pr && fromCache === null ? detail.pr.isDraft : (item.isDraft ?? detail?.pr?.isDraft ?? null)} />
-        <span className="ref">
-          <Verbatim from="github">{item.repo}</Verbatim> #{item.number}
-        </span>
+        <ItemRef className="ref" repo={item.repo} number={item.number} />
         {/* GitHub#229: author and assignees moved up from the field rows, to keep the head short */}
         <span className="head-people" data-testid="detail-people">
           <span className="sep">·</span>

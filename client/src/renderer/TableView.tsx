@@ -23,6 +23,7 @@ import { useRepoDrag } from './repoDrag';
 import { RepoWebLink } from './RepoWebLink';
 import { t, tKey, zhKey } from '../shared/i18n';
 import { Verbatim, verbatimParts } from './Verbatim';
+import { ItemRef } from './ItemRef';
 import { useNarrow } from './narrow';
 
 /** a table column's heading, in the window's language */
@@ -179,8 +180,8 @@ const DEFAULT_WIDTH: Partial<Record<TableColumn, number>> = { title: 360, labels
  * another repository that followed its issue into this heading's section
  * (PR #278 review round 1: two "#7" from two repositories side by side).
  */
-export function rowRef(item: Item, sectionRepo: string | null): string {
-  return sectionRepo !== null && item.repo.toLowerCase() === sectionRepo.toLowerCase() ? `#${item.number}` : `${item.repo} #${item.number}`;
+export function rowRefRepo(item: Item, sectionRepo: string | null): string | null {
+  return sectionRepo !== null && item.repo.toLowerCase() === sectionRepo.toLowerCase() ? null : item.repo;
 }
 
 /** GitHub#752: what the left column's 「收件箱」 / 「最近完成」 and the line above their list say */
@@ -1082,9 +1083,7 @@ export function TableView({
                 <Verbatim from="github">{r.item.title}</Verbatim>
               </a>{' '}
               {/* under a repository heading the repository is already said (GitHub#275) */}
-              <span className="muted small" data-verbatim="github" data-testid="row-ref">
-                {rowRef(r.item, repo)}
-              </span>
+              <ItemRef className="muted small" repo={rowRefRepo(r.item, repo)} number={r.item.number} testid="row-ref" />
               {r.carried && (
                 <span className="carried-tag" data-testid="carried-tag">
                   {t('随 PR 显示')}
