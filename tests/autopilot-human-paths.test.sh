@@ -665,7 +665,7 @@ chk "展开列出的每一条（共 15 条），验算命令都判拦" "$n_entri
 chk "配了清单 · 完整建议行是「原值 + 追加」" "$(printf '%s\n' "$n" | grep -cF 'AUTOPILOT_HUMAN_PATHS="default,/setup.sh <路径>"')" 1
 chk "配了清单 · 提示词要求改名 / 复制的文件用 --renamed 一起交进去" "$(printf '%s\n' "$n" | grep -c '改名 / 复制的文件\*\*必须\*\*用 `--renamed')" 1
 chk "配了清单 · 写明在用的复盘经验文件的候选（和合并检查同一份顺序）、验算用 --lessons" \
-    "$(printf '%s\n' "$n" | grep -cF '- 在用的复盘经验文件：PR 最新提交上 `.agents/skills/cavil-loop/prompts/lessons.md`、`.agents/skills/coding-agent-work-loop/prompts/lessons.md`、`.agents/skills/coding-agent-workflow/prompts/lessons.md`、`.coding-agent/prompts/lessons.md` 里第一份')/$(printf '%s\n' "$n" | grep -c -- '--lessons <它>')" "1/1"
+    "$(printf '%s\n' "$n" | grep -cF -- '- 在用的复盘经验文件：PR 最新提交上 `.agents/skills/cavil-loop/prompts/lessons.md`、`.agents/skills/coding-agent-work-loop/prompts/lessons.md`、`.agents/skills/coding-agent-workflow/prompts/lessons.md`、`.coding-agent/prompts/lessons.md` 里第一份')/$(printf '%s\n' "$n" | grep -c -- '--lessons <它>')" "1/1"
 chk "配了清单 · 验算命令写的是本次能跑的路径" "$(printf '%s\n' "$n" | grep -cF "bash '$SCRIPTS/human-paths-check.sh' --spec")" 1
 chk "豁免没写 → 写明开着、验算传 on" "$(printf '%s\n' "$n" | grep -c '^- 测试文件豁免：开着.*--exempt-tests on')" 1
 fresh 'AUTOPILOT_HUMAN_PATHS="default"' 'AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="off"'
