@@ -18,6 +18,8 @@
 #   · 判定命中之后不重读就交人 → 人刚改完状态又被写一遍
 #   · 验算命令（human-paths-check.sh，GitHub#560）和合并检查判得不一样 → 复审照着验算发的配置建议改完仍拦不住
 #   · 没配清单时托管复审提示词多出「钩子调用的文件」那段 → 没开这项的项目复审悄悄变样
+#   · 在用的复盘经验文件（GitHub#811）认错了：放行了没在用的那份、新建 / 改名的经验文件，或读不到候选状态时放行；
+#     合并检查选中的那份和派工真正读的那份不是同一份
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -111,7 +113,7 @@ CONF
     EVN=0
     echo '{}' > "$GD/items.json"; echo '{}' > "$GD/labels.json"; echo '{}' > "$GD/events.json"
     echo '{}' > "$GD/comments.json"; echo '{"maint":"admin","helper":"read"}' > "$GD/perms.json"
-    echo '{}' > "$GD/checks.json"; echo '{}' > "$GD/files.json"; echo loop-bot > "$GD/me"
+    echo '{}' > "$GD/checks.json"; echo '{}' > "$GD/files.json"; echo '{}' > "$GD/contents.json"; echo loop-bot > "$GD/me"
 }
 jset() { local f="$GD/$1" e="$2"; shift 2; jq "$@" "$e" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
 ev() {   # <n> <labeled|unlabeled> <标签> <操作人>
@@ -662,6 +664,8 @@ done
 chk "展开列出的每一条（共 15 条），验算命令都判拦" "$n_entries/$bad_entries" "15/0"
 chk "配了清单 · 完整建议行是「原值 + 追加」" "$(printf '%s\n' "$n" | grep -cF 'AUTOPILOT_HUMAN_PATHS="default,/setup.sh <路径>"')" 1
 chk "配了清单 · 提示词要求改名 / 复制的文件用 --renamed 一起交进去" "$(printf '%s\n' "$n" | grep -c '改名 / 复制的文件\*\*必须\*\*用 `--renamed')" 1
+chk "配了清单 · 写明在用的复盘经验文件的候选（和合并检查同一份顺序）、验算用 --lessons" \
+    "$(printf '%s\n' "$n" | grep -cF '- 在用的复盘经验文件：PR 最新提交上 `.agents/skills/cavil-loop/prompts/lessons.md`、`.agents/skills/coding-agent-work-loop/prompts/lessons.md`、`.agents/skills/coding-agent-workflow/prompts/lessons.md`、`.coding-agent/prompts/lessons.md` 里第一份')/$(printf '%s\n' "$n" | grep -c -- '--lessons <它>')" "1/1"
 chk "配了清单 · 验算命令写的是本次能跑的路径" "$(printf '%s\n' "$n" | grep -cF "bash '$SCRIPTS/human-paths-check.sh' --spec")" 1
 chk "豁免没写 → 写明开着、验算传 on" "$(printf '%s\n' "$n" | grep -c '^- 测试文件豁免：开着.*--exempt-tests on')" 1
 fresh 'AUTOPILOT_HUMAN_PATHS="default"' 'AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="off"'
@@ -680,6 +684,142 @@ for name in new-issue issue-comment pr-comment; do
 done
 r=$(compose "$SCRIPTS" review)
 chk "配了清单 · 不是托管条目的复审：提示词拼出来了、没有这一段" "$([ -n "$r" ] && echo yes || echo no)/$(printf '%s\n' "$r" | grep -c "$SEC")" "yes/0"
+
+# ─────────────────────────────────────────────────────────────────────────
+section "【13】在用的复盘经验文件（GitHub#811）：只改它的内容照常合并；别的经验文件、新建 / 删除 / 改名、读不到 → 交人"
+LN=".agents/skills/cavil-loop/prompts/lessons.md"
+LO=".agents/skills/coding-agent-work-loop/prompts/lessons.md"
+LO2=".agents/skills/coding-agent-workflow/prompts/lessons.md"
+LC=".coding-agent/prompts/lessons.md"
+contents_reads() { n_calls "^gh api $R/contents/"; }
+m() { printf '{"filename":"%s","status":"modified"}' "$1"; }   # 一条「修改」记录
+# 一轮真实轮询：<改动记录 JSON 数组> <PR 最新提交上候选的状态 {"<路径>": 大小 | <原样的响应>}，没写的 = 404> [配置行…]
+lessons_run() {
+    local fj="$1" cj="$2"; shift 2
+    fresh "${@:-$ON}"; happy; files "$fj"
+    jset contents.json '.[$h] = ($c | map_values(if type == "number" then {type: "file", size: .} else . end))' --arg h "$H1" --argjson c "$cj"
+    tick
+    if [ "$(merged)" = 1 ]; then echo merge
+    elif [ "$(has_label pending/human)" = yes ]; then echo human
+    else echo other; fi
+}
+# 验算命令对同一个「修改」的结论（给 --lessons 时）：拦 → human，不拦 → merge
+predict_l() {   # <在用的经验文件（空 = 不给）> <文件>
+    local out rc=0 a=()
+    [ -z "$1" ] || a=(--lessons "$1")
+    out=$(bash "$CHECK" --spec default --exempt-tests on "${a[@]}" "$2") || rc=$?
+    case "$rc:$out" in
+        0:拦$'\t'*) echo human ;;
+        1:不拦$'\t'*) echo merge ;;
+        *) echo "error($rc:$out)" ;;
+    esac
+}
+
+got=$(lessons_run "[$(m "$LN")]" "{\"$LN\": 120}")
+chk "只有新目录一份、PR 只改它的内容 → 照常合并" "$got" merge
+chk "  到达性 · 这一轮读了候选的状态（决定时 + 合并前各一次）" "$(contents_reads)" 2
+chk "  验算命令（--lessons）与真实轮询一致" "$(predict_l "$LN" "$LN")" "$got"
+chk "  验算命令不给 --lessons → 拦（和今天一样）" "$(predict_l "" "$LN")" human
+
+got=$(lessons_run "[$(m "$LN"), $(m package.json)]" "{\"$LN\": 120}")
+chk "经验文件 + package.json → 交人" "$got" human
+chk "  说明只点名 package.json" "$(comments_with '改动碰了合并前需人过目的文件：`package.json`。')/$(comments_with "$LN")" "1/0"
+
+got=$(lessons_run "[$(m "$LO")]" "{\"$LN\": 120, \"$LO\": 80}")
+chk "新旧并存、PR 改旧目录那份（没在用）→ 交人" "$got" human
+chk "  验算命令与真实轮询一致" "$(predict_l "$LN" "$LO")" "$got"
+chk "新旧并存、PR 改新目录那份 → 合并" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": 120, \"$LO\": 80}")" merge
+
+got=$(lessons_run "[$(m "$LO")]" "{\"$LN\": 0, \"$LO\": 80}")
+chk "新目录那份为空、PR 改旧目录那份（在用）→ 合并" "$got" merge
+chk "  验算命令与真实轮询一致" "$(predict_l "$LO" "$LO")" "$got"
+chk "新目录那份为空、PR 改这份空文件 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": 0, \"$LO\": 80}")" human
+
+LCSPEC='AUTOPILOT_HUMAN_PATHS="default /.coding-agent/"'
+chk "只有最早旧目录一份（清单加了 /.coding-agent/）、PR 改它 → 合并" "$(lessons_run "[$(m "$LC")]" "{\"$LC\": 50}" "$LCSPEC")" merge
+got=$(lessons_run "[$(m "$LC"), {\"filename\":\"$LN\",\"status\":\"added\"}]" "{\"$LC\": 50, \"$LN\": 40}" "$LCSPEC")
+chk "同时新建新目录那份（会顶掉旧的）→ 交人，点名新建的那份" "$got/$(comments_with "\`$LN\`")" "human/1"
+
+while IFS='|' read -r rec what; do
+    [ -n "$rec" ] || continue
+    chk "$what → 交人" "$(lessons_run "[$rec]" "{\"$LN\": 120}")" human
+done <<CASES
+{"filename":"$LN","status":"added"}|新建经验文件
+{"filename":"$LN","status":"removed"}|删除经验文件
+{"filename":"$LN","status":"renamed","previous_filename":"$LO"}|旧目录那份改名到新目录
+{"filename":"$LN","status":"renamed","previous_filename":".github/workflows/x.yml"}|.github/workflows/x.yml 改名成经验文件
+{"filename":"$LN","status":"copied","previous_filename":"$LO"}|复制成经验文件
+{"filename":"$LN","status":"changed"}|只改了文件属性（changed）
+{"filename":"$LN"}|改动记录缺 status
+$(m .agents/skills/cavil-loop/prompts/review.extra.md)|同目录的其他提示词
+$(m "sub/$LN")|子目录里的同名文件
+CASES
+
+fresh "$ON"; happy; files "[$(m "$LN")]"; : > "$GD/F_contents_${LN//\//_}"
+jset contents.json '.[$h] = {($p): {type: "file", size: 120}}' --arg h "$H1" --arg p "$LN"
+tick
+chk "读候选状态失败（502）→ 交人，不合并" "$(merged)/$(has_label pending/human)" "0/yes"
+fresh "$ON"; happy; files "[$(m "$LO")]"; : > "$GD/F_contents_${LN//\//_}"
+jset contents.json '.[$h] = {($p): {type: "file", size: 80}}' --arg h "$H1" --arg p "$LO"
+tick
+chk "排在前面的候选读失败 → 不往下找，后面那份也不放行" "$(merged)/$(has_label pending/human)" "0/yes"
+chk "是目录（响应是数组）→ 交人" "$(lessons_run "[$(m "$LO")]" "{\"$LN\": [], \"$LO\": 80}")" human
+chk "是链接 → 交人" "$(lessons_run "[$(m "$LO")]" "{\"$LN\": {\"type\":\"symlink\",\"size\":5}, \"$LO\": 80}")" human
+chk "缺大小 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"type\":\"file\"}}")" human
+chk "大小不是整数 → 交人" "$(lessons_run "[$(m "$LN")]" "{\"$LN\": {\"type\":\"file\",\"size\":\"120\"}}")" human
+chk "PR 最新提交上一份都没有（全 404）→ 交人" "$(lessons_run "[$(m "$LN")]" '{}')" human
+
+fresh "$ON"; happy
+tick
+chk "PR 没碰任何候选 → 不读候选状态，照常合并" "$(merged)/$(contents_reads)" "1/0"
+fresh; happy; files "[$(m "$LN")]"
+jset contents.json '.[$h] = {($p): {type: "file", size: 120}}' --arg h "$H1" --arg p "$LN"
+tick
+chk "没配清单：改经验文件照旧合并，不读候选状态" "$(merged)/$(contents_reads)" "1/0"
+
+# 派工读取（find_project_prompt_file：git 读 origin/main）和合并检查（GitHub 接口读 PR 最新提交）用同一组候选状态，
+# 选中的必须是同一份。派工那边每份写不同的内容，按读到的内容认出是哪一份；合并检查那边逐个候选试「只改它」，合并了的就是选中的
+fill() {   # <路径> <大小>：每个候选一个字母，重复到这个大小
+    local c; case "$1" in "$LN") c=A ;; "$LO") c=B ;; "$LO2") c=C ;; *) c=D ;; esac
+    [ "$2" -gt 0 ] && printf "%${2}s" '' | tr ' ' "$c"; true
+}
+dispatch_pick() {   # <状态 JSON：{"<路径>": 大小}>
+    local st="$1" p sz f out
+    rm -rf "$W/project"; git init -q -b main "$W/project"
+    for p in $(printf '%s' "$st" | jq -r 'keys[]'); do
+        sz=$(printf '%s' "$st" | jq -r --arg p "$p" '.[$p]')
+        mkdir -p "$W/project/$(dirname "$p")"
+        fill "$p" "$sz" > "$W/project/$p"
+    done
+    git -C "$W/project" add -A >/dev/null 2>&1
+    git -C "$W/project" -c user.name=t -c user.email=t@e commit -q --allow-empty -m s
+    git -C "$W/project" update-ref refs/remotes/origin/main HEAD
+    out=$(cd "$W/project" && CODING_AGENT_CONFIG="$CONF" bash -c 'source "$1/_lib.sh" >/dev/null 2>&1; f=$(find_project_prompt_file lessons.md lessons); [ -n "$f" ] && cat "$f"' _ "$SCRIPTS" 2>/dev/null)
+    for p in "$LN" "$LO" "$LO2" "$LC"; do
+        [ -n "$out" ] && [ "$out" = "$(fill "$p" "$(printf '%s' "$st" | jq -r --arg p "$p" '.[$p] // 0')")" ] && { echo "$p"; return; }
+    done
+    echo none
+}
+merge_pick() {   # <状态 JSON>
+    local st="$1" p picked=""
+    for p in "$LN" "$LO" "$LO2" "$LC"; do
+        [ "$(lessons_run "[$(m "$p")]" "$st" 'AUTOPILOT_HUMAN_PATHS="default /.coding-agent/"')" = merge ] && picked="$picked$p "
+    done
+    echo "${picked:-none}" | sed 's/ $//'
+}
+while IFS='|' read -r st what; do
+    [ -n "$st" ] || continue
+    fresh
+    d=$(dispatch_pick "$st"); mp=$(merge_pick "$st")
+    chk "选中规则对拍 · $what：派工读的 = 合并检查放行的（$d）" "$mp" "$d"
+done <<CASES
+{"$LN": 30}|只有新目录一份
+{"$LO2": 30}|只有更早目录一份
+{"$LN": 30, "$LO": 20, "$LC": 10}|新旧并存
+{"$LN": 0, "$LO": 0, "$LO2": 25, "$LC": 10}|前面两份为空
+{"$LN": 0, "$LC": 0}|全空
+{}|全不存在
+CASES
 
 echo
 compat_summary

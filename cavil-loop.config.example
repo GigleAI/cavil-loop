@@ -227,10 +227,13 @@ AUTOPILOT_CHECKS_TIMEOUT_HOURS=6
 # depth; trailing / = directory; `default` = the built-in list (see docs/operations.md). Examples:
 #   AUTOPILOT_HUMAN_PATHS="default"
 #   AUTOPILOT_HUMAN_PATHS="default /deploy/ /setup.sh"
+# The retrospective lessons file the dispatch reads is never matched when a PR only modifies it (adding, removing,
+# renaming it is matched as usual).
 # 合并前必须人过目的文件（GitHub#337）：CI、git hooks、agent 配置、安装 / 构建 / 环境配置这类「之后会以维护者身份
 # 运行代码」的文件。托管 PR 碰到清单里的文件就翻 pending/human 交人，说明里列出文件。留空 = 和以前完全一样
 # （只拦 .github/）。空格或逗号分隔；开头 / = 只认仓库根目录，不写 = 任何深度；末尾 / = 目录；`default` = 内置清单
-# （见 docs/operations.zh.md）。写法读不懂的条目不会被跳过：那时每次托管合并都交人，直到改好。
+# （见 docs/operations.zh.md）。写法读不懂的条目不会被跳过：那时每次托管合并都交人，直到改好。派工在读的那一份复盘经验文件
+# 只是改了内容时不拿去比清单（新建、删除、改名照常比）。
 AUTOPILOT_HUMAN_PATHS=""
 # Only matters when AUTOPILOT_HUMAN_PATHS is set (GitHub#548): "on" (also when the line is missing or empty) =
 # test files do not count — a file whose old and new paths are both test files (`<name>.test.<ext>`,

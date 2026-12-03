@@ -1285,6 +1285,27 @@ this section instead of keeping a copy.
 
 </details>
 
+<details><summary>The retrospective lessons file in use does not count</summary>
+
+The project's retrospective lessons file lives under `.agents/`, so the `default` list would catch it; but it is the loop's
+own retrospective output, not code that later runs as the maintainer. When an autopilot PR **only changes its content**,
+that one file is not matched against the list: a PR that only changes it is merged as usual, and in a PR that mixes it with
+other listed files only the others are named. No setting is needed.
+
+- Only the copy the dispatch really reads counts: in the same order the dispatch looks for the lessons file
+  (`.agents/skills/cavil-loop/prompts/lessons.md`, then the two directories from before the rename, last
+  `.coding-agent/prompts/lessons.md`), the first one that exists and is not empty on the PR's head commit. The others (the
+  old-directory copy when both old and new exist, say) and the other prompt files next to it are matched as before.
+- Only a modification counts: adding, removing, renaming or copying a lessons file changes which copy the dispatch reads,
+  and is matched as before.
+- When the state of one of these candidates cannot be read (a failed request, a directory or a link), no lessons file
+  counts and everything is matched as before — never let through because it could not be read.
+- The cost: the lessons file goes into every later dispatch and review prompt. With this, lessons changed by an autopilot
+  PR reach later agents without a human reading them; the autopilot reviewer is the only check. A project whose own review
+  rules keep a separate hand-to-a-human list that includes `.agents/` has to follow up on its own.
+
+</details>
+
 <details><summary>A hook that hands its work to a file outside the list</summary>
 
 A common shape is a hook that is only a shell — `.githooks/pre-commit` contains `exec scripts/check-commit.sh` — with the
@@ -1315,7 +1336,9 @@ bash ~/.agents/skills/cavil-loop/scripts/human-paths-check.sh \
 `--spec` is the value you intend to write; `--exempt-tests` is `on` when `AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS` is missing,
 empty or `"on"`, otherwise `off`. A renamed or copied file is one item, `--renamed <old path> <new path>`: the merge check
 judges both paths of one rename together (exempt only when both are test files), so checking them as two separate paths
-can give a different answer. On a development checkout use `scripts/human-paths-check.sh` in it.
+can give a different answer. Name the lessons file in use with `--lessons <path>` (the command reads no GitHub and does not
+look for it); an item that only changes it prints `不拦` with the reason 「在用的复盘经验文件」 (the lessons file in use). On a
+development checkout use `scripts/human-paths-check.sh` in it.
 
 The autopilot reviewer of a project with the list set gets an extra step for this (only then; otherwise its prompt is
 unchanged): it follows the hooks and hook configs on the list (and the `package.json` scripts / `Makefile` targets they

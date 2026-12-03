@@ -1071,6 +1071,22 @@ AUTOPILOT_HUMAN_PATHS="default /setup.sh /scripts/check-commit.sh"
 
 </details>
 
+<details><summary>在用的复盘经验文件不算</summary>
+
+项目的复盘经验文件放在 `.agents/` 下，`default` 清单本来会拦它；但它是 loop 自己的复盘产出，不是之后会以维护者身份运行的
+代码，所以托管 PR **只改了它的内容**时，这一份不拿去和清单比：只改它的 PR 照常合并，和别的命中文件混在一起时说明里只点名
+别的文件。不需要任何设置。
+
+- 只认派工真正读的那一份：按派工读经验文件的同一个先后顺序（`.agents/skills/cavil-loop/prompts/lessons.md`，再是改名前的
+  两个目录，最后是 `.coding-agent/prompts/lessons.md`），在 PR 最新提交上取第一份存在且不为空的。没选中的那几份（例如新旧
+  目录各有一份时的旧目录那份）、同目录的其他提示词，照旧拦。
+- 只认「修改」：新建、删除、改名、复制经验文件会改变派工读哪一份，照旧拦。
+- 读不到某个候选的状态（请求失败、它是目录或链接）时不认任何经验文件，照旧拦，不会因为读不到就放行。
+- 代价：经验文件的内容会拼进之后每次派工和复审的提示词。放开后托管 PR 改的经验内容不经人看就会影响之后的 agent，把关的
+  只剩托管复审。项目自己的复审规则里另写了一份要交人的名单、又包含 `.agents/` 的，要各自跟进。
+
+</details>
+
 <details><summary>钩子把检查交给清单外的文件</summary>
 
 常见写法是钩子只做一层壳——`.githooks/pre-commit` 里只有 `exec scripts/check-commit.sh`——真正的检查在钩子目录以外的脚本里。
@@ -1095,7 +1111,8 @@ bash ~/.agents/skills/cavil-loop/scripts/human-paths-check.sh \
 
 `--spec` 是打算写进配置的值；`AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS` 不写、写成空或 `"on"` 时 `--exempt-tests` 传 `on`，否则传
 `off`。改名 / 复制的文件作为一项传 `--renamed <旧路径> <新路径>`：合并检查对一条改名记录是新旧路径一起判的（两边都算测试文件
-才豁免），拆成两个路径分别验算可能得出不一样的结论。开发模式下用 checkout 里的 `scripts/human-paths-check.sh`。
+才豁免），拆成两个路径分别验算可能得出不一样的结论。在用的复盘经验文件用 `--lessons <路径>` 告诉它（命令不读 GitHub，
+不会自己去找）；只改它的那一项输出「不拦」，原因是「在用的复盘经验文件」。开发模式下用 checkout 里的 `scripts/human-paths-check.sh`。
 
 配了清单的项目，托管复审会多一步（只在配了清单时出现，否则复审提示词不变）：顺着清单里的钩子和钩子配置（以及它们调用的
 `package.json` scripts、`Makefile` 目标）找到它们运行的仓库内文件，目标分支和 PR 两边都看；PR 改到调用链上 daemon 不会拦的

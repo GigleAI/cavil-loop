@@ -11,6 +11,7 @@ Invoked as `gh` (via a tiny wrapper on PATH). State lives in $FAKE_GH_DIR:
   files.json      {"<pr>": [ {filename, previous_filename?} ]}   PR 详情的 changed_files 默认按它算（items 里可另写，
                   "__missing__" = 缺这个字段）；raw_pulls_<n>_files 文件 = 原样当作文件列表的响应（GitHub#337）
   checks.json     {"<sha>": {"check_runs": [...], "statuses": [...]}}
+  contents.json   {"<sha>": {"<path>": <answer>}}  GET contents/<path>?ref=<sha> (GitHub#811); a path not listed = 404
   edits.json      {"<pr>": [ {editedAt, deletedAt, diff, editor?} ]}  正文修改历史，倒序（GraphQL userContentEdits；
                   查询里写 issueOrPullRequest 时 issue 的也按编号从这里取，GitHub#391）
   review_comments.json / reviews.json  {"<pr>": [...]}  PR 行内评论 / review（GitHub#391；没有 = 空）
@@ -661,6 +662,13 @@ if method == "GET":
             elif str(b) in items:
                 out.append(as_issue(b))
         emit(out, pages=True)
+    if len(parts) >= 2 and parts[0] == "contents":
+        # GitHub#811：contents/<路径>?ref=<提交>，答案取自 contents.json {"<提交>": {"<路径>": <原样的响应>}}；没写的 = 404
+        _cp = "/".join(parts[1:])
+        _c = load("contents.json", {}).get(QUERY.get("ref", ""), {})
+        if _cp not in _c:
+            fail("gh: Not Found (HTTP 404)")
+        emit(_c[_cp])
     if len(parts) == 3 and parts[0] == "pulls" and parts[2] == "files":
         # GitHub#337：raw_pulls_<n>_files 里的内容原样当作这次响应（缺页、坏形状、不是 JSON）
         if os.path.exists(p("raw_" + key)):

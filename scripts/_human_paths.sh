@@ -52,7 +52,14 @@
 # review round 1), and the test cross-checks the command against real poll rounds for every list ×
 # exemption × file-name combination, renames included; the doc command behind `<!--
 # autopilot-human-paths:check:begin -->` is run verbatim. This is the reviewer reading code, not a
-# daemon check: never describe it as a guarantee
+# daemon check: never describe it as a guarantee. The retrospective lessons file in use is not matched
+# (GitHub#811): `rec_lessons` skips one change record when its status is exactly `modified`, it has no old
+# path and its path is the lessons file the dispatch reads — picked on the PR's head commit by
+# `autopilot_lessons_pick` in `_lib.sh` from the same candidate list as `find_project_prompt_file`
+# (`project_prompt_rels`) with the same "first non-empty" rule. Added, removed, renamed or copied lessons files,
+# candidates that are not the one picked and every other prompt file are matched as before; a candidate whose
+# state cannot be read means no file is picked (matched as before, never let through). The check command takes the
+# picked path as `--lessons <path>`
 #
 AUTOPILOT_HUMAN_PATHS_DEFAULT="/.github/ .husky/ .githooks/ /.pre-commit-config.yaml /lefthook.yml .claude/ .codex/ .agents/ .mcp.json .devcontainer/ .vscode/ package.json Makefile .envrc"
 
@@ -93,16 +100,22 @@ AUTOPILOT_PATHS_JQ='
          | map(if . == "default" then ($def | splits("\\s+") | select(. != "")) else . end)
          | ["/.github/"] + . | unique) | map(rule);
     # 一条改动记录（{filename, previous_filename?}：GitHub 改动文件列表的一项，或验算命令拼出来的一项）的判定。
-    # 合并检查和验算命令（human-paths-check.sh，GitHub#560）都只用这三个函数，不各写一份：
+    # 合并检查和验算命令（human-paths-check.sh，GitHub#560）都只用下面这几个函数，不各写一份：
     #   rec_paths      新旧路径（旧路径只在改名 / 复制时有）
     #   rec_exempt     测试文件豁免开着、而且新旧路径都算测试文件 → 整条记录不拿去比清单
     #   rec_hits       新旧路径里命中清单的那些
     def rec_paths: [.filename, (.previous_filename // empty) | select(. != "")];
     def rec_exempt($ex): $ex == "on" and (rec_paths | all(is_test));
     def rec_hits($res): [rec_paths[] | select(. as $f | any($res[]; . as $re | $f | test($re)))];
-    # 验算命令的结论：hit（拦）/ miss（不在清单里）/ exempt-hit（豁免掉了，关豁免就会拦）/ exempt-miss（豁免掉了，关了也不拦）
-    def rec_verdict($res; $ex):
+    #   rec_lessons    这条是「只改了在用的复盘经验文件的内容」（GitHub#811）：$l 是派工读取规则在 PR 最新提交上
+    #                  选中的那一份（空串 = 没有选中的），改动类型必须正好是 modified、没有旧路径——新建、删除、改名、
+    #                  复制都会改变派工读哪一份，照常拿去比清单
+    def rec_lessons($l): $l != "" and .status == "modified" and .filename == $l and ((.previous_filename // "") == "");
+    # 验算命令的结论：hit（拦）/ miss（不在清单里）/ exempt-hit（豁免掉了，关豁免就会拦）/ exempt-miss（豁免掉了，关了也不拦）/
+    # lessons（在用的复盘经验文件，不比清单）
+    def rec_verdict($res; $ex; $l):
         (rec_hits($res) | length > 0) as $m
         | if rec_exempt($ex) then (if $m then "exempt-hit" else "exempt-miss" end)
+          elif rec_lessons($l) then "lessons"
           elif $m then "hit" else "miss" end;
 '

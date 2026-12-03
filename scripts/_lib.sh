@@ -6748,8 +6748,10 @@ autopilot_files_verdict() {   # <PR>
 # 整个不拿去匹配；有一边不是就照旧两个路径都匹配。命中列表里因此只剩非测试文件。不是 on = 不排除，结果和以前一样。
 # 能不能排除要看全旧路径：新路径是测试文件的那条记录，改动类型（status）必须是认识的词，改名 / 复制还必须带非空的
 # 旧路径（test_rec_ok）；做不到就是 unread（读不全），绝不当成「没有旧路径」放行。
+# 在用的复盘经验文件（GitHub#811）：改动类型正好是 modified、路径是 autopilot_lessons_pick 在 PR 最新提交上选中的
+# 那一份时，这条记录不拿去比清单（rec_lessons）。只在改动里有某个候选位置被「修改」时才去读候选状态，别的 PR 不多发请求。
 autopilot_paths_verdict() {   # <PR> <PR JSON>
-    local pr="$1" pj="$2" files out ex=off
+    local pr="$1" pj="$2" files out ex=off lessons="" cands
     AP_PATHS_V=unread; AP_PATHS_DETAIL=""
     [ "$AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS" = on ] && ex=on
     # 先看配置（不用读 GitHub）：写错了就不必读文件列表
@@ -6763,7 +6765,13 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
     if ! files=$(gh api --paginate --slurp "repos/$REPO/pulls/$pr/files" 2>/dev/null) || [ -z "$files" ]; then
         AP_PATHS_DETAIL="请求失败或空输出"; return 0
     fi
-    out=$(printf '%s' "$files" | jq -r --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
+    cands=$(project_prompt_rels lessons.md | jq -Rsc 'split("\n") | map(select(. != ""))')
+    if printf '%s' "$files" | jq -e --argjson c "$cands" \
+            'any(.[][]?; type == "object" and .status == "modified" and (.filename as $f | $c | index($f)) != null)' >/dev/null 2>&1; then
+        autopilot_lessons_pick "$(printf '%s' "$pj" | jq -r '.head.sha // ""')"
+        lessons="$AP_LESSONS"
+    fi
+    out=$(printf '%s' "$files" | jq -r --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" --arg lessons "$lessons" \
         --argjson pj "$(printf '%s' "$pj" | jq -c '{changed_files}')" "$AUTOPILOT_PATHS_JQ"'
         ($pj.changed_files) as $n
         | if ($n | type) != "number" or $n < 0 or $n != ($n | floor) then "unread\tPR 详情里没有可用的改动文件数"
@@ -6775,7 +6783,7 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
           elif $ex == "on" and any(.[][]; (.filename | is_test) and (test_rec_ok | not))
           then "unread\t测试文件的改动记录不完整（改动类型不认识，或改名缺旧路径）"
           else (rules($spec; $def) | map(.re)) as $res
-            | ([ .[][] | select(rec_exempt($ex) | not) | rec_hits($res)[] ] | unique) as $hits
+            | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons)) | not) | rec_hits($res)[] ] | unique) as $hits
             | if ($hits | length) > 0 then "hit\t\($hits | tojson)" else "ok\t" end
           end' 2>/dev/null) || out=""
     case "$out" in
@@ -6784,6 +6792,36 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
         unread$'\t'*) AP_PATHS_DETAIL="${out#*$'\t'}" ;;
         *) AP_PATHS_DETAIL="文件列表不是合法的 JSON" ;;
     esac
+}
+
+# 托管合并检查用的「在用的复盘经验文件」（GitHub#811）：照派工读取（find_project_prompt_file）的规则，在给定提交上
+# 按 project_prompt_rels 的顺序取第一份存在且不为空的 lessons.md。结果放 AP_LESSONS（仓库内相对路径；空 = 没有选中的）。
+# 每个候选只认两种明确答案往下找：404（不存在）、普通文件且大小为 0（空文件，派工读到空内容也继续找）；普通文件且大小
+# 大于 0 就选中它。其他任何结果（请求失败、目录、链接、子模块、大小缺失或不是非负整数、提交为空）→ AP_LESSONS 为空：
+# 不认任何经验文件，所有路径照常比清单——读不到绝不放行。派工读的是目标分支、这里判的是 PR 最新提交：只放行「修改」，
+# 新建 / 删除候选（会换掉选中的那份）本身照常比清单，所以合并后派工读的仍是这一份
+autopilot_lessons_pick() {   # <提交>
+    local sha="$1" rel out rc errf kind
+    AP_LESSONS=""
+    [[ "$sha" =~ ^[0-9a-f]{7,64}$ ]] || return 0
+    errf=$(mktemp) || return 0
+    while IFS= read -r rel; do
+        rc=0; out=$(gh api "repos/$REPO/contents/$rel?ref=$sha" 2>"$errf") || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            grep -q 'HTTP 404' "$errf" && continue
+            break
+        fi
+        kind=$(printf '%s' "$out" | jq -r 'if type == "object" and .type == "file" and (.size | type) == "number"
+                and .size >= 0 and .size == (.size | floor) then (if .size > 0 then "file" else "empty" end)
+                else "other" end' 2>/dev/null) || kind=other
+        case "$kind" in
+            file) AP_LESSONS="$rel"; break ;;
+            empty) continue ;;
+            *) break ;;
+        esac
+    done < <(project_prompt_rels lessons.md)
+    rm -f "$errf"
+    return 0
 }
 
 # 与目标分支冲突没有：GitHub 两个信号任一说冲突就算冲突（mergeable=false 或 mergeable_state=dirty），
@@ -8804,6 +8842,14 @@ sync_project_checkout() {
     return 0
 }
 
+# 一个项目 prompt 文件的候选位置（相对项目根），按优先级从高到低一行一个。顺序只写在这里：派工读取
+# （find_project_prompt_file）和托管合并检查找「在用的复盘经验文件」（autopilot_lessons_pick，GitHub#811）共用
+project_prompt_rels() {   # <文件名>
+    local rel
+    for rel in "${CAVIL_PROJECT_SKILL_DIRS[@]}"; do printf '%s\n' "$rel/prompts/$1"; done
+    printf '%s\n' ".coding-agent/prompts/$1"
+}
+
 # 在项目里找一个 prompt 文件（<file> 形如 "new-issue.template.md" / "new-issue.extra.md"）。
 # 顺序：
 #   0. origin/<base> 上的最新版（git show 直读远端 ref，落临时文件）——主 checkout
@@ -8820,8 +8866,7 @@ find_project_prompt_file() {
     local base="${BASE_BRANCH:-main}"
     local remote_copy="$STATE_DIR/prompt-remote-${tag}-${file}"
     local rels=() rel c
-    for rel in "${CAVIL_PROJECT_SKILL_DIRS[@]}"; do rels+=("$rel/prompts/${file}"); done
-    rels+=(".coding-agent/prompts/${file}")
+    while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels "$file")
 
     # origin/<base> 能解析 → **它就是唯一真值**，不再看本地工作区。
     # 为什么必须这么绝对：主 checkout 常年停在别的分支上（daemon 见它 ≠ main 就不动
@@ -8993,7 +9038,7 @@ autopilot_handoff_section() {   # <模板名>
 # 渲染进去的清单值、展开后的条目、豁免状态都来自 daemon 自己加载的配置和 _human_paths.sh 的同一份规则。
 autopilot_review_paths_section() {
     [ -n "$AUTOPILOT_HUMAN_PATHS" ] || return 0
-    local f="$SKILL_DIR/prompts/autopilot-review-human-paths.md" text list ex append
+    local f="$SKILL_DIR/prompts/autopilot-review-human-paths.md" text list ex append lessons
     [ -s "$f" ] || { log "⚠️ 托管复审「钩子调用的文件」段缺失：$f" 2>/dev/null || true; return 0; }
     list=$(jq -rn --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" "$AUTOPILOT_PATHS_JQ"'
         rules($spec; $def) | map("`" + .raw + "`" + (if .bad then "（写法不认识：" + .bad + "；有这种条目时 daemon 每次托管合并都交人）" else "" end))
@@ -9010,12 +9055,15 @@ autopilot_review_paths_section() {
         *)
             append="给完整的配置行时写成 \`AUTOPILOT_HUMAN_PATHS=\"${AUTOPILOT_HUMAN_PATHS} <路径>\"\`——现有的值原样保留、新路径加在末尾。" ;;
     esac
+    # 在用的复盘经验文件的候选（GitHub#811）：和合并检查同一份顺序（project_prompt_rels）
+    lessons=$(project_prompt_rels lessons.md | jq -Rrs 'split("\n") | map(select(. != "") | "`" + . + "`") | join("、")' 2>/dev/null) || lessons=""
     text="$(cat "$f")"
     text="${text//@@SPEC@@/"$AUTOPILOT_HUMAN_PATHS"}"
     text="${text//@@LIST@@/"$list"}"
     text="${text//@@EXEMPT@@/"$ex"}"
     text="${text//@@APPEND_RULE@@/"$append"}"
     text="${text//@@CHECK_CMD@@/"bash '$HUMAN_PATHS_CHECK_SCRIPT'"}"
+    text="${text//@@LESSONS@@/"$lessons"}"
     text="${text//@@LABEL_PENDING_MERGE@@/"$LABEL_PENDING_MERGE"}"
     text="${text//@@LABEL_PENDING_REVIEW@@/"$LABEL_PENDING_REVIEW"}"
     text="${text//@@LABEL_PENDING_HUMAN@@/"$LABEL_PENDING_HUMAN"}"
