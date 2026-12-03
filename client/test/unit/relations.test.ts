@@ -121,19 +121,24 @@ describe('what is read', () => {
     expect(outside.title.length).toBeGreaterThan(0);
   });
 
-  it('repository: one batch request, for the issues whose counts say they have relations and every open item (GitHub#373); the others are known to have none', async () => {
+  it('repository: one batch request per list page, for the issues whose counts say they have relations and every open item (GitHub#373); the others are known to have none', async () => {
     const issues = loadRelationIssues();
     const hinted = issues.filter((r) => r.issue_dependencies_summary.total_blocked_by || r.issue_dependencies_summary.total_blocking || r.sub_issues_summary?.total || r.parent_issue_url);
     expect(hinted.length).toBeGreaterThan(0);
     expect(hinted.length).toBeLessThan(issues.length);
     const snap = await fetchRepo(client(), repoSrc(), NOW);
     const batches = ops(fake.log, 'CavilIssueRelationsBatch');
-    expect(batches).toHaveLength(1);
+    // GitHub#808: each list page is completed on its own (so it can be shown before the read ends): at most one batch a page
+    const listPages = fake.log.filter((e) => e.method === 'GET' && e.path.startsWith(`/api/repos/${REPO}/issues?`)).length;
+    expect(batches.length).toBeGreaterThanOrEqual(1);
+    expect(batches.length).toBeLessThanOrEqual(listPages);
+    const ids = batches.flatMap((e) => e.variables!.ids as string[]);
+    expect(new Set(ids).size).toBe(ids.length); // no item read twice
     const idOf = (n: number) => of(snap, n).nodeId;
     // GitHub#373: every open item is read too (how the signed-in account stands to it); a closed issue only for its relations
     const asked = snap.items.filter((it) => it.state === 'open' || hinted.some((r) => r.number === it.number));
     expect(hinted.some((r) => r.state !== 'open') || asked.length > hinted.length).toBe(true);
-    expect([...(batches[0].variables!.ids as string[])].sort()).toEqual(asked.map((it) => idOf(it.number)).sort());
+    expect([...ids].sort()).toEqual(asked.map((it) => idOf(it.number)).sort());
     for (const it of snap.items) expect(it.viewerAt, `#${it.number}`).toBe(it.state === 'open' ? NOW : undefined);
     expect(ops(fake.log, 'CavilIssueRelations')).toHaveLength(0);
     for (const it of snap.items) {
@@ -152,8 +157,12 @@ describe('what is read', () => {
     // the real read, two ids a request
     const snap = await fetchRepo(client(), repoSrc(), NOW, 2);
     const batches = ops(since(n), 'CavilIssueRelationsBatch');
-    expect(batches).toHaveLength(Math.ceil(asked.length / 2));
-    expect(batches.flatMap((e) => e.variables!.ids as string[])).toEqual(asked);
+    // GitHub#808: batch by batch within each list page (a page's odd one out is a batch of its own)
+    const listPages = since(n).filter((e) => e.method === 'GET' && e.path.startsWith(`/api/repos/${REPO}/issues?`)).length;
+    expect(batches.length).toBeGreaterThanOrEqual(Math.ceil(asked.length / 2));
+    expect(batches.length).toBeLessThanOrEqual(Math.ceil(asked.length / 2) + listPages);
+    expect(batches.every((e) => (e.variables!.ids as string[]).length <= 2)).toBe(true);
+    expect(batches.flatMap((e) => e.variables!.ids as string[]).sort()).toEqual([...asked].sort());
     expect(snap.items).toEqual(whole.items);
     const withRel = snap.items.filter((i) => i.relations!.parent || i.relations!.subIssues.length || i.relations!.blockedBy.length || i.relations!.blocking.length);
     expect(withRel.length).toBeGreaterThan(2);
@@ -353,7 +362,9 @@ describe('one round: items and relations land together, or the previous snapshot
     expect(failed).toHaveLength(2); // one per source
     for (const f of failed) expect(f.variables).toMatchObject({ id: of(before, WIDE).nodeId, subIssues: true, subIssuesAfter: 'rel-1' });
     expect(boardReads(since(n))).toBe(1);
-    expect(ops(since(n), 'CavilIssueRelationsBatch').map((e) => e.status)).toEqual([200]);
+    // GitHub#808: one per repository list page
+    expect(ops(since(n), 'CavilIssueRelationsBatch').length).toBeGreaterThan(0);
+    expect(ops(since(n), 'CavilIssueRelationsBatch').every((e) => e.status === 200)).toBe(true);
     // the previous snapshot, the very object, unchanged
     expect(second.snapshots.get(PROJECT_KEY)).toBe(first.snapshots.get(PROJECT_KEY));
     expect(second.snapshots.get(PROJECT_KEY)).toEqual(before);
@@ -373,7 +384,9 @@ describe('one round: items and relations land together, or the previous snapshot
     await setState(BLOCKER, 'closed');
     const n = fake.log.length;
     const second = await syncRound(client(), sources(), first.snapshots, NOW + 60_000, new Map(), 0);
-    expect(ops(since(n), 'CavilIssueRelationsBatch').map((e) => e.status)).toEqual([502]);
+    // GitHub#808: one per repository list page, each refused
+    expect(ops(since(n), 'CavilIssueRelationsBatch').length).toBeGreaterThan(0);
+    expect(ops(since(n), 'CavilIssueRelationsBatch').every((e) => e.status === 502)).toBe(true);
     expect(second.snapshots.get(REPO_KEY)).toBe(first.snapshots.get(REPO_KEY));
     expect(second.status.find((s) => s.sourceKey === REPO_KEY)).toMatchObject({ ok: false, dataFrom: NOW });
     // "something did happen": the board was read again and shows the change
@@ -420,7 +433,7 @@ describe('one round: items and relations land together, or the previous snapshot
     const round = await syncRound(client(), sources(), cached, NOW + 60_000, records as Map<string, SourceCheck>, 600_000);
     expect(round.unchanged).toEqual([]);
     expect(boardReads(since(n))).toBe(1);
-    expect(ops(since(n), 'CavilIssueRelationsBatch')).toHaveLength(1);
+    expect(ops(since(n), 'CavilIssueRelationsBatch').length).toBeGreaterThan(0);
     expect(round.replaced.map((s) => s.sourceKey).sort()).toEqual([PROJECT_KEY, REPO_KEY]);
     expect(relationsKnown(round.snapshots.get(PROJECT_KEY)!.items) && relationsKnown(round.snapshots.get(REPO_KEY)!.items)).toBe(true);
   });
@@ -446,7 +459,7 @@ describe('the app: cache on disk, status, the round after a failure, sign-out', 
   const statusOf = (c: Controller, key: string) => c.getState().sync.sources.find((s) => s.sourceKey === key)!;
   const shown = (c: Controller, n: number) => c.getBoardData().items.find((i) => i.key === K(n))!;
 
-  it('relations reach the cache and the board data; a failed round leaves both as they were and says so; the next round reads in full again', async () => {
+  it('relations reach the cache and the board data; a failed round keeps what it did not read as it was and says so; the next round reads in full again', async () => {
     const { c, cache, clock } = await ready();
     await c.start();
     expect(numbers(shown(c, PARENT).relations!.subIssues)).toEqual([BLOCKER, BLOCKED]);
@@ -454,10 +467,13 @@ describe('the app: cache on disk, status, the round after a failure, sign-out', 
     // GitHub#545: the board only — the repository is read by its changes (just the closed blocker), which
     // does not touch the item whose relation page fails, so it reads fine this round
     const disk = () => JSON.stringify([...cache.loadSnapshots()].filter(([k]) => k === PROJECT_KEY).sort());
+    const onDisk = (n: number) => cache.loadSnapshots().get(PROJECT_KEY)!.items.find((i) => i.key === K(n))!;
     await c.settled();
     const before = disk();
     expect(before).toContain('"blockedBy"');
     const readAt = cache.loadSnapshots().get(PROJECT_KEY)!.fetchedAt;
+    const wideBefore = structuredClone(onDisk(WIDE));
+    const countBefore = cache.loadSnapshots().get(PROJECT_KEY)!.items.length;
 
     // GitHub changes, and reading the relations now fails on a later page
     await setState(BLOCKER, 'closed');
@@ -468,9 +484,16 @@ describe('the app: cache on disk, status, the round after a failure, sign-out', 
     await c.syncNow();
     await c.settled();
     expect(ops(since(n), 'CavilIssueRelations').some((e) => e.status === 502)).toBe(true);
-    expect(disk()).toBe(before);
-    expect(shown(c, BLOCKED).relations!.blockedBy[0].state).toBe('open');
+    // GitHub#808: the pages read before the failing one landed; the item whose page failed is as it was,
+    // nothing was taken away, and the source's read time is the old one
+    expect(onDisk(WIDE)).toEqual(wideBefore);
+    expect(shown(c, WIDE).relations).toEqual(wideBefore.relations);
+    expect(cache.loadSnapshots().get(PROJECT_KEY)!.items.length).toBe(countBefore);
+    expect(cache.loadSnapshots().get(PROJECT_KEY)!.fetchedAt).toBe(readAt);
     expect(statusOf(c, PROJECT_KEY)).toMatchObject({ ok: false, dataFrom: readAt });
+    const landed = statusOf(c, PROJECT_KEY).landed ?? 0;
+    expect(landed).toBeGreaterThan(0);
+    expect(landed).toBe(cache.loadSnapshots().get(PROJECT_KEY)!.items.filter((i) => i.relationsAt === clock.t).length);
     expect(statusOf(c, PROJECT_KEY).error).toContain('502');
     expect(c.getBoardData().relationsUnknown).toEqual([]);
 
@@ -518,7 +541,11 @@ describe('the app: cache on disk, status, the round after a failure, sign-out', 
     expect(shown(c, WIDE).relations).toBeUndefined();
     expect(c.getBoardData().relationsUnknown).toEqual([PROJECT_KEY, REPO_KEY]);
     expect(c.getBoardData().items.length).toBe(count);
-    expect(cache.loadSnapshots().get(PROJECT_KEY)!.items.every((i) => i.relations === undefined)).toBe(true);
+    // GitHub#808: the pages read before the failing one landed with their relations; the failing item has none yet
+    const after = cache.loadSnapshots().get(PROJECT_KEY)!.items;
+    expect(after.find((i) => i.key === K(WIDE))!.relations).toBeUndefined();
+    expect(statusOf(c, PROJECT_KEY).landed ?? 0).toBeGreaterThan(0);
+    expect(after.filter((i) => i.relations !== undefined).length).toBe(statusOf(c, PROJECT_KEY).landed ?? 0);
 
     fake.state.w.failRelationPages.clear();
     clock.t += 60_000;

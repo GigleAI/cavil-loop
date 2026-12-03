@@ -30,6 +30,7 @@ import { HarnessBackend } from '../support/harness';
 import { startFakeGitHub, type FakeGitHub } from '../fake-github/server';
 import { FAKE_TOKEN, FIXTURE_NOW, tempDir, trustedList } from './helpers';
 import { waitUntil } from '../support/wait';
+import type { Desktop, DesktopEvent } from '../../src/app/desktop';
 
 const REPO = 'GigleAI/cavil-loop';
 const REPO_KEY = 'repo:gigleai/cavil-loop';
@@ -63,7 +64,29 @@ afterEach(async () => {
   await fake.close();
 });
 
-async function boot(opts: { board?: boolean; retry?: { delaysMs: number[]; sleep: (ms: number) => Promise<void> } } = {}) {
+/** GitHub#808: a desktop that takes notifications and does nothing else (the notifications are read only with one) */
+const quietDesktop: Desktop = {
+  notify: async () => ({ ok: true }),
+  setBadge: async () => {},
+  clearNotifications: async () => {},
+  clearItemNotifications: async () => {},
+  loginItem: async () => false,
+  setLoginItem: async () => {},
+  nextEvent: () => new Promise<DesktopEvent>(() => {}),
+  updateStatus: async () => null,
+  checkUpdate: async () => {},
+  setAutoUpdate: async () => {},
+  setUpdateChannel: async () => {},
+  dismissUpdate: async () => {},
+  dismissInstalledUpdate: async () => {},
+  restartToUpdate: async () => {},
+  closeWindow: async () => {},
+  windowFrame: async () => ({ overlay: false, fullscreen: false }),
+  startDrag: async () => {},
+  toggleZoom: async () => {},
+};
+
+async function boot(opts: { board?: boolean; retry?: { delaysMs: number[]; sleep: (ms: number) => Promise<void> }; activity?: boolean } = {}) {
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
@@ -86,6 +109,7 @@ async function boot(opts: { board?: boolean; retry?: { delaysMs: number[]; sleep
     ...(opts.retry ? { readRetrySleep: opts.retry.sleep } : {}),
     // every round reads in full: rounds are counted by full reads
     fullReadEveryMs: 0,
+    ...(opts.activity ? { desktop: quietDesktop } : {}),
   });
   controllers.push(c);
   c.addSource(REPO);
@@ -189,24 +213,62 @@ describe('the steps that are never cut are never counted', () => {
   it('saving what was read after the limit: not cut, waited for however long, then answered', async () => {
     const { c, clock, backend } = await boot({ board: true });
     const boardKey = boardStatus(c).sourceKey;
+    const boardBefore = boardStatus(c).dataFrom!;
     clock.by(5);
-    backend.hold(afterBoard(c));
-    backend.hold((cmd) => cmd === 'replaceSnapshots');
+    // GitHub#808: the board is saved as soon as it is read whole (its pages before that keep its old read time);
+    // the repository's next request after that is held (the requests leave one at a time: held earlier, it would hold the board's too)
+    let saving = false;
+    backend.hold((cmd, args) => {
+      const hit = cmd === 'replaceSnapshots' && ((args?.snapshots ?? []) as { sourceKey: string; fetchedAt: number }[]).some((x) => x.sourceKey === boardKey && x.fetchedAt > boardBefore);
+      if (hit) saving = true;
+      return hit;
+    });
+    backend.hold((cmd, args) => saving && cmd === 'request' && String(args?.url ?? '').includes('/repos/GigleAI/cavil-loop/'));
     const answered = track(c.reread());
-    await waitUntil(() => backend.held() === 1, 'the repository read is held, the board read');
+    await waitUntil(() => backend.held() === 2, 'the board read whole and its save held, the repository read held');
     clock.by(LIMIT_S);
-    await waitUntil(() => backend.held() === 2, 'the save is held');
+    await breathe();
     expect(c.getState().sync.manual).toEqual({ claimed: true, step: 'store' });
     clock.by(60); // a slow save: a minute more
     await breathe();
     expect(answered.done).toBe(false);
-    // only the save goes on (the held read stays held: its answer is no longer waited for)
-    backend.releaseOne(); // the oldest: the read (lands nowhere)
-    backend.releaseOne(); // the save
+    // the save goes on; the held read's answer is no longer waited for (it lands nowhere)
+    backend.releaseOne(); // the oldest: the save
     await waitUntil(() => answered.done, 'answered once the save is done');
+    backend.releaseOne(); // the read
     expect(fetchedInCache(boardKey)).toBe(boardStatus(c).dataFrom); // the save did complete
     expect(repoStatus(c).stopped).toBe(true);
   });
+
+  // GitHub#808 (PR #810 review round 1, problem 3): a source read whole is saved while the round still runs;
+  // once no source is reading any more, that save is not counted — the notifications are still read after it
+  for (const [what, waitS] of [
+    ['the save answers at once (the control)', 0],
+    ['the save takes longer than the whole limit', LIMIT_S + 1],
+  ] as const) {
+    it(`every source read, only its save left — ${what}: the round still reads the notifications`, async () => {
+      const { c, clock, backend } = await boot({ activity: true });
+      c.setGithubActivity(true);
+      const before = repoStatus(c).dataFrom!;
+      clock.by(5);
+      backend.hold(
+        (cmd, args) => cmd === 'replaceSnapshots' && ((args?.snapshots ?? []) as { sourceKey: string; fetchedAt: number }[]).some((x) => x.sourceKey === REPO_KEY && x.fetchedAt > before),
+      );
+      const n = fake.log.length;
+      const answered = track(c.reread());
+      await waitUntil(() => backend.held() === 1, 'the repository was read whole, its save is held');
+      expect(c.getState().sync.manual).toEqual({ claimed: true, step: 'store' });
+      clock.by(waitS);
+      await breathe();
+      expect(answered.done).toBe(false);
+      backend.releaseOne();
+      await waitUntil(() => answered.done, 'answered once the save is done');
+      // the save did land, and the read time was not used up by it: the notifications were asked for
+      expect(fetchedInCache(REPO_KEY)).toBe(repoStatus(c).dataFrom);
+      expect(repoStatus(c)).toMatchObject({ ok: true });
+      expect(fake.log.slice(n).filter((e) => e.path.startsWith('/api/notifications')).length).toBeGreaterThan(0);
+    });
+  }
 
   it('asked for while an earlier round saves: it waits for that save, and its limit starts with its own read', async () => {
     const { c, clock, backend } = await boot();

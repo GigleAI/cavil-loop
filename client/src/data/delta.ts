@@ -21,8 +21,9 @@ import { itemKey } from '../shared/sources';
 import { GitHubClient, GitHubError } from './github';
 import { t } from '../shared/i18n';
 import { PROJECT_ITEMS_BY_IDS_QUERY } from './queries';
-import { completeRepoItems, contentToItem, readMembership, repoListItem, withRelations, type GqlContent, type GqlFieldValue } from './fetchSources';
+import { completeRepoItems, contentToItem, nextSent, readMembership, repoListItem, withRelations, type GqlContent, type GqlFieldValue, type PageSink } from './fetchSources';
 import { readLoopBlocked, type LabelFor } from './loopBlocked';
+import { newerPart, type PartMark } from './landing';
 import { RELATION_BATCH_SIZE } from './relations';
 
 /** a change at least this long before a read began was certainly seen by it (GitHub ends a query within 10 s) */
@@ -125,6 +126,8 @@ function repoOfUrl(url: string | undefined): string | null {
 /**
  * A board: the changed items since the last read, re-read and merged. `count` = GitHub's item count
  * this round (null = not known: the merged snapshot cannot be checked, so the source is read in full).
+ * GitHub#808: each list page's candidates are re-read and handed out (`onPage`) before the next page is
+ * asked for; the count check, dropping items and moving `syncedThrough` wait for the whole read.
  */
 export async function readBoardChanges(
   client: GitHubClient,
@@ -134,6 +137,7 @@ export async function readBoardChanges(
   count: number | null,
   now: number,
   loopLabel: LabelFor,
+  onPage?: PageSink,
 ): Promise<DeltaResult> {
   if (count === null) return { kind: 'full', why: 'count' };
   // GitHub#807: the log's stage (the relation / registration reads below tag their own)
@@ -142,51 +146,24 @@ export async function readBoardChanges(
   const since = sinceOf(snap, src);
   const byItemId = new Map(snap.items.map((it) => [it.projects[0]!.itemId, it]));
   const byKey = new Map(snap.items.map((it) => [it.key, it]));
-  const want = new Set<string>();
+  const asked = new Set<string>();
   const added = new Set<string>();
-  // the board's own list: field values, items added
-  const listed = await client.restList<RestBoardItem>(`${boardBase(src)}/items?per_page=100&q=${encodeURIComponent(`updated:>=${boardDay(since)}`)}`);
-  for (const r of listed) {
-    const id = r.node_id;
-    const bt = ms(r.updated_at);
-    if (!id || bt === null) return { kind: 'full', why: 'board-list' };
-    const ct = r.content ? ms(r.content.updated_at) : null;
-    if (bt <= since && (ct === null || ct <= since)) continue;
-    const old = byItemId.get(id) ?? null;
-    if (!old) {
-      // not shown: a new item, or one counted but hidden (archived, a draft) that changed — it may
-      // have come back (restored from the archive, a draft turned into an issue), so it is read too
-      if (!snap.boardItemIds!.includes(id)) added.add(id);
-      want.add(id);
-      continue;
-    }
-    if (needsRead(old, { board: bt, ...(r.content ? { content: ct } : {}) }, true)) want.add(id);
-  }
-  // each repository's own list: the issue / PR itself
-  const repos = new Set(snap.items.map((it) => it.repo));
-  for (const repo of repos) {
-    const [o, n] = repo.split('/');
-    const list = await client.restList<{ number?: number; updated_at?: string }>(
-      `/repos/${encodeURIComponent(o)}/${encodeURIComponent(n)}/issues?state=all&since=${encodeURIComponent(new Date(since).toISOString())}&per_page=100`,
-    );
-    for (const r of list) {
-      if (typeof r.number !== 'number') return { kind: 'full', why: 'repo-list' };
-      const old = byKey.get(itemKey(repo, r.number));
-      if (!old) continue; // not on this board (an item added to it shows in the board list)
-      const ct = ms(r.updated_at);
-      if (needsRead(old, { content: ct }, true)) want.add(old.projects[0]!.itemId);
-    }
-  }
-  // not yet certain the last read saw them: re-read, whatever the lists say
-  for (const it of unstableItems(snap, src)) want.add(it.projects[0]!.itemId);
-  if (want.size > DELTA_MAX) return { kind: 'full', why: 'too-many' };
-  const ids = [...want];
   const gone = new Set<string>();
   const fresh = new Map<string, Item>();
   const hidden = new Set<string>();
-  if (ids.length) {
+  let why: string | null = null;
+  /** re-read these board items (one request: a list page holds at most 100) and hand the page out */
+  const reread = async (want: string[], sent: number): Promise<void> => {
+    const ids = want.filter((id) => !asked.has(id));
+    if (!ids.length) return;
+    if (asked.size + ids.length > DELTA_MAX) {
+      why = 'too-many';
+      return;
+    }
+    for (const id of ids) asked.add(id);
     const data = await client.graphql<{ nodes: (GqlBoardItem | null)[] }>(PROJECT_ITEMS_BY_IDS_QUERY, { ids });
     if (!Array.isArray(data.nodes) || data.nodes.length !== ids.length) throw new GitHubError('graphql', t('读取变化：回应的条数和请求的不一致'));
+    const page: Item[] = [];
     for (let i = 0; i < ids.length; i++) {
       const node = data.nodes[i];
       if (!node) {
@@ -199,7 +176,10 @@ export async function readBoardChanges(
         gone.add(ids[i]);
         continue;
       }
-      if (typeof node.updatedAt !== 'string' || !node.updatedAt) return { kind: 'full', why: 'no-time' };
+      if (typeof node.updatedAt !== 'string' || !node.updatedAt) {
+        why = 'no-time';
+        return;
+      }
       if (node.isArchived || !node.content || node.content.__typename === 'DraftIssue') {
         hidden.add(ids[i]);
         continue;
@@ -211,11 +191,81 @@ export async function readBoardChanges(
         continue;
       }
       if (!it.relations) throw new GitHubError('graphql', t('{item} 的关系没有读全', { item: `${it.repo}#${it.number}` }));
-      if (!it.updatedAt) return { kind: 'full', why: 'no-time' };
-      fresh.set(ids[i], { ...it, seenAt: serverAt });
+      if (!it.updatedAt) {
+        why = 'no-time';
+        return;
+      }
+      const kept = { ...it, seenAt: serverAt };
+      fresh.set(ids[i], kept);
+      page.push(kept);
     }
-    await readLoopBlocked(client, [...fresh.values()], loopLabel);
+    if (!page.length) return;
+    await readLoopBlocked(client, page, loopLabel, [...fresh.values()]);
+    onPage?.({ items: page, sent });
+  };
+  /** a list's pages, each re-read before the next is asked for; 'stop' once the read cannot go on by changes */
+  const pages = async <T>(path: string, pick: (page: T[]) => string[] | null): Promise<void> => {
+    let sent = nextSent();
+    await client.restList<T>(path, async (page) => {
+      const want = pick(page);
+      if (want === null) return 'stop';
+      await reread(want, sent);
+      sent = nextSent();
+      return why === null ? undefined : 'stop';
+    });
+  };
+  // the board's own list: field values, items added
+  await pages<RestBoardItem>(`${boardBase(src)}/items?per_page=100&q=${encodeURIComponent(`updated:>=${boardDay(since)}`)}`, (page) => {
+    const want: string[] = [];
+    for (const r of page) {
+      const id = r.node_id;
+      const bt = ms(r.updated_at);
+      if (!id || bt === null) {
+        why = 'board-list';
+        return null;
+      }
+      const ct = r.content ? ms(r.content.updated_at) : null;
+      if (bt <= since && (ct === null || ct <= since)) continue;
+      const old = byItemId.get(id) ?? null;
+      if (!old) {
+        // not shown: a new item, or one counted but hidden (archived, a draft) that changed — it may
+        // have come back (restored from the archive, a draft turned into an issue), so it is read too
+        if (!snap.boardItemIds!.includes(id)) added.add(id);
+        want.push(id);
+        continue;
+      }
+      if (needsRead(old, { board: bt, ...(r.content ? { content: ct } : {}) }, true)) want.push(id);
+    }
+    return want;
+  });
+  if (why) return { kind: 'full', why };
+  // each repository's own list: the issue / PR itself
+  const repos = new Set(snap.items.map((it) => it.repo));
+  for (const repo of repos) {
+    const [o, n] = repo.split('/');
+    await pages<{ number?: number; updated_at?: string }>(
+      `/repos/${encodeURIComponent(o)}/${encodeURIComponent(n)}/issues?state=all&since=${encodeURIComponent(new Date(since).toISOString())}&per_page=100`,
+      (page) => {
+        const want: string[] = [];
+        for (const r of page) {
+          if (typeof r.number !== 'number') {
+            why = 'repo-list';
+            return null;
+          }
+          const old = byKey.get(itemKey(repo, r.number));
+          if (!old) continue; // not on this board (an item added to it shows in the board list)
+          const ct = ms(r.updated_at);
+          if (needsRead(old, { content: ct }, true)) want.push(old.projects[0]!.itemId);
+        }
+        return want;
+      },
+    );
+    if (why) return { kind: 'full', why };
   }
+  // not yet certain the last read saw them: re-read, whatever the lists say
+  const unsure = unstableItems(snap, src).map((it) => it.projects[0]!.itemId);
+  for (let i = 0; i < unsure.length && !why; i += DELTA_MAX) await reread(unsure.slice(i, i + DELTA_MAX), nextSent());
+  if (why) return { kind: 'full', why };
   const boardItemIds = [...snap.boardItemIds!.filter((id) => !gone.has(id)), ...[...added].filter((id) => !gone.has(id))];
   // GitHub's count is the only way an item taken off the board shows: they must agree
   if (boardItemIds.length !== count) return { kind: 'full', why: 'count-differs' };
@@ -229,12 +279,16 @@ export async function readBoardChanges(
   }
   return {
     kind: 'read',
-    count: ids.length,
-    snap: { ...snap, fetchedAt: now, items: [...items.values()], boardItemIds, syncedThrough: serverAt, lastRead: { kind: 'delta', at: now, count: ids.length } },
+    count: asked.size,
+    snap: { ...snap, fetchedAt: now, items: [...items.values()], boardItemIds, syncedThrough: serverAt, lastRead: { kind: 'delta', at: now, count: asked.size } },
   };
 }
 
-/** A repository: the issues / PRs updated since the last read, re-read (REST + their relations) and merged (GitHub#718: every item stays). */
+/**
+ * A repository: the issues / PRs updated since the last read, re-read (REST + their relations) and merged
+ * (GitHub#718: every item stays). GitHub#808: each list page's changed items are completed and handed out
+ * (`onPage`) before the next page is asked for.
+ */
 export async function readRepoChanges(
   client: GitHubClient,
   src: Repo,
@@ -244,6 +298,7 @@ export async function readRepoChanges(
   loopLabel: LabelFor,
   pendingLabel: string,
   batchSize: number = RELATION_BATCH_SIZE,
+  onPage?: PageSink,
 ): Promise<DeltaResult> {
   const pending = pendingLabel.trim();
   if ((snap.pendingLabel ?? '') !== pending) return { kind: 'full', why: 'pending-label' };
@@ -252,35 +307,64 @@ export async function readRepoChanges(
   const repo = `${src.owner}/${src.name}`;
   const since = sinceOf(snap, src);
   const byKey = new Map(snap.items.map((it) => [it.key, it]));
-  const list = await client.restList<{ number?: number; updated_at?: string }>(
-    `/repos/${encodeURIComponent(src.owner)}/${encodeURIComponent(src.name)}/issues?state=all&since=${encodeURIComponent(new Date(since).toISOString())}&per_page=100`,
-  );
-  const picked: { item: Item; related: boolean }[] = [];
+  const fresh = new Map<string, Item>();
+  const readMarks = new Map<string, PartMark & { raw: string }>();
   const seen = new Set<string>();
-  for (const r of list) {
-    if (typeof r.number !== 'number' || ms(r.updated_at) === null) return { kind: 'full', why: 'repo-list' };
-    const key = itemKey(repo, r.number);
-    seen.add(key);
-    const old = byKey.get(key) ?? null;
-    if (!needsRead(old, { content: ms(r.updated_at) }, false)) continue;
-    picked.push(repoListItem(repo, r, src.key));
-  }
+  let why: string | null = null;
+  let sent = nextSent();
+  await client.restList<{ number?: number; updated_at?: string }>(
+    `/repos/${encodeURIComponent(src.owner)}/${encodeURIComponent(src.name)}/issues?state=all&since=${encodeURIComponent(new Date(since).toISOString())}&per_page=100`,
+    async (page) => {
+      const picked: { item: Item; related: boolean }[] = [];
+      for (const r of page) {
+        if (typeof r.number !== 'number' || ms(r.updated_at) === null) {
+          why = 'repo-list';
+          return 'stop';
+        }
+        const key = itemKey(repo, r.number);
+        seen.add(key);
+        const old = byKey.get(key) ?? null;
+        if (!needsRead(old, { content: ms(r.updated_at) }, false)) continue;
+        // listed again on a later page (it changed while the list was read): read again only when this copy
+        // wins by the one landing rule (data/landing.ts)
+        // (an entry identical to the one already read is that same copy)
+        const mark: PartMark = { at: ms(r.updated_at), sent };
+        const raw = JSON.stringify(r);
+        const had = readMarks.get(key);
+        if (had && (had.raw === raw || !newerPart(had, mark))) continue;
+        readMarks.set(key, { ...mark, raw });
+        fresh.delete(key);
+        picked.push(repoListItem(repo, r, src.key));
+      }
+      if (fresh.size + picked.length > DELTA_MAX) {
+        why = 'too-many';
+        return 'stop';
+      }
+      if (picked.length) {
+        const list = picked.map((p) => p.item);
+        await completeRepoItems(client, repo, list, new Map(picked.map((p) => [p.item.key, p.related])), now, batchSize, loopLabel, pending, [...fresh.values()]);
+        const page: Item[] = list.map((it) => ({ ...it, seenAt: serverAt }));
+        for (const it of page) fresh.set(it.key, it);
+        onPage?.({ items: page, sent });
+      }
+      sent = nextSent();
+      return undefined;
+    },
+  );
+  if (why) return { kind: 'full', why };
   // an unstable item the list did not show (transferred, deleted, …): only a full read can tell
   if (unstableItems(snap, src).some((it) => !seen.has(it.key))) return { kind: 'full', why: 'unstable-missing' };
-  if (picked.length > DELTA_MAX) return { kind: 'full', why: 'too-many' };
-  const fresh = picked.map((p) => p.item);
-  if (fresh.length) await completeRepoItems(client, repo, fresh, new Map(picked.map((p) => [p.item.key, p.related])), now, batchSize, loopLabel, pending);
   const items = new Map(snap.items.map((it) => [it.key, it]));
-  for (const it of fresh) items.set(it.key, { ...it, seenAt: serverAt });
+  for (const it of fresh.values()) items.set(it.key, it);
   return {
     kind: 'read',
-    count: fresh.length,
+    count: fresh.size,
     snap: {
       ...snap,
       fetchedAt: now,
       items: [...items.values()],
       syncedThrough: serverAt,
-      lastRead: { kind: 'delta', at: now, count: fresh.length },
+      lastRead: { kind: 'delta', at: now, count: fresh.size },
     },
   };
 }

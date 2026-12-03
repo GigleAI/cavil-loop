@@ -480,6 +480,11 @@ export interface SourceSnapshot {
    * read: the next read is one.
    */
   historyAt?: number;
+  /**
+   * GitHub#808: the source has never been read whole — these items are only the pages of a read that
+   * failed. Nothing about the source as a whole may be taken from it (no read time is shown for it).
+   */
+  partial?: true;
 }
 
 export interface SourceTimes {
@@ -549,6 +554,11 @@ export interface SourceStatus {
   retry?: SourceRetry;
   /** GitHub#755: the read was stopped by the time limit of a refresh by hand (REREAD_READ_LIMIT_MS), not refused */
   stopped?: boolean;
+  /**
+   * GitHub#808, a failed read: how many items its pages had shown before it ended (absent = none). The
+   * rest of the source is as it was (`dataFrom`): a partial refresh.
+   */
+  landed?: number;
 }
 
 /** GitHub#374: what the ⚠ says about a source that keeps failing */

@@ -96,7 +96,8 @@ import { FIELD_SLOT } from '../shared/repoLabels';
 import { NAME_RE, pendingOf, renameActions, renameLockOf, renameLockText, renameSettled, undoableOf, type PendingRecord, type RenameAnswer, type RenameArgs, type RenameCmd, type RenameJob, type RenameState, type RenameWatch } from '../shared/labelRename';
 import type { ConfigRead, DaemonStatus } from '../shared/daemon';
 import { applyFreshItem, fetchItem, freshKey, freshViews, newerThan, type FreshItem } from '../data/itemRefresh';
-import { contentToItem } from '../data/fetchSources';
+import { contentToItem, nextSent, type SourcePage } from '../data/fetchSources';
+import { markOf, mergeCopies, type LandMark } from '../data/landing';
 import {
   MAX_EDITS,
   OBSERVE_FIRST_MS,
@@ -423,6 +424,37 @@ interface SyncRun {
 }
 
 /**
+ * GitHub#808: what a round's landings — each page, each source read whole — go by: the session and the
+ * account the cache was bound to at the round's start, and whether the round still owns the state.
+ */
+interface LandCtx {
+  run: SyncRun;
+  session: number;
+  /** the round's stamp: every read of it went out after it (also its mark's `round`) */
+  issuedAt: number;
+  /** the account the cache was bound to before anything was read: the back end writes only while it still is */
+  login: string;
+  /** when the round started (the read time of a source's first, partial snapshot) */
+  startedAt: number;
+  /** the round was not dropped, and the session is the round's */
+  live: () => boolean;
+  /** the source is still the very addition the round started with */
+  current: (key: string) => boolean;
+  /** the page writes started (the round's end waits for them) */
+  writes: Promise<unknown>[];
+  /** writes in flight: the round is saving, not reading (the watch never cuts a save) */
+  storing: number;
+  /** the round is still reading its sources (after the last write it is again, until then) */
+  inRead: boolean;
+  /** the first page write that failed (the round's end reports it, as it reports a source's) */
+  writeFailed: { reason: string; error?: unknown } | null;
+  /** per source: the items its pages really landed (written and shown) — the one count "已更新 N 条" says */
+  committed: Map<string, Set<string>>;
+  /** per source: its page writes started (a failed source's count waits for them) */
+  sourceWrites: Map<string, Promise<unknown>[]>;
+}
+
+/**
  * GitHub#755: the read time of one refresh by hand. It runs only while its round reads GitHub
  * (`resume` … `pause`): the steps in between — confirming the account, saving what was read — are
  * never cut and never counted, and a read that starts again goes on with what is left (an auth
@@ -647,6 +679,12 @@ export class Controller {
    */
   private sourceReadAt = new Map<string, number>();
   private itemReadAt = new Map<string, number>();
+  /** GitHub#808: per source and item (`source\nkey`), what the copy shown last came from — for merging two copies of one round (data/landing.ts) */
+  private landMarks = new Map<string, LandMark>();
+  /** GitHub#808: the request order of each copy a page of a round handed out (the source's whole read reuses those very objects) */
+  private pageSent = new WeakMap<Item, number>();
+  /** GitHub#808: pages of a source waiting for the write queue — those that come while one is being written go in one write */
+  private pagesDue = new Map<string, { ctx: LandCtx; pages: SourcePage[] }>();
 
   // ---- GitHub#250 ----
   /** close / merge / autopilot / hand-back operations (shared/ops.ts), stored under OPS_KEY */
@@ -866,7 +904,8 @@ export class Controller {
     const cur = this.state.sync;
     const times: SourceTimes[] = this.state.sources.map((s) => {
       const snap = this.snapshots.get(s.key);
-      const readAt = snap?.fetchedAt ?? null;
+      // GitHub#808: a source never read whole (only pages of a failed read) has no read time
+      const readAt = snap && !snap.partial ? snap.fetchedAt : null;
       const base: SourceTimes = { sourceKey: s.key, readAt, checkedAt: readAt === null ? null : Math.max(readAt, this.checkedAt.get(s.key) ?? readAt) };
       // GitHub#545: the data shown came from a read of changes: when, how many items, and the full read it goes back to
       if (snap?.lastRead?.kind === 'delta') {
@@ -1231,6 +1270,8 @@ export class Controller {
     this.assigneesCache.clear();
     this.sourceReadAt.clear();
     this.itemReadAt.clear();
+    this.landMarks.clear();
+    this.pagesDue.clear();
     for (const t of this.opTimers.values()) clearTimeout(t);
     this.opTimers.clear();
     this.endOpWaits();
@@ -2019,6 +2060,8 @@ export class Controller {
     session: number,
     build: () => { rows: SourceSnapshot[]; commit: (keep: (sourceKey: string) => boolean) => void },
     keep: (sourceKey: string) => boolean,
+    /** GitHub#808: the account the rows were read as — the back end writes them only while the cache is still that account's */
+    login?: string,
   ): Promise<{ kind: 'landed'; rows: SourceSnapshot[] } | { kind: 'ended' } | { kind: 'failed'; reason: string; error?: unknown }> {
     return this.cache.enqueue(async () => {
       if (session !== this.session) return { kind: 'ended' as const };
@@ -2026,7 +2069,7 @@ export class Controller {
       if (plan.rows.length) {
         let r: { written: boolean };
         try {
-          r = await this.backend.call<{ written: boolean }>('replaceSnapshots', { session, snapshots: plan.rows });
+          r = await this.backend.call<{ written: boolean }>('replaceSnapshots', { session, snapshots: plan.rows, ...(login !== undefined ? { login } : {}) });
         } catch (e) {
           return { kind: 'failed' as const, reason: t('没能存到本机：{why}', { why: (e as Error).message }), error: e };
         }
@@ -2043,6 +2086,131 @@ export class Controller {
   /** the newest read of this item that landed in this source (recorded only once its rows were on disk) */
   private readAt(sourceKey: string, key: string): number {
     return Math.max(this.sourceReadAt.get(sourceKey) ?? 0, this.itemReadAt.get(`${sourceKey}\n${key}`) ?? 0);
+  }
+
+  /**
+   * GitHub#808: may a copy of `key` read by `issuedAt` land in this source? The one rule of the three ways a
+   * read lands — a round's page, a source read whole, a re-read of one item (data/landing.ts):
+   *   older       a read that went out later already landed it here: this copy does not land
+   *   same-round  the copy shown came from an earlier page of this very read: merge the two part by part
+   *   take        this copy lands as it is
+   */
+  private landVerdict(sourceKey: string, key: string, issuedAt: number): 'older' | 'same-round' | 'take' {
+    if (this.readAt(sourceKey, key) > issuedAt) return 'older';
+    return this.landMarks.get(`${sourceKey}\n${key}`)?.round === issuedAt ? 'same-round' : 'take';
+  }
+
+  /**
+   * GitHub#808: a page of a round's read of `src` is complete: put it on the board now — its items added
+   * or updated (never one taken away: only the source read whole does that), the source's own records
+   * (read time, change-check point) untouched. Pages that come while the source's previous write is
+   * waiting or running go in one write. Nothing lands once the round is dropped, the session ended, the
+   * source was removed, or the cache is no longer bound to the round's account (the back end refuses).
+   */
+  private landPage(ctx: LandCtx, src: SourceConfig, page: SourcePage): void {
+    for (const it of page.items) this.pageSent.set(it, page.sent);
+    if (!ctx.live() || !ctx.current(src.key)) return;
+    const due = this.pagesDue.get(src.key);
+    if (due && due.ctx === ctx) {
+      due.pages.push(page);
+      return;
+    }
+    this.pagesDue.set(src.key, { ctx, pages: [page] });
+    const build = () => {
+      const mine = this.pagesDue.get(src.key);
+      if (!mine || mine.ctx !== ctx) return { rows: [], commit: () => {} };
+      this.pagesDue.delete(src.key);
+      if (!ctx.live() || !ctx.current(src.key)) return { rows: [], commit: () => {} };
+      const base = this.snapshots.get(src.key);
+      // a source with nothing shown yet: these pages are all it has (`partial`: no read time of its own)
+      const snap: SourceSnapshot = base ? { ...base } : { sourceKey: src.key, fetchedAt: ctx.startedAt, items: [], partial: true };
+      const items = [...snap.items];
+      const at = new Map(items.map((it, i) => [it.key, i]));
+      const ids = snap.boardItemIds ? [...snap.boardItemIds] : null;
+      const marks = new Map<string, LandMark>();
+      for (const p of mine.pages) {
+        if (!snap.project && p.project) snap.project = p.project;
+        for (const it of p.items) {
+          const verdict = this.landVerdict(src.key, it.key, ctx.issuedAt);
+          if (verdict === 'older') continue;
+          let next = it;
+          let mark = markOf(it, ctx.issuedAt, p.sent);
+          const i = at.get(it.key);
+          const held = marks.get(it.key) ?? (verdict === 'same-round' ? this.landMarks.get(`${src.key}\n${it.key}`) : undefined);
+          if (held && i !== undefined) ({ item: next, mark } = mergeCopies(items[i], held, it, mark));
+          if (i !== undefined) items[i] = next;
+          else {
+            at.set(it.key, items.length);
+            items.push(next);
+            const id = next.projects[0]?.itemId;
+            if (ids && id && !ids.includes(id)) ids.push(id);
+          }
+          marks.set(it.key, mark);
+        }
+      }
+      if (!marks.size) return { rows: [], commit: () => {} };
+      return {
+        rows: [{ ...snap, items, ...(ids ? { boardItemIds: ids } : {}) }],
+        commit: (keep: (sourceKey: string) => boolean) => {
+          if (!keep(src.key)) return;
+          const landedKeys = ctx.committed.get(src.key) ?? new Set<string>();
+          ctx.committed.set(src.key, landedKeys);
+          for (const k of marks.keys()) landedKeys.add(k);
+          for (const [k, m] of marks) {
+            this.landMarks.set(`${src.key}\n${k}`, m);
+            const rk = `${src.key}\n${k}`;
+            this.itemReadAt.set(rk, Math.max(this.itemReadAt.get(rk) ?? 0, ctx.issuedAt));
+          }
+        },
+      };
+    };
+    const write = this.storeFor(ctx, this.landSnapshots(ctx.session, build, ctx.current, ctx.login)).then((r) => {
+      if (r.kind === 'failed') ctx.writeFailed ??= r;
+      if (r.kind !== 'landed' || !r.rows.length) return;
+      this.feedSnapshots(r.rows, ctx.issuedAt);
+      this.set({});
+    });
+    const settled = write.catch(() => {});
+    ctx.writes.push(settled);
+    ctx.sourceWrites.set(src.key, [...(ctx.sourceWrites.get(src.key) ?? []), settled]);
+  }
+
+  /**
+   * GitHub#808: a source's status as soon as that source is over — read whole (once saved), confirmed unchanged
+   * or failed — without waiting for the round's other sources. A failure keeps the retry it showed: the count
+   * of failures in a row moves once, at the round's end (`noteResult`), which then sets every status again.
+   */
+  private showSourceStatus(st: SourceStatus): void {
+    const prev = this.state.sync.sources.find((x) => x.sourceKey === st.sourceKey);
+    let shown = st;
+    if (!st.ok) {
+      // a source never read whole has no read time to show
+      const snap = this.snapshots.get(st.sourceKey);
+      shown = { ...st, dataFrom: snap && !snap.partial ? snap.fetchedAt : null, ...(prev?.retry ? { retry: prev.retry } : {}) };
+    } else if (st.dataFrom !== null) this.checkedAt.set(st.sourceKey, Math.max(st.dataFrom, this.checkedAt.get(st.sourceKey) ?? 0));
+    const sources = prev ? this.state.sync.sources.map((x) => (x === prev ? shown : x)) : [...this.state.sync.sources, shown];
+    this.set({ sync: { ...this.state.sync, sources } });
+  }
+
+  /** GitHub#808: a write of a round while it reads: the round is saving meanwhile (the watch never cuts a save) */
+  private storeFor<T>(ctx: LandCtx, p: Promise<T>): Promise<T> {
+    const run = ctx.run;
+    const step = (s: SyncStep) => {
+      if (this.round !== run) return;
+      this.step = s;
+      this.publishManual();
+    };
+    ctx.storing++;
+    run.reading = false;
+    step('store');
+    const done = () => {
+      ctx.storing--;
+      if (ctx.storing === 0 && ctx.inRead && ctx.live()) {
+        run.reading = true;
+        step('read');
+      }
+    };
+    return this.tracked(run, p).finally(done);
   }
 
   /**
@@ -2166,6 +2334,8 @@ export class Controller {
     // GitHub#229: the read times of that addition go with it
     this.sourceReadAt.delete(key);
     for (const k of [...this.itemReadAt.keys()]) if (k.startsWith(`${key}\n`)) this.itemReadAt.delete(k);
+    for (const k of [...this.landMarks.keys()]) if (k.startsWith(`${key}\n`)) this.landMarks.delete(k);
+    this.pagesDue.delete(key);
     // its own items stop counting, silently
     this.pending.prune(sources.map((s) => s.key));
     this.badge();
@@ -2559,6 +2729,77 @@ export class Controller {
     const forceFull = new Set(
       [...this.deltaFails].filter(([key, f]) => f.epoch === (epochAtStart.get(key) ?? 0) && f.count >= DELTA_FAILS_MAX).map(([key]) => key),
     );
+    // Only sources still configured *as the same addition* the round started with.
+    // A source removed (or removed and re-added) meanwhile is skipped everywhere:
+    // database, memory and status all take this one filtered result.
+    const current = (key: string) =>
+      this.state.sources.some((s) => s.key === key) && (this.epochs.get(key) ?? 0) === epochAtStart.get(key);
+    // GitHub#808: what the round's landings go by — each page and each source read whole lands as it comes
+    const ctx: LandCtx = {
+      run,
+      session,
+      issuedAt,
+      login: '',
+      startedAt,
+      live: () => !run.signal.aborted && session === this.session,
+      current,
+      writes: [],
+      storing: 0,
+      inRead: true,
+      writeFailed: null,
+      committed: new Map(),
+      sourceWrites: new Map(),
+    };
+    // GitHub#808: the sources read whole, as they landed (in the order they ended)
+    const landings: Awaited<ReturnType<Controller['landSnapshots']>>[] = [];
+    // GitHub#808: GitHub said who this token belongs to — the cache is bound to that account (anybody
+    // else's data goes first) before anything of this round is read, let alone landed
+    const adopt = async (login: string): Promise<boolean> => {
+      if (!ctx.live()) return false;
+      run.reading = false;
+      at('adopt');
+      budget?.pause();
+      const a = await this.roundBackend(run).call<{ wiped?: boolean; stale?: boolean; problem?: string; problemSaid?: unknown }>('adoptViewer', { session, login });
+      if (a.problem) this.setProblem(a.problem, readSaid(a.problemSaid));
+      if (a.stale || !ctx.live()) return false;
+      if (a.wiped) this.dropMirror();
+      ctx.login = login;
+      budget?.resume();
+      run.reading = true;
+      at('read');
+      return true;
+    };
+    // GitHub#808: the sources still reading GitHub. The read time of a refresh by hand counts only while one is:
+    // once every source's read is over, what is left is saving, which is never counted (see ReadBudget)
+    let reading = sources.length;
+    const readOver = new Set<string>();
+    const readEnds = (key: string) => {
+      if (readOver.has(key)) return;
+      readOver.add(key);
+      if (--reading === 0) budget?.pause();
+    };
+    // GitHub#808: a failed source's count: its read is over; wait for its own page writes (only its own: the
+    // others go on), then count what they really landed — a page not saved, or refused, adds nothing
+    const landedOf = async (src: SourceConfig): Promise<number> => {
+      readEnds(src.key);
+      for (let n = -1; n !== (ctx.sourceWrites.get(src.key)?.length ?? 0); ) {
+        n = ctx.sourceWrites.get(src.key)?.length ?? 0;
+        await Promise.all(ctx.sourceWrites.get(src.key) ?? []);
+      }
+      return ctx.committed.get(src.key)?.size ?? 0;
+    };
+    const landSource = async (src: SourceConfig, o: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }, st: SourceStatus): Promise<void> => {
+      readEnds(src.key);
+      if (!ctx.live() || !current(src.key)) return;
+      if (o.kind === 'read') {
+        // GitHub#229: an item re-read after this round started keeps that newer copy
+        const landing = await this.storeFor(ctx, this.landSnapshots(session, () => this.roundRows([o.snap], issuedAt), current, ctx.login));
+        landings.push(landing);
+        // a read whose rows did not reach the disk is not said to have worked (the round's end reports the failure)
+        if (landing.kind !== 'landed' || !ctx.live() || !current(src.key)) return;
+      }
+      this.showSourceStatus(st);
+    };
     // GitHub#755: the read time of a refresh by hand runs while the sources are read
     budget?.resume();
     const round = await syncRound(
@@ -2581,8 +2822,13 @@ export class Controller {
         viewer: this.viewerTag,
         forceFull,
         ...(this.deps.boardFullReadEveryMs !== undefined ? { boardFullReadEveryMs: this.deps.boardFullReadEveryMs } : {}),
+        adopt,
+        onPage: (src, page) => this.landPage(ctx, src, page),
+        landed: landedOf,
+        onSource: landSource,
       },
     );
+    ctx.inRead = false;
     run.reading = false;
     budget?.pause();
     // Every source this round did not confirm unchanged needed a full read (it changed, the check could
@@ -2602,26 +2848,22 @@ export class Controller {
       this.set({ sync: { ...this.state.sync, syncing: false } });
     };
     if (session !== this.session) return over();
-    // GitHub says who this token belongs to; data of anybody else goes first.
-    if (round.viewer) {
-      at('adopt');
-      const a = await this.roundBackend(run).call<{ wiped?: boolean; stale?: boolean; problem?: string; problemSaid?: unknown }>('adoptViewer', { session, login: round.viewer });
-      if (a.problem) this.setProblem(a.problem, readSaid(a.problemSaid));
-      if (a.stale || session !== this.session) return over();
-      if (a.wiped) this.dropMirror();
+    // GitHub#808: the account could not be bound (session over, the database refused): nothing was read
+    if (round.stale) return over();
+    // GitHub#808: the pages' writes still on their way are part of this round
+    if (ctx.writes.length) {
+      at('store');
+      await Promise.all(ctx.writes);
     }
-    // Only sources still configured *as the same addition* the round started with.
-    // A source removed (or removed and re-added) meanwhile is skipped everywhere:
-    // database, memory and status all take this one filtered result.
-    const current = (key: string) =>
-      this.state.sources.some((s) => s.key === key) && (this.epochs.get(key) ?? 0) === epochAtStart.get(key);
-    // GitHub#229: an item re-read after this round started keeps that newer copy
-    at('store');
-    const landing = await this.tracked(run, this.landSnapshots(session, () => this.roundRows(round.replaced.filter((snap) => current(snap.sourceKey)), issuedAt), current));
-    if (landing.kind === 'failed' && landing.error !== undefined) throw landing.error;
+    if (run.signal.aborted) return;
+    if (session !== this.session) return over();
+    const failed = landings.find((l) => l.kind !== 'landed');
+    if (failed?.kind === 'failed' && failed.error !== undefined) throw failed.error;
     // a source removed while the write was on its way: not shown either
-    if (landing.kind !== 'landed') return over();
-    const accepted = landing.rows;
+    if (failed) return over();
+    // GitHub#808: a page that could not be saved was not shown either — said the way a source's failed save is
+    if (ctx.writeFailed?.error !== undefined) throw ctx.writeFailed.error;
+    const accepted = landings.flatMap((l) => (l.kind === 'landed' ? l.rows : []));
     this.keepChecks(session, round.checks, sources.filter((src) => !round.keepRecords.includes(src.key)), epochAtStart);
     if (session === this.session && round.viewerTag) this.viewerTag = round.viewerTag;
     // GitHub#545: reads of changes failing in a row (a full read, or one that worked, ends the run)
@@ -2651,7 +2893,12 @@ export class Controller {
     if (round.viewer) this.cache.mirror('viewer', round.viewer);
     const status = round.status
       .filter((st) => current(st.sourceKey))
-      .map((st) => (st.ok ? st : { ...st, dataFrom: this.snapshots.get(st.sourceKey)?.fetchedAt ?? null }))
+      .map((st) => {
+        if (st.ok) return st;
+        // GitHub#808: a source never read whole has no read time to show
+        const snap = this.snapshots.get(st.sourceKey);
+        return { ...st, dataFrom: snap && !snap.partial ? snap.fetchedAt : null };
+      })
       // GitHub#374: a round that could not use GitHub at all, or whose credential was refused, says
       // nothing about any source: no count moves
       .map((st) => (round.offline || round.authFailed ? st : this.noteResult(st, startedAt, epochAtStart.get(st.sourceKey) ?? 0, gate)));
@@ -4083,14 +4330,22 @@ export class Controller {
           fresh,
         );
         if (views.every((v) => !v.item)) own = contentToItem(fresh.content, [], []);
-        const fresher = views.filter((v) => this.readAt(v.snap.sourceKey, freshK) < issuedAt);
+        // GitHub#808: the one rule every landing goes by (a re-read is never the same round as anything)
+        const fresher = views.filter((v) => this.landVerdict(v.snap.sourceKey, freshK, issuedAt) !== 'older');
+        const sent = nextSent();
         return {
           rows: applyFreshItem(
             fresher.map((v) => v.snap),
             fresh,
           ),
           commit: (keep) => {
-            for (const v of fresher) if (keep(v.snap.sourceKey)) this.itemReadAt.set(`${v.snap.sourceKey}\n${freshK}`, issuedAt);
+            for (const v of fresher) {
+              if (!keep(v.snap.sourceKey)) continue;
+              const rk = `${v.snap.sourceKey}\n${freshK}`;
+              this.itemReadAt.set(rk, issuedAt);
+              if (v.item) this.landMarks.set(rk, markOf(v.item, issuedAt, sent));
+              else this.landMarks.delete(rk);
+            }
           },
         };
       },
@@ -4379,7 +4634,7 @@ export class Controller {
       if ((this.sourceReadAt.get(snap.sourceKey) ?? 0) > issuedAt) continue;
       const prefix = `${snap.sourceKey}\n`;
       const kept = [...this.itemReadAt].filter(([k, at]) => k.startsWith(prefix) && at > issuedAt).map(([k]) => k.slice(prefix.length));
-      let items = snap.items;
+      let items = this.sameRound(snap, issuedAt);
       if (kept.length) {
         const shown = this.snapshots.get(snap.sourceKey)?.items ?? [];
         const keptSet = new Set(kept);
@@ -4402,9 +4657,35 @@ export class Controller {
         const prefix = `${snap.sourceKey}\n`;
         this.sourceReadAt.set(snap.sourceKey, issuedAt);
         for (const [k, at] of [...this.itemReadAt]) if (k.startsWith(prefix) && at <= issuedAt) this.itemReadAt.delete(k);
+        // GitHub#808: the source is read whole: its pages' marks are done with (a newer re-read's stays)
+        for (const [k, m] of [...this.landMarks]) if (k.startsWith(prefix) && m.round <= issuedAt) this.landMarks.delete(k);
       }
     };
     return { rows: out, commit };
+  }
+
+  /**
+   * GitHub#808: a source read whole by the round `issuedAt`, against the copies its own pages already put
+   * on the board: each item whose shown copy came from a page of this round is merged part by part with
+   * the whole read's (data/landing.ts) — the later part wins, so the whole read never puts back an older
+   * value one of its pages had already replaced. A copy the round did not read (kept from before) gives way.
+   */
+  private sameRound(snap: SourceSnapshot, issuedAt: number): Item[] {
+    const shown = this.snapshots.get(snap.sourceKey)?.items;
+    if (!shown) return snap.items;
+    const byKey = new Map(shown.map((it) => [it.key, it]));
+    let changed = false;
+    const items = snap.items.map((it) => {
+      if (this.landVerdict(snap.sourceKey, it.key, issuedAt) !== 'same-round') return it;
+      const held = byKey.get(it.key);
+      const heldMark = this.landMarks.get(`${snap.sourceKey}\n${it.key}`)!;
+      if (!held) return it;
+      const sent = this.pageSent.get(it);
+      changed = true;
+      if (sent === undefined) return held;
+      return mergeCopies(held, heldMark, it, markOf(it, issuedAt, sent)).item;
+    });
+    return changed ? items : snap.items;
   }
 
   /**

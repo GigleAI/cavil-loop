@@ -876,10 +876,17 @@ impl Engine {
     }
 
     /// Write snapshots read in `session`; refused (false) when that session is over.
-    pub fn replace_snapshots(&self, session: u64, snaps: &[Value]) -> Result<bool, String> {
+    /// GitHub#808: `login` = the account they were read as — refused too unless the cache is still bound
+    /// to it (a round binds the cache before it reads; meanwhile it may have been wiped for another one).
+    pub fn replace_snapshots(&self, session: u64, snaps: &[Value], login: Option<&str>) -> Result<bool, String> {
         let st = self.lock();
         if st.session != session || st.grant.is_none() {
             return Ok(false);
+        }
+        if let Some(l) = login {
+            if st.owner.as_deref() != Some(l) {
+                return Ok(false);
+            }
         }
         self.d.store.replace_snapshots(snaps)?;
         Ok(true)

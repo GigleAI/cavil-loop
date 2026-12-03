@@ -776,6 +776,11 @@ export function BoardView({
   };
   const describeFailed = (f: (typeof failed)[number]): ReactNode => {
     const why = describeFailure(failureOf(f), now, state.signedInAppKind ?? 'oauth').title;
+    // GitHub#808: the pages read before the failure are shown; only the rest is as old as before
+    if (f.landed)
+      return f.dataFrom
+        ? tNode('{source} 读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余沿用 {ago}的数据', { source: nameOf(f.sourceKey), why, n: f.landed, ago: ago(f.dataFrom, now) })
+        : tNode('{source} 读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余还没有读到', { source: nameOf(f.sourceKey), why, n: f.landed });
     return f.dataFrom
       ? tNode('{source} 读取失败（{why}），显示的是 {ago}的数据', { source: nameOf(f.sourceKey), why, ago: ago(f.dataFrom, now) })
       : tNode('{source} 读取失败（{why}），显示的是空的数据', { source: nameOf(f.sourceKey), why });

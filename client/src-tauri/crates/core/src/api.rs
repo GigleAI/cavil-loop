@@ -144,7 +144,9 @@ pub async fn dispatch(e: &Arc<Engine>, cmd: &str, a: Value) -> Result<Value, Str
                 Some(Value::Array(v)) => v.clone(),
                 _ => return Err(tr("缺少参数 {k}", &[("k", "snapshots")])),
             };
-            Ok(json!({ "written": e.replace_snapshots(u(&a, "session")?, &snaps)? }))
+            // GitHub#808: a sync round's rows name the account they were read as
+            let login = a.get("login").and_then(|v| v.as_str());
+            Ok(json!({ "written": e.replace_snapshots(u(&a, "session")?, &snaps, login)? }))
         }
         "deleteSnapshot" => {
             e.store().delete_snapshot(s(&a, "key")?)?;

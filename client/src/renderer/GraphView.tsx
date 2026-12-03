@@ -207,7 +207,20 @@ export function GraphView({ model, items, sources, syncing, now, dark, onOpen: o
         .filter((s) => !s.unknown && s.status && !s.status.ok)
         .map((s) => (
           <GraphBar key={s.key} testid="graph-stale" source={s.key}>
-            {s.status!.dataFrom
+            {s.status!.landed
+              ? s.status!.dataFrom
+                ? tNode('「{source}」这一轮读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余是 {time} 读到的数据，每分钟自动重试。', {
+                    source: s.name,
+                    why: s.status!.error ?? t('原因不明'),
+                    n: s.status!.landed,
+                    time: <b data-testid="graph-stale-time">{clockText(s.status!.dataFrom, now)}</b>,
+                  })
+                : tNode('「{source}」这一轮读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余还没有读到，每分钟自动重试。', {
+                    source: s.name,
+                    why: s.status!.error ?? t('原因不明'),
+                    n: s.status!.landed,
+                  })
+              : s.status!.dataFrom
               ? tNode('「{source}」这一轮读取失败（{why}）。图上是 {time} 读到的数据，每分钟自动重试。', {
                   source: s.name,
                   why: s.status!.error ?? t('原因不明'),

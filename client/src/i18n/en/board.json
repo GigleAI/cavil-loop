@@ -193,6 +193,8 @@
   "重新同步": "Sync again",
   "{source} 读取失败（{why}），显示的是 {ago}的数据": "{source} failed to read ({why}); showing data from {ago}",
   "{source} 读取失败（{why}），显示的是空的数据": "{source} failed to read ({why}); showing no data",
+  "{source} 读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余沿用 {ago}的数据": "{source} failed to read ({why}) and was only partly refreshed: {n} items updated, the rest is from {ago}",
+  "{source} 读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余还没有读到": "{source} failed to read ({why}) and was only partly refreshed: {n} items updated, the rest not read yet",
   "前 {n} 项已改好；{error}": {
     "one": "The first {n} change was made; {error}",
     "other": "The first {n} changes were made; {error}"
@@ -218,6 +220,8 @@
   "已加入看板「{board}」": "Added to the board \"{board}\"",
   "{month}月{day}日 {time}": "{month}/{day} {time}",
   "「{source}」这一轮读取失败（{why}）。图上是 {time} 读到的数据，每分钟自动重试。": "\"{source}\" failed to read this round ({why}). The graph shows data read at {time}; retrying every minute.",
+  "「{source}」这一轮读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余是 {time} 读到的数据，每分钟自动重试。": "\"{source}\" failed to read this round ({why}) and was only partly refreshed: {n} items updated, the rest is data read at {time}; retrying every minute.",
+  "「{source}」这一轮读取失败（{why}），只完成了部分刷新：已更新 {n} 条，其余还没有读到，每分钟自动重试。": "\"{source}\" failed to read this round ({why}) and was only partly refreshed: {n} items updated, the rest not read yet; retrying every minute.",
   "原因不明": "reason unknown",
   "「{source}」这一轮读取失败（{why}）。这个来源还没有读到过数据，每分钟自动重试。": "\"{source}\" failed to read this round ({why}). Nothing has been read from this source yet; retrying every minute.",
   "{head}（{why}）。这个来源的 {n} 个条目{unknown}，没有画在图上——不代表它们之间没有关系。": {

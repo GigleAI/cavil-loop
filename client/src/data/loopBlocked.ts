@@ -174,7 +174,13 @@ const nodeType = (it: Item) => (it.kind === 'pr' ? 'PullRequest' : 'Issue');
  * issues and pull requests carrying the label; every other item is known to wait for nothing. Throws when any page
  * cannot be read — the caller then has nothing to store.
  */
-export async function readLoopBlocked(client: GitHubClient, items: Item[], label: LabelFor): Promise<void> {
+export async function readLoopBlocked(
+  client: GitHubClient,
+  items: Item[],
+  label: LabelFor,
+  /** GitHub#808: items of the same read already in hand (a page read before this one): a prerequisite among them is not read again */
+  context: Item[] = [],
+): Promise<void> {
   if (label === '') return;
   // GitHub#807: the log's stage (the batches are its pages)
   client = client.tagged({ stage: 'loop-blocked', page: undefined, item: undefined });
@@ -182,7 +188,7 @@ export async function readLoopBlocked(client: GitHubClient, items: Item[], label
   const missingId = wanted.find((it) => !it.nodeId);
   if (missingId) throw new GitHubError('http', t('{item} 缺少读前置登记要用的 id', { item: `${missingId.repo}#${missingId.number}` }));
   const nodes = wanted.length ? await fetchNodesBatch<GqlLoopNode>(client, LOOP_BLOCKED_BATCH_QUERY, wanted.map((it) => it.nodeId)) : [];
-  const known = new Map(items.map((it) => [it.key, it]));
+  const known = new Map([...context, ...items].map((it) => [it.key, it]));
   const ends = new Map<string, RelatedIssue | null>();
   const result = new Map<string, RelatedIssue[]>();
   for (let i = 0; i < wanted.length; i++) {

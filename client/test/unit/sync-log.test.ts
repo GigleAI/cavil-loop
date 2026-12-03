@@ -187,7 +187,9 @@ describe('where a request without an answer broke', () => {
       // the back end tried it 5 times on new connections: still one try of the window's
       expect(p2).toEqual([expect.objectContaining({ source: REPO_KEY, try: 1, result: 'timeout', phase })]);
       expect(requests(1).find((l) => l.stage === 'repo-open' && l.page === 1)).toMatchObject({ result: 'ok' });
-      expect(endOf(REPO_KEY, 1)).toMatchObject({ outcome: 'failed', error: 'timeout' });
+      // GitHub#808: page 1 was shown before page 2 broke: the source ends as a partial refresh
+      expect(endOf(REPO_KEY, 1)).toMatchObject({ outcome: 'partial', error: 'timeout' });
+      expect(endOf(REPO_KEY, 1)!.landed).toBeGreaterThan(0);
     }, 60_000);
   }
 

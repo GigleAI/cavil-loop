@@ -864,11 +864,12 @@ describe('every decision on GitHub\'s value reads landed reads only (PR #240 pla
   /** fail the next write of board rows (not the changes' own row) — `gate` holds it first when given */
   function failingDisk() {
     /** inFlight: board-row writes (not the edits record) sent and not answered yet */
-    const st = { armed: false, failed: 0, gate: null as Promise<void> | null, inFlight: 0 };
+    /** sticky: every board-row write fails while armed (GitHub#808: a round writes once per page and once per source) */
+    const st = { armed: false, sticky: false, failed: 0, gate: null as Promise<void> | null, inFlight: 0 };
     const intercept = async (cmd: string, args: any, next: (cmd: string, args: any) => Promise<unknown>) => {
       const rows = cmd === 'replaceSnapshots' && (args?.snapshots ?? []).some((x: any) => x.sourceKey !== EDITS_KEY);
       if (rows && st.armed) {
-        st.armed = false;
+        if (!st.sticky) st.armed = false;
         if (st.gate) await st.gate;
         st.failed++;
         throw new Error('disk full');
@@ -1128,9 +1129,12 @@ describe('every decision on GitHub\'s value reads landed reads only (PR #240 pla
     const release = fake.holdWhen((e) => e.operation === 'CavilItemRefresh' && ++seen === 1);
     const p = c.resendEdit(id);
     await until(() => seen >= 1, 'the check read went out (held, frozen at v5)');
+    // GitHub#808: none of the round's writes (its pages', its source's) reaches the disk
+    disk.st.sticky = true;
     disk.st.armed = true;
     await c.syncNow();
-    expect(disk.st.failed).toBe(1);
+    disk.st.armed = false;
+    expect(disk.st.failed).toBeGreaterThanOrEqual(1);
     expect(itemOf(c).milestone?.title).toBe('v1');
     const before = milestoneWrites().length;
     release();

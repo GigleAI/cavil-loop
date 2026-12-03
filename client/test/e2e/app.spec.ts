@@ -1862,7 +1862,8 @@ test('sync trouble: ⚠️ next to refresh instead of two bars; a click shows th
   const panel = page.getByTestId('sync-trouble-panel');
   await expect(panel).toBeVisible();
   await expect(page.getByTestId('sync-trouble-source')).toHaveCount(1);
-  await expect(page.getByTestId('sync-trouble-source')).toContainText(/读取失败（.+），显示的是 .+前的数据/);
+  // GitHub#808: the board's second page failed — its first page (100 items) is shown, the rest is as old as before
+  await expect(page.getByTestId('sync-trouble-source')).toContainText(/读取失败（.+），只完成了部分刷新：已更新 100 条，其余沿用 .+前的数据/);
   await expect(page.getByTestId('sync-trouble-filter')).toContainText('筛选结果可能不全');
   await shot(page, '16-sync-trouble-open');
   await page.emulateMedia({ colorScheme: 'dark' });
