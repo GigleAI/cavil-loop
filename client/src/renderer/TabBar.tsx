@@ -8,6 +8,7 @@ import { KEEPS_PANEL } from './outsideClick';
 import { keyText } from './shortcuts';
 import { t, tKey } from '../shared/i18n';
 import { Verbatim, verbatimParts } from './Verbatim';
+import { ItemRef } from './ItemRef';
 
 const ICON: Record<Exclude<TabStatus, 'running' | 'waiting' | 'blocked'>, { issue: IconName; pr: IconName; tone: string }> = {
   merged: { issue: 'pr-merged', pr: 'pr-merged', tone: 'done' },
@@ -204,7 +205,7 @@ export function TabBar({
                 <span className="tab-title" data-testid="tab-title">
                   <Verbatim from="github">{tab.item.title}</Verbatim>
                 </span>
-                <span className="tab-ref">#{tab.item.number}</span>
+                <ItemRef className="tab-ref" repo={null} number={tab.item.number} />
                 <button
                   className="tab-x"
                   data-testid="tab-close"

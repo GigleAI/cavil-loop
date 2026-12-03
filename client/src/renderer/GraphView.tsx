@@ -16,6 +16,7 @@ import { keyText } from './shortcuts';
 import { getLang, t } from '../shared/i18n';
 import { tNode } from './tNode';
 import { Verbatim } from './Verbatim';
+import { ItemRef } from './ItemRef';
 
 /** what the view showed last, kept for this run only (a restart opens at the default view) */
 let memory: { view: Viewport; rects: Map<string, Rect>; structure: string; bigBar: boolean; aspect: number } | null = null;
@@ -182,6 +183,8 @@ export function GraphView({ model, items, sources, syncing, now, dark, onOpen: o
   for (const n of model.nodes.values()) repoCount.set(n.repo.toLowerCase(), (repoCount.get(n.repo.toLowerCase()) ?? 0) + 1);
   const home = [...repoCount].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
   const refOf = (n: GraphNode) => (n.repo.toLowerCase() === home ? `#${n.number}` : `${n.repo} #${n.number}`);
+  /** a node's own head shows the repository only when it is not the graph's main one (GitHub#812: the number is a piece of its own) */
+  const refRepo = (n: GraphNode) => (n.repo.toLowerCase() === home ? null : n.repo);
 
   const ticked = sources;
   const unknownSources = ticked.filter((s) => s.unknown);
@@ -259,7 +262,7 @@ export function GraphView({ model, items, sources, syncing, now, dark, onOpen: o
         {layout && view && model.nodes.size > 0 && (
           <div className="graph-world" data-testid="graph-world" data-scale={view.scale.toFixed(3)} style={{ transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})` }}>
             {boxes.map((n) => (
-              <BoxView key={n.key} lang={getLang()} n={n} r={layout.rects.get(n.key)!} dark={dark} progress={boxProgress(model, n.key)} refText={refOf(n)} selected={sel === n.key} onPick={pick} onOpen={onOpen} />
+              <BoxView key={n.key} lang={getLang()} n={n} r={layout.rects.get(n.key)!} dark={dark} progress={boxProgress(model, n.key)} refRepo={refRepo(n)} selected={sel === n.key} onPick={pick} onOpen={onOpen} />
             ))}
             <svg className="graph-edges" width={layout.width} height={layout.height} data-testid="graph-edges">
               <defs>
@@ -317,7 +320,7 @@ export function GraphView({ model, items, sources, syncing, now, dark, onOpen: o
               })}
             </svg>
             {leaves.map((n) => (
-              <NodeView key={n.key} lang={getLang()} n={n} r={layout.rects.get(n.key)!} refText={refOf(n)} dark={dark} selected={sel === n.key} onPick={pick} onOpen={onOpen} />
+              <NodeView key={n.key} lang={getLang()} n={n} r={layout.rects.get(n.key)!} refRepo={refRepo(n)} dark={dark} selected={sel === n.key} onPick={pick} onOpen={onOpen} />
             ))}
           </div>
         )}
@@ -459,7 +462,7 @@ interface NodeProps {
   lang: string;
   n: GraphNode;
   r: Rect;
-  refText: string;
+  refRepo: string | null;
   selected: boolean;
   onPick: (key: string) => void;
   onOpen: (key: string) => void;
@@ -485,14 +488,12 @@ const nodeAttrs = (n: GraphNode, selected: boolean, onPick: (k: string) => void,
 
 /** One node; redrawn only when what it shows changed (`look`), its place or its selection. */
 const NodeView = memo(
-  function NodeView({ n, r, refText, dark, selected, onPick, onOpen }: NodeProps & { dark: boolean }) {
+  function NodeView({ n, r, refRepo, dark, selected, onPick, onOpen }: NodeProps & { dark: boolean }) {
     return (
       <div className={`gnode${n.dim ? ' dim' : ''}${n.item ? '' : ' outside'}${selected ? ' selected' : ''}`} style={place(r)} {...nodeAttrs(n, selected, onPick, onOpen)}>
         <div className="gnode-head">
           <StateMark n={n} />
-          <span className="ref" title={`${n.repo} #${n.number}`} data-verbatim="github">
-            {refText}
-          </span>
+          <ItemRef className="ref" repo={refRepo} number={n.number} hoverRepo={n.repo} />
           <span className="spacer" />
           <Badges n={n} />
         </div>
@@ -510,21 +511,19 @@ const NodeView = memo(
       </div>
     );
   },
-  (a, b) => a.n.look === b.n.look && a.n.key === b.n.key && sameRect(a.r, b.r) && a.refText === b.refText && a.dark === b.dark && a.selected === b.selected && a.onOpen === b.onOpen && a.lang === b.lang,
+  (a, b) => a.n.look === b.n.look && a.n.key === b.n.key && sameRect(a.r, b.r) && a.refRepo === b.refRepo && a.dark === b.dark && a.selected === b.selected && a.onOpen === b.onOpen && a.lang === b.lang,
 );
 
 const sameRect = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 
 const BoxView = memo(
-  function BoxView({ n, r, refText, progress, dark, selected, onPick, onOpen }: NodeProps & { dark: boolean; progress: { completed: number; total: number } | null }) {
+  function BoxView({ n, r, refRepo, progress, dark, selected, onPick, onOpen }: NodeProps & { dark: boolean; progress: { completed: number; total: number } | null }) {
     return (
       <div className={`gbox${n.dim ? ' dim' : ''}${n.item ? '' : ' outside'}`} style={place(r)} data-testid="graph-box" data-key={n.key}>
         <div className={`gbox-head${selected ? ' selected' : ''}`} style={{ height: BOX_HEAD }} {...nodeAttrs(n, selected, onPick, onOpen)}>
           <div className="gbox-row">
           <StateMark n={n} />
-          <span className="ref" title={`${n.repo} #${n.number}`} data-verbatim="github">
-            {refText}
-          </span>
+          <ItemRef className="ref" repo={refRepo} number={n.number} hoverRepo={n.repo} />
           <span className="gbox-title" title={n.title} data-testid="graph-node-title" data-verbatim="github">
             {n.title}
           </span>
@@ -549,7 +548,7 @@ const BoxView = memo(
       </div>
     );
   },
-  (a, b) => a.n.look === b.n.look && a.n.key === b.n.key && sameRect(a.r, b.r) && a.refText === b.refText && a.dark === b.dark && a.selected === b.selected && a.progress?.completed === b.progress?.completed && a.progress?.total === b.progress?.total && a.onOpen === b.onOpen && a.lang === b.lang,
+  (a, b) => a.n.look === b.n.look && a.n.key === b.n.key && sameRect(a.r, b.r) && a.refRepo === b.refRepo && a.dark === b.dark && a.selected === b.selected && a.progress?.completed === b.progress?.completed && a.progress?.total === b.progress?.total && a.onOpen === b.onOpen && a.lang === b.lang,
 );
 
 function Summary({
@@ -629,9 +628,7 @@ function Summary({
     <div className="gpop" ref={pop} data-testid="graph-summary" data-key={n.key} style={{ left: x, top: y, width: W, maxHeight: maxH }} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <div className="gpop-head">
         <StateMark n={n} />
-        <span className="ref">
-          <Verbatim from="github">{n.repo}</Verbatim> #{n.number}
-        </span>
+        <ItemRef className="ref" repo={n.repo} number={n.number} />
         <span className="spacer" />
         <button className="banner-close" aria-label={t('关闭摘要')} data-testid="graph-summary-close" onClick={onClose}>
           <Icon name="x" />

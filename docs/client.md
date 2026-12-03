@@ -98,7 +98,7 @@ The board puts items into columns by iteration (the default), status or mileston
 - **Columns**: by iteration, ended iterations are folded into the leftmost column (click to open it); items without an iteration go to "无迭代" (no iteration). Dragging a card to "no iteration" clears it.
 - **Swimlanes per repository** ("按仓库分泳道"): one row per repository, each scrolling sideways and folding on its own; the button next to a repository's name opens it in the browser.
 - **PRs under their linked issue** (a switch in view settings, on by default): "linked" means GitHub's linked pull requests in the issue sidebar, plus any issue a PR body names with `Closes` / `Fixes` / `Resolves` / `Refs #N`. The PR is indented with "↳" and sits in the issue's column.
-- **On a card**: repository and number, title, labels, iteration, author and assignee avatars, and which board a Project value comes from.
+- **On a card**: repository and number (the number in bold; when the card is narrow only the repository is cut short), title, labels, iteration, author and assignee avatars, and which board a Project value comes from.
 
 </details>
 
