@@ -2166,6 +2166,23 @@ export class Controller {
     ctx.writes.push(write.catch(() => {}));
   }
 
+  /**
+   * GitHub#808: a source's status as soon as that source is over — read whole (once saved), confirmed unchanged
+   * or failed — without waiting for the round's other sources. A failure keeps the retry it showed: the count
+   * of failures in a row moves once, at the round's end (`noteResult`), which then sets every status again.
+   */
+  private showSourceStatus(st: SourceStatus): void {
+    const prev = this.state.sync.sources.find((x) => x.sourceKey === st.sourceKey);
+    let shown = st;
+    if (!st.ok) {
+      // a source never read whole has no read time to show
+      const snap = this.snapshots.get(st.sourceKey);
+      shown = { ...st, dataFrom: snap && !snap.partial ? snap.fetchedAt : null, ...(prev?.retry ? { retry: prev.retry } : {}) };
+    } else if (st.dataFrom !== null) this.checkedAt.set(st.sourceKey, Math.max(st.dataFrom, this.checkedAt.get(st.sourceKey) ?? 0));
+    const sources = prev ? this.state.sync.sources.map((x) => (x === prev ? shown : x)) : [...this.state.sync.sources, shown];
+    this.set({ sync: { ...this.state.sync, sources } });
+  }
+
   /** GitHub#808: a write of a round while it reads: the round is saving meanwhile (the watch never cuts a save) */
   private storeFor<T>(ctx: LandCtx, p: Promise<T>): Promise<T> {
     const run = ctx.run;
@@ -2741,12 +2758,20 @@ export class Controller {
       at('read');
       return true;
     };
-    const landSource = async (src: SourceConfig, o: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }): Promise<void> => {
-      if (o.kind !== 'read' || !ctx.live() || !current(src.key)) return;
-      // GitHub#229: an item re-read after this round started keeps that newer copy
-      const landing = await this.storeFor(ctx, this.landSnapshots(session, () => this.roundRows([o.snap], issuedAt), current, ctx.login));
-      landings.push(landing);
-      if (landing.kind === 'landed' && landing.rows.length && ctx.live()) this.set({});
+    // GitHub#808: the sources still reading GitHub. The read time of a refresh by hand counts only while one is:
+    // once every source's read is over, what is left is saving, which is never counted (see ReadBudget)
+    let reading = sources.length;
+    const landSource = async (src: SourceConfig, o: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }, st: SourceStatus): Promise<void> => {
+      if (--reading === 0) budget?.pause();
+      if (!ctx.live() || !current(src.key)) return;
+      if (o.kind === 'read') {
+        // GitHub#229: an item re-read after this round started keeps that newer copy
+        const landing = await this.storeFor(ctx, this.landSnapshots(session, () => this.roundRows([o.snap], issuedAt), current, ctx.login));
+        landings.push(landing);
+        // a read whose rows did not reach the disk is not said to have worked (the round's end reports the failure)
+        if (landing.kind !== 'landed' || !ctx.live() || !current(src.key)) return;
+      }
+      this.showSourceStatus(st);
     };
     // GitHub#755: the read time of a refresh by hand runs while the sources are read
     budget?.resume();

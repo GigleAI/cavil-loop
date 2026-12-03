@@ -82,7 +82,7 @@ function quietDesktop(): Desktop {
   };
 }
 
-async function boot(opts: { desktop?: boolean; /** settings saved before the start, as a user's earlier choice */ seed?: Record<string, unknown>; /** hold this call of the very first round (before any check succeeded) */ holdFirst?: (cmd: string) => boolean } = {}) {
+async function boot(opts: { desktop?: boolean; /** settings saved before the start, as a user's earlier choice */ seed?: Record<string, unknown>; /** hold this call of the very first round (before any check succeeded) */ holdFirst?: (cmd: string, args?: Record<string, unknown>) => boolean } = {}) {
   const cache = new Cache(join(dir, 'cache.sqlite'));
   caches.push(cache);
   cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
@@ -319,10 +319,17 @@ describe('catch-up re-reads after a round count each answer (code review round 2
   });
 });
 
+/**
+ * GitHub#808: the save of a source read whole (not one of its pages, saved while the rest is still being read):
+ * a snapshot of this round (read at `t0` or later) that is not the pages of a read never finished
+ */
+const wholeSave = (t0: number) => (cmd: string, args?: Record<string, unknown>) =>
+  cmd === 'replaceSnapshots' && ((args?.snapshots ?? []) as { partial?: boolean; fetchedAt: number; sourceKey: string }[]).some((x) => x.sourceKey.startsWith('repo:') && !x.partial && x.fetchedAt >= t0);
+
 describe('a first sync stuck, before any check succeeded (code review round 1, problem 2)', () => {
   for (const [step, name, match] of [
     ['renew', '续期登录', (cmd: string) => cmd === 'ensureFresh'],
-    ['store', '存到本机', (cmd: string) => cmd === 'replaceSnapshots'],
+    ['store', '存到本机', wholeSave(0)],
   ] as const) {
     it(`${name}: the header shows the stall with no "上次检查", the hover says which step and how to recover`, async () => {
       const { c, clock, backend } = await boot({ holdFirst: match });
@@ -347,14 +354,15 @@ describe('a first sync stuck, before any check succeeded (code review round 1, p
 });
 
 describe('a round stuck at a step that is never cut', () => {
-  for (const [step, name, match] of [
-    ['store', '存到本机', (cmd: string) => cmd === 'replaceSnapshots'],
-    ['renew', '续期登录', (cmd: string) => cmd === 'ensureFresh'],
+  for (const [step, name, matchAt] of [
+    ['store', '存到本机', wholeSave],
+    ['renew', '续期登录', () => (cmd: string) => cmd === 'ensureFresh'],
   ] as const) {
     it(`${name}: reported after 12 quiet wakes, never dropped, no second write, no new round; it completes once the step ends`, async () => {
       const { c, clock, backend } = await boot();
       const before = rounds();
       const callsBefore = backend.calls.length;
+      const match = matchAt(clock.now());
       backend.hold(match);
       void c.syncNow();
       await waitUntil(() => backend.held() === 1, 'the step is held');
@@ -367,7 +375,7 @@ describe('a round stuck at a step that is never cut', () => {
       expect(lines.some((l) => l.includes('只关窗口不算退出'))).toBe(true);
       // nothing was cut: one held call, no second one of its kind, no further round reached GitHub
       expect(backend.held()).toBe(1);
-      expect(backend.calls.slice(callsBefore).filter((x) => match(x.cmd)).length).toBe(1);
+      expect(backend.calls.slice(callsBefore).filter((x) => match(x.cmd, x.args)).length).toBe(1);
       expect(rounds()).toBe(step === 'store' ? before + 1 : before);
       backend.releaseAll();
       await waitUntil(idle(c), 'the round completes');

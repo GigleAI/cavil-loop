@@ -75,7 +75,7 @@ export interface RoundExtra {
   /** GitHub#808: a page of a source's read is complete: show it now (adds and updates only) */
   onPage?: (src: SourceConfig, page: SourcePage) => void;
   /** GitHub#808: a source's read is over — read whole (land it now, without waiting for the others), confirmed unchanged or failed */
-  onSource?: (src: SourceConfig, outcome: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }) => Promise<void>;
+  onSource?: (src: SourceConfig, outcome: { kind: 'read'; snap: SourceSnapshot } | { kind: 'unchanged' } | { kind: 'failed' }, status: SourceStatus) => Promise<void>;
 }
 
 /** GitHub#545: who the credential belongs to — REST /user with the last version tag (a 304 is not counted against the quota) */
@@ -296,9 +296,12 @@ export async function syncRound(
   // the sources go on side by side, as before; their requests still leave one at a time (GitHub#545: the send queue)
   // GitHub#807: each source's requests are logged under it, and its end with one more line
   // GitHub#808: and its result is handed out as soon as it is over (a failure of the caller's landing is the caller's)
-  const over = async (src: SourceConfig, o: Outcome | { kind: 'failed' }) => {
+  // GitHub#808: each source's status is decided once, when it ends — handed out with its result and returned as is
+  const statusOf = new Map<string, SourceStatus>();
+  const over = async (src: SourceConfig, o: Outcome | { kind: 'failed' }, st: SourceStatus) => {
+    statusOf.set(src.key, st);
     try {
-      await extra.onSource?.(src, o);
+      await extra.onSource?.(src, o, st);
     } catch {
       /* the caller says so itself */
     }
@@ -310,32 +313,32 @@ export async function syncRound(
     try {
       o = await readOne(src, own);
     } catch (e) {
-      own.noteSource('failed', Date.now() - began, e, landed.get(src.key)?.size ?? 0);
-      await over(src, { kind: 'failed' });
+      const n = landed.get(src.key)?.size ?? 0;
+      own.noteSource('failed', Date.now() - began, e, n);
+      await over(src, { kind: 'failed' }, failedStatus(src, e, n));
       throw e;
     }
     own.noteSource(o.kind, Date.now() - began);
-    await over(src, o);
+    // confirmed current as of this round: `dataFrom` says so (the open detail follows it)
+    await over(src, o, { sourceKey: src.key, ok: true, error: null, dataFrom: o.kind === 'read' ? o.snap.fetchedAt : now });
     return o;
   };
   const results = await Promise.allSettled(sources.map((src) => logged(src).finally(onSourceDone)));
   results.forEach((r, i) => {
     const src = sources[i];
+    const st = statusOf.get(src.key)!;
     if (r.status === 'fulfilled' && r.value.kind === 'unchanged') {
-      // confirmed current as of this round: `dataFrom` says so (the open detail follows it)
       unchanged.push(src.key);
-      status.push({ sourceKey: src.key, ok: true, error: null, dataFrom: now });
     } else if (r.status === 'fulfilled' && r.value.kind === 'read') {
       const snap = r.value.snap;
       snapshots.set(src.key, snap);
       replaced.push(snap);
-      status.push({ sourceKey: src.key, ok: true, error: null, dataFrom: snap.fetchedAt });
     } else if (r.status === 'rejected') {
       checks.delete(src.key);
       const err = r.reason as Error;
       if (err instanceof GitHubError && err.kind === 'auth') authFailed = true;
-      status.push(failedStatus(src, err, landed.get(src.key)?.size ?? 0));
     }
+    status.push(st);
   });
   return { snapshots, replaced, status, offline: false, offlineReason: null, authFailed, viewer, checks, unchanged, held: false, keepRecords, deltaTried, viewerTag };
 }

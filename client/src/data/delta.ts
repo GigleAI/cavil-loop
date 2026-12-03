@@ -23,6 +23,7 @@ import { t } from '../shared/i18n';
 import { PROJECT_ITEMS_BY_IDS_QUERY } from './queries';
 import { completeRepoItems, contentToItem, nextSent, readMembership, repoListItem, withRelations, type GqlContent, type GqlFieldValue, type PageSink } from './fetchSources';
 import { readLoopBlocked, type LabelFor } from './loopBlocked';
+import { newerPart, type PartMark } from './landing';
 import { RELATION_BATCH_SIZE } from './relations';
 
 /** a change at least this long before a read began was certainly seen by it (GitHub ends a query within 10 s) */
@@ -307,6 +308,7 @@ export async function readRepoChanges(
   const since = sinceOf(snap, src);
   const byKey = new Map(snap.items.map((it) => [it.key, it]));
   const fresh = new Map<string, Item>();
+  const readMarks = new Map<string, PartMark & { raw: string }>();
   const seen = new Set<string>();
   let why: string | null = null;
   let sent = nextSent();
@@ -323,7 +325,14 @@ export async function readRepoChanges(
         seen.add(key);
         const old = byKey.get(key) ?? null;
         if (!needsRead(old, { content: ms(r.updated_at) }, false)) continue;
-        // listed again on a later page (it changed while the list was read): the later copy is read
+        // listed again on a later page (it changed while the list was read): read again only when this copy
+        // wins by the one landing rule (data/landing.ts)
+        // (an entry identical to the one already read is that same copy)
+        const mark: PartMark = { at: ms(r.updated_at), sent };
+        const raw = JSON.stringify(r);
+        const had = readMarks.get(key);
+        if (had && (had.raw === raw || !newerPart(had, mark))) continue;
+        readMarks.set(key, { ...mark, raw });
         fresh.delete(key);
         picked.push(repoListItem(repo, r, src.key));
       }

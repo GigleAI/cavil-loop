@@ -268,6 +268,8 @@ describe('a refresh by hand whose read fails half way (a full read)', () => {
     }
     let held2 = 0;
     const release2 = fake.holdWhen((e) => isRepoList(e) && e.path.includes('state=open') && pageOf(e) === 1 && ++held2 === 1);
+    // a refresh cuts a round only while it reads, never while it saves a page: wait until page 1's save is over
+    await until(() => c.getState().sync.manual?.step === 'read', 'round 1 reads (no save in flight)');
     const restarted = c.restartSync();
     await until(() => held2 === 1, "round 2's first page is held");
     // dropped: what round 1's page 1 landed is still shown and on disk
@@ -368,7 +370,94 @@ describe('the timed round reads only what changed, and fails half way', () => {
   }, 60_000);
 });
 
-describe('one rule for every landing: pages, a source read whole, a re-read', () => {
+describe('two copies of one item in one round, through the real sync (PR #810 review round 1, problem 1)', () => {
+  // the repository's regular full read asks its lists in this order: open, recently updated, closed and
+  // waiting for a human; an item both of the last two list has the same GitHub time in both, so the copy
+  // of the list asked later wins — the rule of data/landing.ts, kept by the read itself and by the landing
+  for (const [override, natural] of [
+    ['recent', 'pending'],
+    ['pending', 'recent'],
+  ] as const) {
+    for (const fails of [false, true]) {
+      it(`same time in the ${override} list (given by hand) and the ${natural} list: the pending list's copy (asked later) is shown${fails ? ', also once the open list\'s page 2 fails' : ', and the whole read keeps it'}`, async () => {
+        const { c, cache, clock } = await ready({ sources: [REPO] });
+        await round(c, clock);
+        const human = c.getState().handBack.human;
+        clock.t += MIN;
+        const x = repoIssues().find((i) => i.state === 'closed' && !i.pull_request)!;
+        x.labels = [...x.labels.filter((l: any) => (l.name ?? l) !== human), { name: human, color: 'ededed' }];
+        x.updated_at = new Date(clock.t - 10_000).toISOString();
+        fake.state.restPageSize = 5;
+        const titleOf = { recent: 'from the recent list', pending: 'from the pending list' };
+        x.title = titleOf[natural];
+        const isRecent = (e: LoggedRequest) => isRepoList(e) && e.path.includes('state=all&since=');
+        const isPending = (e: LoggedRequest) => isRepoList(e) && e.path.includes('state=closed') && e.path.includes('labels=');
+        fake.state.answerOverride = (e) => {
+          if ((override === 'recent' ? isRecent(e) : isPending(e)) && pageOf(e) === 1) return { status: 200, body: [{ ...JSON.parse(JSON.stringify(x)), title: titleOf[override] }] };
+          if (fails && isRepoList(e) && e.path.includes('state=open') && pageOf(e) === 2) return { status: 502, body: { message: 'Server Error' } };
+          return null;
+        };
+        const n = fake.log.length;
+        await c.reread();
+        await c.settled();
+        const sent = fake.log.slice(n);
+        // both lists did give it
+        expect(sent.filter((e) => isRecent(e)).length).toBeGreaterThan(0);
+        expect(sent.filter((e) => isPending(e)).length).toBeGreaterThan(0);
+        expect(itemIn(shownIn(c, REPO_KEY), x.number)!.title).toBe('from the pending list');
+        expect(itemIn(onDisk(cache, REPO_KEY), x.number)!.title).toBe('from the pending list');
+        if (fails) expect(statusOf(c, REPO_KEY)).toMatchObject({ ok: false });
+        else expect(statusOf(c, REPO_KEY)).toMatchObject({ ok: true, dataFrom: clock.t });
+      }, 60_000);
+    }
+  }
+
+  // a board read by its changes, then in full in the same round (an item taken off the board: the counts
+  // disagree): the title's time is the same in both copies, the card's differs — each part goes by its own time
+  for (const [what, status, at, expected] of [
+    ['the whole read has the newer card', 'Done', 'later', 'Done'],
+    ['the whole read has the older card (an earlier GitHub time)', 'Todo', 'earlier', 'In progress'],
+    ['the whole read has no card time at all', 'Todo', 'none', 'Todo'],
+  ] as const) {
+    it(`a board read by changes, then in full in the same round — ${what}: the card shows ${expected}, the title stays`, async () => {
+      const { c, cache, clock } = await ready();
+      await round(c, clock);
+      const card = nodes().find((x: any) => !x.isArchived && x.content?.repository?.nameWithOwner === REPO)!;
+      const n = card.content.number as number;
+      const title = card.content.title;
+      // taken off the board on github.com: only a whole read can tell, after the read of changes
+      const other = fake.state.projects.get(BOARD)!.find((pg) => pg.items.nodes.some((x: any) => x !== card && !x.isArchived))!;
+      const gone = other.items.nodes.find((x: any) => x !== card && !x.isArchived);
+      other.items.nodes = other.items.nodes.filter((x: any) => x !== gone);
+      const t1 = clock.t + 30_000;
+      moveCard(n, 'In progress', t1);
+      // the whole read's answer: the card as `status`, with a later / earlier / no time of its own
+      let first = true;
+      fake.state.answerOverride = (e) => {
+        if (e.operation === 'CavilProjectItems' && first) {
+          first = false;
+          moveCard(n, status, at === 'later' ? t1 + 60_000 : t1 - 60_000);
+          if (at === 'none') {
+            delete card.updatedAt;
+            delete card.content.updatedAt;
+          }
+        }
+        return null;
+      };
+      const sent = await round(c, clock);
+      // read by changes first (by id), then in full, in the same round
+      expect(sent.filter((e) => e.operation === 'CavilProjectItemsByIds').length).toBeGreaterThan(0);
+      expect(sent.filter((e) => e.operation === 'CavilProjectItems' && (e.variables?.after ?? null) === null).length).toBe(1);
+      for (const snap of [shownIn(c, PROJECT_KEY), onDisk(cache, PROJECT_KEY)]) {
+        expect(boardStatus(snap, n)).toBe(expected);
+        expect(itemIn(snap, n)!.title).toBe(title);
+      }
+      expect(statusOf(c, PROJECT_KEY)).toMatchObject({ ok: true });
+    }, 60_000);
+  }
+});
+
+describe('one rule for every landing: the controller\'s own landing paths, driven directly', () => {
   /** a round's landing context as runRound makes it (the controller's own landing paths are what is tested) */
   function ctxOf(c: Controller) {
     const cc = c as any;
@@ -397,59 +486,6 @@ describe('one rule for every landing: pages, a source read whole, a re-read', ()
     const r = await cc.landSnapshots(ctx.session, () => cc.roundRows([snap], ctx.issuedAt), () => true, ctx.login);
     expect(r.kind).toBe('landed');
   };
-
-  it('a repository: the open list gave an older title, the recent list a newer one — in either order the newer stays, also once another page fails', async () => {
-    const { c, cache } = await ready({ sources: [REPO] });
-    await c.settled();
-    const it0 = shownIn(c, REPO_KEY)!.items.find((i) => i.state === 'open')!;
-    const older = { ...it0, title: 'older', updatedAt: '2026-11-01T00:00:00Z' };
-    const newer = { ...it0, title: 'newer', updatedAt: '2026-11-01T00:05:00Z' };
-    for (const order of [
-      [older, newer],
-      [newer, older],
-    ]) {
-      const ctx = ctxOf(c);
-      await page(c, ctx, REPO_KEY, [{ ...order[0] }], 1);
-      await page(c, ctx, REPO_KEY, [{ ...order[1] }], 2);
-      expect(shownIn(c, REPO_KEY)!.items.find((i) => i.key === it0.key)!.title).toBe('newer');
-      expect(onDisk(cache, REPO_KEY)!.items.find((i) => i.key === it0.key)!.title).toBe('newer');
-    }
-  });
-
-  it('a board read by changes, then in full in the same round: the title time is the same, the card times differ — the newer card stays in either order; a card without a time goes by the request order', async () => {
-    const { c, cache } = await ready();
-    await c.settled();
-    const it0 = shownIn(c, PROJECT_KEY)!.items.find((i) => i.projects[0]?.itemUpdatedAt)!;
-    const card = (status: string, at?: string): Item => {
-      const { itemUpdatedAt: _drop, ...m } = it0.projects[0];
-      return { ...it0, projects: [{ ...m, status, ...(at ? { itemUpdatedAt: at } : {}) }] };
-    };
-    const statusNow = () => [shownIn(c, PROJECT_KEY), onDisk(cache, PROJECT_KEY)].map((s) => s!.items.find((i) => i.key === it0.key)!.projects[0].status);
-    // the read of changes (page) has the old card, the whole read the new one — and the other way round
-    for (const [byChanges, inFull] of [
-      [card('Todo', '2026-11-01T00:00:00Z'), card('Done', '2026-11-01T00:05:00Z')],
-      [card('Done', '2026-11-01T00:05:00Z'), card('Todo', '2026-11-01T00:00:00Z')],
-    ]) {
-      const ctx = ctxOf(c);
-      await page(c, ctx, PROJECT_KEY, [byChanges], 1);
-      // the whole read's copy: the very object one of its pages handed out
-      const full = { ...inFull };
-      await page(c, ctx, PROJECT_KEY, [full], 2);
-      const snap = { ...shownIn(c, PROJECT_KEY)!, fetchedAt: ctx.issuedAt, items: shownIn(c, PROJECT_KEY)!.items.map((i) => (i.key === it0.key ? full : i)) };
-      await whole(c, ctx, snap);
-      expect(statusNow()).toEqual(['Done', 'Done']);
-      expect(shownIn(c, PROJECT_KEY)!.items.find((i) => i.key === it0.key)!.title).toBe(it0.title);
-    }
-    // no card time on one copy: the later request wins
-    const ctx = ctxOf(c);
-    await page(c, ctx, PROJECT_KEY, [card('Done', '2026-11-01T00:05:00Z')], 1);
-    await page(c, ctx, PROJECT_KEY, [card('In progress')], 2);
-    expect(statusNow()).toEqual(['In progress', 'In progress']);
-    const ctx2 = ctxOf(c);
-    await page(c, ctx2, PROJECT_KEY, [card('In progress')], 2);
-    await page(c, ctx2, PROJECT_KEY, [card('Todo', '2026-11-01T00:05:00Z')], 1);
-    expect(statusNow()).toEqual(['In progress', 'In progress']);
-  });
 
   it('an older read never lands over a newer one: another round that landed later, a re-read of the item, a round dropped meanwhile', async () => {
     const { c, cache } = await ready({ sources: [REPO] });
@@ -575,4 +611,60 @@ describe('a source read whole is shown at once', () => {
     await done;
     expect(onDisk(cache, REPO_KEY)!.fetchedAt).toBe(clock.t);
   }, 60_000);
+  // PR #810 review round 1, problem 2: a source's status is said when it ends, not when the round does
+  for (const how of ['recovered', 'by changes or unchanged', 'partly refreshed'] as const) {
+    it(`the board's status is said at once while the repository is still being read — ${how}`, async () => {
+      const { c, clock } = await ready({ sources: [PROJECT_URL, REPO] });
+      await round(c, clock);
+      if (how === 'recovered') {
+        fake.state.failProjectPage.set(BOARD, 0);
+        clock.t += MIN;
+        await c.reread();
+        expect(statusOf(c, PROJECT_KEY)).toMatchObject({ ok: false });
+        fake.state.failProjectPage.delete(BOARD);
+      }
+      if (how === 'partly refreshed') fake.state.failProjectPage.set(BOARD, 1);
+      // the repository changed (many small pages to read); nothing on the board did
+      fake.state.restPageSize = 2;
+      clock.t += MIN;
+      // new closed issues with nothing to read beyond the list (no relations; closed, not waiting for anyone)
+      const plain = repoIssues().find(
+        (i) => i.state === 'closed' && !i.pull_request && !i.parent_issue_url && !(i.sub_issues_summary?.total ?? 0) && i.issue_dependencies_summary && !i.issue_dependencies_summary.total_blocked_by && !i.issue_dependencies_summary.total_blocking,
+      )!;
+      expect(plain).toBeTruthy();
+      for (let k = 1; k <= 8; k++) {
+        const number = 90_000 + k;
+        repoIssues().push({ ...JSON.parse(JSON.stringify(plain)), number, node_id: `I_page_landing_${k}`, title: `added ${k}`, labels: [], html_url: `https://github.com/${REPO}/issues/${number}`, updated_at: new Date(clock.t - 30_000).toISOString() });
+      }
+      const at = clock.t;
+      // by changes both sources read the repository's change list: whichever ends first is the one said early
+      const early = (key: string) => {
+        const st = statusOf(c, key);
+        return how === 'partly refreshed' ? st.ok === false && (st.landed ?? 0) > 0 : st.ok === true && st.dataFrom === at;
+      };
+      const keys = how === 'by changes or unchanged' ? [PROJECT_KEY, REPO_KEY] : [PROJECT_KEY];
+      const first = () => keys.find(early) ?? null;
+      expect(first()).toBeNull();
+      let held = 0;
+      let saidFirst: string | null = null;
+      const release = fake.holdWhen((e) => {
+        if (held !== 0 || !e.path.startsWith('/api/') || (how !== 'by changes or unchanged' && !isRepoList(e))) return false;
+        saidFirst = first();
+        return saidFirst !== null && ++held === 1;
+      });
+      const done = how === 'by changes or unchanged' ? c.syncNow() : c.reread();
+      await until(() => held === 1, "one source's status is said, then the other's next request is held");
+      // the round is not over, the other source not said yet
+      expect(c.getState().sync.syncing).toBe(true);
+      const other = saidFirst === PROJECT_KEY ? REPO_KEY : PROJECT_KEY;
+      expect(statusOf(c, other).dataFrom).not.toBe(at);
+      if (how !== 'partly refreshed') expect(statusOf(c, saidFirst!)).toMatchObject({ ok: true, error: null, dataFrom: at });
+      else expect(statusOf(c, PROJECT_KEY).error).toContain('502');
+      release();
+      await done;
+      fake.state.failProjectPage.delete(BOARD);
+      expect(early(saidFirst!)).toBe(true);
+      expect(statusOf(c, REPO_KEY)).toMatchObject({ ok: true, dataFrom: at });
+    }, 60_000);
+  }
 });

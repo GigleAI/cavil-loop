@@ -15,6 +15,7 @@ import { completeRelations, fetchNodesBatch, noRelations, readRelations, RELATIO
 import { readViewerTies, type GqlViewerFields } from './viewerTies';
 import { loopKnown, readLoopBlocked, type LabelFor } from './loopBlocked';
 import { hasLabel } from './pending';
+import { markOf, newerPart, type PartMark } from './landing';
 
 export const STATUS_FIELD_NAME = 'Status';
 
@@ -453,18 +454,24 @@ export async function fetchRepo(
   const since = new Date(now - REPO_RECENT_DAYS * 86_400_000).toISOString();
   const carries = (r: RestIssue) => r.labels.some((l) => (typeof l === 'string' ? l : l.name).toLowerCase() === pending.toLowerCase());
   // GitHub#808: every page is completed (relations, subscription, registrations) and handed out before the
-  // list goes on. An item two lists both give is completed once — again only for a copy GitHub updated later
-  // (`claimed`, set before the first await, so two lists' pages in flight never both take the same copy).
+  // list goes on. An item two lists both give is completed again only for the copy that wins by the one
+  // landing rule (data/landing.ts `newerPart`: the later GitHub time, or — equal, missing — the later
+  // request); `claimed` is set before the first await, so two lists' pages in flight never both take it.
+  // A list entry identical to the one already taken is that same copy: nothing to read again (an item both
+  // the open and the recent list give, the usual case, is completed once).
   const items = new Map<string, Item>();
-  const claimed = new Map<string, string>();
+  const marks = new Map<string, PartMark>();
+  const claimed = new Map<string, PartMark & { raw: string }>();
   const take = async (page: RestIssue[], sent: number): Promise<void> => {
     const picked: Item[] = [];
     const related = new Map<string, boolean>();
     for (const r of page) {
       const it = restToItem(repo, r, src.key);
+      const mark = markOf(it, 0, sent).content;
+      const raw = JSON.stringify(r);
       const had = claimed.get(it.key);
-      if (had !== undefined && !(had < it.updatedAt)) continue;
-      claimed.set(it.key, it.updatedAt);
+      if (had !== undefined && (had.raw === raw || !newerPart(had, mark))) continue;
+      claimed.set(it.key, { ...mark, raw });
       picked.push(it);
       related.set(it.key, hasRelations(r));
     }
@@ -472,10 +479,12 @@ export async function fetchRepo(
     await completeRepoItems(client, repo, picked, related, now, batchSize, loopLabel, pending, [...items.values()]);
     const done: Item[] = [];
     for (const it of picked) {
-      const cur = items.get(it.key);
-      // a later copy completed first: this one is not shown over it
-      if (cur && !(cur.updatedAt < it.updatedAt)) continue;
+      const mark = markOf(it, 0, sent).content;
+      const cur = marks.get(it.key);
+      // a copy that wins over this one completed first: this one is not shown over it
+      if (cur && !newerPart(cur, mark)) continue;
       if (serverAt !== null) it.seenAt = serverAt;
+      marks.set(it.key, mark);
       items.set(it.key, it);
       done.push(it);
     }
