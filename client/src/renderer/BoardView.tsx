@@ -45,6 +45,7 @@ import { parkedScope } from '../shared/tallies';
 import { TallyBar, tallyCountText } from './TallyBar';
 import { getLang, t, tKey } from '../shared/i18n';
 import { SaidText, SourceName, Verbatim, verbatimParts } from './Verbatim';
+import { ItemRef } from './ItemRef';
 import { tNode } from './tNode';
 import { isShown, revealBeside } from './reveal';
 import { useNarrow } from './narrow';
@@ -172,9 +173,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
           <Icon name={itemIcon(it.kind, it.state, it.stateReason)} size={14} />
           {it.kind === 'pr' ? 'PR' : 'Issue'} · {badgeText(it.kind, it.state, it.stateReason, it.isDraft ?? null)}
         </span>
-        <span className="ref card-repo">
-          <Verbatim from="github">{it.repo}</Verbatim> #{it.number}
-        </span>
+        <ItemRef className="ref card-repo" repo={it.repo} number={it.number} />
         <span className="spacer" />
         {it.edits?.some((m) => m.status === 'failed' || m.status === 'unconfirmed') && (
           <span className="edit-flag" data-testid="card-edit-flag" title={t('有修改没保存上或没确认，打开看详情')}>
