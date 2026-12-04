@@ -327,6 +327,19 @@ chk "日志说另一个在取" "$(daylog "$L" | grep -c 'another launcher is fet
 chk "没有跑这一轮（没写状态）" "$(ghn "$L" writes)" "$w0"
 kill "$holder" 2>/dev/null
 
+echo "== 回退：在 Mac 的仓库里按交人评论的字面装回改前的脚本，定时任务回到 round"
+# 维护者 Mac 上的仓库：真 git，clone 自上游（上游此刻在本分支的脚本上）
+RB="$LH/mac-repo"
+G clone -q "$LH/up" "$RB"
+G -C "$RB" fetch -q "$REPO_DIR" e9d831aab8d0b78a826fc2a0ff36ab126825849f 2>/dev/null
+rc=0; ( cd "$RB" && G checkout -q FETCH_HEAD -- client/scripts && cd client && run "$L" scripts/mac-release.sh install && cd .. && G checkout -q HEAD -- client/scripts ) >/dev/null 2>&1 || rc=$?
+chk "回退：命令全部成功" "$rc" 0
+chk "回退：plist 里跑的是 round" "$(grep -c '<string>round</string>' "$PL")" 1
+chk "回退：装着的是改前的脚本" "$(cmp -s "$INST" "$OLD" && echo same || echo diff)" same
+chk "回退：Mac 上的仓库回到原样" "$(G -C "$RB" status --porcelain | wc -l | tr -d ' ')" 0
+rc=0; E='FAKE_JOB=' run "$L" "$INST" round >/dev/null 2>&1 || rc=$?
+chk "回退后：改前的脚本照样跑一轮" "$rc" 0
+
 echo
 echo "结果：$pass 通过 / $fail 失败"
 report_counts "$pass" "$fail"
