@@ -11,7 +11,8 @@
 //
 // | settings                                            | goes                     | `via`             |
 // |-----------------------------------------------------|--------------------------|-------------------|
-// | a proxy variable is set                             | that proxy (ureq's rule) | `env`             |
+// | a proxy variable is set, the host not in NO_PROXY   | that proxy               | `env`             |
+// | a proxy variable is set, the host in NO_PROXY       | straight                 | `direct`          |
 // | settings could not be read, or an address is broken | straight                 | `unknown`         |
 // | automatic configuration (PAC) or auto-detect is on  | straight                 | `pac-unsupported` |
 // | no proxy switched on, or the host is an exception   | straight                 | `direct`          |
@@ -86,6 +87,12 @@ pub struct Route {
 /// The rule (see the table at the top). `env` = ureq's reading of the proxy variables.
 pub fn choose(env: Option<ureq::Proxy>, sys: &SystemRead, host: &str) -> Route {
     if let Some(p) = env {
+        // the host is in NO_PROXY: ureq would go straight anyway — say so, and do it here, so the log
+        // and the connection never disagree (ureq's own match, not a copy of it)
+        let uri = format!("https://{host}/").parse::<ureq::http::Uri>();
+        if uri.is_ok_and(|u| p.is_no_proxy(&u)) {
+            return Route { proxy: None, via: Via::Direct };
+        }
         return Route { proxy: Some(p), via: Via::Env };
     }
     let straight = |via| Route { proxy: None, via };
@@ -164,8 +171,13 @@ fn glob(pattern: &str, text: &str) -> bool {
 
 /// Windows' `ProxyServer` value, with ProxyEnable / ProxyOverride / AutoConfigURL beside it.
 /// One address (`127.0.0.1:7897`) serves every protocol; a list (`http=a:1;https=b:2;socks=c:3`)
-/// names one per protocol. `enable`: None = the value is missing (never switched on).
-pub fn windows_settings(enable: Option<u32>, server: Option<&str>, overrides: Option<&str>, auto_config_url: Option<&str>) -> SystemSettings {
+/// names one per protocol. `enable`: None = the value is missing (never switched on); 0 off, 1 on,
+/// anything else cannot be read. A switched-on list with an entry that names no address
+/// (`https=`, `http=a:1;https=`) is broken, not "no proxy for that protocol".
+pub fn windows_settings(enable: Option<u32>, server: Option<&str>, overrides: Option<&str>, auto_config_url: Option<&str>) -> SystemRead {
+    if !matches!(enable, None | Some(0) | Some(1)) {
+        return SystemRead::Unreadable;
+    }
     let mut s = SystemSettings { enabled: enable == Some(1), auto: auto_config_url.is_some_and(|u| !u.trim().is_empty()), ..Default::default() };
     for e in overrides.unwrap_or("").split(';').map(str::trim).filter(|e| !e.is_empty()) {
         if e.eq_ignore_ascii_case("<local>") {
@@ -175,7 +187,7 @@ pub fn windows_settings(enable: Option<u32>, server: Option<&str>, overrides: Op
         }
     }
     if !s.enabled {
-        return s;
+        return SystemRead::Read(s);
     }
     let server = server.unwrap_or("").trim();
     if server.is_empty() {
@@ -189,14 +201,18 @@ pub fn windows_settings(enable: Option<u32>, server: Option<&str>, overrides: Op
                 continue;
             };
             let v = v.trim();
+            if v.is_empty() {
+                s.broken = true;
+                continue;
+            }
             match k.trim().to_ascii_lowercase().as_str() {
-                "https" if !v.is_empty() => s.https = Some(v.to_string()),
-                "socks" if !v.is_empty() => s.socks = Some(v.to_string()),
+                "https" => s.https = Some(v.to_string()),
+                "socks" => s.socks = Some(v.to_string()),
                 _ => {}
             }
         }
     }
-    s
+    SystemRead::Read(s)
 }
 
 /// The route for one request to `url`, from the settings as they are now (read again for every
@@ -327,7 +343,7 @@ mod system {
 
     pub fn read() -> SystemRead {
         match (dword("ProxyEnable"), string("ProxyServer"), string("ProxyOverride"), string("AutoConfigURL")) {
-            (Ok(e), Ok(s), Ok(o), Ok(a)) => SystemRead::Read(windows_settings(e, s.as_deref(), o.as_deref(), a.as_deref())),
+            (Ok(e), Ok(s), Ok(o), Ok(a)) => windows_settings(e, s.as_deref(), o.as_deref(), a.as_deref()),
             _ => SystemRead::Unreadable,
         }
     }
@@ -359,6 +375,21 @@ mod tests {
         assert_eq!(said(&choose(Some(env), &mac(Some("127.0.0.1:7897"), None), "api.github.com")), (Some("Http 10.0.0.1:3128".into()), "env"));
     }
 
+    /// NO_PROXY as ureq reads it (the builder takes the same entries)
+    fn env_with_exceptions(entries: &[&str]) -> ureq::Proxy {
+        entries.iter().fold(ureq::Proxy::builder(ureq::ProxyProtocol::Http).host("10.0.0.1").port(3128), |b, e| b.no_proxy(e)).build().unwrap()
+    }
+
+    #[test]
+    fn a_host_in_no_proxy_goes_straight_and_says_so() {
+        let sys = mac(Some("127.0.0.1:7897"), None);
+        assert_eq!(said(&choose(Some(env_with_exceptions(&["api.github.com"])), &sys, "api.github.com")), (None, "direct"));
+        assert_eq!(said(&choose(Some(env_with_exceptions(&["*.github.com"])), &sys, "api.github.com")), (None, "direct"));
+        assert_eq!(said(&choose(Some(env_with_exceptions(&["*"])), &sys, "api.github.com")), (None, "direct"));
+        // another host on the list: through the proxy
+        assert_eq!(said(&choose(Some(env_with_exceptions(&["example.org"])), &sys, "api.github.com")), (Some("Http 10.0.0.1:3128".into()), "env"));
+    }
+
     #[test]
     fn macos_shaped_settings() {
         let h = "api.github.com";
@@ -383,7 +414,7 @@ mod tests {
     #[test]
     fn windows_shaped_settings() {
         let h = "api.github.com";
-        let go = |enable, server: &str| said(&choose(None, &SystemRead::Read(windows_settings(enable, Some(server), None, None)), h));
+        let go = |enable, server: &str| said(&choose(None, &windows_settings(enable, Some(server), None, None), h));
         assert_eq!(go(Some(1), "127.0.0.1:7897"), (Some("Http 127.0.0.1:7897".into()), "system"));
         assert_eq!(go(Some(1), "http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080"), (Some("Http 127.0.0.1:8443".into()), "system"));
         assert_eq!(go(Some(1), "http=127.0.0.1:8080"), (None, "direct"));
@@ -393,15 +424,22 @@ mod tests {
         assert_eq!(go(Some(1), "https=::bad::"), (None, "unknown"));
         assert_eq!(go(Some(0), "127.0.0.1:7897"), (None, "direct"));
         assert_eq!(go(None, "127.0.0.1:7897"), (None, "direct"));
+        // switched on, but an entry names no address: the settings are broken, not "no proxy"
+        assert_eq!(go(Some(1), "https="), (None, "unknown"));
+        assert_eq!(go(Some(1), "https=;socks="), (None, "unknown"));
+        assert_eq!(go(Some(1), "http=127.0.0.1:8080;https="), (None, "unknown"));
+        assert_eq!(go(Some(1), "http=;https=127.0.0.1:8443"), (None, "unknown"));
+        // an enable value that is neither 0 nor 1 is not "off"
+        assert_eq!(go(Some(2), "127.0.0.1:7897"), (None, "unknown"));
+        assert_eq!(go(Some(u32::MAX), "127.0.0.1:7897"), (None, "unknown"));
         let pac = windows_settings(Some(0), None, None, Some("http://127.0.0.1:7897/pac"));
-        assert_eq!(said(&choose(None, &SystemRead::Read(pac), h)), (None, "pac-unsupported"));
+        assert_eq!(said(&choose(None, &pac, h)), (None, "pac-unsupported"));
     }
 
     #[test]
     fn exceptions_go_straight() {
-        let s = windows_settings(Some(1), Some("127.0.0.1:7897"), Some("*.github.com;<local>;localhost"), None);
-        assert!(s.bypass_local);
-        let r = SystemRead::Read(s);
+        let r = windows_settings(Some(1), Some("127.0.0.1:7897"), Some("*.github.com;<local>;localhost"), None);
+        assert!(matches!(&r, SystemRead::Read(s) if s.bypass_local));
         assert_eq!(said(&choose(None, &r, "api.github.com")), (None, "direct"));
         assert_eq!(said(&choose(None, &r, "API.GitHub.com")), (None, "direct"));
         assert_eq!(said(&choose(None, &r, "intranet")), (None, "direct"));

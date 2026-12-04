@@ -1711,6 +1711,37 @@ mod tests {
         assert_eq!(e.net, Net { via: Via::Direct, bytes: 1000, sends: 2 });
     }
 
+    /// a proxy variable with the target in NO_PROXY: the request goes straight (it works, the proxy gets
+    /// nothing) and is logged as straight; without the exception the same proxy does carry it
+    #[test]
+    fn a_target_in_no_proxy_goes_straight_and_is_logged_so() {
+        let f = fake(vec![]);
+        let px = connect_proxy();
+        let env = |exc: Option<&str>| {
+            let b = ureq::Proxy::builder(ureq::ProxyProtocol::Http).host("127.0.0.1").port(px.port);
+            match exc {
+                Some(e) => b.no_proxy(e),
+                None => b,
+            }
+            .build()
+            .unwrap()
+        };
+        let none = crate::proxy::SystemRead::None;
+        let p = own_pool();
+        let route = crate::proxy::choose(Some(env(Some("127.0.0.1"))), &none, "127.0.0.1");
+        let (status, _, body, net) = go(&p, &req("GET", f.url("/a"), None), &quick(), route).unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok0"));
+        assert_eq!(net.via, Via::Direct);
+        assert_eq!(px.conns.load(Ordering::SeqCst), 0);
+        assert_eq!(f.reqs(), vec!["GET /a"]);
+        let route = crate::proxy::choose(Some(env(None)), &none, "127.0.0.1");
+        let (_, _, body, net) = go(&p, &req("GET", f.url("/b"), None), &quick(), route).unwrap();
+        assert_eq!(body, "ok1");
+        assert_eq!(net.via, Via::Env);
+        assert_eq!(px.conns.load(Ordering::SeqCst), 1);
+        assert_eq!(*px.targets.lock().unwrap(), vec![format!("CONNECT 127.0.0.1:{}", f.port)]);
+    }
+
     #[test]
     fn a_proxy_that_cannot_be_reached_gets_no_bytes() {
         // a port that was free a moment ago: nothing listens there
