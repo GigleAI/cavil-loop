@@ -98,7 +98,12 @@ if (a[0] === 'api') {
   if (fail('list') || fail('list#' + st.lists)) die('HTTP 502: Bad Gateway');
   // the list GitHub shows can change between two reads (an upload settling): { "<n>": { tag, assets } }
   const after = st.afterList?.[st.lists];
-  if (after) find(after.tag).assets = after.assets;
+  // ({ tag, assets?, set? }: set changes fields, a field set to null is removed — published meanwhile, moved, …)
+  if (after) {
+    const r = find(after.tag);
+    if (after.assets) r.assets = after.assets;
+    for (const [k, v] of Object.entries(after.set ?? {})) { if (v === null && k !== 'published_at') delete r[k]; else r[k] = v; }
+  }
   // GitHub lists drafts only to a token that can write (the nightly plan's token can only read)
   const shown = (r) => ({ ...r, assets: Array.isArray(r.assets) ? r.assets.map((x) => { if (!x || typeof x !== 'object') return x; const { content, ...y } = x; if (!('digest' in y)) y.digest = OLD; else if (y.digest === null) delete y.digest; return y; }) : r.assets });
   const seen = (process.env.FAKE_GH_READONLY ? st.releases.filter((r) => r.draft === false) : st.releases).map(shown);

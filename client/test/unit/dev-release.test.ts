@@ -640,6 +640,46 @@ describe('filling the draft the Mac was handed (GitHub#826)', () => {
     expect(JSON.stringify(w.read().releases)).toBe(before);
   });
 
+  // PR #827 review round 1: the draft is read again and checked before every write — it may have been
+  // published, moved to another commit or replaced while the Mac was judging or uploading
+  const changes: [string, Record<string, unknown>][] = [
+    ['published meanwhile', { draft: false, published_at: '2026-12-04T13:00:00Z' }],
+    ['moved to another commit', { target_commitish: 'b'.repeat(40) }],
+    ['its draft field missing', { draft: null }],
+    ['replaced by another release of the same tag', { id: 99999 }],
+  ];
+  // list reads in a fill: 1 = the decision, 2 = putFiles before judging, 3 = before the first upload, 4 = before the second
+  it.each(changes)('%s before the first write: nothing uploaded, nothing published, the run fails', (_, set) => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], [], { afterList: { 2: { tag, set } } });
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已不是原来那份从没公开过的草稿');
+    const s = w.read();
+    expect(s.calls.filter((c) => c[0] === 'api' && c[1] === '--paginate').length).toBeGreaterThanOrEqual(2);
+    expect(writes(s.calls)).toEqual([]);
+  });
+  it.each(changes)('%s after the first file went up: no further upload, nothing published, the run fails', (_, set) => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], [], { afterList: { 4: { tag, set } } });
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已不是原来那份从没公开过的草稿');
+    const s = w.read();
+    expect(uploads(s.calls)).toHaveLength(1);
+    expect(s.calls.filter((c) => c[0] === 'release' && c[1] === 'edit')).toEqual([]);
+  });
+  it('published during a retry pause: the next try is not sent', () => {
+    // read 3 = before the first try (it fails), read 4 = before the second try
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], ['upload:' + big], { afterList: { 4: { tag, set: changes[0][1] } } });
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    const s = w.read();
+    expect(uploads(s.calls)).toEqual([big]);
+    expect(s.calls.filter((c) => c[0] === 'release' && c[1] === 'edit')).toEqual([]);
+  });
+
   it('the nightly check reports a draft that lost its Windows files (what 757–761 looked like), which it used to miss', () => {
     const now = Date.parse('2026-12-04T13:00:00Z');
     const left = { id: 1, tag_name: 'client/v0.5.4-dev.757', draft: true, prerelease: true, published_at: null, target_commitish: SHA, created_at: '2026-12-03T22:23:34Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440 }] };

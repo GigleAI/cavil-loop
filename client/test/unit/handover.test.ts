@@ -185,14 +185,14 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
   const bytes = (f: string) => `${f} bytes`;
   const dg = (t: string) => `sha256:${createHash('sha256').update(t).digest('hex')}`;
   const same = (n: string, i: number) => ({ id: 8000 + i, name: n, state: 'uploaded', size: bytes(n).length, digest: dg(bytes(n)) });
-  function world(releases: unknown[], fail: string[], local: string[], tags: string[] = []) {
+  function world(releases: unknown[], fail: string[], local: string[], tags: string[] = [], extra: Record<string, unknown> = {}) {
     const dir = tempDir();
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     writeFileSync(join(bin, 'gh'), FAKE_GH);
     chmodSync(join(bin, 'gh'), 0o755);
     const state = join(dir, 'state.json');
-    writeFileSync(state, JSON.stringify({ releases, tags, tagSha: {}, fail, calls: [], deleted: [], tagsDeleted: [], nextId: 5000, sha: SHA }));
+    writeFileSync(state, JSON.stringify({ releases, tags, tagSha: {}, fail, calls: [], deleted: [], tagsDeleted: [], nextId: 5000, sha: SHA, ...extra }));
     const out = join(dir, 'dist-release');
     mkdirSync(out);
     for (const f of local) writeFileSync(join(out, f), bytes(f));
@@ -224,6 +224,30 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
     expect(s.releases[0].draft).toBe(false);
     expect(uploads(s.calls).filter((n) => win.includes(n))).toEqual([]);
     expect(s.releases[0].assets.map((a) => a.name).sort()).toEqual([...devFiles(R)].sort());
+  });
+
+  // PR #827 review round 1: both entries check the draft again before every write
+  it('publish: the release draft published by someone else while the Mac uploads → no further upload, not edited', () => {
+    const R = '0.6.0';
+    const T = `client/v${R}`;
+    // list reads in publish: 1 = its own check, 2 = putFiles before judging, 3 = before the first upload, 4 = before the second
+    const w = world([draft(R, { assets: windowsFiles(R).map(same) })], [], devFiles(R), [T], { afterList: { 4: { tag: T, set: { draft: false, published_at: '2026-12-04T13:00:00Z' } } } });
+    const r = w.run(['publish', '--tag', T, '--sha', SHA, '--dir', w.out]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已不是原来那份从没公开过的草稿');
+    const s = w.read();
+    expect(uploads(s.calls)).toHaveLength(1);
+    expect(s.calls.filter((c) => c[0] === 'release' && c[1] === 'edit')).toEqual([]);
+  });
+
+  it("create's fill: the draft moved to another commit before the upload → nothing written", () => {
+    const win = windowsFiles(V);
+    // list reads in create: 1 = the plan, 2 = putFiles before judging
+    const w = world([draft(V, { assets: [same(win[0], 0)] })], [], win, [], { afterList: { 2: { tag: `client/v${V}`, set: { target_commitish: OTHER } } } });
+    const r = w.run(['create', '--version', V, '--sha', SHA, '--dir', w.out, '--notes-file', w.notes]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已不是原来那份从没公开过的草稿');
+    expect(uploads(w.read().calls)).toEqual([]);
   });
 
   it("create's fill (Actions): only the missing Windows signature goes in, the installer already there is left alone", () => {

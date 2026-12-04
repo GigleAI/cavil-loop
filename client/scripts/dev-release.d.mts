@@ -39,4 +39,5 @@ export declare function putPlan(
 ): { path: string; name: string; action: 'skip' | 'upload' | 'stop'; why?: string }[];
 export declare function downloadAsset(repo: string, asset: { id: number }): Uint8Array;
 export declare const UPLOAD_TRIES: number;
-export declare function putFiles(repo: string, tag: string, paths: string[], keep?: string[]): void;
+export declare function writableDraft(list: unknown[], tag: string, want: { id: number; sha: string }): unknown;
+export declare function putFiles(repo: string, tag: string, paths: string[], keep: string[], want: { id: number; sha: string }): void;

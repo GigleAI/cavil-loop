@@ -26,7 +26,8 @@
 //            --hours: listed, exit 1 — handed over and waiting for the Mac, or one that is no longer a
 //            complete hand-over (its Windows files gone), which the Mac will never pick up (GitHub#826)
 // Files go into a draft through dev-release.mjs putFiles (create's fill, publish): one at a time, only
-// what is not there with the same content; publish only checks the handed-over Windows files.
+// what is not there with the same content, the draft checked to be still the same never-public one on
+// this commit before every write; publish only checks the handed-over Windows files.
 //
 //   node scripts/handover.mjs create --version V --sha S --dir D --notes-file N [--repo R]
 //   node scripts/handover.mjs waiting [--repo R]
@@ -168,7 +169,7 @@ function create(a) {
   if (t.state !== 'absent') throw new Error(`${tag} 的标签${t.state === 'present' ? '已经存在：这个版本做过' : `读不出（${t.why}）`}：什么都不写`);
   if (d.action === 'create') createDraft(repo, list, version, sha, paths, notes);
   // the Windows files come from this run: whatever of them the draft has is replaced if it differs
-  else putFiles(repo, tag, paths, []);
+  else putFiles(repo, tag, paths, [], { id: list.find((x) => x?.tag_name === tag).id, sha });
   const back = handedOver(readReleases(repo)).find((x) => x.tag === tag && x.sha === sha);
   if (!back) throw new Error(`交完再读，${tag} 不是「从没公开过、在 ${sha.slice(0, 7)} 上、带齐 Windows 文件」的草稿`);
   console.log(`✅ ${tag} 交给 Mac：草稿，带着 ${files.join(', ')}`);
@@ -206,7 +207,7 @@ function publish(a) {
   if (same.length !== 1 || same[0].draft !== true || same[0].published_at !== null) throw new Error(`${tag} 不是唯一的、从没公开过的草稿：什么都不写`);
   const t = tagOn(repo, tag, sha);
   if (!t.ok) throw new Error(`${tag}：${t.why}：什么都不写`);
-  putFiles(repo, tag, paths, handedFiles(same[0], version));
+  putFiles(repo, tag, paths, handedFiles(same[0], version), { id: same[0].id, sha });
   gh(['release', 'edit', tag, '--repo', repo, '--draft=false', '--prerelease=false', '--latest=false']);
   const after = readReleases(repo).filter((r) => r?.tag_name === tag);
   if (after.length !== 1 || after[0].draft !== false || after[0].prerelease !== false || buildState(after[0], files).state !== 'complete') {

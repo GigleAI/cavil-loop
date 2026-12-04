@@ -423,23 +423,47 @@ const retryPause = () => {
 };
 
 /**
+ * The draft `tag` in a fresh `list`, still exactly the one the caller judged writable (PR #827 review
+ * round 1): one release of that tag, the same id, a draft (`draft` true), never public (`published_at`
+ * null), on the commit `want.sha` the files were built from. Anything else — published meanwhile,
+ * moved to another commit, replaced by another release, a field missing — throws: nothing is written.
+ * → the release
+ */
+export function writableDraft(list, tag, want) {
+  const same = list.filter((r) => r?.tag_name === tag);
+  if (same.length !== 1) throw new Error(`${tag}：${same.length ? `有 ${same.length} 个同名发版` : '发版不见了'}`);
+  const r = same[0];
+  const bad = [];
+  if (r.id !== want.id) bad.push(`换了一个发版（编号 ${String(r.id)}，原来是 ${want.id}）`);
+  if (r.draft !== true) bad.push(r.draft === false ? '已经公开' : '读不出是不是草稿');
+  if (r.published_at !== null) bad.push(typeof r.published_at === 'string' ? '公开过' : '读不出有没有公开过');
+  if (r.target_commitish !== want.sha) bad.push(`记下的提交是 ${String(r.target_commitish ?? '（没有）')}，不是 ${want.sha}`);
+  if (bad.length) throw new Error(`${tag} 已不是原来那份从没公开过的草稿：${bad.join('；')}`);
+  return r;
+}
+
+/**
  * Put `paths` into the draft `tag` (GitHub#826): the one way every script fills a draft — this one,
  * scripts/handover.mjs create (the Windows files from Actions) and publish (a release, on the Mac).
- * Reads the release once, judges every file (putPlan) and writes nothing when any is `stop`; then
- * uploads the rest one file a call, in order, each up to UPLOAD_TRIES times. `gh release upload
- * --clobber` deletes a same-named file before sending the new one, so only one file at a time is ever
- * between the two, and never one of `keep`. Throws when a file could not be judged or put in.
+ * `want` = { id, sha }: the draft the caller judged, and the commit these files were built from.
+ * Reads the release, checks it is still that draft (writableDraft), judges every file (putPlan) and
+ * writes nothing when any is `stop`; then uploads the rest one file a call, each up to UPLOAD_TRIES
+ * times, reading the draft again and checking it before every try; and checks it once more after the
+ * last, so the caller publishes right after a fresh check. `gh release upload --clobber` deletes a
+ * same-named file before sending the new one, so only one file at a time is ever between the two,
+ * and never one of `keep`. Throws when the draft changed, or a file could not be judged or put in.
  */
-export function putFiles(repo, tag, paths, keep = []) {
-  const same = readReleases(repo).filter((r) => r?.tag_name === tag);
-  if (same.length !== 1) throw new Error(`${tag}：找不到唯一的发版，什么都不写`);
-  const plan = putPlan(same[0], paths, keep, (a) => downloadAsset(repo, a));
+export function putFiles(repo, tag, paths, keep, want) {
+  const fresh = () => writableDraft(readReleases(repo), tag, want);
+  const plan = putPlan(fresh(), paths, keep, (a) => downloadAsset(repo, a));
   const stops = plan.filter((x) => x.action === 'stop');
   if (stops.length) throw new Error(`${tag}：${stops.map((x) => `${x.name}：${x.why}`).join('；')}——什么都不写，草稿原样保留`);
   const skipped = plan.filter((x) => x.action === 'skip').map((x) => x.name);
   if (skipped.length) console.log(`${tag} 里已有、内容相同，不动：${skipped.join(', ')}`);
   for (const x of plan.filter((y) => y.action === 'upload')) {
     for (let i = 1; ; i++) {
+      // the draft may have been published or moved while the last file went up, or during the pause
+      fresh();
       try {
         gh(['release', 'upload', tag, x.path, '--repo', repo, '--clobber']);
         break;
@@ -451,6 +475,7 @@ export function putFiles(repo, tag, paths, keep = []) {
       }
     }
   }
+  fresh();
 }
 
 // ---- talking to GitHub (the gh CLI, with the workflow's token) ---------------------------
@@ -666,7 +691,7 @@ function main() {
       // other (latest.json carries each package's signature), so a file from an earlier build is never
       // left next to this one. The hand-over's Windows files are checked, not replaced (GitHub#826).
       const r = before.find((x) => x?.tag_name === tag);
-      putFiles(repo, tag, paths, handedFiles(r, version));
+      putFiles(repo, tag, paths, handedFiles(r, version), { id: r.id, sha });
     }
     gh(['release', 'edit', tag, '--repo', repo, '--draft=false', '--prerelease', '--latest=false']);
     const after = readReleases(repo).filter((r) => r?.tag_name === tag);
