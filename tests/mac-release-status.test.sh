@@ -29,6 +29,7 @@ REPO_DIR="$(dirname "$TEST_DIR")"
 REAL_NODE="$(command -v node)"
 [ -n "$REAL_NODE" ] || { echo "❌ 没有 node"; exit 1; }
 REAL_GIT="$(command -v git)"
+REAL_PS="$(command -v ps)"
 SANDBOX=$(mktemp -d)
 PIDS=()
 cleanup() {
@@ -124,6 +125,8 @@ EOF
   printf '#!/bin/bash\necho arm64 x86_64\n' > "$bin/lipo"
   printf '#!/bin/bash\necho accepted\n' > "$bin/spctl"
   printf '#!/bin/bash\nexit 0\n' > "$bin/npm"
+  # ps: the real one, unless FAKE_PS says it fails or answers nothing (a process list that cannot be read)
+  printf '#!/bin/bash\ncase "${FAKE_PS:-}" in fail) exit 1 ;; empty) exit 0 ;; esac\nexec "%s" "$@"\n' "$REAL_PS" > "$bin/ps"
   printf '#!/bin/bash\necho "$*" >> "$FAKE_LOG.launchctl"\nexit 0\n' > "$bin/launchctl"
   printf '#!/bin/bash\n[ -s "$2" ] && ! grep -q "@[A-Z]*@" "$2"\n' > "$bin/plutil"
   # the fake GitHub: the release list in one JSON file; writes may be refused (FAKE_GH_FAIL)
@@ -337,7 +340,9 @@ try_launch() {
 G -C "$LH/up" revert --no-edit HEAD >/dev/null
 chk "上游的坏脚本已撤回" "$(grep -c '^if then$' "$LH/up/client/scripts/mac-release.sh")" 0
 dead_pid() { bash -c 'echo $$'; }
-mkdir -p "$LK"; try_launch "启动器锁是旧式的空目录（建目录后、写编号前断电）"
+# an old-style directory without a pid file, older than a minute (the old script wrote it right after mkdir)
+aged() { mkdir -p "$1"; touch -d '2 minutes ago' "$1"; }
+aged "$LK"; try_launch "启动器锁是旧式的空目录、建好已过一分钟（建目录后、写编号前断电）"
 mkdir -p "$LK"; echo 0 > "$LK/pid"; try_launch "旧式目录里编号是 0"
 ln -s garbage "$LK"; try_launch "启动器锁指向读不懂的东西"
 ln -s -- "-5" "$LK"; try_launch "启动器锁指向负数"
@@ -345,7 +350,7 @@ ln -s "$(dead_pid)" "$LK"; try_launch "启动器锁的主人已经退出"
 sleep 60 & other=$!; PIDS+=("$other")
 ln -s "$other" "$LK"; try_launch "启动器锁的编号活着，但不是本脚本的进程（重启后编号被别的程序用了）"
 kill "$other" 2>/dev/null
-mkdir -p "$RK"; try_launch "构建锁是旧式的空目录"
+aged "$RK"; try_launch "构建锁是旧式的空目录、建好已过一分钟"
 ln -s "$(dead_pid)" "$RK"; try_launch "构建锁的主人已经退出"
 
 bash "$HOLD_SH" & holder=$!; PIDS+=("$holder")
@@ -372,6 +377,66 @@ chk "构建锁被占着：锁和进度原样留着" "$(readlink "$RK") $([ -f "$
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 rm -f "$LH/work/round.info"
 try_launch "构建锁的主人退出后，下一轮"
+
+echo "== 锁的主人确认不了：锁原样留着、什么都不取，说明原因（PR #828 复审第 2 轮问题 1）"
+# 一次启动，锁的主人确认不了：$1 = 说明，$2 = 哪把锁（L 启动器 / R 构建），其余是额外环境
+unsure_launch() {
+  local what="$1" which="$2" lk before took0 rc=0
+  shift 2
+  if [ "$which" = L ]; then lk="$LK"; else lk="$RK"; fi
+  before="$(ls -ld "$lk" | awk '{print $1}') $(readlink "$lk" 2>/dev/null; cat "$lk/pid" 2>/dev/null)"
+  took0="$(daylog "$L" | grep -c "took main's mac-release.sh")"
+  local lines0; lines0="$(daylog "$L" | wc -l)"
+  E="FAKE_JOB= $*" run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
+  chk "$what：退出码 0" "$rc" 0
+  chk "$what：锁原样留着" "$(ls -ld "$lk" | awk '{print $1}') $(readlink "$lk" 2>/dev/null; cat "$lk/pid" 2>/dev/null)" "$before"
+  if [ "$which" = L ]; then
+    chk "$what：没有取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 0
+    chk "$what：日志说主人确认不了" "$(daylog "$L" | tail -n +$((lines0 + 1)) | grep -c 'launcher lock is not ours and its owner cannot be told')" 1
+  else
+    chk "$what：日志说主人确认不了" "$(daylog "$L" | tail -n +$((lines0 + 1)) | grep -c 'checkout lock is not ours and its owner cannot be told')" 1
+  fi
+  chk "$what：状态写「跳过」并说明确认不了" "$(st "$L" state) $(st "$L" note | grep -c '确认不了')" "skipped 1"
+}
+bash "$HOLD_SH" & holder=$!; PIDS+=("$holder")
+sleep 0.2
+ln -s "$holder" "$LK"
+unsure_launch "启动器锁的主人活着，但进程信息读不出（ps 失败）" L FAKE_PS=fail
+unsure_launch "启动器锁的主人活着，但进程信息是空的" L FAKE_PS=empty
+w0="$(ghn "$L" writes)"
+rc=0; E='FAKE_JOB=' run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
+chk "进程信息恢复后：仍认出被占着（日志写明是哪个进程）" "$(daylog "$L" | tail -1 | grep -c "another launcher (pid $holder) is fetching")" 1
+chk "进程信息恢复后：锁仍指向那个进程" "$(readlink "$LK")" "$holder"
+chk "进程信息恢复后：没有跑这一轮" "$(ghn "$L" writes)" "$w0"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+try_launch "这个主人真正退出后，下一轮"
+
+bash "$HOLD_SH" & holder=$!; PIDS+=("$holder")
+sleep 0.2
+ln -s "$holder" "$RK"
+printf 'started=2026-12-05T00:00:00Z\nstep=构建 x64\n' > "$LH/work/round.info"
+before="$(snap)"
+unsure_launch "构建锁的主人活着，但进程信息读不出" R FAKE_PS=fail
+chk "构建锁的主人确认不了：构建目录的提交和每个文件都没变" "$(snap)" "$before"
+chk "构建锁的主人确认不了：进度文件留着" "$([ -f "$LH/work/round.info" ] && echo yes)" yes
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+rm -f "$LH/work/round.info"
+try_launch "构建锁的主人真正退出后，下一轮"
+
+mkdir -p "$LK"; echo "$$" > "$LK/pid"; chmod 000 "$LK/pid"
+if cat "$LK/pid" >/dev/null 2>&1; then
+  echo "  ⏭ 以 root 运行，读不出文件这一组没法造出来"
+else
+  unsure_launch "旧式启动器锁里的主人编号读不出" L
+fi
+chmod 600 "$LK/pid"; rm -rf "$LK"
+mkdir -p "$LK"; unsure_launch "旧式启动器锁里还没有主人编号、建好不到一分钟" L
+rm -rf "$LK"
+if [ "$(id -u)" != 0 ] && ! kill -0 1 2>/dev/null; then
+  ln -s 1 "$LK"; unsure_launch "启动器锁指向别的用户的进程（是否还在读不出）" L
+  rm -f "$LK"
+fi
+try_launch "这些锁收掉后，下一轮"
 
 echo "== 回退：在 Mac 的仓库里按交人评论的字面装回改前的脚本，定时任务回到 round"
 # 维护者 Mac 上的仓库：真 git，clone 自上游（上游此刻在本分支的脚本上）

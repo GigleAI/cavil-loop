@@ -44,7 +44,7 @@
 # itself needs `install` again. Fetch or check fails → the copy from the last good fetch (the installed
 # one before any), and the round's status says so. The launcher has a lock of its own, released before
 # the round starts; the round then takes the checkout lock as before. Both locks are pid_lock (a link
-# to the owner's pid, never an owner-less lock). `mac-release.sh round` run by hand runs that file.
+# to the owner's pid; an owner that cannot be told is left alone, never taken over). `mac-release.sh round` run by hand runs that file.
 #
 # Then the iPhone / iPad app (GitHub#780), once IOS_* below are set, from what is out on GitHub (state
 # on GitHub and App Store Connect only, scripts/app-store.mjs header):
@@ -309,42 +309,82 @@ verify() {
   done
 }
 
-# A lock held by one process of this script (GitHub#826, PR #828 review round 1): a symbolic link whose
-# target is the holder's pid, made in one step (`ln -s`), so there is never a lock without an owner.
-# Held = the owner read from it is a positive number, that process is alive, and its command line
-# names mac-release.sh (a pid handed on to some other program after a crash holds nothing). Anything
-# else is a leftover — an owner that is not a number, one that is gone, the directory an earlier
-# script made (mkdir, then the pid file: a crash in between left it empty, and an owner of 0 made
-# `kill -0` ask about this very process group, so every later round said "busy" for ever). A leftover
-# is removed only while it is still the very thing that was judged, then taken once more; losing that
-# second try means another process just took it. Two launches of the same launchd job never overlap,
-# so the remaining window (judged, then removed) only matters for a hand-run build started in that
-# instant. → 0 taken, 1 held by a live owner (its pid in LOCK_OWNER).
-LOCK_OWNER=""
+# A lock held by one process of this script (GitHub#826, PR #828 review rounds 1–2): a symbolic link
+# whose target is the holder's pid, made in one step (`ln -s`), so this script never makes a lock
+# without an owner. Before an existing lock is taken over, its owner is judged (lock_judge) three ways,
+# and only a certain answer acts:
+#   held     the owner is a live process whose command line names mac-release.sh → leave it
+#   stale    certainly nobody's: an owner that is not a positive number (this script only ever
+#            writes $$ there), a process the system says does not exist ("No such process"), a live
+#            process that is some other program (a pid handed on after a crash), or the directory an
+#            earlier script made (mkdir, then the pid file) left without a pid file for over a minute
+#            — the earlier script wrote it right after; a crash in between left it empty for ever
+#   unknown  anything not read for certain: the link or the pid file unreadable, `kill -0` failing for
+#            any other reason (another user's process), `ps` failing or answering nothing, an empty
+#            old-style lock younger than a minute → leave it, take nothing, say why (LOCK_WHY)
+# A stale lock is removed only while it is still the very thing that was judged, then taken once more.
+# Two launches of the same launchd job never overlap, so the window between judging and removing
+# only matters for a hand-run build started in that instant.
+# → 0 taken, 1 held by a live owner (its pid in LOCK_OWNER), 2 not known (the reason in LOCK_WHY).
+LOCK_OWNER="" LOCK_WHY="" LOCK_SEEN=""
+lock_judge() {   # → 0 held, 1 unknown, 2 stale, 3 there is no lock (any more)
+  local lock="$1" p out err
+  LOCK_OWNER="" LOCK_WHY="" LOCK_SEEN=""
+  if [ -L "$lock" ]; then
+    if ! p="$(readlink "$lock" 2>/dev/null)"; then
+      [ -L "$lock" ] || return 3
+      LOCK_WHY="锁读不出"; return 1
+    fi
+    LOCK_SEEN="$p"
+  elif [ -d "$lock" ]; then
+    if [ -e "$lock/pid" ]; then
+      p="$(cat "$lock/pid" 2>/dev/null)" || { LOCK_WHY="旧式锁里的主人编号读不出"; return 1; }
+    elif [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      return 2
+    else
+      [ -d "$lock" ] || return 3
+      LOCK_WHY="旧式锁里还没有主人编号，建好还不到一分钟"; return 1
+    fi
+  elif [ -e "$lock" ]; then
+    LOCK_WHY="锁的位置上是别的文件"; return 1
+  else
+    return 3
+  fi
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] || return 2
+  LOCK_OWNER="$p"
+  if ! err="$(kill -0 "$p" 2>&1)"; then
+    case "$err" in *"No such process"*) return 2 ;; esac
+    LOCK_WHY="确认不了进程 ${p} 还在不在（${err}）"; return 1
+  fi
+  out="$(ps -p "$p" -o command= 2>/dev/null)" || out=""
+  [ -n "$out" ] || { LOCK_WHY="进程 ${p} 还在，但读不出它是什么程序"; return 1; }
+  case "$out" in *mac-release.sh*) return 0 ;; esac
+  return 2
+}
 pid_lock() {
-  local lock="$1" seen=""
-  # never `ln -s` onto a directory: it would make the link inside it, and "succeed"
-  [ -d "$lock" ] && [ ! -L "$lock" ] || { ln -s "$$" "$lock" 2>/dev/null && return 0; }
-  if [ -L "$lock" ]; then seen="$(readlink "$lock" 2>/dev/null)" || seen=""
-  elif [ -d "$lock" ]; then seen="$(cat "$lock/pid" 2>/dev/null)" || seen=""
-  fi
-  if [[ "$seen" =~ ^[1-9][0-9]*$ ]] && kill -0 "$seen" 2>/dev/null && ps -p "$seen" -o command= 2>/dev/null | grep -q 'mac-release\.sh'; then
-    LOCK_OWNER="$seen"
-    return 1
-  fi
-  if [ -L "$lock" ]; then [ "$(readlink "$lock" 2>/dev/null)" != "$seen" ] || rm -f "$lock"
-  elif [ -d "$lock" ]; then rm -rf "$lock"
-  fi
-  [ -d "$lock" ] && [ ! -L "$lock" ] || { ln -s "$$" "$lock" 2>/dev/null && return 0; }
-  LOCK_OWNER="$(readlink "$lock" 2>/dev/null || true)"
-  return 1
+  local lock="$1" v try
+  for try in 1 2 3; do
+    if [ ! -d "$lock" ] || [ -L "$lock" ]; then
+      # never `ln -s` onto a directory: it would make the link inside it, and "succeed"
+      ln -s "$$" "$lock" 2>/dev/null && return 0
+    fi
+    v=0; lock_judge "$lock" || v=$?
+    case "$v" in
+      0) return 1 ;;
+      1) return 2 ;;
+      2) if [ -L "$lock" ]; then [ "$(readlink "$lock" 2>/dev/null)" != "$LOCK_SEEN" ] || rm -f "$lock"
+         else rm -rf "$lock"; fi ;;
+    esac
+  done
+  LOCK_WHY="锁刚被别的进程换掉，这一轮不抢"
+  return 2
 }
 
 # The one lock on the checkout: a round and a hand-run build never share it (each switches it to
-# another commit). → 0 taken (removed on exit), 1 another one holds it.
+# another commit). → as pid_lock: 0 taken (removed on exit), 1 another one holds it, 2 not known.
 take_lock() {
   local lock="$WORK_DIR/round.lock"
-  pid_lock "$lock" || return 1
+  pid_lock "$lock" || return $?
   LOCK="$lock"
   # expanded now: the EXIT trap runs after this function's locals are gone
   # shellcheck disable=SC2064
@@ -396,7 +436,15 @@ round() {
   local busy
   if busy="$(busy_job)"; then say "⏭ $busy is building: this round yields"; status skipped --note "本机另一个构建任务在跑，这一轮让出"; return 0; fi
   # one at a time (launchd starts the next round on time even if this one, or a hand-run build, still goes)
-  if ! take_lock; then
+  local got=0
+  take_lock || got=$?
+  if [ "$got" = 2 ]; then
+    # who holds the checkout cannot be told: the lock and the checkout stay as they are
+    say "⏭ the checkout lock is not ours and its owner cannot be told (${LOCK_WHY}): left as it is"
+    CAVIL_MAC_LAUNCH_NOTE="${CAVIL_MAC_LAUNCH_NOTE:+${CAVIL_MAC_LAUNCH_NOTE}；}构建锁的主人确认不了（${LOCK_WHY}），锁和构建目录原样保留" status skipped
+    return 0
+  fi
+  if [ "$got" != 0 ]; then
     say "⏭ a round or a build is still going"
     # what that round wrote into the lock: when it started, the step it is in
     local k v
@@ -579,7 +627,15 @@ launch() {
   local lock="$WORK_DIR/launcher.lock" bin="$WORK_DIR/main" note="" log run
   log="$WORK_DIR/log/$(date +%F).log"
   mkdir -p "$bin"
-  if ! pid_lock "$lock"; then say "⏭ another launcher (pid ${LOCK_OWNER:-?}) is fetching" >>"$log"; return 0; fi
+  local got=0
+  pid_lock "$lock" || got=$?
+  if [ "$got" = 1 ]; then say "⏭ another launcher (pid ${LOCK_OWNER:-?}) is fetching" >>"$log"; return 0; fi
+  if [ "$got" = 2 ]; then
+    say "⏭ the launcher lock is not ours and its owner cannot be told (${LOCK_WHY}): left as it is" >>"$log"
+    secret_ok "${GITHUB_TOKEN_FILE:-}" GITHUB_TOKEN_FILE >>"$log" 2>&1
+    CAVIL_MAC_LAUNCH_NOTE="启动器锁的主人确认不了（${LOCK_WHY}），锁原样保留，这一轮不跑" status skipped >>"$log" 2>&1
+    return 0
+  fi
   if ! fetch_scripts "$WORK_DIR/launcher" "$bin" >>"$log" 2>&1; then
     rm -f "$bin/new-mac-release.sh" "$bin/new-mac-status.mjs"
     note="没取到主干上的脚本，用的是上次取到的那份"
@@ -636,7 +692,7 @@ case "$cmd" in
   build)
     [ -n "${1:-}" ] || die "usage: mac-release.sh build <commit> [<version>]"
     load_conf
-    take_lock || die "a round or another build is going; try again when it is done"
+    take_lock || die "a round or another build is going (${LOCK_WHY:-pid ${LOCK_OWNER:-?}}); try again when it is done"
     sha="$1"
     checkout "$sha"
     sha="$(git -C "$WORK_DIR/repo" rev-parse HEAD)"
@@ -650,7 +706,7 @@ case "$cmd" in
     [ -n "${1:-}" ] || die "usage: mac-release.sh ios-build <commit> [<X.Y.Z> <n>]"
     load_conf
     [ "$IOS" = true ] || die "iPhone / iPad $IOS_OFF"
-    take_lock || die "a round or another build is going; try again when it is done"
+    take_lock || die "a round or another build is going (${LOCK_WHY:-pid ${LOCK_OWNER:-?}}); try again when it is done"
     checkout "$1"
     sha="$(git -C "$WORK_DIR/repo" rev-parse HEAD)"
     short="${2:-$(node -p "require('$CLIENT/package.json').version")}"
