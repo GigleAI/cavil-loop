@@ -669,6 +669,43 @@ describe('filling the draft the Mac was handed (GitHub#826)', () => {
     expect(uploads(s.calls)).toHaveLength(1);
     expect(s.calls.filter((c) => c[0] === 'release' && c[1] === 'edit')).toEqual([]);
   });
+  // PR #827 review round 2: an id that is missing, null or not a number on the first read cannot
+  // identify the draft at all — two missing ids are not "the same release"
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['a string', 'not-an-id'],
+    ['zero', 0],
+  ])('the draft id is %s from the first read on: nothing uploaded, nothing published', (_, bad) => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')]);
+    const st = JSON.parse(readFileSync(w.stateFile, 'utf8'));
+    if (bad === undefined) delete st.releases[0].id;
+    else st.releases[0].id = bad;
+    writeFileSync(w.stateFile, JSON.stringify(st));
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('发版编号不可用');
+    expect(writes(w.read().calls)).toEqual([]);
+  });
+  it('a valid id on every read (the positive case): published', () => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')]);
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code, r.out).toBe(0);
+    expect(published(w.read(), tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
+  });
+  it('the id turns unreadable after the first file went up: no further upload, not published', () => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], [], { afterList: { 4: { tag, set: { id: 'x' } } } });
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('发版编号读不出');
+    const s = w.read();
+    expect(uploads(s.calls)).toHaveLength(1);
+    expect(s.calls.filter((c) => c[0] === 'release' && c[1] === 'edit')).toEqual([]);
+  });
+
   it('published during a retry pause: the next try is not sent', () => {
     // read 3 = before the first try (it fails), read 4 = before the second try
     const w = world([draft(handed()), devRel('0.5.4-dev.756')], ['upload:' + big], { afterList: { 4: { tag, set: changes[0][1] } } });

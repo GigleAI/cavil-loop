@@ -424,17 +424,24 @@ const retryPause = () => {
 
 /**
  * The draft `tag` in a fresh `list`, still exactly the one the caller judged writable (PR #827 review
- * round 1): one release of that tag, the same id, a draft (`draft` true), never public (`published_at`
- * null), on the commit `want.sha` the files were built from. Anything else — published meanwhile,
- * moved to another commit, replaced by another release, a field missing — throws: nothing is written.
- * → the release
+ * rounds 1–2). Every field the judgement rests on is checked for a valid value first, then compared —
+ * two missing values are never "the same":
+ *   want.id   a positive safe integer (the release the caller read); want.sha a full commit
+ *   the list  one release of that tag, whose id is a positive safe integer equal to want.id,
+ *             draft === true, published_at === null, target_commitish === want.sha
+ * Anything else — published meanwhile, moved, replaced, a field missing or of another type — throws:
+ * nothing is written. → the release
  */
+const validId = (x) => Number.isSafeInteger(x) && x > 0;
 export function writableDraft(list, tag, want) {
+  if (!validId(want?.id)) throw new Error(`${tag}：读到的发版编号不可用（${String(want?.id)}），确认不了是哪一份草稿，什么都不写`);
+  if (!/^[0-9a-f]{40}$/.test(String(want?.sha ?? ''))) throw new Error(`${tag}：这次构建的提交号不完整（${String(want?.sha)}），什么都不写`);
   const same = list.filter((r) => r?.tag_name === tag);
   if (same.length !== 1) throw new Error(`${tag}：${same.length ? `有 ${same.length} 个同名发版` : '发版不见了'}`);
   const r = same[0];
   const bad = [];
-  if (r.id !== want.id) bad.push(`换了一个发版（编号 ${String(r.id)}，原来是 ${want.id}）`);
+  if (!validId(r.id)) bad.push(`发版编号读不出（${String(r.id)}）`);
+  else if (r.id !== want.id) bad.push(`换了一个发版（编号 ${r.id}，原来是 ${want.id}）`);
   if (r.draft !== true) bad.push(r.draft === false ? '已经公开' : '读不出是不是草稿');
   if (r.published_at !== null) bad.push(typeof r.published_at === 'string' ? '公开过' : '读不出有没有公开过');
   if (r.target_commitish !== want.sha) bad.push(`记下的提交是 ${String(r.target_commitish ?? '（没有）')}，不是 ${want.sha}`);

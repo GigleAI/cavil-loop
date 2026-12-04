@@ -250,6 +250,20 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
     expect(uploads(w.read().calls)).toEqual([]);
   });
 
+  it.each([
+    ['publish', (w: any) => ['publish', '--tag', 'client/v0.6.0', '--sha', SHA, '--dir', w.out], '0.6.0'],
+    ['create', (w: any) => ['create', '--version', V, '--sha', SHA, '--dir', w.out, '--notes-file', w.notes], V],
+  ] as const)('%s: a draft with no id → nothing written (review round 2)', (_, args, ver) => {
+    const win = windowsFiles(ver);
+    const d = draft(ver, { assets: ver === V ? [same(win[0], 0)] : win.map(same) }) as Record<string, unknown>;
+    delete d.id;
+    const w = world([d], [], ver === V ? win : devFiles(ver), ver === V ? [] : [`client/v${ver}`]);
+    const r = w.run(args(w));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('发版编号不可用');
+    expect(w.read().calls.filter((c) => c[0] === 'release')).toEqual([]);
+  });
+
   it("create's fill (Actions): only the missing Windows signature goes in, the installer already there is left alone", () => {
     const win = windowsFiles(V);
     const w = world([draft(V, { assets: [same(win[0], 0)] })], [], win);
