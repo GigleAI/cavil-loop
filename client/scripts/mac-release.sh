@@ -143,6 +143,22 @@ busy_job() {
   return 1
 }
 
+# Every build stamps a new version, so the client crate gets new build units in each target
+# (~50 MB release, ~130 MB debug) and cargo never removes the old ones: 100+ per target within a
+# week. Keep the units of the last two days; a missing unit is only rebuilt.
+prune_target() {
+  local d
+  for d in "$WORK_DIR/repo/client/src-tauri/target"/*/build/cavil-loop-client "$WORK_DIR/repo/client/src-tauri/target"/*/*/build/cavil-loop-client; do
+    [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {} +
+  done
+  # the ipa copies: the last five
+  ls -t "$WORK_DIR/ios"/*.ipa 2>/dev/null | tail -n +6 | while read -r f; do rm -f "$f"; done
+  return 0
+}
+
+# Free space on the disk the checkout is on, in GB.
+free_gb() { df -g "$WORK_DIR" | awk 'NR==2{print $4}'; }
+
 # The checkout this builds from: a clone of its own, put on exactly <commit>, nothing else left in it.
 checkout() {
   local sha="$1" repo="$WORK_DIR/repo"
@@ -231,10 +247,13 @@ build_all() {
   done
   # a real update of an installed app, as CI did (a test build of its own, ad-hoc signed)
   (
-    export TAURI_SIGNING_PRIVATE_KEY="" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+    export TAURI_SIGNING_PRIVATE_KEY="" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" CARGO_INCREMENTAL=0
     npx tauri build --debug --bundles app --features update-test
   )
   bash scripts/mac-update-check.sh "src-tauri/target/debug/bundle/macos/Cavil Loop.app"
+  # a new version every build: incremental data is never reused, only grows (3+ GB)
+  rm -rf src-tauri/target/debug/incremental
+  prune_target
   # the version files were stamped for this build only
   git checkout -q -- .
   OUT="$CLIENT/release"
@@ -280,6 +299,12 @@ round() {
   if busy="$(busy_job)"; then say "⏭ $busy is building: this round yields"; return 0; fi
   # one at a time (launchd starts the next round on time even if this one, or a hand-run build, still goes)
   take_lock || { say "⏭ a round or a build is still going"; return 0; }
+  # a build needs ~10 GB on the way (three Rust targets, dmgs, the ipa); below that it fails halfway
+  prune_target
+  if [ "$(free_gb)" -lt "${MIN_FREE_GB:-12}" ]; then
+    rm -rf "$WORK_DIR/repo/client/src-tauri/target/debug"
+    [ "$(free_gb)" -ge "${MIN_FREE_GB:-12}" ] || { say "⏭ only $(free_gb) GB free (< ${MIN_FREE_GB:-12}): this round waits"; return 0; }
+  fi
   secret_ok "${GITHUB_TOKEN_FILE:-}" GITHUB_TOKEN_FILE
   desktop_round
   ios_round
