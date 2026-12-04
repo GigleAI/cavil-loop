@@ -15,6 +15,7 @@ export declare function buildState(release: unknown, files: string[]): { state: 
 export declare function decide(list: unknown[], version: string, files: string[]): { action: 'skip'; why: string } | { action: 'done' } | { action: 'create' } | { action: 'fill' } | { action: 'keep'; bad: string[]; was?: boolean; tagSha?: string | null } | { action: 'unknown'; files: string[]; why: string };
 export declare function toPrune(list: unknown[], keep: number): DevRelease[];
 export declare function staleDrafts(list: unknown[], version: string): { tag: string; parsed: [number, number, number, number] }[];
+export declare function pruneCandidates(list: unknown[], keep: number, version: string): { kind: 'old' | 'draft'; id: number | undefined; tag: string }[];
 export declare function readReleases(repo: string): unknown[];
 export declare const NOTES_HEADING: string;
 export declare function previousBuildCommit(list: unknown[], version: string): string | null;

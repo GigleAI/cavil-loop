@@ -67,7 +67,8 @@ scripts/
   mac-update-check.sh   CI 的 Mac 机器上：装在「应用程序」里的旧版真实更新到新版，被改过的更新包被拒（#184）；旧版是开发版时在开发版渠道上更新到下一个开发版（#215）
   dev-version.mjs       开发版的版本号 X.Y.(Z+1)-dev.N，打包前写进三处版本号（#215）
   release-version.mjs   正式版的版本号（#576）：每周发版定下一个版本、核对标签、打包前按标签写进三处版本号
-  mac-release.sh        维护者自己的 Mac 上：Mac 的两种包在这里打包、用 Developer ID 签名（开 hardened runtime；有公证密钥时公证）、跑 Mac 的检查，再写 latest.json 发布；之后设了 IOS_* 时出 iPhone / iPad 的 App Store 包（Apple Distribution 签名、核对 ipa）、上传，交给 app-store.mjs 推进（#780）；launchd 每 10 分钟一轮（mac-release.plist.template）。本机设置和密钥文件见它的开头，都不进仓库
+  mac-release.sh        维护者自己的 Mac 上：Mac 的两种包在这里打包、用 Developer ID 签名（开 hardened runtime；有公证密钥时公证）、跑 Mac 的检查，再写 latest.json 发布；之后设了 IOS_* 时出 iPhone / iPad 的 App Store 包（Apple Distribution 签名、核对 ipa）、上传，交给 app-store.mjs 推进（#780）；launchd 每 10 分钟跑一次 launch：取主干上的这个脚本再跑一轮，合并后不用在 Mac 上重装（mac-release.plist.template，#826）。本机设置和密钥文件见它的开头，都不进仓库
+  mac-status.mjs        那台 Mac 每一步把自己在做什么写进 GitHub 上一份永不公开的草稿 client/mac-status；每晚的检查读它，旧了、读不出都只说「运行情况未知」（#826）
   app-store.mjs         iPhone / iPad 版的 TestFlight 和 App Store（#780）：按 GitHub 上已发出的最高开发版 / 正式版，定那台 Mac 这一轮出哪个 iOS 包（plan），再把处理好的构建送进 TestFlight 公开链接组和测试版审核、正式版送 App Store 审核，Apple 拒了开 issue（advance）；只用 App Store Connect 接口和 gh，Mac 本机不记状态。上架资料和维护者做一次的设置在 app-store/README.md
   handover.mjs          Actions 和那台 Mac 之间的交接：Actions 测完、打好 Windows 后留一个只带 Windows 文件的草稿发版，Mac 补上自己的包和 latest.json 再发布；每晚检查有没有草稿等了超过 12 小时
   dev-release.mjs       把 main 上的开发版发成预发布，只留最近 10 个（#215）；`devFiles` / `--files` 是开发版必须带齐的文件清单，`buildState` 给每个文件一个结论——在（已上传完、大小不为 0）/ 不在（没有、上传失败留下的同名占位 `starter` / `open`、大小为 0）/ 读不出（缺状态或大小、不认识的状态词、同名不止一个、有文件没名字，或整份文件列表读不出）；发版本身读不出是不是草稿、是不是预发布时也一样什么都不写——一版只要有读不出的就整体算读不出；发布、发完读回、每晚判断、给人的只读核对 `--check <版本号>` 都用它。已公开但不完整的版本一律不改（维护者在 PR #630 选了 B），这次运行报失败、什么都不写，等下一个提交发更高的版本盖过它；从没公开过的草稿（没有发布时间、还没有标签）换上这一次构建的全部文件后发布，公开过又改回草稿的、读不出是哪一种的也不改；新建发版页和补齐草稿前都先读标签，标签已在或读不到就不写，发布后标签必须指向这次构建的提交；读不出时读第二次，仍读不出就什么都不写。每晚失败报告核对的是这次要发的那一版（构建模式给出的 `dev_version`），不是最新的那一版（#628）

@@ -22,7 +22,29 @@
 #   Anything that fails leaves the draft handed over: files go in one at a time and the Windows files
 #   are only checked, never sent again (dev-release.mjs putFiles, GitHub#826); the next round starts
 #   over. A draft that waits too long — or lost its hand-over anyway — is reported by the nightly run
-#   (client.yml, handover.mjs stale).
+#   (client.yml, handover.mjs stale), together with what the Mac last said (below).
+#
+# What the Mac is doing, on GitHub (GitHub#826; format and reader in scripts/mac-status.mjs): every round
+# rewrites the never-public draft release `client/mac-status` — "running" with each step it enters
+# (picking the draft, checkout, each build, notarization, checks, publishing), then its result
+# (done / nothing / skipped / failed), the step it is in or stopped at, the exit code, and the last
+# 30 lines of its log with local paths and names taken out. A round
+# that finds the previous one still running (its process alive) writes that, with when it started and
+# the step it is in. Writing it is best effort: a round never fails because its status did not get
+# through, so the nightly check calls an old status "not known", never "stopped". A round stops at
+# the first command that fails (`set -e` really applies: the round runs as a process of its own).
+# Notarization waits at most NOTARY_TIMEOUT_SECS (default 3600), then the round fails and the next
+# one starts over.
+#
+# The scheduled job runs `mac-release.sh launch` (GitHub#826): the installed copy only fetches main
+# into a bare clone of its own ($WORK_DIR/launcher: fetched, never checked out — the build checkout
+# a running round uses is never touched), takes main's mac-release.sh and mac-status.mjs from it
+# (`git show`) into $WORK_DIR/main/, checks them (bash -n, node --check) and runs that mac-release.sh
+# `round`. So a change to this script reaches the Mac when it is merged; only a change to `launch`
+# itself needs `install` again. Fetch or check fails → the copy from the last good fetch (the installed
+# one before any), and the round's status says so. The launcher has a lock of its own, released before
+# the round starts; the round then takes the checkout lock as before. Both locks are pid_lock (a link
+# to the owner's pid; an owner that cannot be told is left alone, never taken over). `mac-release.sh round` run by hand runs that file.
 #
 # Then the iPhone / iPad app (GitHub#780), once IOS_* below are set, from what is out on GitHub (state
 # on GitHub and App Store Connect only, scripts/app-store.mjs header):
@@ -66,11 +88,13 @@
 #   YIELD_TO="label …"    launchd jobs of this user that build too: while one of them runs, no new
 #                         round starts (the next one tries again), so two builds never share the Mac
 #   INTERVAL=600          seconds between rounds (install)
+#   NOTARY_TIMEOUT_SECS=3600   the longest one notarization may wait
 # Every secret file must be mode 0600 and owned by this user, or nothing starts. No secret is ever
 # printed: the token reaches only the publish step (never npm ci or the build), the update key only
 # the build step.
 #
-#   mac-release.sh round                          one round (what launchd runs)
+#   mac-release.sh launch                         main's script, then one round (what launchd runs)
+#   mac-release.sh round                          one round with this very file
 #   mac-release.sh build <commit> [<version>]     build, sign and check one commit; publishes nothing
 #                                                 (no update key set up: a throw-away one is used)
 #   mac-release.sh ios-build <commit> [<X.Y.Z> <n>]   build, sign and check the App Store ipa of one
@@ -81,6 +105,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATUS_JS="$here/mac-status.mjs"
 LABEL=dev.gigle.cavil-mac-release
 CONF="${CAVIL_MAC_RELEASE_CONF:-$HOME/.config/cavil-mac-release/config}"
 REPO=GigleAI/cavil-loop
@@ -106,7 +131,10 @@ load_conf() {
   source "$CONF"
   : "${SIGNING_IDENTITY:?SIGNING_IDENTITY is not set in $CONF}"
   WORK_DIR="${WORK_DIR:-$HOME/.local/share/cavil-mac-release}"
+  ROUND_INFO="$WORK_DIR/round.info"
   INTERVAL="${INTERVAL:-600}"
+  NOTARY_TIMEOUT_SECS="${NOTARY_TIMEOUT_SECS:-3600}"
+  [[ "$NOTARY_TIMEOUT_SECS" =~ ^[1-9][0-9]*$ ]] || die "NOTARY_TIMEOUT_SECS is a number of seconds, not: $NOTARY_TIMEOUT_SECS"
   [ -n "${DMGBUILD_BIN:-}" ] && export PATH="$DMGBUILD_BIN:$PATH"
   NOTARIZE=false
   if [ -n "${NOTARY_KEY_FILE:-}${NOTARY_KEY_ID:-}${NOTARY_ISSUER:-}" ]; then
@@ -164,13 +192,32 @@ bundle_conf() {
   node -e 'console.log(JSON.stringify({ bundle: { createUpdaterArtifacts: true, macOS: { signingIdentity: process.argv[1] } }, plugins: { updater: { pubkey: process.argv[2] } } }))' "$SIGNING_IDENTITY" "$1"
 }
 
+# Run "$@" for at most $1 seconds: past that it is sent TERM (exit 143). macOS has no timeout(1).
+limited() {
+  local secs="$1" pid w rc=0
+  shift
+  "$@" &
+  pid=$!
+  # the watchdog keeps no stdout of the caller open
+  ( trap 'kill "$s" 2>/dev/null; exit 0' TERM; sleep "$secs" & s=$!; wait "$s"; kill -TERM "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  w=$!
+  wait "$pid" || rc=$?
+  kill "$w" 2>/dev/null || true
+  wait "$w" 2>/dev/null || true
+  return "$rc"
+}
+
 # Notarize and staple a dmg (the app inside was notarized by the bundler, APPLE_API_* below).
 notarize() {
   [ "$NOTARIZE" = true ] || { say "⏭ notarization not set up (no NOTARY_KEY_*): skipped"; return 0; }
   # the verdict is read, never the exit code: `submit --wait` can exit 0 on an Invalid submission
-  local out
-  out="$(xcrun notarytool submit "$1" --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait 2>&1)" || true
+  local out rc=0
+  step "公证 $(basename "$1")"
+  # into a file, not $(…): a helper notarytool started could keep a pipe open past the limit
+  limited "$NOTARY_TIMEOUT_SECS" xcrun notarytool submit "$1" --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait >"$WORK_DIR/notary.out" 2>&1 || rc=$?
+  out="$(cat "$WORK_DIR/notary.out")"
   printf '%s\n' "$out"
+  [ "$rc" != 143 ] || die "notarization of $(basename "$1") waited longer than ${NOTARY_TIMEOUT_SECS}s: stopped; the next round starts over"
   grep -qE '^[[:space:]]*status: Accepted[[:space:]]*$' <<<"$out" || die "notarization of $(basename "$1") was not accepted (see above; xcrun notarytool log <id> tells why)"
   xcrun stapler staple "$1"
   xcrun stapler validate "$1"
@@ -208,6 +255,7 @@ build_all() {
   local arch triple dir app
   for arch in "${ARCHES[@]}"; do
     triple="$([ "$arch" = arm64 ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin)"
+    step "构建 $arch"
     say "== $arch: build and sign ($triple)"
     (
       export TAURI_SIGNING_PRIVATE_KEY="$keyfile" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$pass"
@@ -222,6 +270,7 @@ build_all() {
     notarize "release/Cavil-Loop-$version-$arch.dmg"
     for ext in tar.gz tar.gz.sig; do cp "$app.$ext" "release/Cavil-Loop-$version-$arch.app.$ext"; done
   done
+  step "检查"
   say "== checks"
   node scripts/size-gate.mjs release/*.dmg --expect arm64,x64
   node scripts/size-gate.mjs release/*.app.tar.gz --expect arm64,x64
@@ -260,29 +309,156 @@ verify() {
   done
 }
 
+# A lock held by one process of this script (GitHub#826, PR #828 review rounds 1–2): a symbolic link
+# whose target is the holder's pid, made in one step (`ln -s`), so this script never makes a lock
+# without an owner. Before an existing lock is taken over, its owner is judged (lock_judge) three ways,
+# and only a certain answer acts:
+#   held     the owner is a live process whose command line names mac-release.sh → leave it
+#   stale    certainly nobody's: an owner that is not a positive number (this script only ever
+#            writes $$ there), a process the system says does not exist ("No such process"), a live
+#            process that is some other program (a pid handed on after a crash), or the directory an
+#            earlier script made (mkdir, then the pid file) left without a pid file for over a minute
+#            — the earlier script wrote it right after; a crash in between left it empty for ever
+#   unknown  anything not read for certain: the link or the pid file unreadable, `kill -0` failing for
+#            any other reason (another user's process), `ps` failing or answering nothing, an empty
+#            old-style lock younger than a minute → leave it, take nothing, say why (LOCK_WHY)
+# A stale lock is removed only while it is still the very thing that was judged, then taken once more.
+# Two launches of the same launchd job never overlap, so the window between judging and removing
+# only matters for a hand-run build started in that instant.
+# → 0 taken, 1 held by a live owner (its pid in LOCK_OWNER), 2 not known (the reason in LOCK_WHY).
+LOCK_OWNER="" LOCK_WHY="" LOCK_SEEN=""
+lock_judge() {   # → 0 held, 1 unknown, 2 stale, 3 there is no lock (any more)
+  local lock="$1" p out err
+  LOCK_OWNER="" LOCK_WHY="" LOCK_SEEN=""
+  if [ -L "$lock" ]; then
+    if ! p="$(readlink "$lock" 2>/dev/null)"; then
+      [ -L "$lock" ] || return 3
+      LOCK_WHY="锁读不出"; return 1
+    fi
+    LOCK_SEEN="$p"
+  elif [ -d "$lock" ]; then
+    if [ -e "$lock/pid" ]; then
+      p="$(cat "$lock/pid" 2>/dev/null)" || { LOCK_WHY="旧式锁里的主人编号读不出"; return 1; }
+    elif [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      return 2
+    else
+      [ -d "$lock" ] || return 3
+      LOCK_WHY="旧式锁里还没有主人编号，建好还不到一分钟"; return 1
+    fi
+  elif [ -e "$lock" ]; then
+    LOCK_WHY="锁的位置上是别的文件"; return 1
+  else
+    return 3
+  fi
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] || return 2
+  LOCK_OWNER="$p"
+  if ! err="$(kill -0 "$p" 2>&1)"; then
+    case "$err" in *"No such process"*) return 2 ;; esac
+    LOCK_WHY="确认不了进程 ${p} 还在不在（${err}）"; return 1
+  fi
+  out="$(ps -p "$p" -o command= 2>/dev/null)" || out=""
+  [ -n "$out" ] || { LOCK_WHY="进程 ${p} 还在，但读不出它是什么程序"; return 1; }
+  case "$out" in *mac-release.sh*) return 0 ;; esac
+  return 2
+}
+pid_lock() {
+  local lock="$1" v try
+  for try in 1 2 3; do
+    if [ ! -d "$lock" ] || [ -L "$lock" ]; then
+      # never `ln -s` onto a directory: it would make the link inside it, and "succeed"
+      ln -s "$$" "$lock" 2>/dev/null && return 0
+    fi
+    v=0; lock_judge "$lock" || v=$?
+    case "$v" in
+      0) return 1 ;;
+      1) return 2 ;;
+      2) if [ -L "$lock" ]; then [ "$(readlink "$lock" 2>/dev/null)" != "$LOCK_SEEN" ] || rm -f "$lock"
+         else rm -rf "$lock"; fi ;;
+    esac
+  done
+  LOCK_WHY="锁刚被别的进程换掉，这一轮不抢"
+  return 2
+}
+
 # The one lock on the checkout: a round and a hand-run build never share it (each switches it to
-# another commit). → 0 taken (removed on exit), 1 another one holds it.
+# another commit). → as pid_lock: 0 taken (removed on exit), 1 another one holds it, 2 not known.
 take_lock() {
   local lock="$WORK_DIR/round.lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    if kill -0 "$(cat "$lock/pid" 2>/dev/null || echo 0)" 2>/dev/null; then return 1; fi
-    rm -rf "$lock" && mkdir "$lock"
-  fi
-  echo $$ > "$lock/pid"
+  pid_lock "$lock" || return $?
+  LOCK="$lock"
   # expanded now: the EXIT trap runs after this function's locals are gone
   # shellcheck disable=SC2064
-  trap "rm -rf '$lock'" EXIT
+  trap "rm -f '$lock' '$ROUND_INFO'" EXIT
+}
+
+# ---- what this Mac is doing, on GitHub (GitHub#826; the header, scripts/mac-status.mjs) ----------
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+LOCK="" STEP="" ROUND_STARTED="" ROUND_VERSION="" ROUND_SHA="" ROUND_RESULT=done
+
+# Where the round is now: next to the lock ($ROUND_INFO, for the next round to read) and, in a round,
+# on GitHub — so a Mac that goes away mid-build leaves the step it was in.
+step() {
+  STEP="$1"
+  [ -z "$LOCK" ] || printf 'started=%s\nstep=%s\nversion=%s\nsha=%s\n' "$ROUND_STARTED" "$STEP" "$ROUND_VERSION" "$ROUND_SHA" > "$ROUND_INFO" 2>/dev/null || true
+  [ -z "$ROUND_STARTED" ] || status running
+}
+
+# Write the status: $1 = state, the rest passed on (mac-status.mjs write). Never fails the round.
+status() {
+  local state="$1"
+  shift
+  [ -f "$STATUS_JS" ] || { say "⚠️ no mac-status.mjs next to $0: the Mac's status on GitHub is not written"; return 0; }
+  local a=(write --repo "$REPO" --state "$state")
+  [ -z "$STEP" ] || a+=(--step "$STEP")
+  [ -z "$ROUND_STARTED" ] || a+=(--started "$ROUND_STARTED")
+  [ -z "$ROUND_VERSION" ] || a+=(--version "$ROUND_VERSION")
+  [ -z "$ROUND_SHA" ] || a+=(--sha "$ROUND_SHA")
+  [ -z "${CAVIL_MAC_LAUNCH_NOTE:-}" ] || a+=(--note "$CAVIL_MAC_LAUNCH_NOTE")
+  GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE" 2>/dev/null)" node "$STATUS_JS" "${a[@]}" "$@" || say "⚠️ the Mac's status was not written to GitHub (the round goes on)"
+}
+
+# The end of a round that held the lock: its result, then the lock goes.
+round_end() {
+  local rc="$1"
+  trap - EXIT
+  if [ "$rc" = 0 ]; then status "$ROUND_RESULT" --ended "$(now)"
+  else status failed --ended "$(now)" --exit "$rc" --log-file "${ROUND_LOG:-/dev/null}" --work "$WORK_DIR"; fi
+  rm -f "$LOCK" "$ROUND_INFO"
+  exit "$rc"
 }
 
 # One round: the desktop part, then the iPhone / iPad part.
 round() {
   load_conf
-  if in_quiet_hours; then say "⏭ quiet hours ($QUIET_HOURS)"; return 0; fi
-  local busy
-  if busy="$(busy_job)"; then say "⏭ $busy is building: this round yields"; return 0; fi
-  # one at a time (launchd starts the next round on time even if this one, or a hand-run build, still goes)
-  take_lock || { say "⏭ a round or a build is still going"; return 0; }
   secret_ok "${GITHUB_TOKEN_FILE:-}" GITHUB_TOKEN_FILE
+  if in_quiet_hours; then say "⏭ quiet hours ($QUIET_HOURS)"; status skipped --note "安静时段 $QUIET_HOURS"; return 0; fi
+  local busy
+  if busy="$(busy_job)"; then say "⏭ $busy is building: this round yields"; status skipped --note "本机另一个构建任务在跑，这一轮让出"; return 0; fi
+  # one at a time (launchd starts the next round on time even if this one, or a hand-run build, still goes)
+  local got=0
+  take_lock || got=$?
+  if [ "$got" = 2 ]; then
+    # who holds the checkout cannot be told: the lock and the checkout stay as they are
+    say "⏭ the checkout lock is not ours and its owner cannot be told (${LOCK_WHY}): left as it is"
+    CAVIL_MAC_LAUNCH_NOTE="${CAVIL_MAC_LAUNCH_NOTE:+${CAVIL_MAC_LAUNCH_NOTE}；}构建锁的主人确认不了（${LOCK_WHY}），锁和构建目录原样保留" status skipped
+    return 0
+  fi
+  if [ "$got" != 0 ]; then
+    say "⏭ a round or a build is still going"
+    # what that round wrote into the lock: when it started, the step it is in
+    local k v
+    while IFS='=' read -r k v; do
+      case "$k" in started) ROUND_STARTED="$v" ;; step) STEP="$v" ;; version) ROUND_VERSION="$v" ;; sha) ROUND_SHA="$v" ;; esac
+    done < "$ROUND_INFO" 2>/dev/null || true
+    [ -n "$ROUND_STARTED" ] || STEP="手动构建，或读不出的一轮"
+    status running --seen "$(now)"
+    return 0
+  fi
+  ROUND_STARTED="$(now)"
+  trap 'round_end $?' EXIT
+  trap 'exit 143' TERM INT
+  step "选草稿"
   desktop_round
   ios_round
 }
@@ -293,14 +469,17 @@ desktop_round() {
   # handover.mjs reads the release list (drafts are visible only to a token that can write)
   checkout origin/main
   job="$(GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE")" node "$CLIENT/scripts/handover.mjs" waiting --repo "$REPO")"
-  [ "$job" != null ] || { say "nothing waits for the Macs"; return 0; }
+  [ "$job" != null ] || { say "nothing waits for the Macs"; ROUND_RESULT=nothing; return 0; }
   local tag version sha channel
   tag="$(node -p 'JSON.parse(process.argv[1]).tag' "$job")"
   version="$(node -p 'JSON.parse(process.argv[1]).version' "$job")"
   sha="$(node -p 'JSON.parse(process.argv[1]).sha' "$job")"
   channel="$(node -p 'JSON.parse(process.argv[1]).channel' "$job")"
   say "== $tag ($channel) on $sha"
+  ROUND_VERSION="$version" ROUND_SHA="$sha"
+  step "检出"
   build_all "$sha" "$version" real
+  step "取交接文件并发布"
   cd "$CLIENT"
   (
     export GH_TOKEN
@@ -316,6 +495,7 @@ desktop_round() {
     fi
   )
   say "✅ $tag published: https://github.com/$REPO/releases/tag/$tag"
+  ROUND_RESULT=done
 }
 
 # ---- iPhone / iPad (GitHub#780) ----------------------------------------------------------------
@@ -403,6 +583,7 @@ ios_upload() {
 # The iPhone / iPad part of a round.
 ios_round() {
   [ "$IOS" = true ] || { say "⏭ iPhone / iPad $IOS_OFF: skipped"; return 0; }
+  step "iPhone / iPad"
   local job
   checkout origin/main
   job="$(asc plan)"
@@ -421,6 +602,51 @@ ios_round() {
   asc advance
 }
 
+# Take main's mac-release.sh and mac-status.mjs into the directory $2 from the bare clone $1 (see the
+# header). They keep their names — the lock tells this script's processes by "mac-release.sh" on their
+# command line (pid_lock), and a round finds mac-status.mjs next to itself. Every command checked by
+# hand: this runs inside `if`, where set -e does not apply.
+fetch_scripts() {
+  local src="$1" bin="$2" f
+  if [ ! -d "$src" ]; then git clone -q --bare "https://github.com/$REPO.git" "$src" || return 1; fi
+  git -C "$src" fetch -q origin '+refs/heads/main:refs/heads/main' || return 1
+  # the new copies keep their extension: node --check tells a module by it
+  for f in mac-release.sh mac-status.mjs; do
+    git -C "$src" show "main:client/scripts/$f" > "$bin/new-$f" || return 1
+  done
+  bash -n "$bin/new-mac-release.sh" || return 1
+  node --check "$bin/new-mac-status.mjs" || return 1
+  mv "$bin/new-mac-status.mjs" "$bin/mac-status.mjs" || return 1
+  mv "$bin/new-mac-release.sh" "$bin/mac-release.sh" || return 1
+  say "took main's mac-release.sh ($(git -C "$src" rev-parse --short main))"
+}
+
+# What launchd runs: main's script (fetched without touching the build checkout), then its round.
+launch() {
+  load_conf
+  local lock="$WORK_DIR/launcher.lock" bin="$WORK_DIR/main" note="" log run
+  log="$WORK_DIR/log/$(date +%F).log"
+  mkdir -p "$bin"
+  local got=0
+  pid_lock "$lock" || got=$?
+  if [ "$got" = 1 ]; then say "⏭ another launcher (pid ${LOCK_OWNER:-?}) is fetching" >>"$log"; return 0; fi
+  if [ "$got" = 2 ]; then
+    say "⏭ the launcher lock is not ours and its owner cannot be told (${LOCK_WHY}): left as it is" >>"$log"
+    secret_ok "${GITHUB_TOKEN_FILE:-}" GITHUB_TOKEN_FILE >>"$log" 2>&1
+    CAVIL_MAC_LAUNCH_NOTE="启动器锁的主人确认不了（${LOCK_WHY}），锁原样保留，这一轮不跑" status skipped >>"$log" 2>&1
+    return 0
+  fi
+  if ! fetch_scripts "$WORK_DIR/launcher" "$bin" >>"$log" 2>&1; then
+    rm -f "$bin/new-mac-release.sh" "$bin/new-mac-status.mjs"
+    note="没取到主干上的脚本，用的是上次取到的那份"
+    say "⚠️ main's mac-release.sh could not be taken: the last good copy runs" >>"$log"
+  fi
+  rm -f "$lock"
+  run="$bin/mac-release.sh"
+  if [ ! -f "$run" ]; then run="$0"; note="没取到主干上的脚本，用的是安装时的那份"; fi
+  CAVIL_MAC_LAUNCH_NOTE="$note" exec bash "$run" round
+}
+
 install_agent() {
   load_conf
   local plist="$HOME/Library/LaunchAgents/$LABEL.plist" log="$WORK_DIR/log/launchd.log"
@@ -429,6 +655,7 @@ install_agent() {
   # changes the program that is running
   mkdir -p "$WORK_DIR/bin"
   cp "$here/mac-release.sh" "$WORK_DIR/bin/mac-release.sh"
+  cp "$here/mac-status.mjs" "$WORK_DIR/bin/mac-status.mjs"
   sed -e "s|@LABEL@|$LABEL|g" -e "s|@SCRIPT@|$WORK_DIR/bin/mac-release.sh|g" -e "s|@CONF@|$CONF|g" \
       -e "s|@INTERVAL@|$INTERVAL|g" -e "s|@LOG@|$log|g" "$here/mac-release.plist.template" > "$plist"
   plutil -lint "$plist" >/dev/null
@@ -449,14 +676,23 @@ case "$cmd" in
   round)
     load_conf
     log="$WORK_DIR/log/$(date +%F).log"
-    round "$@" >>"$log" 2>&1 || { rc=$?; say "❌ round failed (exit $rc), see $log" >>"$log"; exit "$rc"; }
+    # The round is a process of its own (round-now), so set -e applies in it: called as
+    # `round … || …`, bash ignored it for the whole round, and a failed build went on to the next
+    # step (GitHub#826). A process, not a subshell: its $$ is what the lock records (macOS's bash 3.2
+    # has no $BASHPID).
+    rc=0
+    CAVIL_ROUND_LOG="$log" bash "$0" round-now "$@" >>"$log" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || say "❌ round failed (exit $rc), see $log" >>"$log"
     # logs older than 30 days go
     find "$WORK_DIR/log" -name '20*.log' -mtime +30 -delete 2>/dev/null || true
+    exit "$rc"
     ;;
+  round-now) ROUND_LOG="${CAVIL_ROUND_LOG:-/dev/null}"; round "$@" ;;
+  launch) launch ;;
   build)
     [ -n "${1:-}" ] || die "usage: mac-release.sh build <commit> [<version>]"
     load_conf
-    take_lock || die "a round or another build is going; try again when it is done"
+    take_lock || die "a round or another build is going (${LOCK_WHY:-pid ${LOCK_OWNER:-?}}); try again when it is done"
     sha="$1"
     checkout "$sha"
     sha="$(git -C "$WORK_DIR/repo" rev-parse HEAD)"
@@ -470,7 +706,7 @@ case "$cmd" in
     [ -n "${1:-}" ] || die "usage: mac-release.sh ios-build <commit> [<X.Y.Z> <n>]"
     load_conf
     [ "$IOS" = true ] || die "iPhone / iPad $IOS_OFF"
-    take_lock || die "a round or another build is going; try again when it is done"
+    take_lock || die "a round or another build is going (${LOCK_WHY:-pid ${LOCK_OWNER:-?}}); try again when it is done"
     checkout "$1"
     sha="$(git -C "$WORK_DIR/repo" rev-parse HEAD)"
     short="${2:-$(node -p "require('$CLIENT/package.json').version")}"
@@ -486,5 +722,5 @@ case "$cmd" in
     launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E 'state|last exit' || echo "$LABEL not loaded"
     ls -t "$WORK_DIR/log/"20*.log 2>/dev/null | head -1 | xargs -I{} tail -20 {}
     ;;
-  *) sed -n '2,64p' "$0"; exit 2 ;;
+  *) sed -n '2,102p' "$0"; exit 2 ;;
 esac

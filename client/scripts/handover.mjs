@@ -24,7 +24,10 @@
 //            uploaded, the tag on the commit
 //   stale    (the nightly run) any client draft that never was public and has waited longer than
 //            --hours: listed, exit 1 — handed over and waiting for the Mac, or one that is no longer a
-//            complete hand-over (its Windows files gone), which the Mac will never pick up (GitHub#826)
+//            complete hand-over (its Windows files gone), which the Mac will never pick up (GitHub#826).
+//            First one line on the whole: how long development builds have waited for the Mac, then
+//            what the Mac last said of itself (scripts/mac-status.mjs statusReport: an old or missing
+//            status is "not known", never "stopped"; no log text — the run's log is public)
 // Files go into a draft through dev-release.mjs putFiles (create's fill, publish): one at a time, only
 // what is not there with the same content, the draft checked to be still the same never-public one on
 // this commit before every write; publish only checks the handed-over Windows files.
@@ -38,6 +41,7 @@ import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildState, createDraft, decide, devFiles, devReleases, downloadAsset, gh, handedFiles, parseDev, putFiles, readReleases, TAG_PREFIX, tagOn, tagState, windowsFiles } from './dev-release.mjs';
+import { statusReport } from './mac-status.mjs';
 import { VERSION_SHAPE } from './update-manifest.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -100,6 +104,39 @@ export function stale(list, hours, now = Date.now()) {
     const t = Date.parse(r.created_at ?? '');
     if (Number.isFinite(t) && now - t <= hours * 3600_000) continue;
     out.push({ tag: r.tag_name, version, sha: String(r.target_commitish ?? ''), created: r.created_at ?? null, handed: handed.has(r.id) });
+  }
+  return out;
+}
+
+/**
+ * The nightly check's lines (each one `::error::…`), from one read of the list; [] = nothing waits too
+ * long. First, when development drafts above the newest published development build were handed over
+ * and the oldest has waited more than `hours`: one line on the whole line of builds, then the Mac's
+ * own status; then one line per stale draft (`stale`).
+ */
+export function staleReport(list, hours, now = Date.now()) {
+  const old = stale(list, hours, now);
+  if (!old.length) return [];
+  const out = [];
+  const topVersion = devReleases(list)[0]?.version;
+  const top = topVersion && list.find((r) => r?.tag_name === `${TAG_PREFIX}${topVersion}` && r?.draft === false);
+  const queued = handedOver(list)
+    .filter((d) => d.channel === 'dev' && (!topVersion || devCmp(parseDev(d.version), parseDev(topVersion)) > 0))
+    .sort((a, b) => devCmp(parseDev(a.version), parseDev(b.version)));
+  const first = queued.map((d) => Date.parse(d.created ?? '')).filter(Number.isFinite).sort((a, b) => a - b)[0];
+  if (queued.length && (first === undefined || now - first > hours * 3600_000)) {
+    const since = first === undefined ? '交出时间读不出' : `最早的 ${queued[0].version} 已经交给 Mac ${Math.floor((now - first) / 3600_000)} 小时`;
+    out.push(`::error::Mac 一直没发出开发版：最新公开的是 ${top ? `${topVersion}（${top.published_at ?? '发布时间读不出'}）` : '（没有）'}，${since}；在等 Mac 的：${queued.map((d) => d.version).join('、')}`);
+  }
+  out.push(`::error::${statusReport(list, now)}`);
+  for (const d of old) {
+    const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，建于 ${d.created ?? '读不出'}）`;
+    const higherOut = topVersion && channelOf(d.version) === 'dev' && devCmp(parseDev(topVersion), parseDev(d.version)) > 0;
+    out.push(
+      d.handed
+        ? `::error::${at}交给 Mac 已经超过 ${hours} 小时还没发布：看一下 Mac 上的 mac-release.sh status`
+        : `::error::${at}已经超过 ${hours} 小时还没发布，而且交接文件不全（Windows 安装包或签名不在了，多半是上次发布中途失败），Mac 不会再接它：${higherOut ? '已有更高的版本发出，下次发布时会删掉它' : '等更高的版本发出后会被删掉——前提是 Mac 能发出更高的版本（看上面一行）'}`,
+    );
   }
   return out;
 }
@@ -229,16 +266,9 @@ function main() {
   if (cmd === 'stale') {
     const hours = Number(opt('hours'));
     if (!(hours > 0)) throw new Error('--hours 要是正数');
-    const old = stale(readReleases(repo), hours);
-    if (!old.length) return console.log(`没有等了超过 ${hours} 小时的草稿`);
-    for (const d of old) {
-      const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，建于 ${d.created ?? '读不出'}）`;
-      console.log(
-        d.handed
-          ? `::error::${at}交给 Mac 已经超过 ${hours} 小时还没发布：看一下 Mac 上的 mac-release.sh status`
-          : `::error::${at}已经超过 ${hours} 小时还没发布，而且交接文件不全（Windows 安装包或签名不在了，多半是上次发布中途失败），Mac 不会再接它：等下一个提交的新版本盖过它，同时看一下 Mac 上的 mac-release.sh status`,
-      );
-    }
+    const lines = staleReport(readReleases(repo), hours);
+    if (!lines.length) return console.log(`没有等了超过 ${hours} 小时的草稿`);
+    for (const l of lines) console.log(l);
     process.exit(1);
   }
   if (cmd === 'create') return create({ repo, version: opt('version'), sha: opt('sha'), dir: opt('dir') ?? 'dist-release', notes: opt('notes-file') });
