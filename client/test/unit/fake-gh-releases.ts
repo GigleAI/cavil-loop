@@ -64,6 +64,19 @@ if (a[0] === 'api' && a[1] === '-X' && a[2] === 'PATCH') {
   if (!r) die('HTTP 404: Not Found');
   if (fail('patch:' + r.tag_name)) die('HTTP 500');
   if (!fail('patch-noop:' + r.tag_name) && a.includes('draft=true')) r.draft = true;
+  // the Mac's status (scripts/mac-status.mjs): -F body=@<file>
+  const b = a.find((x) => x.startsWith('body=@'));
+  if (b) r.body = fs.readFileSync(b.slice(6), 'utf8');
+  save();
+  process.exit(0);
+}
+// a release made through the API (scripts/mac-status.mjs): -f tag_name=… -F draft=true -F body=@<file>
+if (a[0] === 'api' && a[1] === '-X' && a[2] === 'POST' && relPath(a[3]) === 'releases') {
+  const val = (k) => a.find((x) => x.startsWith(k + '='))?.slice(k.length + 1);
+  if (fail('post')) die('HTTP 500');
+  if (find(val('tag_name'))) die('HTTP 422: already_exists');
+  const b = val('body');
+  st.releases.unshift({ id: st.nextId++, tag_name: val('tag_name'), name: val('name'), draft: val('draft') === 'true', prerelease: false, published_at: null, target_commitish: 'main', assets: [], body: b?.startsWith('@') ? fs.readFileSync(b.slice(1), 'utf8') : b });
   save();
   process.exit(0);
 }

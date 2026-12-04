@@ -10,7 +10,7 @@
   <array>
     <string>/bin/bash</string>
     <string>@SCRIPT@</string>
-    <string>round</string>
+    <string>launch</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
