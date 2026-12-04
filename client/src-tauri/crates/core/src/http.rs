@@ -3,7 +3,9 @@
 // mode: a loopback fake). A request to any other origin is refused before it
 // is sent, and the credential is only ever attached to requests for `api`.
 
+use crate::proxy::{Route, Via};
 use std::cell::Cell;
+use std::io::Read;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
@@ -57,6 +59,25 @@ pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub net: Net,
+}
+
+/// GitHub#824: how one request went over the line, for the sync log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Net {
+    /// direct / through which proxy (proxy.rs)
+    pub via: Via,
+    /// body bytes as they came over the line (before inflating; no headers, no TLS), every try added up —
+    /// a try that broke off counts with what it got
+    pub bytes: u64,
+    /// tries made
+    pub sends: u32,
+}
+
+impl Net {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "via": self.via.word(), "bytes": self.bytes, "sends": self.sends })
+    }
 }
 
 /// GitHub#364: how hard one request tries. `delays[i]` is the wait before retry i+1, so a request is
@@ -107,10 +128,11 @@ pub async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
 /// GitHub#807: `send`, with where a request that got no complete answer broke (for the sync log).
 pub async fn send_detailed(req: HttpRequest) -> Result<HttpResponse, SendError> {
     tokio::task::spawn_blocking(move || {
-        send_as(pool(), &req, &Policy::default(), &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body })
+        let route = crate::proxy::route_for(&req.url);
+        send_as(pool(), &req, &Policy::default(), route, TEXT_LIMIT, &text_body).map(|(status, headers, body, net)| HttpResponse { status, headers, body, net })
     })
     .await
-    .map_err(|e| SendError { message: e.to_string(), phase: Phase::Connect, timed_out: false, whole: false })?
+    .map_err(|e| SendError { message: e.to_string(), phase: Phase::Connect, timed_out: false, whole: false, net: Net { via: Via::Unknown, bytes: 0, sends: 0 } })?
 }
 
 /// GitHub#807: a request that got no complete answer — the message as before, and where it broke, as
@@ -124,6 +146,8 @@ pub struct SendError {
     /// that try had only what was left of the request's whole budget (or a write's one try): the
     /// request as a whole ran out of time, not one try of it
     whole: bool,
+    /// GitHub#824: how it went over the line until it broke
+    pub net: Net,
 }
 
 impl SendError {
@@ -181,12 +205,17 @@ pub fn send_with(req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, Str
 }
 
 fn send_on(pool: &Pool, req: &HttpRequest, policy: &Policy) -> Result<HttpResponse, String> {
-    send_as(pool, req, policy, &text_body).map(|(status, headers, body)| HttpResponse { status, headers, body }).map_err(|e| e.message)
+    let route = crate::proxy::route_for(&req.url);
+    send_as(pool, req, policy, route, TEXT_LIMIT, &text_body).map(|(status, headers, body, net)| HttpResponse { status, headers, body, net }).map_err(|e| e.message)
 }
 
-/// The body of an ordinary answer: text, at most 64 MB.
-fn text_body(b: &mut ureq::Body) -> Result<String, ureq::Error> {
-    b.with_config().limit(64 * 1024 * 1024).read_to_string()
+/// An ordinary answer's body is at most this long (as it came, and inflated)
+const TEXT_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// The body of an ordinary answer: text, at most TEXT_LIMIT.
+fn text_body(b: Option<Vec<u8>>) -> Result<String, String> {
+    let b = b.ok_or_else(|| ureq::Error::BodyExceedsLimit(TEXT_LIMIT).to_string())?;
+    String::from_utf8(b).map_err(|e| e.to_string())
 }
 
 /// GitHub#395: an answer whose body is bytes (an image). `body` is None when it is larger than the limit asked for.
@@ -210,22 +239,24 @@ fn bytes_policy() -> Policy {
 }
 
 pub fn send_bytes_with(req: &HttpRequest, limit: u64, policy: &Policy) -> Result<BytesResponse, String> {
-    let read = move |b: &mut ureq::Body| match b.with_config().limit(limit).read_to_vec() {
-        Ok(v) => Ok(Some(v)),
-        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
-        Err(e) => Err(e),
-    };
-    send_as(pool(), req, policy, &read).map(|(status, headers, body)| BytesResponse { status, headers, body }).map_err(|e| e.message)
+    let route = crate::proxy::route_for(&req.url);
+    let read = |b: Option<Vec<u8>>| Ok(b);
+    send_as(pool(), req, policy, route, limit, &read).map(|(status, headers, body, _)| BytesResponse { status, headers, body }).map_err(|e| e.message)
 }
 
 type Answer<T> = (u16, Vec<(String, String)>, T);
 
-fn send_as<T>(pool: &Pool, req: &HttpRequest, policy: &Policy, body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, SendError> {
+/// `limit`: the most body bytes taken, as they come and inflated; `body` gets them (None = over the limit).
+fn send_as<T>(pool: &Pool, req: &HttpRequest, policy: &Policy, route: Route, limit: u64, body: &dyn Fn(Option<Vec<u8>>) -> Result<T, String>) -> Result<(u16, Vec<(String, String)>, T, Net), SendError> {
     let read = is_read(req);
     let clock = retry_clock();
-    retry_loop_detailed(policy, read, clock.as_ref(), &mut |time| {
-        let agent = pool.get();
-        let r = attempt(&agent, req, time, body);
+    // GitHub#824: what the tries of this request add up to
+    let bytes = std::sync::atomic::AtomicU64::new(0);
+    let mut sends = 0u32;
+    let r = retry_loop_detailed(policy, read, clock.as_ref(), &mut |time| {
+        let agent = pool.get(&route.proxy);
+        sends += 1;
+        let r = attempt(&agent, req, time, limit, &bytes, body);
         // GitHub#802: a try that ran out of time may have sat on a dead connection, and the other idle
         // ones may be just as dead (the machine slept): the next try, and every later request, start on
         // new connections
@@ -235,7 +266,15 @@ fn send_as<T>(pool: &Pool, req: &HttpRequest, policy: &Policy, body: &dyn Fn(&mu
             }
         }
         r
-    })
+    });
+    let net = Net { via: route.via, bytes: bytes.into_inner(), sends };
+    match r {
+        Ok((status, headers, body)) => Ok((status, headers, body, net)),
+        Err(mut e) => {
+            e.net = net;
+            Err(e)
+        }
+    }
 }
 
 /// GitHub#649: where the retry loop takes its time from and how it waits. The application always
@@ -340,7 +379,7 @@ fn retry_loop_detailed<T>(policy: &Policy, read: bool, clock: &dyn RetryClock, a
             _ => {
                 // GitHub#807: a try held to its own limit timed out; one that had only the rest of the budget ran the whole request out
                 let whole = broke.timed_out && cap.map_or(true, |c| time < c);
-                return Err(SendError { message: with_retries(broke.message, retries), phase: broke.phase, timed_out: broke.timed_out, whole });
+                return Err(SendError { message: with_retries(broke.message, retries), phase: broke.phase, timed_out: broke.timed_out, whole, net: Net { via: Via::Unknown, bytes: 0, sends: 0 } });
             }
         }
     }
@@ -508,42 +547,80 @@ impl<R: Resolver> Resolver for NoteLookupFailure<R> {
     }
 }
 
-fn build_agent(resolver: impl Resolver) -> ureq::Agent {
-    let config = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build();
+/// `proxy`: where its connections go (None = straight; it never falls back to the proxy variables
+/// itself — proxy.rs has already read them)
+fn build_agent(resolver: impl Resolver, proxy: Option<ureq::Proxy>) -> ureq::Agent {
+    // GitHub#824: gzip asked for here, inflated in `attempt` (ureq's own inflating is not built in)
+    let config = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).proxy(proxy).accept_encoding("gzip").build();
     ureq::Agent::with_parts(config, NoteConnectFailure(DefaultConnector::default()), NoteLookupFailure(resolver))
 }
 
+type MakeAgent = Box<dyn Fn(Option<ureq::Proxy>) -> ureq::Agent + Send + Sync>;
+
 /// One agent for the whole process at a time: its pool is what lets requests share connections.
 /// GitHub#802: replaced by a new one (with an empty pool) when a try runs out of time.
+/// GitHub#824: and when a request is to go another way (a proxy switched on, off or changed).
 struct Pool {
-    current: RwLock<Arc<ureq::Agent>>,
-    make: Box<dyn Fn() -> ureq::Agent + Send + Sync>,
+    current: RwLock<(Option<ureq::Proxy>, Arc<ureq::Agent>)>,
+    make: MakeAgent,
 }
 
 impl Pool {
-    fn new(make: impl Fn() -> ureq::Agent + Send + Sync + 'static) -> Pool {
-        Pool { current: RwLock::new(Arc::new(make())), make: Box::new(make) }
+    fn new(make: impl Fn(Option<ureq::Proxy>) -> ureq::Agent + Send + Sync + 'static) -> Pool {
+        Pool { current: RwLock::new((None, Arc::new(make(None)))), make: Box::new(make) }
     }
-    fn get(&self) -> Arc<ureq::Agent> {
-        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    /// The agent for connections going through `proxy`: the current one, or a new one in its place.
+    /// Requests still running on the old one keep it until they end.
+    fn get(&self, proxy: &Option<ureq::Proxy>) -> Arc<ureq::Agent> {
+        {
+            let cur = self.current.read().unwrap_or_else(|e| e.into_inner());
+            if &cur.0 == proxy {
+                return cur.1.clone();
+            }
+        }
+        let mut cur = self.current.write().unwrap_or_else(|e| e.into_inner());
+        if &cur.0 != proxy {
+            *cur = (proxy.clone(), Arc::new((self.make)(proxy.clone())));
+        }
+        cur.1.clone()
     }
     /// Put a new agent in place of `old` — only while `old` is still the current one, so that several
     /// tries timing out together replace it once. Requests still running on `old` keep it until they end;
     /// its idle connections go with it.
     fn renew(&self, old: &Arc<ureq::Agent>) {
         let mut cur = self.current.write().unwrap_or_else(|e| e.into_inner());
-        if Arc::ptr_eq(&cur, old) {
-            *cur = Arc::new((self.make)());
+        if Arc::ptr_eq(&cur.1, old) {
+            let proxy = cur.0.clone();
+            cur.1 = Arc::new((self.make)(proxy));
         }
     }
 }
 
 fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(|| build_agent(DefaultResolver::default())))
+    POOL.get_or_init(|| Pool::new(|p| build_agent(DefaultResolver::default(), p)))
 }
 
-fn attempt<T>(a: &ureq::Agent, req: &HttpRequest, left: Duration, read_body: &dyn Fn(&mut ureq::Body) -> Result<T, ureq::Error>) -> Result<Answer<T>, Broke> {
+/// GitHub#824: reads through, adding every byte read to the request's count as it comes (so a try cut
+/// off halfway still counts what it got)
+struct Counting<'a, R: Read>(R, &'a std::sync::atomic::AtomicU64);
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.fetch_add(n as u64, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+}
+
+/// At most `limit` bytes from `r`; None when there are more.
+fn read_limited(r: impl Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut v = Vec::new();
+    r.take(limit.saturating_add(1)).read_to_end(&mut v)?;
+    Ok(if v.len() as u64 > limit { None } else { Some(v) })
+}
+
+fn attempt<T>(a: &ureq::Agent, req: &HttpRequest, left: Duration, limit: u64, count: &std::sync::atomic::AtomicU64, finish: &dyn Fn(Option<Vec<u8>>) -> Result<T, String>) -> Result<Answer<T>, Broke> {
     let local = |message: String| Broke { phase: Phase::Connect, network: false, timed_out: false, message };
     let mut b = ureq::http::Request::builder().method(req.method.as_str()).uri(req.url.as_str());
     for (k, v) in &req.headers {
@@ -565,12 +642,24 @@ fn attempt<T>(a: &ureq::Agent, req: &HttpRequest, left: Duration, read_body: &dy
         Broke { phase, network: is_network(&e), timed_out: matches!(e, ureq::Error::Timeout(_)), message: e.to_string() }
     })?;
     let status = res.status().as_u16();
-    let headers = res
+    let headers: Vec<(String, String)> = res
         .headers()
         .iter()
         .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
         .collect();
-    let body = read_body(res.body_mut()).map_err(|e| Broke { phase: Phase::InBody, network: is_network(&e), timed_out: matches!(e, ureq::Error::Timeout(_)), message: e.to_string() })?;
+    let gzip = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v.trim().eq_ignore_ascii_case("gzip"));
+    // GitHub#824: the body is handed on inflated, so the encoding and the length of what came over the
+    // line are no longer true of it
+    let headers = if gzip { headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("content-length")).collect() } else { headers };
+    let in_body = |e: ureq::Error| Broke { phase: Phase::InBody, network: is_network(&e), timed_out: matches!(e, ureq::Error::Timeout(_)), message: e.to_string() };
+    let broken = |message: String| Broke { phase: Phase::InBody, network: false, timed_out: false, message };
+    // as it came over the line (ureq's own limit lifted: ours is applied here)
+    let raw = read_limited(Counting(res.body_mut().with_config().limit(u64::MAX).reader(), count), limit).map_err(|e| in_body(ureq::Error::from(e)))?;
+    let body = match raw {
+        Some(raw) if gzip && !raw.is_empty() => read_limited(flate2::read::MultiGzDecoder::new(&raw[..]), limit).map_err(|e| broken(e.to_string()))?,
+        other => other,
+    };
+    let body = finish(body).map_err(broken)?;
     Ok((status, headers, body))
 }
 
@@ -641,7 +730,7 @@ mod tests {
 
     // ---- GitHub#364: one pool, and the retry rule — every case against a real local socket ----
 
-    use std::io::{BufRead, BufReader, Read as _, Write as _};
+    use std::io::{BufRead, BufReader, Write as _};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -791,7 +880,7 @@ mod tests {
     /// a pool whose agents look names up through `FlakyLookup` (one shared count of lookups)
     fn flaky_pool(fail: usize, calls: &Arc<AtomicUsize>) -> Pool {
         let calls = calls.clone();
-        Pool::new(move || build_agent(FlakyLookup { fail, calls: calls.clone() }))
+        Pool::new(move |p| build_agent(FlakyLookup { fail, calls: calls.clone() }, p))
     }
 
     fn req(method: &str, url: String, body: Option<&str>) -> HttpRequest {
@@ -1033,7 +1122,7 @@ mod tests {
     }
 
     fn own_pool() -> Pool {
-        Pool::new(|| build_agent(DefaultResolver::default()))
+        Pool::new(|p| build_agent(DefaultResolver::default(), p))
     }
 
     #[test]
@@ -1083,7 +1172,7 @@ mod tests {
         let f = fake(vec![Act::Hang, Act::Late(600)]);
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
-        let p = Pool::new(move || build_agent(SlowLookup(c.clone())));
+        let p = Pool::new(move |p| build_agent(SlowLookup(c.clone()), p));
         let t = Instant::now();
         let r = send_on(&p, &req("GET", f.url("/api/x"), None), &short(2000, 1000)).unwrap();
         let took = t.elapsed();
@@ -1120,13 +1209,13 @@ mod tests {
         let f = fake(vec![Act::Answer(200), Act::Hang, Act::Answer(200)]);
         let p = Arc::new(own_pool());
         send_on(&p, &req("GET", f.url("/warm"), None), &short(3000, 1000)).unwrap();
-        let old = p.get();
+        let old = p.get(&None);
         let slow = fake(vec![Act::Late(1500)]);
         let (p2, url) = (p.clone(), slow.url("/api/repos/o/r/issues"));
         let write = std::thread::spawn(move || send_on(&p2, &req("POST", url, Some("{}")), &short(3000, 1000)));
         let r = send_on(&p, &req("GET", f.url("/b"), None), &short(3000, 1000)).unwrap();
         assert_eq!(r.body, "ok2");
-        assert!(!Arc::ptr_eq(&old, &p.get()), "the pool was renewed");
+        assert!(!Arc::ptr_eq(&old, &p.get(&None)), "the pool was renewed");
         let w = write.join().unwrap().unwrap();
         assert_eq!((w.status, w.body.as_str()), (200, "ok0"), "the write on the old pool still got its answer");
         assert_eq!(slow.reqs().len(), 1);
@@ -1354,5 +1443,314 @@ mod tests {
         let s = c.start();
         c.wait(Duration::from_millis(30));
         assert!(c.elapsed(&s) >= Duration::from_millis(30));
+    }
+
+    // ---- GitHub#824: proxies, and how much came over the line ----
+
+    fn go(p: &Pool, r: &HttpRequest, policy: &Policy, route: Route) -> Result<(u16, Vec<(String, String)>, String, Net), SendError> {
+        send_as(p, r, policy, route, TEXT_LIMIT, &text_body)
+    }
+
+    fn straight() -> Route {
+        Route { proxy: None, via: Via::Direct }
+    }
+
+    /// copy both ways until either side closes
+    fn pipe(a: TcpStream, b: TcpStream) {
+        let (mut a2, mut b2) = (a.try_clone().unwrap(), b.try_clone().unwrap());
+        let (mut a, mut b) = (a, b);
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut a2, &mut b2);
+            let _ = b2.shutdown(std::net::Shutdown::Write);
+        });
+        let _ = std::io::copy(&mut b, &mut a);
+        let _ = a.shutdown(std::net::Shutdown::Write);
+    }
+
+    /// A proxy on this machine: (port, connections it took, the target each tunnel was asked for)
+    struct FakeProxy {
+        port: u16,
+        conns: Arc<AtomicUsize>,
+        targets: Arc<Mutex<Vec<String>>>,
+    }
+
+    /// An HTTP proxy that only tunnels (CONNECT host:port), as Clash's mixed port does for HTTPS.
+    fn connect_proxy() -> FakeProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (conns, targets) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (c, t) = (conns.clone(), targets.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(s) = s else { return };
+                c.fetch_add(1, Ordering::SeqCst);
+                let t = t.clone();
+                std::thread::spawn(move || {
+                    let mut w = s.try_clone().unwrap();
+                    let mut rd = BufReader::new(s);
+                    let mut line = String::new();
+                    rd.read_line(&mut line).unwrap();
+                    loop {
+                        let mut h = String::new();
+                        if rd.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut it = line.split_whitespace();
+                    let (method, target) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string());
+                    t.lock().unwrap().push(format!("{method} {target}"));
+                    if method != "CONNECT" {
+                        let _ = write!(w, "HTTP/1.1 405 X\r\ncontent-length: 0\r\n\r\n");
+                        return;
+                    }
+                    let up = TcpStream::connect(&target).unwrap();
+                    assert!(rd.buffer().is_empty());
+                    write!(w, "HTTP/1.1 200 Connection established\r\n\r\n").unwrap();
+                    pipe(rd.into_inner(), up);
+                });
+            }
+        });
+        FakeProxy { port, conns, targets }
+    }
+
+    /// A SOCKS5 proxy (no authentication).
+    fn socks_proxy() -> FakeProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (conns, targets) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (c, t) = (conns.clone(), targets.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { return };
+                c.fetch_add(1, Ordering::SeqCst);
+                let t = t.clone();
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 2];
+                    s.read_exact(&mut b).unwrap();
+                    let mut methods = vec![0u8; b[1] as usize];
+                    s.read_exact(&mut methods).unwrap();
+                    s.write_all(&[5, 0]).unwrap();
+                    let mut h = [0u8; 4];
+                    s.read_exact(&mut h).unwrap();
+                    let host = match h[3] {
+                        1 => {
+                            let mut a = [0u8; 4];
+                            s.read_exact(&mut a).unwrap();
+                            std::net::Ipv4Addr::from(a).to_string()
+                        }
+                        3 => {
+                            let mut n = [0u8; 1];
+                            s.read_exact(&mut n).unwrap();
+                            let mut d = vec![0u8; n[0] as usize];
+                            s.read_exact(&mut d).unwrap();
+                            String::from_utf8(d).unwrap()
+                        }
+                        other => panic!("address type {other}"),
+                    };
+                    let mut pb = [0u8; 2];
+                    s.read_exact(&mut pb).unwrap();
+                    let target = format!("{host}:{}", u16::from_be_bytes(pb));
+                    t.lock().unwrap().push(target.clone());
+                    let up = TcpStream::connect(&target).unwrap();
+                    s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                    pipe(s, up);
+                });
+            }
+        });
+        FakeProxy { port, conns, targets }
+    }
+
+    fn through(p: &FakeProxy, scheme: &str, via: Via) -> Route {
+        Route { proxy: Some(ureq::Proxy::new(&format!("{scheme}://127.0.0.1:{}", p.port)).unwrap()), via }
+    }
+
+    #[test]
+    fn a_request_goes_through_an_http_proxy_by_connect() {
+        let f = fake(vec![]);
+        let px = connect_proxy();
+        let (status, _, body, net) = go(&own_pool(), &req("GET", f.url("/api/x"), None), &quick(), through(&px, "http", Via::System)).unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok0"));
+        assert_eq!(px.conns.load(Ordering::SeqCst), 1);
+        assert_eq!(*px.targets.lock().unwrap(), vec![format!("CONNECT 127.0.0.1:{}", f.port)]);
+        assert_eq!(f.reqs(), vec!["GET /api/x"]);
+        assert_eq!(net, Net { via: Via::System, bytes: 3, sends: 1 });
+    }
+
+    #[test]
+    fn a_request_goes_through_a_socks_proxy() {
+        let f = fake(vec![]);
+        let px = socks_proxy();
+        let (status, _, body, net) = go(&own_pool(), &req("GET", f.url("/api/x"), None), &quick(), through(&px, "socks5", Via::SystemSocks)).unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok0"));
+        assert_eq!(px.conns.load(Ordering::SeqCst), 1);
+        assert_eq!(*px.targets.lock().unwrap(), vec![format!("127.0.0.1:{}", f.port)]);
+        assert_eq!(net.via, Via::SystemSocks);
+    }
+
+    #[test]
+    fn without_a_proxy_the_proxy_gets_nothing_and_the_request_still_works() {
+        let f = fake(vec![]);
+        let px = connect_proxy();
+        let (status, _, body, net) = go(&own_pool(), &req("GET", f.url("/api/x"), None), &quick(), straight()).unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok0"));
+        assert_eq!(f.reqs(), vec!["GET /api/x"]);
+        assert_eq!(px.conns.load(Ordering::SeqCst), 0);
+        assert_eq!(net.via, Via::Direct);
+    }
+
+    #[test]
+    fn a_changed_proxy_is_used_from_the_next_request() {
+        let f = fake(vec![]);
+        let (a, b) = (connect_proxy(), connect_proxy());
+        let p = own_pool();
+        go(&p, &req("GET", f.url("/1"), None), &quick(), through(&a, "http", Via::System)).unwrap();
+        go(&p, &req("GET", f.url("/2"), None), &quick(), through(&a, "http", Via::System)).unwrap();
+        assert_eq!(a.conns.load(Ordering::SeqCst), 1, "the same proxy: its connection is reused");
+        go(&p, &req("GET", f.url("/3"), None), &quick(), through(&b, "http", Via::System)).unwrap();
+        assert_eq!((a.conns.load(Ordering::SeqCst), b.conns.load(Ordering::SeqCst)), (1, 1));
+        go(&p, &req("GET", f.url("/4"), None), &quick(), straight()).unwrap();
+        assert_eq!((a.conns.load(Ordering::SeqCst), b.conns.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(f.reqs(), vec!["GET /1", "GET /2", "GET /3", "GET /4"]);
+    }
+
+    /// A server answering `body`, gzipped when the request asked for it and `gzip_ok`. Records each
+    /// request's Accept-Encoding.
+    fn gzip_server(body: Vec<u8>, gzip_ok: bool) -> (u16, Arc<Mutex<Vec<String>>>, usize) {
+        let gz = {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(&body).unwrap();
+            e.finish().unwrap()
+        };
+        let gz_len = gz.len();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let a = asked.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(s) = s else { return };
+                let (a, body, gz) = (a.clone(), body.clone(), gz.clone());
+                std::thread::spawn(move || {
+                    let mut w = s.try_clone().unwrap();
+                    let mut rd = BufReader::new(s);
+                    loop {
+                        let mut line = String::new();
+                        if rd.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut enc = String::new();
+                        loop {
+                            let mut h = String::new();
+                            if rd.read_line(&mut h).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if h == "\r\n" {
+                                break;
+                            }
+                            if let Some(v) = h.to_ascii_lowercase().strip_prefix("accept-encoding:") {
+                                enc = v.trim().to_string();
+                            }
+                        }
+                        let zip = gzip_ok && enc.contains("gzip");
+                        a.lock().unwrap().push(enc);
+                        let b = if zip { &gz } else { &body };
+                        let extra = if zip { "content-encoding: gzip\r\n" } else { "" };
+                        write!(w, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\n\r\n", b.len()).unwrap();
+                        w.write_all(b).unwrap();
+                    }
+                });
+            }
+        });
+        (port, asked, gz_len)
+    }
+
+    fn page() -> Vec<u8> {
+        (0..2000).map(|i| format!("{{\"number\":{i},\"title\":\"item {i}\",\"state\":\"open\"}},")).collect::<String>().into_bytes()
+    }
+
+    #[test]
+    fn gzip_is_asked_for_inflated_and_counted_as_it_came() {
+        let body = page();
+        let (port, asked, gz_len) = gzip_server(body.clone(), true);
+        let (status, headers, got, net) = go(&own_pool(), &req("GET", format!("http://127.0.0.1:{port}/api/x"), None), &quick(), straight()).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(*asked.lock().unwrap(), vec!["gzip"]);
+        assert_eq!(got.as_bytes(), &body[..], "inflated to the very text");
+        assert!(gz_len * 5 < body.len(), "the fixture compresses: {gz_len} of {}", body.len());
+        assert_eq!(net, Net { via: Via::Direct, bytes: gz_len as u64, sends: 1 });
+        assert!(!headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding") || k.eq_ignore_ascii_case("content-length")), "{headers:?}");
+        assert!(headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_compressed_is_taken_as_it_is() {
+        let body = page();
+        let (port, asked, _) = gzip_server(body.clone(), false);
+        let (_, headers, got, net) = go(&own_pool(), &req("GET", format!("http://127.0.0.1:{port}/api/x"), None), &quick(), straight()).unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec!["gzip"]);
+        assert_eq!(got.as_bytes(), &body[..]);
+        assert_eq!(net.bytes, body.len() as u64);
+        assert!(headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-length") && v == &body.len().to_string()));
+    }
+
+    #[test]
+    fn the_bytes_of_a_try_cut_off_by_time_count_with_the_next_one() {
+        // 500 bytes of a body that then stops, then a whole "ok1"
+        let f = fake(vec![Act::Stall, Act::Answer(200)]);
+        let (_, _, body, net) = go(&own_pool(), &req("GET", f.url("/api/x"), None), &short(3000, 1000), straight()).unwrap();
+        assert_eq!(body, "ok1");
+        assert_eq!(net, Net { via: Via::Direct, bytes: 503, sends: 2 });
+    }
+
+    #[test]
+    fn two_tries_cut_off_by_time_count_both_and_end_on_the_whole_budget() {
+        let f = fake(vec![Act::Stall, Act::Stall]);
+        let e = go(&own_pool(), &req("GET", f.url("/api/x"), None), &short(1800, 1000), straight()).unwrap_err();
+        assert!(e.timed_out);
+        assert_eq!(e.phase_word(), "whole");
+        assert_eq!(e.net, Net { via: Via::Direct, bytes: 1000, sends: 2 });
+    }
+
+    /// a proxy variable with the target in NO_PROXY: the request goes straight (it works, the proxy gets
+    /// nothing) and is logged as straight; without the exception the same proxy does carry it
+    #[test]
+    fn a_target_in_no_proxy_goes_straight_and_is_logged_so() {
+        let f = fake(vec![]);
+        let px = connect_proxy();
+        let env = |exc: Option<&str>| {
+            let b = ureq::Proxy::builder(ureq::ProxyProtocol::Http).host("127.0.0.1").port(px.port);
+            match exc {
+                Some(e) => b.no_proxy(e),
+                None => b,
+            }
+            .build()
+            .unwrap()
+        };
+        let none = crate::proxy::SystemRead::None;
+        let p = own_pool();
+        let route = crate::proxy::choose(Some(env(Some("127.0.0.1"))), &none, "127.0.0.1");
+        let (status, _, body, net) = go(&p, &req("GET", f.url("/a"), None), &quick(), route).unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok0"));
+        assert_eq!(net.via, Via::Direct);
+        assert_eq!(px.conns.load(Ordering::SeqCst), 0);
+        assert_eq!(f.reqs(), vec!["GET /a"]);
+        let route = crate::proxy::choose(Some(env(None)), &none, "127.0.0.1");
+        let (_, _, body, net) = go(&p, &req("GET", f.url("/b"), None), &quick(), route).unwrap();
+        assert_eq!(body, "ok1");
+        assert_eq!(net.via, Via::Env);
+        assert_eq!(px.conns.load(Ordering::SeqCst), 1);
+        assert_eq!(*px.targets.lock().unwrap(), vec![format!("CONNECT 127.0.0.1:{}", f.port)]);
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_reached_gets_no_bytes() {
+        // a port that was free a moment ago: nothing listens there
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let route = Route { proxy: Some(ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap()), via: Via::System };
+        let e = go(&own_pool(), &req("GET", "http://127.0.0.1:9/api/x".into(), None), &quick(), route).unwrap_err();
+        assert_eq!(e.phase_word(), "connect");
+        assert_eq!(e.net.bytes, 0);
+        assert_eq!(e.net.sends, 5, "a connection that never came up is tried again: 1 + 4");
+        assert_eq!(e.net.via, Via::System);
     }
 }

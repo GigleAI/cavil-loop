@@ -71,6 +71,39 @@ export type LogStage =
   | 'other';
 export type LogResult = 'ok' | 'http' | 'graphql' | 'rate-limited' | 'held' | 'stopped' | 'cancelled' | 'timeout' | 'network' | 'other';
 export type LogPhase = 'connect' | 'head' | 'body' | 'whole';
+/** GitHub#824: how a request went — straight, or through which kind of proxy (the back end's `Via`, src-tauri/crates/core/src/proxy.rs) */
+export type LogVia = 'direct' | 'env' | 'system' | 'system-socks' | 'pac-unsupported' | 'unknown';
+const VIAS: readonly string[] = ['direct', 'env', 'system', 'system-socks', 'pac-unsupported', 'unknown'] satisfies readonly LogVia[];
+
+/** GitHub#824: how one request went over the line, as the back end said */
+export interface NetSaid {
+  via?: LogVia;
+  /** body bytes as they came over the line (before inflating), every try of the request added up */
+  bytes?: number;
+  /** tries the back end made */
+  sends?: number;
+}
+
+const NET = new WeakMap<object, NetSaid>();
+
+/** GitHub#824: hang the back end's `net` (checked: fixed words, whole numbers) on an answer or an error */
+export function withNet<T extends object>(o: T, raw: unknown): T {
+  if (!raw || typeof raw !== 'object') return o;
+  const r = raw as Record<string, unknown>;
+  const count = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined);
+  const said: NetSaid = {};
+  if (typeof r.via === 'string' && VIAS.includes(r.via)) said.via = r.via as LogVia;
+  const bytes = count(r.bytes);
+  if (bytes !== undefined) said.bytes = bytes;
+  const sends = count(r.sends);
+  if (sends !== undefined) said.sends = sends;
+  NET.set(o, said);
+  return o;
+}
+
+function netOf(o: unknown): NetSaid | undefined {
+  return o && typeof o === 'object' ? NET.get(o) : undefined;
+}
 
 /** what a request was for */
 export interface RequestTag {
@@ -104,6 +137,12 @@ export interface SyncLogLine extends RequestTag {
   error?: LogResult;
   /** GitHub#808: the items its pages showed before the read ended */
   landed?: number;
+  /** GitHub#824: straight or through which kind of proxy */
+  via?: LogVia;
+  /** GitHub#824: body bytes as they came over the line, every try of the back end added up */
+  bytes?: number;
+  /** GitHub#824: tries the back end made for this request */
+  sends?: number;
 }
 
 export type LogSink = (line: SyncLogLine) => void;
@@ -127,6 +166,8 @@ interface Probe {
   /** when the request left the queue (epoch ms) */
   sentAt?: number;
   status?: number;
+  /** GitHub#824: how it went over the line */
+  net?: NetSaid;
 }
 
 export class GitHubError extends Error {
@@ -539,10 +580,10 @@ export class GitHubClient {
     try {
       const v = await read(probe);
       if (this.tally) this.tally.pages++;
-      this.log({ ...timing(), result: 'ok', ...(probe.status !== undefined ? { status: probe.status } : {}) });
+      this.log({ ...timing(), result: 'ok', ...(probe.status !== undefined ? { status: probe.status } : {}), ...probe.net });
       return v;
     } catch (e) {
-      this.log({ ...timing(), ...logFailure(e) });
+      this.log({ ...timing(), ...logFailure(e), ...probe.net });
       throw e;
     }
   }
@@ -615,6 +656,7 @@ export class GitHubClient {
         signal: init.signal ?? timeoutSignal(30_000),
       });
       probe.status = r.status;
+      probe.net = netOf(r);
       if (r.status === 401 || (notModifiedOk && r.status === 304)) return r;
       if (!r.ok) {
         refused = await refusalOf(r);
@@ -660,6 +702,8 @@ export class GitHubClient {
       if (e instanceof GitHubError) throw e;
       const unreached = outsideError('network', zhKey('无法连接 GitHub：{why}'), { why: { text: (e as Error).message, from: 'system' } });
       // GitHub#807: where it broke, when the back end said (proxyFetch)
+      // GitHub#824: … and how it went over the line until then
+      probe.net = netOf(e);
       const where = e as { phase?: unknown; timedOut?: unknown };
       if (where.phase === 'connect' || where.phase === 'head' || where.phase === 'body' || where.phase === 'whole') unreached.meta.phase = where.phase;
       if (where.timedOut === true) unreached.meta.timedOut = true;

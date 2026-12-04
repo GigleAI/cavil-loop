@@ -106,11 +106,12 @@ pub async fn dispatch(e: &Arc<Engine>, cmd: &str, a: Value) -> Result<Value, Str
                 body: a.get("body").and_then(|v| v.as_str()).map(str::to_string),
             };
             Ok(match e.request(session, req).await {
-                Ok(r) => json!({ "status": r.status, "headers": r.headers, "body": r.body }),
+                // GitHub#824: how it went over the line (direct / which proxy, bytes, tries), for the sync log
+                Ok(r) => json!({ "status": r.status, "headers": r.headers, "body": r.body, "net": r.net.to_json() }),
                 Err(RequestError::Stale) => json!({ "error": "stale", "message": tr("还没有登录", &[]) }),
                 Err(RequestError::Refused(m)) => json!({ "error": "refused", "message": m }),
                 // GitHub#807: where it broke, as fixed words, for the sync log
-                Err(RequestError::Network(f)) => json!({ "error": "network", "message": f.message, "phase": f.phase_word(), "timeout": f.timed_out }),
+                Err(RequestError::Network(f)) => json!({ "error": "network", "message": f.message, "phase": f.phase_word(), "timeout": f.timed_out, "net": f.net.to_json() }),
             })
         }
         // GitHub#807: one line of the sync log, composed by the window; checked and written in synclog.rs

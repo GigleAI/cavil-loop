@@ -14,11 +14,18 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 url = "2"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+# GitHub#824: SOCKS for a system SOCKS proxy; no `gzip` feature — http.rs asks for gzip and inflates
+# itself, so it can count the bytes that really came over the line (flate2)
+ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
+flate2 = "1"
 
 # GitHub#577: the Windows app keeps its credentials in Windows Credential Manager (src/wincred.rs)
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Registry"] }
+
+# GitHub#824: the system's proxy settings (src/proxy.rs) through CFNetworkCopySystemProxySettings
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+core-foundation = "0.10"
 
 # GitHub#778: the iOS app keeps its credential in the keychain through the system's API (src/ioskeychain.rs)
 [target.'cfg(target_os = "ios")'.dependencies]

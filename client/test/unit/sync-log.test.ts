@@ -41,7 +41,7 @@ const REPO_KEY = 'repo:gigleai/cavil-loop';
 const BOARD = 'https://github.com/orgs/GigleAI/projects/11';
 const LIMIT_S = REREAD_READ_LIMIT_MS / 1000;
 /** the only fields a line may have (the back end refuses any other) */
-const FIELDS = new Set(['t', 'round', 'hand', 'source', 'stage', 'page', 'item', 'try', 'queued', 'ms', 'result', 'status', 'gql', 'phase', 'outcome', 'pages', 'error']);
+const FIELDS = new Set(['t', 'round', 'hand', 'source', 'stage', 'page', 'item', 'try', 'queued', 'ms', 'result', 'status', 'gql', 'phase', 'outcome', 'pages', 'error', 'landed', 'via', 'bytes', 'sends']);
 
 let fake: FakeGitHub;
 let fakeOpen = true;
@@ -152,6 +152,9 @@ describe('a normal round', () => {
     expect(asked.length).toBeGreaterThanOrEqual(2);
     expect(open.map((l) => l.page)).toEqual(asked.map((_, i) => i + 1));
     expect(open.every((l) => l.result === 'ok' && l.status === 200 && l.try === 1 && typeof l.ms === 'number')).toBe(true);
+    // GitHub#824: how each went over the line — the fake GitHub is on this machine, so straight; one try; its body's bytes
+    for (const l of r1) expect(l, JSON.stringify(l)).toMatchObject({ via: 'direct', sends: 1, bytes: expect.any(Number) });
+    expect(open.every((l) => l.bytes! > 0)).toBe(true);
     expect(r1.some((l) => l.source === REPO_KEY && l.stage === 'repo-recent' && l.page === 1)).toBe(true);
     expect(r1.some((l) => l.source === REPO_KEY && l.stage === 'repo-closed' && l.page === 1)).toBe(true);
     expect(r1.some((l) => l.source === REPO_KEY && l.stage === 'relations' && l.page === 1)).toBe(true);
@@ -186,6 +189,12 @@ describe('where a request without an answer broke', () => {
       expect(fake.log.filter((e) => isOpenList(e) && pageOf(e) === 2).every((e) => e.broken === how)).toBe(true);
       // the back end tried it 5 times on new connections: still one try of the window's
       expect(p2).toEqual([expect.objectContaining({ source: REPO_KEY, try: 1, result: 'timeout', phase })]);
+      // GitHub#824: every try the back end made is counted, and so are the half bodies of a stall (none of a hang)
+      const tries = fake.log.filter((e) => isOpenList(e) && pageOf(e) === 2).length;
+      expect(p2[0]).toMatchObject({ via: 'direct', sends: tries });
+      expect(tries).toBeGreaterThan(1);
+      if (how === 'hang') expect(p2[0].bytes).toBe(0);
+      else expect(p2[0].bytes).toBeGreaterThan(0);
       expect(requests(1).find((l) => l.stage === 'repo-open' && l.page === 1)).toMatchObject({ result: 'ok' });
       // GitHub#808: page 1 was shown before page 2 broke: the source ends as a partial refresh
       expect(endOf(REPO_KEY, 1)).toMatchObject({ outcome: 'partial', error: 'timeout' });
@@ -333,6 +342,30 @@ describe('the window maps where the back end says a request broke (no back end)'
       expect(JSON.stringify(got)).not.toMatch(/SYSTEM-WORDS-807|CURSOR-807/);
     });
   }
+
+  // GitHub#824: the back end's `net` goes into the line as it said it — on a success and on a failure
+  it('how the request went over the line: via, bytes, sends — on an answer and on a time-out', async () => {
+    const got: SyncLogLine[] = [];
+    const ep = { api: 'https://api.github.com', web: 'https://github.com' };
+    const ok = answering({ status: 200, headers: [], body: '{"data":{"x":1}}', net: { via: 'system', bytes: 50000, sends: 1 } });
+    await new GitHubClient(ep, null, proxyFetch(ok, 1)).tagged({ stage: 'detail' }, (l) => got.push(l)).graphql('query CavilY { x }', {});
+    const late = answering({ error: 'network', message: 'timeout', phase: 'whole', timeout: true, net: { via: 'system-socks', bytes: 50000, sends: 2 } });
+    await expect(new GitHubClient(ep, null, proxyFetch(late, 1)).tagged({ stage: 'detail' }, (l) => got.push(l)).graphql('query CavilY { x }', {})).rejects.toThrow();
+    expect(got).toEqual([
+      expect.objectContaining({ result: 'ok', status: 200, via: 'system', bytes: 50000, sends: 1 }),
+      expect.objectContaining({ result: 'timeout', phase: 'whole', via: 'system-socks', bytes: 50000, sends: 2 }),
+    ]);
+  });
+
+  it('a `net` out of shape leaves nothing of it in the line (never a proxy address)', async () => {
+    const got: SyncLogLine[] = [];
+    const ep = { api: 'https://api.github.com', web: 'https://github.com' };
+    const odd = answering({ status: 200, headers: [], body: '{"data":{"x":1}}', net: { via: '127.0.0.1:7897', bytes: '50000', sends: -1 } });
+    await new GitHubClient(ep, null, proxyFetch(odd, 1)).tagged({ stage: 'detail' }, (l) => got.push(l)).graphql('query CavilY { x }', {});
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ result: 'ok' });
+    for (const k of ['via', 'bytes', 'sends']) expect(got[0]).not.toHaveProperty(k);
+  });
 
   it('a write is not logged; a client without a sink logs nothing', async () => {
     const got: SyncLogLine[] = [];
