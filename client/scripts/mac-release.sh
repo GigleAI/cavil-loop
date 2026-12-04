@@ -26,8 +26,9 @@
 #
 # What the Mac is doing, on GitHub (GitHub#826; format and reader in scripts/mac-status.mjs): every round
 # rewrites the never-public draft release `client/mac-status` — "running" with each step it enters
-# (picking the draft, checkout, each build, notarization, checks, publishing), then its result (done / nothing / skipped / failed), the step it is in or stopped
-# at, the exit code, and the last 30 lines of its log with local paths and names taken out. A round
+# (picking the draft, checkout, each build, notarization, checks, publishing), then its result
+# (done / nothing / skipped / failed), the step it is in or stopped at, the exit code, and the last
+# 30 lines of its log with local paths and names taken out. A round
 # that finds the previous one still running (its process alive) writes that, with when it started and
 # the step it is in. Writing it is best effort: a round never fails because its status did not get
 # through, so the nightly check calls an old status "not known", never "stopped". A round stops at
