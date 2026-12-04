@@ -19,8 +19,10 @@
 #     3. writes latest.json from every package (scripts/update-manifest.mjs) and publishes: a
 #        development build through scripts/dev-release.mjs (fills the draft, publishes, keeps the
 #        latest 10), a release through scripts/handover.mjs publish
-#   Anything that fails leaves the draft as it was; the next round starts over. A draft that waits too
-#   long is reported by the nightly run (client.yml, handover.mjs stale).
+#   Anything that fails leaves the draft handed over: files go in one at a time and the Windows files
+#   are only checked, never sent again (dev-release.mjs putFiles, GitHub#826); the next round starts
+#   over. A draft that waits too long — or lost its hand-over anyway — is reported by the nightly run
+#   (client.yml, handover.mjs stale).
 #
 # Then the iPhone / iPad app (GitHub#780), once IOS_* below are set, from what is out on GitHub (state
 # on GitHub and App Store Connect only, scripts/app-store.mjs header):

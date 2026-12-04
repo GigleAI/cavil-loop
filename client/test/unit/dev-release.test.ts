@@ -12,8 +12,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { tempDir } from './helpers';
 import { FAKE_GH } from './fake-gh-releases';
+import { stale, waiting } from '../../scripts/handover.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPT = join(root, 'scripts', 'dev-release.mjs');
@@ -28,7 +30,7 @@ interface Rel {
   tag_name: string;
   draft: boolean;
   prerelease: boolean;
-  assets: { name: string; state?: string; size?: number }[];
+  assets: { name: string; state?: string; size?: number; id?: number; digest?: string | null; content?: string }[];
   body?: string;
 }
 
@@ -61,7 +63,7 @@ function world(input: Rel[], fail: string[] = [], extra: Record<string, unknown>
   };
   const run = (v: string, extra: string[] = []) => {
     const r = spawnSync(process.execPath, [script, '--version', v, '--sha', SHA, '--dir', out, '--notes-file', join(dir, 'notes.md'), ...extra], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, TMPDIR: tmp },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, TMPDIR: tmp, CAVIL_UPLOAD_RETRY_MS: '0' },
       encoding: 'utf8',
     });
     return { code: r.status, out: r.stdout + r.stderr };
@@ -226,7 +228,8 @@ describe('publishing a development build (GitHub#215)', () => {
       w.build(v);
       const r = w.run(v);
       expect(r.code, r.out).toBe(0);
-      expect(writeArgs(w.read().calls)).toEqual(['upload', 'edit --draft=false']);
+      // one file a call (GitHub#826); every file in the draft is from an older build, so all nine go in
+      expect(writeArgs(w.read().calls)).toEqual([...files(v).map(() => 'upload'), 'edit --draft=false']);
       expect(published(w.read(), tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
     });
     // PR #630 review (round 1 after Q1 = B) #11: a draft is filled in only when it never was public
@@ -243,7 +246,7 @@ describe('publishing a development build (GitHub#215)', () => {
       expect(r.code, r.out).toBe(0);
       const s = w.read();
       expect(s.calls.some((c) => c[0] === 'api' && c[1].includes(`git/ref/tags/${tag}`))).toBe(true);
-      expect(writeArgs(s.calls)).toEqual(['upload', 'edit --draft=false']);
+      expect(writeArgs(s.calls)).toEqual([...files(v).map(() => 'upload'), 'edit --draft=false']);
       expect(published(s, tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
     });
     it.each([
@@ -506,6 +509,142 @@ describe('publishing a development build (GitHub#215)', () => {
     const r = w.run('0.5.1-dev.387');
     expect(r.code).toBe(1);
     expect(writes(w.read().calls)).toEqual([]);
+  });
+});
+
+// GitHub#826: 0.5.4-dev.757–761 stayed drafts. The Mac re-sent every file of a draft with
+// `gh release upload --clobber`, which deletes a same-named file before sending it; an upload that
+// broke off took the Windows files the workflow had handed over out of the draft, after which the Mac
+// never picked it up again. Now: one file a call, only what is not there with the same content, each
+// tried a few times, the handed-over files only checked.
+describe('filling the draft the Mac was handed (GitHub#826)', () => {
+  const v = '0.5.4-dev.763';
+  const tag = `client/v${v}`;
+  const win = [`Cavil-Loop-${v}-windows-x64.exe`, `Cavil-Loop-${v}-windows-x64.exe.sig`];
+  const big = `Cavil-Loop-${v}-arm64.app.tar.gz`;
+  // what the build writes for a file (world().build), and GitHub's digest of it
+  const bytes = (f: string) => `${f} bytes`;
+  const dg = (t: string) => `sha256:${createHash('sha256').update(t).digest('hex')}`;
+  let aid = 7000;
+  const handed = (o: Partial<Rel['assets'][number]> = {}) => win.map((n) => ({ id: aid++, name: n, state: 'uploaded', size: bytes(n).length, digest: dg(bytes(n)), ...o }));
+  const draft = (assets: Rel['assets']): Rel => ({ tag_name: tag, draft: true, prerelease: true, published_at: null, assets, created_at: '2026-12-04T12:28:06Z' } as Rel);
+  const uploads = (calls: string[][]) => calls.filter((c) => c[0] === 'release' && c[1] === 'upload').map((c) => c[3]);
+  const deletesOrUploads = (calls: string[][], names: string[]) => calls.filter((c) => c[0] === 'release' && names.some((n) => c.includes(n)));
+  const winState = (s: { releases: Rel[] }) => JSON.stringify(s.releases.find((r) => r.tag_name === tag)?.assets.filter((a) => win.includes(a.name)).map(({ name, digest }) => ({ name, digest })));
+
+  it('a Mac file whose upload fails every try: the run fails, the Windows files are still there unchanged, the Mac picks the draft again; the next round publishes it whole', () => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], ['upload:' + big, 'upload:' + big, 'upload:' + big]);
+    w.build(v);
+    const before = winState(w.read());
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${big} 试了 3 次都没传上去`);
+    let s = w.read();
+    expect(uploads(s.calls).filter((n) => n === big)).toHaveLength(3);
+    expect(deletesOrUploads(s.calls, win)).toEqual([]);
+    expect(winState(s)).toBe(before);
+    expect(waiting(s.releases)?.tag).toBe(tag);
+    const again = w.run(v);
+    expect(again.code, again.out).toBe(0);
+    s = w.read();
+    expect(published(s, tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
+    expect(deletesOrUploads(s.calls, win)).toEqual([]);
+    expect(winState(s)).toBe(before);
+  });
+
+  it('an upload that would break off on a Windows file never happens: they are not sent again, so they cannot be lost (the 757–761 shape)', () => {
+    // the old way sent every file with --clobber: a break-off right after the installer was deleted left the draft without it
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], win.flatMap((n) => ['upload:' + n, 'upload:' + n, 'upload:' + n]));
+    w.build(v);
+    const before = winState(w.read());
+    const r = w.run(v);
+    expect(r.code, r.out).toBe(0);
+    const s = w.read();
+    expect(winState(s)).toBe(before);
+    expect(published(s, tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
+  });
+
+  it('one failed try, then it goes through: the run publishes', () => {
+    const w = world([draft(handed()), devRel('0.5.4-dev.756')], ['upload:' + big]);
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain(`${big} 第 1 次上传失败`);
+    const s = w.read();
+    expect(uploads(s.calls).filter((n) => n === big)).toHaveLength(2);
+    // seven files go in (the two Windows files are already there), each in a call of its own
+    expect(uploads(s.calls).filter((n) => n !== big).sort()).toEqual(files(v).filter((n) => n !== big && !win.includes(n)).sort());
+    expect(published(s, tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
+  });
+
+  it('a file left by an earlier round with other content (an old signature) is replaced; one with the same content is left alone', () => {
+    const sig = `Cavil-Loop-${v}-arm64.app.tar.gz.sig`;
+    const dmg = `Cavil-Loop-${v}-arm64.dmg`;
+    const w = world([draft([...handed(), { id: 7900, name: sig, state: 'uploaded', size: 440, digest: dg('an earlier build') }, { id: 7901, name: dmg, state: 'uploaded', size: 10, digest: dg(bytes(dmg)) }]), devRel('0.5.4-dev.756')]);
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code, r.out).toBe(0);
+    const up = uploads(w.read().calls);
+    expect(up).toContain(sig);
+    expect(up).not.toContain(dmg);
+    expect(up.filter((n) => win.includes(n))).toEqual([]);
+  });
+
+  it('no digest from GitHub, the copy downloaded is the same: left alone, not deleted, not sent again', () => {
+    const w = world([draft(handed({ digest: null }).map((a) => ({ ...a, content: bytes(a.name) }))), devRel('0.5.4-dev.756')]);
+    w.build(v);
+    const r = w.run(v);
+    expect(r.code, r.out).toBe(0);
+    const s = w.read();
+    expect(s.calls.filter((c) => c[0] === 'api' && c[1] === '-H')).toHaveLength(2);
+    expect(deletesOrUploads(s.calls, win)).toEqual([]);
+    expect(published(s, tag)?.assets.map((a) => a.name).sort()).toEqual(files(v).sort());
+  });
+
+  it.each([
+    ['the download fails', (a: Rel['assets'][number]) => a],
+    ['the download comes back another size', (a: Rel['assets'][number]) => ({ ...a, content: bytes(a.name) + 'x' })],
+  ])('no digest from GitHub and %s: the run fails before writing anything; the draft is kept for the next round', (_, f) => {
+    const w = world([draft(handed({ digest: null }).map(f)), devRel('0.5.4-dev.756')]);
+    w.build(v);
+    const before = JSON.stringify(w.read().releases);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('没有摘要');
+    expect(r.out).toContain('什么都不写');
+    const s = w.read();
+    expect(s.calls.some((c) => c[0] === 'api' && c[1] === '-H')).toBe(true); // it did try to compare
+    expect(writes(s.calls)).toEqual([]);
+    expect(JSON.stringify(s.releases)).toBe(before);
+    expect(waiting(s.releases)?.tag).toBe(tag);
+  });
+
+  it('no digest, same copy, and a Mac file that never goes up: the Windows files are still there, the Mac picks the draft again', () => {
+    const w = world([draft(handed({ digest: null }).map((a) => ({ ...a, content: bytes(a.name) }))), devRel('0.5.4-dev.756')], ['upload:' + big, 'upload:' + big, 'upload:' + big]);
+    w.build(v);
+    expect(w.run(v).code).toBe(1);
+    const s = w.read();
+    expect(deletesOrUploads(s.calls, win)).toEqual([]);
+    expect(s.releases.find((r) => r.tag_name === tag)?.assets.filter((a) => win.includes(a.name)).map((a) => a.name).sort()).toEqual([...win].sort());
+    expect(waiting(s.releases)?.tag).toBe(tag);
+  });
+
+  it('a handed-over Windows file that differs from the one the Mac holds: nothing written', () => {
+    const w = world([draft(handed().map((a, i) => (i === 0 ? { ...a, digest: dg('another Windows build') } : a))), devRel('0.5.4-dev.756')]);
+    w.build(v);
+    const before = JSON.stringify(w.read().releases);
+    const r = w.run(v);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('交接来的文件和本机这份内容不同');
+    expect(writes(w.read().calls)).toEqual([]);
+    expect(JSON.stringify(w.read().releases)).toBe(before);
+  });
+
+  it('the nightly check reports a draft that lost its Windows files (what 757–761 looked like), which it used to miss', () => {
+    const now = Date.parse('2026-12-04T13:00:00Z');
+    const left = { id: 1, tag_name: 'client/v0.5.4-dev.757', draft: true, prerelease: true, published_at: null, target_commitish: SHA, created_at: '2026-12-03T22:23:34Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440 }] };
+    const fresh = { ...left, id: 2, tag_name: tag, created_at: '2026-12-04T12:28:06Z', assets: handed() };
+    expect(stale([left, fresh], 12, now)).toEqual([expect.objectContaining({ tag: 'client/v0.5.4-dev.757', handed: false })]);
   });
 });
 
