@@ -39,11 +39,12 @@
 # The scheduled job runs `mac-release.sh launch` (GitHub#826): the installed copy only fetches main
 # into a bare clone of its own ($WORK_DIR/launcher: fetched, never checked out — the build checkout
 # a running round uses is never touched), takes main's mac-release.sh and mac-status.mjs from it
-# (`git show`), checks them (bash -n, node --check) and runs that mac-release.sh `round`. So a change
-# to this script reaches the Mac when it is merged; only a change to `launch` itself needs `install`
-# again. Fetch or check fails → the copy from the last good fetch (the installed one before any), and
-# the round's status says so. The launcher has a lock of its own, released before the round starts;
-# the round then takes the checkout lock as before. `mac-release.sh round` run by hand runs that file.
+# (`git show`) into $WORK_DIR/main/, checks them (bash -n, node --check) and runs that mac-release.sh
+# `round`. So a change to this script reaches the Mac when it is merged; only a change to `launch`
+# itself needs `install` again. Fetch or check fails → the copy from the last good fetch (the installed
+# one before any), and the round's status says so. The launcher has a lock of its own, released before
+# the round starts; the round then takes the checkout lock as before. Both locks are pid_lock (a link
+# to the owner's pid, never an owner-less lock). `mac-release.sh round` run by hand runs that file.
 #
 # Then the iPhone / iPad app (GitHub#780), once IOS_* below are set, from what is out on GitHub (state
 # on GitHub and App Store Connect only, scripts/app-store.mjs header):
@@ -130,6 +131,7 @@ load_conf() {
   source "$CONF"
   : "${SIGNING_IDENTITY:?SIGNING_IDENTITY is not set in $CONF}"
   WORK_DIR="${WORK_DIR:-$HOME/.local/share/cavil-mac-release}"
+  ROUND_INFO="$WORK_DIR/round.info"
   INTERVAL="${INTERVAL:-600}"
   NOTARY_TIMEOUT_SECS="${NOTARY_TIMEOUT_SECS:-3600}"
   [[ "$NOTARY_TIMEOUT_SECS" =~ ^[1-9][0-9]*$ ]] || die "NOTARY_TIMEOUT_SECS is a number of seconds, not: $NOTARY_TIMEOUT_SECS"
@@ -307,19 +309,46 @@ verify() {
   done
 }
 
+# A lock held by one process of this script (GitHub#826, PR #828 review round 1): a symbolic link whose
+# target is the holder's pid, made in one step (`ln -s`), so there is never a lock without an owner.
+# Held = the owner read from it is a positive number, that process is alive, and its command line
+# names mac-release.sh (a pid handed on to some other program after a crash holds nothing). Anything
+# else is a leftover — an owner that is not a number, one that is gone, the directory an earlier
+# script made (mkdir, then the pid file: a crash in between left it empty, and an owner of 0 made
+# `kill -0` ask about this very process group, so every later round said "busy" for ever). A leftover
+# is removed only while it is still the very thing that was judged, then taken once more; losing that
+# second try means another process just took it. Two launches of the same launchd job never overlap,
+# so the remaining window (judged, then removed) only matters for a hand-run build started in that
+# instant. → 0 taken, 1 held by a live owner (its pid in LOCK_OWNER).
+LOCK_OWNER=""
+pid_lock() {
+  local lock="$1" seen=""
+  # never `ln -s` onto a directory: it would make the link inside it, and "succeed"
+  [ -d "$lock" ] && [ ! -L "$lock" ] || { ln -s "$$" "$lock" 2>/dev/null && return 0; }
+  if [ -L "$lock" ]; then seen="$(readlink "$lock" 2>/dev/null)" || seen=""
+  elif [ -d "$lock" ]; then seen="$(cat "$lock/pid" 2>/dev/null)" || seen=""
+  fi
+  if [[ "$seen" =~ ^[1-9][0-9]*$ ]] && kill -0 "$seen" 2>/dev/null && ps -p "$seen" -o command= 2>/dev/null | grep -q 'mac-release\.sh'; then
+    LOCK_OWNER="$seen"
+    return 1
+  fi
+  if [ -L "$lock" ]; then [ "$(readlink "$lock" 2>/dev/null)" != "$seen" ] || rm -f "$lock"
+  elif [ -d "$lock" ]; then rm -rf "$lock"
+  fi
+  [ -d "$lock" ] && [ ! -L "$lock" ] || { ln -s "$$" "$lock" 2>/dev/null && return 0; }
+  LOCK_OWNER="$(readlink "$lock" 2>/dev/null || true)"
+  return 1
+}
+
 # The one lock on the checkout: a round and a hand-run build never share it (each switches it to
 # another commit). → 0 taken (removed on exit), 1 another one holds it.
 take_lock() {
   local lock="$WORK_DIR/round.lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    if kill -0 "$(cat "$lock/pid" 2>/dev/null || echo 0)" 2>/dev/null; then return 1; fi
-    rm -rf "$lock" && mkdir "$lock"
-  fi
-  echo $$ > "$lock/pid"
+  pid_lock "$lock" || return 1
   LOCK="$lock"
   # expanded now: the EXIT trap runs after this function's locals are gone
   # shellcheck disable=SC2064
-  trap "rm -rf '$lock'" EXIT
+  trap "rm -f '$lock' '$ROUND_INFO'" EXIT
 }
 
 # ---- what this Mac is doing, on GitHub (GitHub#826; the header, scripts/mac-status.mjs) ----------
@@ -327,11 +356,11 @@ take_lock() {
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 LOCK="" STEP="" ROUND_STARTED="" ROUND_VERSION="" ROUND_SHA="" ROUND_RESULT=done
 
-# Where the round is now: in the lock (for the next round to read) and, in a round, on GitHub — so a
-# Mac that goes away mid-build leaves the step it was in.
+# Where the round is now: next to the lock ($ROUND_INFO, for the next round to read) and, in a round,
+# on GitHub — so a Mac that goes away mid-build leaves the step it was in.
 step() {
   STEP="$1"
-  [ -z "$LOCK" ] || printf 'started=%s\nstep=%s\nversion=%s\nsha=%s\n' "$ROUND_STARTED" "$STEP" "$ROUND_VERSION" "$ROUND_SHA" > "$LOCK/info" 2>/dev/null || true
+  [ -z "$LOCK" ] || printf 'started=%s\nstep=%s\nversion=%s\nsha=%s\n' "$ROUND_STARTED" "$STEP" "$ROUND_VERSION" "$ROUND_SHA" > "$ROUND_INFO" 2>/dev/null || true
   [ -z "$ROUND_STARTED" ] || status running
 }
 
@@ -355,7 +384,7 @@ round_end() {
   trap - EXIT
   if [ "$rc" = 0 ]; then status "$ROUND_RESULT" --ended "$(now)"
   else status failed --ended "$(now)" --exit "$rc" --log-file "${ROUND_LOG:-/dev/null}" --work "$WORK_DIR"; fi
-  rm -rf "$LOCK"
+  rm -f "$LOCK" "$ROUND_INFO"
   exit "$rc"
 }
 
@@ -373,7 +402,7 @@ round() {
     local k v
     while IFS='=' read -r k v; do
       case "$k" in started) ROUND_STARTED="$v" ;; step) STEP="$v" ;; version) ROUND_VERSION="$v" ;; sha) ROUND_SHA="$v" ;; esac
-    done < "$WORK_DIR/round.lock/info" 2>/dev/null || true
+    done < "$ROUND_INFO" 2>/dev/null || true
     [ -n "$ROUND_STARTED" ] || STEP="手动构建，或读不出的一轮"
     status running --seen "$(now)"
     return 0
@@ -525,8 +554,10 @@ ios_round() {
   asc advance
 }
 
-# Take main's mac-release.sh and mac-status.mjs into $2 from the bare clone $1 (see the header).
-# Every command checked by hand: this runs inside `if`, where set -e does not apply.
+# Take main's mac-release.sh and mac-status.mjs into the directory $2 from the bare clone $1 (see the
+# header). They keep their names — the lock tells this script's processes by "mac-release.sh" on their
+# command line (pid_lock), and a round finds mac-status.mjs next to itself. Every command checked by
+# hand: this runs inside `if`, where set -e does not apply.
 fetch_scripts() {
   local src="$1" bin="$2" f
   if [ ! -d "$src" ]; then git clone -q --bare "https://github.com/$REPO.git" "$src" || return 1; fi
@@ -538,28 +569,24 @@ fetch_scripts() {
   bash -n "$bin/new-mac-release.sh" || return 1
   node --check "$bin/new-mac-status.mjs" || return 1
   mv "$bin/new-mac-status.mjs" "$bin/mac-status.mjs" || return 1
-  mv "$bin/new-mac-release.sh" "$bin/current.sh" || return 1
+  mv "$bin/new-mac-release.sh" "$bin/mac-release.sh" || return 1
   say "took main's mac-release.sh ($(git -C "$src" rev-parse --short main))"
 }
 
 # What launchd runs: main's script (fetched without touching the build checkout), then its round.
 launch() {
   load_conf
-  local lock="$WORK_DIR/launcher.lock" bin="$WORK_DIR/bin" note="" log run
+  local lock="$WORK_DIR/launcher.lock" bin="$WORK_DIR/main" note="" log run
   log="$WORK_DIR/log/$(date +%F).log"
   mkdir -p "$bin"
-  if ! mkdir "$lock" 2>/dev/null; then
-    if kill -0 "$(cat "$lock/pid" 2>/dev/null || echo 0)" 2>/dev/null; then say "⏭ another launcher is fetching" >>"$log"; return 0; fi
-    rm -rf "$lock" && mkdir "$lock"
-  fi
-  echo $$ > "$lock/pid"
+  if ! pid_lock "$lock"; then say "⏭ another launcher (pid ${LOCK_OWNER:-?}) is fetching" >>"$log"; return 0; fi
   if ! fetch_scripts "$WORK_DIR/launcher" "$bin" >>"$log" 2>&1; then
     rm -f "$bin/new-mac-release.sh" "$bin/new-mac-status.mjs"
     note="没取到主干上的脚本，用的是上次取到的那份"
     say "⚠️ main's mac-release.sh could not be taken: the last good copy runs" >>"$log"
   fi
-  rm -rf "$lock"
-  run="$bin/current.sh"
+  rm -f "$lock"
+  run="$bin/mac-release.sh"
   if [ ! -f "$run" ]; then run="$0"; note="没取到主干上的脚本，用的是安装时的那份"; fi
   CAVIL_MAC_LAUNCH_NOTE="$note" exec bash "$run" round
 }

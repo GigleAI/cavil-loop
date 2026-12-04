@@ -311,21 +311,67 @@ printf 'if then\n' >> "$LH/up/client/scripts/mac-release.sh"
 G -C "$LH/up" commit -qam broken
 rc=0; E='FAKE_JOB=' run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
 chk "这一轮照样跑完" "$rc" 0
-chk "装着的还是上次那份（没有坏行）" "$(grep -c '^if then$' "$LH/work/bin/current.sh")" 0
+chk "装着的还是上次那份（没有坏行）" "$(grep -c '^if then$' "$LH/work/main/mac-release.sh")" 0
 chk "日志说没取到（取不到主干那次和这次）" "$(daylog "$L" | grep -c "could not be taken")" 2
 chk "状态说明了" "$(st "$L" note)" "没取到主干上的脚本，用的是上次取到的那份"
 
-echo "== 启动器：另一个启动器正在取脚本时，这一个直接退出"
-sleep 30 &
-holder=$!
-PIDS+=("$holder")
-mkdir -p "$LH/work/launcher.lock" && echo "$holder" > "$LH/work/launcher.lock/pid"
-w0="$(ghn "$L" writes)"
+echo "== 两把锁：只有活着的、确实是本脚本的进程才算占着；残留一律收掉，下一轮照常（PR #828 复审第 1 轮问题 1）"
+# 一个「本脚本的进程」：命令行里带 mac-release.sh（真的那一轮就是 bash …/mac-release.sh round-now）
+HOLD_SH="$SANDBOX/holder/mac-release.sh"
+mkdir -p "$(dirname "$HOLD_SH")"
+printf '#!/bin/bash\nsleep 60\n' > "$HOLD_SH"
+LK="$LH/work/launcher.lock"
+RK="$LH/work/round.lock"
+# 一次启动：$1 = 场景说明；之前放好的锁是 $2 里的那一份。看它进没进取脚本、跑没跑这一轮，锁最后在不在
+try_launch() {
+  local what="$1" took0 runs0 w0 rc=0
+  took0="$(daylog "$L" | grep -c "took main's mac-release.sh")"
+  w0="$(ghn "$L" writes)"
+  E='FAKE_JOB=' run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
+  chk "$what：退出码 0" "$rc" 0
+  chk "$what：进了取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 1
+  chk "$what：这一轮跑了（写了状态，结果「没有要做的」）" "$([ "$(ghn "$L" writes)" -gt "$w0" ] && st "$L" state)" nothing
+  chk "$what：两把锁都放掉了" "$([ -e "$LK" ] || [ -L "$LK" ] || [ -e "$RK" ] || [ -L "$RK" ] && echo left || echo gone)" gone
+}
+# 先把上游修好，取脚本能成功
+G -C "$LH/up" revert --no-edit HEAD >/dev/null
+chk "上游的坏脚本已撤回" "$(grep -c '^if then$' "$LH/up/client/scripts/mac-release.sh")" 0
+dead_pid() { bash -c 'echo $$'; }
+mkdir -p "$LK"; try_launch "启动器锁是旧式的空目录（建目录后、写编号前断电）"
+mkdir -p "$LK"; echo 0 > "$LK/pid"; try_launch "旧式目录里编号是 0"
+ln -s garbage "$LK"; try_launch "启动器锁指向读不懂的东西"
+ln -s -- "-5" "$LK"; try_launch "启动器锁指向负数"
+ln -s "$(dead_pid)" "$LK"; try_launch "启动器锁的主人已经退出"
+sleep 60 & other=$!; PIDS+=("$other")
+ln -s "$other" "$LK"; try_launch "启动器锁的编号活着，但不是本脚本的进程（重启后编号被别的程序用了）"
+kill "$other" 2>/dev/null
+mkdir -p "$RK"; try_launch "构建锁是旧式的空目录"
+ln -s "$(dead_pid)" "$RK"; try_launch "构建锁的主人已经退出"
+
+bash "$HOLD_SH" & holder=$!; PIDS+=("$holder")
+sleep 0.2
+ln -s "$holder" "$LK"
+w0="$(ghn "$L" writes)"; took0="$(daylog "$L" | grep -c "took main's mac-release.sh")"
 rc=0; run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
-chk "退出码 0" "$rc" 0
-chk "日志说另一个在取" "$(daylog "$L" | grep -c 'another launcher is fetching')" 1
-chk "没有跑这一轮（没写状态）" "$(ghn "$L" writes)" "$w0"
-kill "$holder" 2>/dev/null
+chk "启动器锁被活着的本脚本进程占着：退出码 0" "$rc" 0
+chk "启动器锁被占着：日志写明是哪个进程" "$(daylog "$L" | grep -c "another launcher (pid $holder) is fetching")" 1
+chk "启动器锁被占着：没有取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 0
+chk "启动器锁被占着：没有跑这一轮（没写状态）" "$(ghn "$L" writes)" "$w0"
+chk "启动器锁被占着：锁原样留着，仍指向那个进程" "$(readlink "$LK")" "$holder"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+try_launch "占着锁的进程退出后，下一轮"
+
+bash "$HOLD_SH" & holder=$!; PIDS+=("$holder")
+sleep 0.2
+ln -s "$holder" "$RK"
+printf 'started=2026-12-05T00:00:00Z\nstep=构建 x64\n' > "$LH/work/round.info"
+rc=0; E='FAKE_JOB=' run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
+chk "构建锁被活着的本脚本进程占着：退出码 0" "$rc" 0
+chk "构建锁被占着：报告上一轮还在跑，带它的开始时间和步骤" "$(st "$L" state) $(st "$L" started) $(st "$L" step)" "running 2026-12-05T00:00:00Z 构建 x64"
+chk "构建锁被占着：锁和进度原样留着" "$(readlink "$RK") $([ -f "$LH/work/round.info" ] && echo info)" "$holder info"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+rm -f "$LH/work/round.info"
+try_launch "构建锁的主人退出后，下一轮"
 
 echo "== 回退：在 Mac 的仓库里按交人评论的字面装回改前的脚本，定时任务回到 round"
 # 维护者 Mac 上的仓库：真 git，clone 自上游（上游此刻在本分支的脚本上）
