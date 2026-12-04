@@ -287,11 +287,13 @@ Settings → "快捷键" (shortcuts), click "改" (change) on a row and press th
 
 ## Network, credentials and offline use
 
-By default the client talks to GitHub only, and the sign-in credential stays in the system's credential store, used only by the app's back end. Tailscale machines are contacted only when you use "远程 daemon" (remote daemon): opening its add window asks every online device whether its remote entry is open, pairing talks to the one machine picked, and afterwards only paired machines are contacted — none of these requests carries a GitHub credential.
+By default the client talks to GitHub only, and the sign-in credential stays in the system's credential store, used only by the app's back end. Tailscale machines are contacted only when you use "远程 daemon" (remote daemon): opening its add window asks every online device whether its remote entry is open, pairing talks to the one machine picked, and afterwards only paired machines are contacted — none of these requests carries a GitHub credential. Requests to GitHub follow the system's proxy settings (and proxy variables like `HTTPS_PROXY`); there is nothing to set up.
 
-<details><summary>Details: GitHub addresses, Tailscale connections, links, credentials, offline</summary>
+<details><summary>Details: GitHub addresses, proxies, Tailscale connections, links, credentials, offline</summary>
 
 - **GitHub addresses**: syncing and changes go to `api.github.com` / `github.com`. A few other addresses are GitHub's own too: avatars (`avatars.githubusercontent.com`), images in discussions (GitHub's attachment addresses and image proxy), repository files (`raw.githubusercontent.com`), Release attachments quoted in a discussion, and — when the app updates itself — `release-assets.githubusercontent.com` / `objects.githubusercontent.com`, where GitHub redirects the package download. Mermaid diagrams in a discussion are drawn on this machine by the drawing program the app ships, with no connection at all: it runs in a hidden isolated page that cannot reach the network or the sign-in.
+- **Proxies**: before each request the client looks for a proxy in this order: ① the variables `ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` (hosts in `NO_PROXY` go straight), present only when the app was started from a terminal; ② the system's proxy settings — on macOS the "Secure web proxy (HTTPS)" in the Network settings, or the "SOCKS proxy" when no HTTPS proxy is set; on Windows the "Proxy server": one address for every protocol is used as it is, separate addresses per protocol use the "Secure" one, or SOCKS when that is empty; ③ otherwise straight to GitHub. The system's exceptions (including "Exclude simple hostnames" / `<local>`) apply. Switching a proxy on or off, or changing its address, takes effect from the next request, without restarting the app. A "Web proxy (HTTP)" alone is not used (GitHub's addresses are HTTPS, and the system does not hand them to it either); with "Automatic proxy configuration" (PAC) or "Auto proxy discovery" the script is not run and the client goes straight; when the system's settings cannot be read, that request goes straight too. Which way each request went is the `via` field of the [sync log](#sync-log). Through a proxy the encryption is still between the client and GitHub: the proxy sees the host name, never the sign-in credential; a proxy that decrypts traffic and presents its own certificate is refused.
+- **Compressed answers**: the client asks GitHub to compress its answers, usually a fraction of the original size.
 - **Tailscale machines** (see [Optional: connect the daemon](#optional-connect-the-daemon)): ① opening the "添加远程 daemon" (add remote daemon) window under Settings → "远程 daemon" reads this computer's Tailscale device list once and sends every online device one HTTPS request without content, asking whether its remote entry is open — before any machine is picked or any pairing code entered; ② submitting a pairing code sends the pairing request to the one machine picked; ③ after pairing, reading its state, stopping / starting projects, reading its log and reading / saving a project's settings go to paired machines only. These connections accept only a full `*.ts.net` machine name, its addresses must all be Tailscale addresses, it must present a valid HTTPS certificate for that name, and none of them carries a GitHub credential. With the add window never opened and no paired machine, no such request is sent.
 - **Links in a discussion go to the system browser**: clicking an `http` / `https` link in the detail view (on GitHub or not) opens it in the system browser, as github.com does, with no confirmation; so do ⌘ / Ctrl + click and a middle click, and links in the reply box's "Preview". The client itself does not visit the address and no credential goes with it. A link to a place on the page (a footnote) scrolls there in the discussion instead of opening the browser; other kinds of address (`javascript:`, `file:`, `mailto:` …) are not opened.
 - **Credentials**: the sign-in credential is kept in the macOS keychain (on Windows: Windows Credential Manager, under the name `dev.luosky.cavil-loop.client/github-oauth`; keys of paired remote machines next to it) and used only by the app's back end; the pages in the window cannot read it. Signing out removes the credential and the local cache.
@@ -330,6 +332,9 @@ Each line is one JSON object; a field without a value is left out:
 | `pages` | end line: the source's requests answered this round |
 | `error` | end line: how a failed source ended (the same words as `result`) |
 | `landed` | end line: the items a `partial` source had shown before it failed |
+| `via` | how the request was sent: `direct`, `env` (a proxy from the environment variables), `system` (the system's HTTPS proxy), `system-socks` (the system's SOCKS proxy), `pac-unsupported` (the system uses automatic proxy configuration or discovery, not supported: sent straight), `unknown` (the system's proxy settings could not be read or name a broken address: sent straight). Never the proxy's address |
+| `bytes` | bytes of the answer's body that came over the line (before decompressing, headers not counted); when the app's back end reconnects after a dropped connection, every try's bytes are added up, an incomplete one included |
+| `sends` | how many times the app's back end sent this request (it reconnects by itself after a dropped connection, at most 5 times) |
 
 `stage`: `viewer` the account check, `board-count` the board count, `change-check-fields` / `change-check` / `change-check-repo` the change check of a board's field list, of a board's item list (paged), of a repository, `board-items` a board's items, `repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` a repository's four lists (open, the last 14 days, closed and waiting for a human, every closed one), `relations` the batch read of relations and subscriptions, `relations-more` one item's further relation pages, `loop-blocked` prerequisite registrations, `changes` the read of changes only, `detail` the detail, `notifications` notifications, `item-refresh` a single item's re-read.
 
@@ -343,6 +348,20 @@ Example:
 ```
 
 Only reads are recorded; changes (a label, a comment, …) are not.
+
+</details>
+
+<details><summary>Details: before posting the log anywhere public</summary>
+
+The log names organisations, repositories and item numbers (private ones too): do not post it to a public issue as it is. Run this in Terminal (on Windows or Linux, use the file location given above): it keeps only the diagnostic fields — time, step, page, duration, result, how it was sent, bytes, tries — replaces each source with "source1", "source2", … and each item with "item". Read the output, check that no repository name is left, then post it. It needs `jq`: macOS 15 and later ship it, earlier systems need it installed.
+
+```bash
+jq -cs '(map(.source // empty) | unique) as $s | .[] | . as $l
+  | {t, round, hand, stage, page, try, ms, result, phase, via, bytes, sends, outcome, pages, landed, error}
+  + (if $l.source then {source: ("source" + (($s | to_entries | map(select(.value == $l.source)) | .[0].key + 1) | tostring))} else {} end)
+  + (if $l.item then {item: "item"} else {} end)
+  | with_entries(select(.value != null))' ~/Library/Logs/dev.luosky.cavil-loop.client/sync.log | tail -200
+```
 
 </details>
 

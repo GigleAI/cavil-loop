@@ -287,11 +287,13 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 
 ## 网络、凭据和离线
 
-默认只连 GitHub，登录凭据存在系统的凭据存储里，只在 App 的后台使用。只有人用到「远程 daemon」时才会连 Tailscale 上的机器：打开添加窗口时问每台在线设备远程入口开没开，配对时只连人选定的那一台，之后只连已配对的机器——这些请求都不带 GitHub 凭据。
+默认只连 GitHub，登录凭据存在系统的凭据存储里，只在 App 的后台使用。只有人用到「远程 daemon」时才会连 Tailscale 上的机器：打开添加窗口时问每台在线设备远程入口开没开，配对时只连人选定的那一台，之后只连已配对的机器——这些请求都不带 GitHub 凭据。连 GitHub 时跟随系统的代理设置（也认 `HTTPS_PROXY` 这类环境变量），不用另外设置。
 
-<details><summary>细节：GitHub 的地址、Tailscale 连接、链接、凭据、离线</summary>
+<details><summary>细节：GitHub 的地址、代理、Tailscale 连接、链接、凭据、离线</summary>
 
 - **GitHub 的地址**：同步和修改只发给 `api.github.com` / `github.com`。另外几处也是 GitHub 自己的地址：头像（`avatars.githubusercontent.com`）、讨论里的图片（GitHub 的附件地址和图片代理）、仓库文件（`raw.githubusercontent.com`）、讨论里引用的 Release 附件图，以及自动更新下载更新包时跳转到的 `release-assets.githubusercontent.com` / `objects.githubusercontent.com`。讨论里的 mermaid 流程图由 App 自带的画图程序在本机画，不连任何地址：它跑在一个隐藏的隔离页面里，连不上网，也拿不到登录凭据。
+- **代理**：每个请求发出前按这个顺序找代理：① 环境变量 `ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`（`NO_PROXY` 里的主机不走），从终端启动 App 时才会有；② 系统设置里的代理——macOS 是「网络」设置里的「安全网页代理（HTTPS）」，没设它而设了「SOCKS 代理」时走 SOCKS；Windows 是「代理服务器」：一个地址用于所有协议时走它，按协议分别填时走「安全」那一栏，没填它而填了 SOCKS 时走 SOCKS；③ 都没有就直连。系统设置里的例外名单（含「不对简单主机名使用代理」/ `<local>`）照样生效。开关代理、改地址，下一个请求起生效，不用重启 App。只填了「网页代理（HTTP）」时不走代理（GitHub 是 HTTPS 地址，系统自己也不会把它交给那一栏）；用「自动代理配置（PAC）」或「自动发现代理」时不执行脚本、照旧直连；系统设置读不到时这一次也直连。每个请求走了哪条路记在[同步日志](#同步日志)的 `via` 里。走代理时加密仍在客户端和 GitHub 之间，代理只看得到要连的主机名，看不到登录凭据；会解密流量、换上自己证书的代理会被拒绝。
+- **压缩传输**：请求时要求 GitHub 压缩回答，下载量通常只有原文的几分之一。
 - **Tailscale 上的机器**（见[可选：接上 daemon](#可选接上-daemon)）：① 在设置 →「远程 daemon」里打开「添加远程 daemon」窗口时，客户端读一次本机 Tailscale 的设备列表，并向每台在线设备发一个不带内容的 HTTPS 请求，问它的远程入口开没开——这时还没选机器、也没输配对码；② 提交配对码时，只向人选定的那一台发配对请求；③ 配对之后，读状态、停启项目、看日志、读改项目配置也只连已配对的机器。这些连接只接受 `*.ts.net` 的完整机器名，地址必须全是 Tailscale 地址，对方必须出示这个名字的有效 HTTPS 证书，都不带 GitHub 凭据。没打开过添加窗口、也没有已配对的机器时，不发这类请求。
 - **讨论里的链接交给系统浏览器**：在详情里点 `http` / `https` 链接（不论是不是 GitHub 的），由系统浏览器打开，和网页版 GitHub 一样，打开前不再确认；⌘ / Ctrl + 点击、中键点击一样，回复框下方「预览」里的链接也一样。客户端自己不访问这个地址，也不带凭据。指向本页某处的链接（如脚注）在讨论里跳过去，不开浏览器；`javascript:`、`file:`、`mailto:` 这类别的地址不打开。
 - **凭据**：登录凭据存在 macOS 钥匙串（Windows 上存在 Windows 凭据管理器，名字是 `dev.luosky.cavil-loop.client/github-oauth`，配对远程机器的钥匙也在旁边），只在 App 的后台使用，窗口里的页面拿不到。退出登录会清掉凭据和本机缓存。
@@ -330,6 +332,9 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 | `pages` | 结果行：这个来源这一轮收到回答的请求数 |
 | `error` | 结果行：失败的来源最后是怎么结束的（取值同 `result`） |
 | `landed` | 结果行：`partial` 的来源在失败前已显示的条目数 |
+| `via` | 这个请求怎么连的：`direct` 直连、`env` 走环境变量里的代理、`system` 走系统的 HTTPS 代理、`system-socks` 走系统的 SOCKS 代理、`pac-unsupported` 系统用的是自动代理配置或自动发现（不支持，照直连）、`unknown` 系统代理设置读不到或地址写错（照直连）。不写代理的地址 |
+| `bytes` | 回答正文实际下载的字节数（解压之前，不含响应头）；连接断了 App 后台重连时，每一次收到的都加在一起，没收全的也算 |
+| `sends` | App 后台为这个请求实际发了几次（连接断了会自己重连，最多 5 次） |
 
 `stage` 的取值：`viewer` 登录账号核对、`board-count` 看板计数、`change-check-fields` / `change-check` / `change-check-repo` 变化检查的看板字段列表、看板条目列表（分页）、仓库探测、`board-items` 看板条目、`repo-open` / `repo-recent` / `repo-closed-pending` / `repo-closed` 仓库的打开的、最近 14 天的、已关闭且等人处理的、全部已关闭的四个列表、`relations` 关系和订阅状态的批量读、`relations-more` 一条的关系续页、`loop-blocked` 等前置登记、`changes` 只读变化、`detail` 详情、`notifications` 通知、`item-refresh` 重读单条。
 
@@ -343,6 +348,20 @@ Cavil Loop 客户端是一个管理 GitHub issue / PR 的桌面 App（macOS、Wi
 ```
 
 只记读取，不记修改（改标签、发评论这类请求不进日志）。
+
+</details>
+
+<details><summary>细节：把日志贴到公开的地方之前</summary>
+
+日志里有组织名、仓库名和条目编号（私有仓库也一样），不要原样贴到公开的 issue。在「终端」里跑下面这条命令（Windows、Linux 把最后的文件位置换成上面写的那个），它只留下时间、步骤、页序号、耗时、结果、连法、字节数、次数这些诊断字段，把来源换成「来源1」「来源2」……、把条目换成「条目」；看一遍输出、确认没有仓库名，再贴出去。命令要用 `jq`：macOS 15 起系统自带，更早的系统先装 jq。
+
+```bash
+jq -cs '(map(.source // empty) | unique) as $s | .[] | . as $l
+  | {t, round, hand, stage, page, try, ms, result, phase, via, bytes, sends, outcome, pages, landed, error}
+  + (if $l.source then {source: ("来源" + (($s | to_entries | map(select(.value == $l.source)) | .[0].key + 1) | tostring))} else {} end)
+  + (if $l.item then {item: "条目"} else {} end)
+  | with_entries(select(.value != null))' ~/Library/Logs/dev.luosky.cavil-loop.client/sync.log | tail -200
+```
 
 </details>
 
