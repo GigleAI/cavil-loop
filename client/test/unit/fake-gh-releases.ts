@@ -3,6 +3,9 @@
 // JSON file (FAKE_GH_STATE). Shared by test/unit/dev-release.test.ts and the across-nights test in
 // test/unit/dev-plan.test.ts, so the nightly plan and the publish step read one world.
 // FAKE_GH_READONLY=1 = the plan's read-only token: drafts are not listed.
+// Assets (GitHub#826): an uploaded file gets an id and GitHub's digest ("sha256:<hex>" of its bytes);
+// an asset written by a test without a digest is listed with one that matches nothing (an older
+// file), unless it says digest: null (GitHub gave none). An asset with "content" can be downloaded.
 
 // The fake gh: just the calls the script makes, with GitHub's behaviour where it matters (a draft is
 // a release whose tag does not exist yet; lists are pages of 100; releases have ids; deleting a
@@ -13,6 +16,8 @@ const fs = require('fs');
 const path = require('path');
 const f = process.env.FAKE_GH_STATE;
 const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+const crypto = require('crypto');
+const OLD = 'sha256:' + 'f'.repeat(64);
 const a = process.argv.slice(2);
 st.calls.push(a.map((x) => (x.includes('/') && fs.existsSync(x) ? path.basename(x) : x)));
 const save = () => fs.writeFileSync(f, JSON.stringify(st));
@@ -78,14 +83,30 @@ if (a[0] === 'api' && a.some((x) => /\/git\/matching-refs\/tags\//.test(x))) {
   process.stdout.write(JSON.stringify([st.tags.filter((t) => t.startsWith('client/v')).map((t) => ({ ref: 'refs/tags/' + t, object: { type: st.tagType?.[t] ?? 'commit', sha: st.tagSha?.[t] ?? st.sha } }))]));
   process.exit(0);
 }
+// one asset's bytes (Accept: application/octet-stream)
+if (a[0] === 'api' && a[1] === '-H' && /\/releases\/assets\/\d+$/.test(a[3] ?? '')) {
+  const id = Number(/(\d+)$/.exec(a[3])[1]);
+  const asset = st.releases.flatMap((r) => r.assets ?? []).find((x) => x.id === id);
+  if (!asset) die('HTTP 404: Not Found');
+  if (fail('download:' + asset.name) || typeof asset.content !== 'string') die('HTTP 502: Bad Gateway');
+  save();
+  process.stdout.write(asset.content);
+  process.exit(0);
+}
 if (a[0] === 'api') {
   st.lists = (st.lists ?? 0) + 1;
   if (fail('list') || fail('list#' + st.lists)) die('HTTP 502: Bad Gateway');
   // the list GitHub shows can change between two reads (an upload settling): { "<n>": { tag, assets } }
   const after = st.afterList?.[st.lists];
-  if (after) find(after.tag).assets = after.assets;
+  // ({ tag, assets?, set? }: set changes fields, a field set to null is removed — published meanwhile, moved, …)
+  if (after) {
+    const r = find(after.tag);
+    if (after.assets) r.assets = after.assets;
+    for (const [k, v] of Object.entries(after.set ?? {})) { if (v === null && k !== 'published_at') delete r[k]; else r[k] = v; }
+  }
   // GitHub lists drafts only to a token that can write (the nightly plan's token can only read)
-  const seen = process.env.FAKE_GH_READONLY ? st.releases.filter((r) => r.draft === false) : st.releases;
+  const shown = (r) => ({ ...r, assets: Array.isArray(r.assets) ? r.assets.map((x) => { if (!x || typeof x !== 'object') return x; const { content, ...y } = x; if (!('digest' in y)) y.digest = OLD; else if (y.digest === null) delete y.digest; return y; }) : r.assets });
+  const seen = (process.env.FAKE_GH_READONLY ? st.releases.filter((r) => r.draft === false) : st.releases).map(shown);
   const pages = [];
   for (let i = 0; i < seen.length; i += 100) pages.push(seen.slice(i, i + 100));
   if (!pages.length) pages.push([]);
@@ -103,7 +124,8 @@ if (a[1] === 'create') {
   st.releases.unshift(r);
   // an asset the way GitHub lists it: uploaded with its size, or — an upload that failed — a placeholder
   // of the same name, state "starter", size 0 (GitHub#628 review round 2)
-  const up = (name) => ({ name, state: 'uploaded', size: 10 });
+  const src = Object.fromEntries(a.slice(3).filter((x) => fs.existsSync(x)).map((x) => [path.basename(x), x]));
+  const up = (name) => { st.nextAssetId = (st.nextAssetId ?? 90000) + 1; return { id: st.nextAssetId, name, state: 'uploaded', size: 10, digest: 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(src[name])).digest('hex') }; };
   if (fail('create-partial')) { r.assets = names.slice(0, 1).map(up); die('upload failed: connection reset'); }
   if (fail('create-starter')) { r.assets = names.map((name, i) => (i === 0 ? { name, state: 'starter', size: 0 } : up(name))); die('upload failed: connection reset'); }
   r.assets = names.map(up);
@@ -120,10 +142,14 @@ if (a[1] === 'upload') {
     r.assets = r.assets.filter((x) => x.name !== first);
     die('upload failed: connection reset');
   }
-  // --clobber: a file of the same name is replaced, whatever state it was in
-  for (const n of files(a.slice(3))) {
+  // --clobber: a file of the same name is replaced, whatever state it was in — deleted first, so an
+  // upload of it that then fails (fail "upload:<name>", one entry per try) leaves it gone
+  for (const p of a.slice(3).filter((x) => fs.existsSync(x))) {
+    const n = path.basename(p);
     r.assets = r.assets.filter((x) => x.name !== n);
-    r.assets.push({ name: n, state: 'uploaded', size: 10 });
+    if (fail('upload:' + n)) die('upload failed: connection reset');
+    st.nextAssetId = (st.nextAssetId ?? 90000) + 1;
+    r.assets.push({ id: st.nextAssetId, name: n, state: 'uploaded', size: 10, digest: 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') });
   }
   save();
   process.exit(0);

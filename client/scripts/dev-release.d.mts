@@ -27,3 +27,17 @@ export declare function tagState(repo: string, tag: string): { state: 'absent' }
 export declare function tagOn(repo: string, tag: string, sha: string): { ok: true } | { ok: false; kind: 'absent' | 'mismatch' | 'unknown'; why: string };
 export declare function tagVerdict(entries: (string | { name: string; sha: string | null })[], tag: string, sha: string): 'ok' | 'absent' | 'mismatch' | 'unknown';
 export declare const TAG_WORDS: { absent: string; mismatch: string; unknown: string };
+/** The handed-over Windows files of a draft, when both are there and uploaded (GitHub#826). */
+export declare function handedFiles(release: unknown, version: string): string[];
+/** For each local file: skip (same content there), upload, or stop (cannot judge / a handed-over file missing or different). */
+export declare function putPlan(
+  release: unknown,
+  paths: string[],
+  keep: string[],
+  download: (asset: { id: number; size: number }) => Uint8Array,
+  local?: (path: string) => Uint8Array,
+): { path: string; name: string; action: 'skip' | 'upload' | 'stop'; why?: string }[];
+export declare function downloadAsset(repo: string, asset: { id: number }): Uint8Array;
+export declare const UPLOAD_TRIES: number;
+export declare function writableDraft(list: unknown[], tag: string, want: { id: number; sha: string }): unknown;
+export declare function putFiles(repo: string, tag: string, paths: string[], keep: string[], want: { id: number; sha: string }): void;
