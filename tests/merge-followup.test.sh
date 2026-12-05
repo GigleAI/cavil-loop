@@ -608,6 +608,120 @@ LST=$(printf -- '<!-- merge-followup:begin -->\n- 谁做：维护者 ｜ 做什�
       | (source "$REPO_DIR/scripts/_merge_followup.sh" && merge_followup_parse) | jq -c '[.s, .items]')
 chk "清单项下有缩进续行 → 清单，续行并进条目" "$LST" '["list",["谁做：维护者 ｜ 做什么：跑 a ｜ 怎么触发：部署后 续行说明"]]'
 
+echo "㊳ 合并前逐项执行确认通过真实 poll 路径带到 issue；核验和验收不代判"
+fresh
+mkissue 380 "pending/PR" open
+ACKLIST=$'<!-- merge-followup:begin -->\n- 谁做：维护者 ｜ 做什么：执行 `migration.sql`，再执行 `verify.sql` 核验 ｜ 怎么触发：合并后\n- 谁做：维护者 ｜ 做什么：请用户验收并关闭 issue ｜ 怎么触发：迁移后\n<!-- merge-followup:end -->'
+mkmerged 381 feature/issue-380 "Refs #380"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+jset comments.json '."381" = [{id:900, body:"已执行：`migration.sql`", user:{login:"maint",type:"User"},
+    created_at:"2026-03-01T09:59:54Z", updated_at:"2026-03-01T09:59:54Z",
+    html_url:"https://github.com/example/mf/pull/381#issuecomment-900"}]'
+tick
+c=$(last_comment 380)
+chk "执行确认及来源跟随清单" "$(has "$c" '确认执行](https://github.com/example/mf/pull/381#issuecomment-900)')" yes
+chk "不把执行当成核验通过" "$(has "$c" '仅确认此动作，其余步骤与核验仍待确认')" yes
+chk "用户验收仍列出、issue 未关闭" "$(has "$c" '请用户验收并关闭 issue')/$(jq -r '."380".state' "$GD/items.json")" yes/open
+tick
+chk "带确认的清单同样不重发" "$(comments_of 380)" 1
+
+echo "㊴ 执行确认读不到（PR 评论读失败 / 回复人的权限查不清）= 不知道，本轮不交接；读回来后带着确认交接"
+for mode in comments perm; do
+    fresh
+    mkissue 390 "pending/PR" open
+    mkmerged 391 feature/issue-390 "Refs #390"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+    jset comments.json '."391" = [{id:910, body:"看起来不错", user:{login:"bystander",type:"User"},
+        created_at:"2026-03-01T09:00:00Z", updated_at:"2026-03-01T09:00:00Z", html_url:"https://github.com/example/mf/pull/391#issuecomment-910"},
+        {id:911, body:"已执行：`migration.sql`", user:{login:"maint",type:"User"},
+        created_at:"2026-03-01T09:59:54Z", updated_at:"2026-03-01T09:59:54Z", html_url:"https://github.com/example/mf/pull/391#issuecomment-911"}]'
+    if [ "$mode" = comments ]; then touch "$GD/F_issues_391_comments"; else jset perms.json '.maint = "weird"'; fi
+    tick
+    chk "$mode 读不到：不发清单、记一次没交接成" "$(comments_of 390)/$(jq -r '.merge_followup.targets["390"].tries // 0' "$STATE")" "0/1"
+    chk "$mode 读不到：这一轮确实读过 PR 评论" "$(grep -c 'issues/391/comments' "$CALLS" | awk '{print ($1 > 0) ? "read" : "none"}')" read
+    rm -f "$GD/F_issues_391_comments"; jset perms.json '.maint = "admin"'
+    tick
+    c=$(last_comment 390)
+    chk "$mode 读回来：清单带着确认发出，只此一条" "$(comments_of 390)/$(has "$c" 'pull/391#issuecomment-911')" 1/yes
+    chk "$mode 读回来：只给「已执行」回复的作者查权限" "$(grep -c 'collaborators/bystander' "$CALLS")/$(grep -c 'collaborators/maint' "$CALLS" | awk '{print ($1 > 0) ? "asked" : "none"}')" 0/asked
+done
+
+# The real incident is deliberately ambiguous: one bare reply after migration + verify + acceptance.
+if python3 -B - "$REPO_DIR" <<'PYTEST'
+import copy
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("mf", sys.argv[1] + "/scripts/merge_followup.py")
+mf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mf)
+item = "谁做：维护者 ｜ 做什么：执行 `supabase/migrations/pr1985.sql`，再执行 `supabase/verify/pr1985.verify.sql` 确认全部通过 ｜ 怎么触发：合并后"
+accept = "谁做：维护者 ｜ 做什么：请用户刷新确认，然后关闭 issue ｜ 怎么触发：上一项完成"
+rec = dict(pr="1985", s="list", items=[item, accept], merged_at="2026-12-05T05:39:11Z")
+c = dict(id=7432783256, body="已执行", user=dict(login="owner", type="User"),
+         created_at="2026-12-05T05:39:05Z", updated_at="2026-12-05T05:39:05Z",
+         html_url="https://github.com/example/repo/pull/1985#issuecomment-7432783256")
+d = dict(record=rec, comments=[c], writers=dict(owner=True), bots=["loop"])
+assert mf.confirmations(d) == {}  # real six-second-before-merge acknowledgement has no scope
+c["body"] = "已执行：`supabase/migrations/pr1985.sql`"
+found = mf.confirmations(d)
+assert list(found) == ["0"] and found["0"][0]["full"] is False
+section = mf._section(dict(rec, confirmations=found))
+assert "仅确认此动作，其余步骤与核验仍待确认" in section and accept in section
+assert "✅" not in section and c["html_url"] in section
+c["body"] = "已执行：" + mf._field(item, "做什么")
+assert mf.confirmations(d)["0"][0]["full"] is True
+c["body"] = "\n\n已执行：`supabase/migrations/pr1985.sql`\r\n"   # blank lines around a real reply are fine
+assert list(mf.confirmations(d)) == ["0"]
+for body in ("已执行", "> 已执行：" + mf._field(item, "做什么"),
+             "    已执行：`supabase/migrations/pr1985.sql`", "\t已执行：`supabase/migrations/pr1985.sql`",
+             "\n    已执行：`supabase/migrations/pr1985.sql`",
+             "```\n已执行：`supabase/migrations/pr1985.sql`\n```", "已执行：其他任务", "已执行：\n`supabase/migrations/pr1985.sql`"):
+    c["body"] = body
+    assert mf.confirmations(d) == {}, body
+c["body"] = "已执行：`supabase/migrations/pr1985.sql`"
+for key, value in (("writers", {"owner": False}), ("writers", {}), ("bots", ["owner"])):
+    changed = dict(d, **{key: value})
+    assert mf.confirmations(changed) == {}
+for key, value in (("updated_at", "2026-12-05T05:39:11Z"), ("html_url", ""), ("user", None),
+                   ("user", dict(login="owner", type="Bot"))):
+    changed = dict(d, comments=[dict(c, **{key: value})])
+    assert mf.confirmations(changed) == {}
+ambiguous = dict(rec, items=[item, item])
+assert mf.confirmations(dict(d, record=ambiguous)) == {}
+conclusion = dict(target="1984", kind="issue", state="open", superseded=False,
+                  newest="1985", labels=dict(human="pending/human", done="Done", agent="pending/agent"),
+                  records=[dict(rec, confirmations=found)])
+a = mf.conclude(conclusion)
+assert a["followups"] and accept in a["comment"] and "关闭" in a["comment"]
+assert a["fp"] == mf.conclude(copy.deepcopy(conclusion))["fp"]
+b = mf.conclude(dict(conclusion, records=[rec]))
+assert a["fp"] != b["fp"]
+print("confirmation scope, trust, timing, partial verification, closure and fingerprints passed")
+PYTEST
+then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+
+echo "㊵ 缩进代码块里的「已执行」只是示例：真实 poll 不带入确认、不提示无需重做；同轮普通回复照常带入"
+for indent in "    " $'\t'; do
+    fresh
+    mkissue 395 "pending/PR" open
+    mkmerged 396 feature/issue-395 "Refs #395"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+    jset comments.json '."396" = [{id:920, body:($i + "已执行：`migration.sql`"), user:{login:"maint",type:"User"},
+        created_at:"2026-03-01T09:59:50Z", updated_at:"2026-03-01T09:59:50Z", html_url:"https://github.com/example/mf/pull/396#issuecomment-920"}]' --arg i "$indent"
+    tick
+    c=$(last_comment 395)
+    chk "缩进 [$(printf '%q' "$indent")]：清单发了、不带确认、不提示无需重做" \
+        "$(comments_of 395)/$(has "$c" 'issuecomment-920')/$(has "$c" '无需重做')/$(grep -c 'collaborators/maint' "$CALLS")" 1/no/no/0
+done
+fresh
+mkissue 397 "pending/PR" open
+mkmerged 398 feature/issue-397 "Refs #397"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+jset comments.json '."398" = [{id:930, body:"    已执行：`migration.sql`", user:{login:"maint",type:"User"},
+    created_at:"2026-03-01T09:59:40Z", updated_at:"2026-03-01T09:59:40Z", html_url:"https://github.com/example/mf/pull/398#issuecomment-930"},
+    {id:931, body:"\n已执行：`migration.sql`\n", user:{login:"maint",type:"User"},
+    created_at:"2026-03-01T09:59:50Z", updated_at:"2026-03-01T09:59:50Z", html_url:"https://github.com/example/mf/pull/398#issuecomment-931"}]'
+tick
+c=$(last_comment 397)
+chk "示例与真实回复同在：只带真实回复、提示无需重做" \
+    "$(has "$c" 'issuecomment-931')/$(has "$c" 'issuecomment-930')/$(has "$c" '无需重做')" yes/no/yes
+
 report_counts "$pass" "$fail"
 echo "正式版：$pass 通过 / $fail 失败"
 [ "$fail" -eq 0 ]

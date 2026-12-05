@@ -369,6 +369,34 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
         [ "$(mf_get '.targets[$n].human_added // false' --arg n "$n")" = true ] && flows=$(printf '%s' "$flows" | jq -c --arg H "$LABEL_PENDING_HUMAN" 'map(select(. != $H))')
         printf '%s' "$labs" | jq -e --argjson f "$flows" 'any(.[]; . as $l | $f | index($l))' >/dev/null 2>&1 && sup=true
     fi
+    # Execution evidence belongs to an exact action of one PR, not to the issue's closure.
+    # Read it afresh on both pre-write passes. A comment list or a permission that cannot be read is
+    # "unknown", not "no acknowledgement": the whole conclusion fails this round (retried like every other
+    # read here), so a later round can never post a checklist that silently drops a confirmed action.
+    cp "$d/recs" "$d/unconfirmed-recs" || return 1
+    for pr in $(jq -r '.[] | select(.s == "list" and .ended != "yes") | .pr' "$d/unconfirmed-recs"); do
+        gh api --paginate --slurp "repos/$REPO/issues/$pr/comments" > "$d/cpages" 2>/dev/null || return 1
+        jq -ce '[.[] | if type == "array" then .[] else error("page") end]' "$d/cpages" > "$d/comments" 2>/dev/null || return 1
+        writers='{}'
+        # Only authors of an 已执行 reply need a permission lookup (same column-0 rule as merge_followup.py
+        # confirmations: an indented line is a code example); everyone else cannot confirm anything.
+        while IFS=$'\t' read -r login atype; do
+            [ -n "$login" ] || continue
+            rc=0; repo_maintainer_check "$login" "$atype" || rc=$?
+            [ "$rc" = 2 ] && return 1
+            writers=$(printf '%s' "$writers" | jq -c --arg l "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" --arg r "$rc" \
+                '.[$l] = ($r == "0")')
+        done < <(jq -r '[.[] | select(.user.type == "User" and ((.body // "") | test("^([ \\t]*\\r?\\n)*已执行[：:]")))
+                          | "\(.user.login)\t\(.user.type)"] | unique[]' "$d/comments")
+        printf '%s' "$writers" > "$d/writers" || return 1
+        jq -cn --slurpfile r "$d/unconfirmed-recs" --slurpfile c "$d/comments" --arg p "$pr" \
+            --slurpfile w "$d/writers" --argjson b "$MF_BOTS_JSON" \
+            '{record: ($r[0][] | select(.pr == $p)), comments: $c[0], writers: $w[0], bots: $b}' \
+            | python3 -B "$MERGE_FOLLOWUP_PY" confirmations > "$d/confirmed" || return 1
+        jq -c --arg p "$pr" --slurpfile c "$d/confirmed" \
+            'map(if .pr == $p and $c[0] != {} then .confirmations = $c[0] else . end)' "$d/recs" > "$d/recs2" \
+            && mv "$d/recs2" "$d/recs" || return 1
+    done
     newest=$(jq -r 'sort_by(.merged_at, (.pr | tonumber)) | last | .pr' "$d/recs")
     # 托管说明属于「最新合并的那个 PR」这一版：只看记录本身，不看发没发过（否则发出之后重算的结论就变了）。
     # 迁移接管的、升级前已发过说明的（desc_sent）不再并进来
