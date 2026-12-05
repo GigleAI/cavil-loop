@@ -23,7 +23,8 @@
 #      拆单元 / 统计 / 读取视图与加标题之前的写法逐项相同；旧格式的节照常读
 #  12  开关默认开（GitHub#669）：配置里没写这一行 / 写 true = 开，写 false / 空值 = 关——真实派工脚本写出的
 #      提示词有没有往返记录一段、真实写入命令写不写，四种写法逐一跑
-#  14  附件（GitHub#830）：attach 发的大段原文不打断记录、不算交付（复审先发附件再发结论不过期）；别的评论、
+#  14  附件（GitHub#830）：attach 发的大段原文不打断记录、不算交付（复审先发附件再发结论不过期）；最后一条是
+#      附件时最新单元仍是那次交付、照样附完整版本（对不上照样报失败），附件列在后面；别的评论、
 #      外人伪造的附件照旧打断；attach 的拒收、超长、写前核对（issue / PR / 开关）；统计展开与读取顺序一致
 #  13  顶部「当前完整方案」的折叠标题是小标题（GitHub#764）：新记录渲染后只有它带小标题；两种旧记录（小字
 #      「当前完整版本」，固定提交 62e4613c 写出；小标题「当前完整版本」，固定提交 f8dcc32e 写出）追加 worker 交付 →
@@ -1172,7 +1173,26 @@ chk "附件之后的交付：复审要带的 --of 是这一节，不是附件" "
 o=$(RL attach 7 --body "$(mk a3 'SQL 原文')"); rc=$?
 chk "复审先发附件：已写入" "$rc" "0"
 chk "复审发了附件之后：读取仍把 --of 标成那次交付" "$(ofv 7)" "$SEC1"
-has "最新单元是附件，标明它不是交付" "$(RL show 7 | grep '^## 最新单元：')" "不是交付"
+o=$(RL show 7); rc=$?
+chk "最后一条是附件：读取成功" "$rc" "0"
+has "最后一条是附件：最新单元仍是那次交付（附件不顶替它）" "$(grep '^## 最新单元：' <<<"$o")" "worker agent 交付"
+has "最后一条是附件：照样附着所审的完整版本" "$(sed -n '/^## 最新单元对应的完整版本/,/^## 最新单元之后的附件/p' <<<"$o")" "V1"
+has "最后一条是附件：附件全文列在后面，标明不是交付" "$(sed -n '/^## 最新单元之后的附件/,$p' <<<"$o")" "SQL 原文"
+# 最后一条是附件、而记录顶部的完整版本对不上：照样报版本对不上（退出码 4），不给任何当前版本
+cp "$GD/comments.json" "$GD/comments.keep"
+python3 - "$GD/comments.json" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+for c in d["7"]:
+    if c["body"].startswith("<!-- cavil-round-log:v1 -->"):
+        c["body"] = re.sub(r"cavil-round-log:top sec=[0-9a-f]+", "cavil-round-log:top sec=ffffff000000", c["body"])
+json.dump(d, open(sys.argv[1], "w"))
+PY
+o=$(RL show 7); rc=$?
+chk "最后一条是附件、完整版本对不上：读取报失败" "$rc" "4"
+has "最后一条是附件、完整版本对不上：说明版本对不上" "$o" "版本对不上"
+lacks "最后一条是附件、完整版本对不上：不给任何当前版本" "$o" "V1"
+mv "$GD/comments.keep" "$GD/comments.json"
 o=$(RL post 7 --role review --of "$OFX" --to pending/agent --body "$(mk r1 $'<!-- codex-review-round:1 -->\n## ❌ 打回')"); rc=$?
 chk "复审带开始时的 --of 发结论：写进记录（附件不让它过期，也不让它被拒收）" "$rc $(result "$o")" "0 RESULT=written"
 has "复审结论：追加进同一条记录" "$o" "MODE=append"
