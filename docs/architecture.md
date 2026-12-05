@@ -69,7 +69,7 @@ or a single line `<!-- merge-followup:none -->` when nothing is left. Workers ar
 
 <details><summary>Details: carry execution acknowledgements into the reminder</summary>
 
-Before merging, a human with write access can comment on the PR with a single line `已执行：<exact 做什么 text>` or `已执行：` followed by one exact backtick-quoted file path from that action. The reminder carries that acknowledgement and its source link forward for that task only; a file acknowledgement leaves the other steps and verification pending. A bare `已执行`, quoted text, bots, untrusted authors and replies edited after the merge do not confirm a task. These acknowledgements record execution, not successful verification, and do not replace user acceptance or the maintainer closing the issue.
+Before merging, a human with write access can comment on the PR with a single line, starting at the beginning of the line, `已执行：<exact 做什么 text>` or `已执行：` followed by one exact backtick-quoted file path from that action. The reminder carries that acknowledgement and its source link forward for that task only; a file acknowledgement leaves the other steps and verification pending. A bare `已执行`, quoted text, indented or fenced examples, bots, untrusted authors and replies edited after the merge do not confirm a task. These acknowledgements record execution, not successful verification, and do not replace user acceptance or the maintainer closing the issue.
 
 </details>
 

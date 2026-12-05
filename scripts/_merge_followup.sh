@@ -378,14 +378,15 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
         gh api --paginate --slurp "repos/$REPO/issues/$pr/comments" > "$d/cpages" 2>/dev/null || return 1
         jq -ce '[.[] | if type == "array" then .[] else error("page") end]' "$d/cpages" > "$d/comments" 2>/dev/null || return 1
         writers='{}'
-        # Only authors of an 已执行 reply need a permission lookup; everyone else cannot confirm anything.
+        # Only authors of an 已执行 reply need a permission lookup (same column-0 rule as merge_followup.py
+        # confirmations: an indented line is a code example); everyone else cannot confirm anything.
         while IFS=$'\t' read -r login atype; do
             [ -n "$login" ] || continue
             rc=0; repo_maintainer_check "$login" "$atype" || rc=$?
             [ "$rc" = 2 ] && return 1
             writers=$(printf '%s' "$writers" | jq -c --arg l "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" --arg r "$rc" \
                 '.[$l] = ($r == "0")')
-        done < <(jq -r '[.[] | select(.user.type == "User" and ((.body // "") | test("^\\s*已执行[：:]")))
+        done < <(jq -r '[.[] | select(.user.type == "User" and ((.body // "") | test("^([ \\t]*\\r?\\n)*已执行[：:]")))
                           | "\(.user.login)\t\(.user.type)"] | unique[]' "$d/comments")
         printf '%s' "$writers" > "$d/writers" || return 1
         jq -cn --slurpfile r "$d/unconfirmed-recs" --slurpfile c "$d/comments" --arg p "$pr" \

@@ -170,7 +170,10 @@ def confirmations(d):
                 or not at or not edited or edited < at or edited >= rec.get("merged_at", "")
                 or at >= rec.get("merged_at", "") or not c.get("html_url")):
             continue
-        match = re.fullmatch(r"已执行[：:][ \t]*(\S[^\n]*)", c.get("body", "").strip())
+        # Only blank lines around the reply are dropped: a leading space or tab can mean an indented
+        # Markdown code block (an example of the reply, not the reply itself), so the line must start at column 0.
+        body = re.sub(r"\A(?:[ \t]*\r?\n)+", "", c.get("body") or "").rstrip()
+        match = re.fullmatch(r"已执行[：:][ \t]*(\S[^\n]*)", body)
         if not match:
             continue
         action = match[1].strip()

@@ -668,7 +668,11 @@ assert "仅确认此动作，其余步骤与核验仍待确认" in section and a
 assert "✅" not in section and c["html_url"] in section
 c["body"] = "已执行：" + mf._field(item, "做什么")
 assert mf.confirmations(d)["0"][0]["full"] is True
+c["body"] = "\n\n已执行：`supabase/migrations/pr1985.sql`\r\n"   # blank lines around a real reply are fine
+assert list(mf.confirmations(d)) == ["0"]
 for body in ("已执行", "> 已执行：" + mf._field(item, "做什么"),
+             "    已执行：`supabase/migrations/pr1985.sql`", "\t已执行：`supabase/migrations/pr1985.sql`",
+             "\n    已执行：`supabase/migrations/pr1985.sql`",
              "```\n已执行：`supabase/migrations/pr1985.sql`\n```", "已执行：其他任务", "已执行：\n`supabase/migrations/pr1985.sql`"):
     c["body"] = body
     assert mf.confirmations(d) == {}, body
@@ -693,6 +697,30 @@ assert a["fp"] != b["fp"]
 print("confirmation scope, trust, timing, partial verification, closure and fingerprints passed")
 PYTEST
 then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+
+echo "㊵ 缩进代码块里的「已执行」只是示例：真实 poll 不带入确认、不提示无需重做；同轮普通回复照常带入"
+for indent in "    " $'\t'; do
+    fresh
+    mkissue 395 "pending/PR" open
+    mkmerged 396 feature/issue-395 "Refs #395"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+    jset comments.json '."396" = [{id:920, body:($i + "已执行：`migration.sql`"), user:{login:"maint",type:"User"},
+        created_at:"2026-03-01T09:59:50Z", updated_at:"2026-03-01T09:59:50Z", html_url:"https://github.com/example/mf/pull/396#issuecomment-920"}]' --arg i "$indent"
+    tick
+    c=$(last_comment 395)
+    chk "缩进 [$(printf '%q' "$indent")]：清单发了、不带确认、不提示无需重做" \
+        "$(comments_of 395)/$(has "$c" 'issuecomment-920')/$(has "$c" '无需重做')/$(grep -c 'collaborators/maint' "$CALLS")" 1/no/no/0
+done
+fresh
+mkissue 397 "pending/PR" open
+mkmerged 398 feature/issue-397 "Refs #397"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+jset comments.json '."398" = [{id:930, body:"    已执行：`migration.sql`", user:{login:"maint",type:"User"},
+    created_at:"2026-03-01T09:59:40Z", updated_at:"2026-03-01T09:59:40Z", html_url:"https://github.com/example/mf/pull/398#issuecomment-930"},
+    {id:931, body:"\n已执行：`migration.sql`\n", user:{login:"maint",type:"User"},
+    created_at:"2026-03-01T09:59:50Z", updated_at:"2026-03-01T09:59:50Z", html_url:"https://github.com/example/mf/pull/398#issuecomment-931"}]'
+tick
+c=$(last_comment 397)
+chk "示例与真实回复同在：只带真实回复、提示无需重做" \
+    "$(has "$c" 'issuecomment-931')/$(has "$c" 'issuecomment-930')/$(has "$c" '无需重做')" yes/no/yes
 
 report_counts "$pass" "$fail"
 echo "正式版：$pass 通过 / $fail 失败"
