@@ -496,9 +496,10 @@ require for merging. Per-file logs are kept as a workflow artifact; failures pri
   an unsplit result of that file shows up. Inside the file, `tests/lib/parts.sh` gives `part_on K`
   (wrap each part's cases). Without `TEST_PART` the
   file runs every part, exactly as before. Today `autopilot` (3), `requester-bot` (2), `stuck-worker` (6),
-  `autopilot-handover` (3) and `ci-failure-report` (3) are split — the last three since GitHub#495, so that
-  no unit runs much longer than a shard's share (about 4 minutes on CI); split a file again when one of
-  its parts gets there.
+  `autopilot-handover` (3), `ci-failure-report` (3) and `autopilot-human-paths` (3) are split — the middle three
+  since GitHub#495, the last since GitHub#830 (on a branch that changes `scripts/` its two old-vs-new
+  comparisons really run, and the whole file passed the 900 s limit on CI), so that no unit runs much longer
+  than a shard's share (about 4 minutes on CI); split a file again when one of its parts gets there.
   A file that must not run next to anything else declares `# parallel: no` and runs alone after the
   rest; none needs it today — every file was run as two simultaneous copies and the whole suite with
   `-j` to check (GitHub#211). That check missed five files that shared the machine's default tmux server

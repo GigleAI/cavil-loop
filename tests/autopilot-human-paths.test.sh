@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # kind: e2e
+# parts: 3
 # 托管合并：改动碰了「合并前必须人过目」的文件就交人 —— GitHub#337（AUTOPILOT_HUMAN_PATHS）；
 # 钩子调用的清单外文件：验算命令与托管复审提示词的那一段 —— GitHub#560。
 #
@@ -30,6 +31,10 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
 # shellcheck source=lib/compat.sh
 source "$TEST_DIR/lib/compat.sh"
+# 拆成 3 段（GitHub#830）：分支改了 scripts/ 时两组「与改动前一致」的对拍都要真跑，整份在 CI 上超过 900 s 的上限。
+# 段 1 =【1】–【5】、段 2 =【6】–【10】、段 3 =【11】–【13】；不带 TEST_PART 时照旧整份跑
+# shellcheck source=lib/parts.sh
+source "$TEST_DIR/lib/parts.sh"
 
 SANDBOX=$(mktemp -d)
 trap '[ -n "${KEEP_SANDBOX:-}" ] && echo "SANDBOX=$SANDBOX" || rm -rf "$SANDBOX"' EXIT
@@ -157,6 +162,10 @@ jhook() {  # <key> <k> <文件> <jq 表达式>：第 k 次读之前原地改假 
 }
 ON='AUTOPILOT_HUMAN_PATHS="default"'
 
+# 文档里的配置示例行（【8】【11】都用）
+ex_of() { sed -n '/<!-- autopilot-human-paths:examples:begin -->/,/<!-- autopilot-human-paths:examples:end -->/p' "$1" | grep -E '^AUTOPILOT_HUMAN_PATHS='; }
+
+if part_on 1; then
 # ─────────────────────────────────────────────────────────────────────────
 section "【1】没配清单（不写 / 写成空）：GitHub 调用、state.json、评论、标签和改动前一致"
 # 五个场景各自从干净状态起跑若干轮；连读数不正常的情况也要一样（没配就是原来的代码）。
@@ -318,6 +327,9 @@ rm -f "$GD/F_pulls_8_files"
 tick
 chk "之后读全了、没命中 → 照常合并" "$(merged)" 1
 
+fi
+
+if part_on 2; then
 # ─────────────────────────────────────────────────────────────────────────
 section "【6】判定命中之后、交人之前有变化 → 重判拦住，本轮什么都不写"
 # 第 2 次读（= 交人前的重判）之前改掉 GitHub 上的状态
@@ -366,7 +378,6 @@ chk "  → 下一轮交人，列出文件" "$(has_label pending/human)/$(comment
 
 # ─────────────────────────────────────────────────────────────────────────
 section "【8】文档里给维护者照抄的配置行：两份文档一致，每一行都是 daemon 认得的写法"
-ex_of() { sed -n '/<!-- autopilot-human-paths:examples:begin -->/,/<!-- autopilot-human-paths:examples:end -->/p' "$1" | grep -E '^AUTOPILOT_HUMAN_PATHS='; }
 EX_EN=$(ex_of "$REPO_DIR/docs/operations.md"); EX_ZH=$(ex_of "$REPO_DIR/docs/operations.zh.md")
 chk "两份文档的示例行一致，且至少有 3 行" "$([ -n "$EX_EN" ] && [ "$EX_EN" = "$EX_ZH" ] && [ "$(printf '%s\n' "$EX_EN" | wc -l)" -ge 3 ] && echo yes || echo no)" yes
 while IFS= read -r line; do
@@ -520,6 +531,9 @@ fresh "$ON" 'AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="off"'; happy; files "$T_ONLY"; 
 chk "到达性 · 开关 off：只改测试文件也交人，说明列出测试文件" "$(merged)/$(has_label pending/human)/$(comments_with '.agents/skills/x/scripts/a.test.mjs')" "0/yes/1"
 chk "模板里这一项是 on" "$(grep -cE '^AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="on"$' "$REPO_DIR/cavil-loop.config.example")" 1
 
+fi
+
+if part_on 3; then
 # ─────────────────────────────────────────────────────────────────────────
 section "【11】钩子调用的清单外文件（GitHub#560）：验算命令和真实合并检查逐个对拍；文档命令照字面跑"
 CHECK="$SCRIPTS/human-paths-check.sh"
@@ -832,6 +846,8 @@ done <<CASES
 {"$LN": 0, "$LC": 0}|全空
 {}|全不存在
 CASES
+
+fi
 
 echo
 compat_summary
