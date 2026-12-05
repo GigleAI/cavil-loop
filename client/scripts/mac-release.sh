@@ -36,6 +36,15 @@
 # Notarization waits at most NOTARY_TIMEOUT_SECS (default 3600), then the round fails and the next
 # one starts over.
 #
+# Disk: a build needs ~10 GB on the way (three Rust targets, the dmgs, the ipa). Once it holds the
+# checkout lock, every round first removes this crate's own build units older than two days from every
+# Rust target directory and keeps the last five ipa files (prune_target; again after each build), and
+# each build drops the debug build's incremental data (a new version every build: never reused). Then,
+# below MIN_FREE_GB free (default 12) on the disk of WORK_DIR, it removes the whole debug target (only
+# the update check's test build uses it; rebuilt next time); still below, the round builds nothing,
+# says so in the log and as a skipped status on GitHub, and the next round looks again. Free space
+# that cannot be read means no check: the round goes on as it would without one.
+#
 # The scheduled job runs `mac-release.sh launch` (GitHub#826): the installed copy only fetches main
 # into a bare clone of its own ($WORK_DIR/launcher: fetched, never checked out — the build checkout
 # a running round uses is never touched), takes main's mac-release.sh and mac-status.mjs from it
@@ -89,6 +98,7 @@
 #                         round starts (the next one tries again), so two builds never share the Mac
 #   INTERVAL=600          seconds between rounds (install)
 #   NOTARY_TIMEOUT_SECS=3600   the longest one notarization may wait
+#   MIN_FREE_GB=12        below this many GB free (after the clean-up above) a round builds nothing
 # Every secret file must be mode 0600 and owned by this user, or nothing starts. No secret is ever
 # printed: the token reaches only the publish step (never npm ci or the build), the update key only
 # the build step.
@@ -173,16 +183,22 @@ busy_job() {
   return 1
 }
 
-# Every build stamps a new version, so the client crate gets new build units in each target
-# (~50 MB release, ~130 MB debug) and cargo never removes the old ones: 100+ per target within a
-# week. Keep the units of the last two days; a missing unit is only rebuilt.
+# Every build stamps a new version, and the version is part of the hash cargo puts on this crate's own
+# units, so each build adds a new set to every target directory (target/<profile> and
+# target/<triple>/<profile>): build/cavil-loop-client-<hash> (the build script and its output),
+# .fingerprint/cavil-loop-client-<hash>, deps/{lib,}cavil_loop_client{,_lib}-<hash>.* (~50 MB a set in
+# release, ~130 MB in debug). Cargo never removes the old ones: 100+ sets per target within a week.
+# Remove this crate's units older than two days; other crates' units stay (they are reused), and a
+# unit removed too early is only rebuilt.
 prune_target() {
-  local d
-  for d in "$WORK_DIR/repo/client/src-tauri/target"/*/build/cavil-loop-client "$WORK_DIR/repo/client/src-tauri/target"/*/*/build/cavil-loop-client; do
-    [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {} +
+  local p
+  for p in "$WORK_DIR/repo/client/src-tauri/target"/*/ "$WORK_DIR/repo/client/src-tauri/target"/*/*/; do
+    [ -d "${p}build" ] || continue
+    find "${p}build" "${p}.fingerprint" -mindepth 1 -maxdepth 1 -name 'cavil-loop-client-*' -mtime +2 -exec rm -rf {} + 2>/dev/null || true
+    find "${p}deps" -mindepth 1 -maxdepth 1 \( -name 'cavil_loop_client-*' -o -name 'cavil_loop_client_lib-*' -o -name 'libcavil_loop_client_lib-*' \) \
+      -mtime +2 -exec rm -rf {} + 2>/dev/null || true
   done
-  # the ipa copies: the last five
-  # (no ipa yet: ls fails, and under pipefail that must not end the round)
+  # the ipa copies: the last five (no ipa yet: ls fails, and under pipefail that must not end the round)
   { ls -t "$WORK_DIR/ios"/*.ipa 2>/dev/null || true; } | tail -n +6 | while read -r f; do rm -f "$f"; done
   return 0
 }
@@ -757,5 +773,5 @@ case "$cmd" in
     launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E 'state|last exit' || echo "$LABEL not loaded"
     ls -t "$WORK_DIR/log/"20*.log 2>/dev/null | head -1 | xargs -I{} tail -20 {}
     ;;
-  *) sed -n '2,102p' "$0"; exit 2 ;;
+  *) awk 'NR > 1 && /^set -euo pipefail/ { exit } NR > 1' "$0"; exit 2 ;;
 esac
