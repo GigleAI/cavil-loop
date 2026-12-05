@@ -1705,6 +1705,10 @@ section has no record), how many deliveries and reviews it holds, and the last s
   (the merge check only accepts the test record in a comment created after the review was dispatched), daemon
   comments, waiting-on-prerequisite notes. A new comment by anyone in between ends the record; the next delivery
   starts a new one
+- **Long raw text goes in attachments**: text too long for a section (a full test log, a SQL script) is posted
+  first as a separate attachment comment through the same command (`attach`), then the section follows. Attachments
+  from the loop's write account do not end the record and are not deliveries; the same text posted as a plain
+  comment does end it
 - **Only the loop edits it**: the record is written and edited only by the loop's write account; no other comment
   is ever edited. Reply and tick boxes in the hand-off comments, not in the record. Editing a record is not
   protected against: a human edit can be overwritten by the next section
@@ -1713,10 +1717,10 @@ section has no record), how many deliveries and reviews it holds, and the last s
 
 <details><summary>Commands and the checks before every write</summary>
 
-Agents run `round-log.sh post` / `show` through the durable entry
+Agents run `round-log.sh post` / `attach` / `show` through the durable entry
 `~/.agents/releases/cavil-loop/entrypoints/round-log.sh`.
 
-- Before every write the target is re-read (open, still `doing/agent`, no `pending/human` / waiting / `pending/merge` / `pending/PR` label, PR not merged, same base branch and source, head commit equal to
+- Before every write (`attach` included) the target is re-read (open, still `doing/agent`, no `pending/human` / waiting / `pending/merge` / `pending/PR` label, PR not merged, same base branch and source, head commit equal to
   the delivery's). State and labels are checked on every response read — the issue and then the PR on a PR, the issue again after the linked-PR list on an issue — and a missing or unrecognised field means nothing is written. An edit that fails or times out is replaced by a complete new record carrying the same section id;
   readers and statistics count a section once.
 - On a PR the caller must pass the commit and base branch the delivery was made against (`--basis` / `--base`; `--source` for a PR from another repository) — the command never takes its own first read as the baseline and refuses without them. A missing `--basis` / `--base` is a usage error (exit 64): the agent completes the call, and never falls back to a plain comment.

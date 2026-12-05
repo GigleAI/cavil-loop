@@ -58,7 +58,7 @@ documents the same idea is "core outside, details folded" ([docs/AGENTS.md](docs
 │   ├── _outsider.sh               ← Comments by outside accounts on autopilot items: one scan used by the read command, the pre-dispatch check and the merge permit (GitHub#391)
 │   ├── outsider_content.py        ← Its text side: strip links / code / hidden text, fingerprints, the per-version records, the screening cache, the agent's view
 │   ├── outsider-read.sh           ← The read command a worker / reviewer uses on an autopilot item instead of `gh … --comments` (GitHub#391)
-│   ├── round-log.sh / round_log.py ← The round log: agent-to-agent rounds in one comment, one folded section each titled ⏱️ time · role · first line (GitHub#610 / #651)
+│   ├── round-log.sh / round_log.py ← The round log: agent-to-agent rounds in one comment, one folded section each titled ⏱️ time · role · first line (GitHub#610 / #651); `attach` posts raw text too long for a section as a separate comment that does not end the record (GitHub#830)
 │   ├── feedback-fingerprint.sh    ← The answer record for question-only rounds: snapshot what the answer saw, compare on hand-back (GitHub#614)
 │   ├── feedback_fingerprint.py    ← Its rules: which feedback counts, the one record format, the resume / new-feedback / need-continue verdict
 │   ├── _step.sh                   ← Result protocol + retries shared by the three step scripts below (GitHub#599)

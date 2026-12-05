@@ -4,7 +4,13 @@
 #
 #   bash round-log.sh --config <项目配置> post <编号> --role worker|review --to <翻到的标签> --body <文件>
 #                     [--full <文件>] [--of <所审的节>] [--basis <本次交付依据的 PR 提交>]
+#   bash round-log.sh --config <项目配置> attach <编号> --body <文件> [--basis <提交> --base <目标分支>] [--source <仓库>]
 #   bash round-log.sh --config <项目配置> show <编号> [--all]
+#
+# attach（GitHub#830）：一节放不下的大段原文（完整测试日志、SQL 原文……）先用它单独发成一条「附件」评论，再 post。
+#   附件不打断往返记录（记录之后只有附件时下一节照样追加进去），也不算交付（复审的 --of 不会指到它）。
+#   写之前做和 post 一样的目标核对；结果码沿用下表：written / expired / unknown / failed；rejected = 开关关着或
+#   正文里有记录标记（照现在单独发）；usage = 缺参数、整条超过一条评论放得下的长度（拆成几份分别 attach）。
 #
 # post 的结果写在最后一行 RESULT=…，退出码与它一一对应（agent 只照这张表做）：
 #   0 RESULT=written   已写入（MODE=append 追加到现有记录 / new 新开一条 / fallback 改写不成、另起一条完整的新记录）
@@ -46,7 +52,7 @@
 set -uo pipefail
 
 # 用法不对（含 PR 上缺本次依据）≠ 拒收：拒收（2）是「这条照现在单独发」，用法不对（64）是「改好参数重跑，改不好就什么都不发」
-usage() { echo "RESULT=usage"; echo "用法: round-log.sh --config <项目配置> post|show <编号> …" >&2; exit 64; }
+usage() { echo "RESULT=usage"; echo "用法: round-log.sh --config <项目配置> post|attach|show <编号> …" >&2; exit 64; }
 
 CFG=""
 [ "${1:-}" = --config ] && { CFG="${2:-}"; shift 2 || usage; }
@@ -114,9 +120,19 @@ if [ "$CMD" = show ]; then
         | python3 "$RL_PY" show || rc=$?
     exit "$rc"
 fi
-[ "$CMD" = post ] || usage
+case "$CMD" in post|attach) ;; *) usage ;; esac
+
+# ── attach 的参数（目标核对在下面和 post 共用）───────────────────────────────
+if [ "$CMD" = attach ]; then
+    [ -z "$ROLE$TO$FULL_F$OF" ] || usage
+    [ -n "$BODY_F" ] && [ -f "$BODY_F" ] || usage
+    round_log_enabled || finish 2 rejected "本项目没开往返记录（ENABLE_ROUND_LOG），照现在单独发评论"
+    me=$(write_identity_login)
+    [ -n "$me" ] || finish 4 unknown "读不到 loop 写评论账号是谁"
+fi
 
 # ── post ──────────────────────────────────────────────────────────────────────
+if [ "$CMD" = post ]; then
 case "$ROLE" in worker|review) ;; *) usage ;; esac
 [ -n "$BODY_F" ] && [ -f "$BODY_F" ] || usage
 [ -z "$FULL_F" ] || [ -f "$FULL_F" ] || usage
@@ -133,6 +149,7 @@ done
 
 me=$(write_identity_login)
 [ -n "$me" ] || finish 4 unknown "读不到 loop 写评论账号是谁"
+fi
 
 # 一份 issue / PR 响应里的「还归不归这次派工」：打开、挂着派工中标签、没有交人 / 等前置 / 合并 / 转 PR 这类
 # 别人已接手的标签。issue 响应和 PR 响应各自都要过这一关：两次读之间维护者可能关掉条目或改了标签，
@@ -198,6 +215,26 @@ rl_gate() {   # 每一次写之前都跑；不通过就按结果收尾
         *) finish 4 unknown "目标状态读不到" ;;
     esac
 }
+
+# ── attach：拼好整条附件（拒收 / 太长在任何写之前判），写前核对，发一条新评论 ─────────────────
+if [ "$CMD" = attach ]; then
+    plan_rc=0
+    jq -n -c --rawfile body "$BODY_F" '{body: $body}' > "$TMPD/att-in.json" || finish 6 failed "整理不了输入"
+    python3 "$RL_PY" attach < "$TMPD/att-in.json" > "$TMPD/att.json" || plan_rc=$?
+    case "$plan_rc" in
+        0) ;;
+        3) finish 2 rejected "$(head -c 300 "$TMPD/att.json")；照现在单独发" ;;
+        8) finish 64 usage "$(head -c 300 "$TMPD/att.json")" ;;
+        *) finish 6 failed "附件没拼出来（退出码 ${plan_rc}）" ;;
+    esac
+    rl_gate
+    out=$(gh_write api -X POST "repos/$REPO/issues/$NUM/comments" --input "$TMPD/att.json" 2>/dev/null) \
+        || finish 6 failed "附件发不出去"
+    url=$(printf '%s' "$out" | jq -r '.html_url // empty' 2>/dev/null)
+    [ -n "$url" ] || finish 6 failed "发附件后没拿到它的地址（可能已经发出，照发评论失败处理）"
+    echo "URL=$url"
+    finish 0 written
+fi
 
 rl_gate
 rl_read_comments "$TMPD/c.json" || finish 5 unreadable "评论读不全"
