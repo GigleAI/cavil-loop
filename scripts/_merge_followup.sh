@@ -370,20 +370,23 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
         printf '%s' "$labs" | jq -e --argjson f "$flows" 'any(.[]; . as $l | $f | index($l))' >/dev/null 2>&1 && sup=true
     fi
     # Execution evidence belongs to an exact action of one PR, not to the issue's closure.
-    # Read it afresh on both pre-write passes; failed reads leave the original reminder intact.
+    # Read it afresh on both pre-write passes. A comment list or a permission that cannot be read is
+    # "unknown", not "no acknowledgement": the whole conclusion fails this round (retried like every other
+    # read here), so a later round can never post a checklist that silently drops a confirmed action.
     cp "$d/recs" "$d/unconfirmed-recs" || return 1
     for pr in $(jq -r '.[] | select(.s == "list" and .ended != "yes") | .pr' "$d/unconfirmed-recs"); do
-        if ! gh api --paginate --slurp "repos/$REPO/issues/$pr/comments" > "$d/cpages" 2>/dev/null \
-           || ! jq -ce '[.[] | if type == "array" then .[] else error("page") end]' "$d/cpages" > "$d/comments" 2>/dev/null; then
-            continue
-        fi
+        gh api --paginate --slurp "repos/$REPO/issues/$pr/comments" > "$d/cpages" 2>/dev/null || return 1
+        jq -ce '[.[] | if type == "array" then .[] else error("page") end]' "$d/cpages" > "$d/comments" 2>/dev/null || return 1
         writers='{}'
+        # Only authors of an 已执行 reply need a permission lookup; everyone else cannot confirm anything.
         while IFS=$'\t' read -r login atype; do
             [ -n "$login" ] || continue
             rc=0; repo_maintainer_check "$login" "$atype" || rc=$?
+            [ "$rc" = 2 ] && return 1
             writers=$(printf '%s' "$writers" | jq -c --arg l "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" --arg r "$rc" \
                 '.[$l] = ($r == "0")')
-        done < <(jq -r '[.[] | select(.user.type == "User") | "\(.user.login)\t\(.user.type)"] | unique[]' "$d/comments")
+        done < <(jq -r '[.[] | select(.user.type == "User" and ((.body // "") | test("^\\s*已执行[：:]")))
+                          | "\(.user.login)\t\(.user.type)"] | unique[]' "$d/comments")
         printf '%s' "$writers" > "$d/writers" || return 1
         jq -cn --slurpfile r "$d/unconfirmed-recs" --slurpfile c "$d/comments" --arg p "$pr" \
             --slurpfile w "$d/writers" --argjson b "$MF_BOTS_JSON" \

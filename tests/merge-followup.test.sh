@@ -624,6 +624,26 @@ chk "用户验收仍列出、issue 未关闭" "$(has "$c" '请用户验收并关
 tick
 chk "带确认的清单同样不重发" "$(comments_of 380)" 1
 
+echo "㊴ 执行确认读不到（PR 评论读失败 / 回复人的权限查不清）= 不知道，本轮不交接；读回来后带着确认交接"
+for mode in comments perm; do
+    fresh
+    mkissue 390 "pending/PR" open
+    mkmerged 391 feature/issue-390 "Refs #390"$'\n\n'"$ACKLIST" 2026-03-01T10:00:00Z ""
+    jset comments.json '."391" = [{id:910, body:"看起来不错", user:{login:"bystander",type:"User"},
+        created_at:"2026-03-01T09:00:00Z", updated_at:"2026-03-01T09:00:00Z", html_url:"https://github.com/example/mf/pull/391#issuecomment-910"},
+        {id:911, body:"已执行：`migration.sql`", user:{login:"maint",type:"User"},
+        created_at:"2026-03-01T09:59:54Z", updated_at:"2026-03-01T09:59:54Z", html_url:"https://github.com/example/mf/pull/391#issuecomment-911"}]'
+    if [ "$mode" = comments ]; then touch "$GD/F_issues_391_comments"; else jset perms.json '.maint = "weird"'; fi
+    tick
+    chk "$mode 读不到：不发清单、记一次没交接成" "$(comments_of 390)/$(jq -r '.merge_followup.targets["390"].tries // 0' "$STATE")" "0/1"
+    chk "$mode 读不到：这一轮确实读过 PR 评论" "$(grep -c 'issues/391/comments' "$CALLS" | awk '{print ($1 > 0) ? "read" : "none"}')" read
+    rm -f "$GD/F_issues_391_comments"; jset perms.json '.maint = "admin"'
+    tick
+    c=$(last_comment 390)
+    chk "$mode 读回来：清单带着确认发出，只此一条" "$(comments_of 390)/$(has "$c" 'pull/391#issuecomment-911')" 1/yes
+    chk "$mode 读回来：只给「已执行」回复的作者查权限" "$(grep -c 'collaborators/bystander' "$CALLS")/$(grep -c 'collaborators/maint' "$CALLS" | awk '{print ($1 > 0) ? "asked" : "none"}')" 0/asked
+done
+
 # The real incident is deliberately ambiguous: one bare reply after migration + verify + acceptance.
 if python3 -B - "$REPO_DIR" <<'PYTEST'
 import copy
