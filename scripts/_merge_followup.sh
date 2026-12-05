@@ -384,9 +384,10 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
             writers=$(printf '%s' "$writers" | jq -c --arg l "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" --arg r "$rc" \
                 '.[$l] = ($r == "0")')
         done < <(jq -r '[.[] | select(.user.type == "User") | "\(.user.login)\t\(.user.type)"] | unique[]' "$d/comments")
+        printf '%s' "$writers" > "$d/writers" || return 1
         jq -cn --slurpfile r "$d/unconfirmed-recs" --slurpfile c "$d/comments" --arg p "$pr" \
-            --argjson w "$writers" --argjson b "$MF_BOTS_JSON" \
-            '{record: ($r[0][] | select(.pr == $p)), comments: $c[0], writers: $w, bots: $b}' \
+            --slurpfile w "$d/writers" --argjson b "$MF_BOTS_JSON" \
+            '{record: ($r[0][] | select(.pr == $p)), comments: $c[0], writers: $w[0], bots: $b}' \
             | python3 -B "$MERGE_FOLLOWUP_PY" confirmations > "$d/confirmed" || return 1
         jq -c --arg p "$pr" --slurpfile c "$d/confirmed" \
             'map(if .pr == $p and $c[0] != {} then .confirmations = $c[0] else . end)' "$d/recs" > "$d/recs2" \

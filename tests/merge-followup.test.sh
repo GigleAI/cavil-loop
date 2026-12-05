@@ -649,14 +649,14 @@ assert "✅" not in section and c["html_url"] in section
 c["body"] = "已执行：" + mf._field(item, "做什么")
 assert mf.confirmations(d)["0"][0]["full"] is True
 for body in ("已执行", "> 已执行：" + mf._field(item, "做什么"),
-             "```\n已执行：`supabase/migrations/pr1985.sql`\n```", "已执行：其他任务"):
+             "```\n已执行：`supabase/migrations/pr1985.sql`\n```", "已执行：其他任务", "已执行：\n`supabase/migrations/pr1985.sql`"):
     c["body"] = body
     assert mf.confirmations(d) == {}, body
 c["body"] = "已执行：`supabase/migrations/pr1985.sql`"
 for key, value in (("writers", {"owner": False}), ("writers", {}), ("bots", ["owner"])):
     changed = dict(d, **{key: value})
     assert mf.confirmations(changed) == {}
-for key, value in (("updated_at", "2026-12-05T05:39:11Z"), ("html_url", ""),
+for key, value in (("updated_at", "2026-12-05T05:39:11Z"), ("html_url", ""), ("user", None),
                    ("user", dict(login="owner", type="Bot"))):
     changed = dict(d, comments=[dict(c, **{key: value})])
     assert mf.confirmations(changed) == {}

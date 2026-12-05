@@ -163,9 +163,9 @@ def confirmations(d):
     files = [re.findall(r"`([^`\n]+)`", a) for a in actions]
     bots = {x.lower() for x in d.get("bots", [])}
     for c in d.get("comments", []):
-        who = (c.get("user", {}).get("login") or "").lower()
+        who = ((c.get("user") or {}).get("login") or "").lower()
         at, edited = c.get("created_at", ""), c.get("updated_at", "")
-        if (not who or who in bots or c.get("user", {}).get("type") != "User"
+        if (not who or who in bots or (c.get("user") or {}).get("type") != "User"
                 or d.get("writers", {}).get(who) is not True
                 or not at or not edited or edited < at or edited >= rec.get("merged_at", "")
                 or at >= rec.get("merged_at", "") or not c.get("html_url")):
