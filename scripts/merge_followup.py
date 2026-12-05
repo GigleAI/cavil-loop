@@ -15,6 +15,7 @@
 #   parse <body> <marks> <section>   the one reading of a body → {s, items, raw}
 #                                    s = list (valid list) | none (explicitly nothing) | silent (no marker) | bad
 #   conclude  (stdin JSON)           the shared conclusion of one target + its fingerprint + the comment text
+#   confirmations (stdin JSON)       exact action/file execution evidence from trusted pre-merge PR replies
 #   ended     (stdin JSON)           which records ended (a maintainer closed the target after that PR's merge)
 #   notice    (stdin JSON)           the bot's result comment for one PR (table 2), from the same conclusion
 #
@@ -148,6 +149,44 @@ def fingerprint(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
+def confirmations(d):
+    """Exact, standalone acknowledgements on this PR, by a human with write access.
+
+    Never infer scope from proximity: a bare 已执行 can follow several SQL steps.
+    File acknowledgements annotate only that file, never verification or the whole item.
+    """
+    rec = d["record"]
+    result = {}
+    if rec.get("s") != "list":
+        return result
+    actions = [_field(it, "做什么") for it in rec["items"]]
+    files = [re.findall(r"`([^`\n]+)`", a) for a in actions]
+    bots = {x.lower() for x in d.get("bots", [])}
+    for c in d.get("comments", []):
+        who = (c.get("user", {}).get("login") or "").lower()
+        at, edited = c.get("created_at", ""), c.get("updated_at", "")
+        if (not who or who in bots or c.get("user", {}).get("type") != "User"
+                or d.get("writers", {}).get(who) is not True
+                or not at or not edited or edited < at or edited >= rec.get("merged_at", "")
+                or at >= rec.get("merged_at", "") or not c.get("html_url")):
+            continue
+        match = re.fullmatch(r"已执行[：:][ \t]*(\S[^\n]*)", c.get("body", "").strip())
+        if not match:
+            continue
+        action = match[1].strip()
+        full = [i for i, a in enumerate(actions) if a == action]
+        path = action[1:-1] if action.startswith("`") and action.endswith("`") else ""
+        partial = [i for i, fs in enumerate(files) if path and path in fs]
+        candidates = full or partial
+        if len(candidates) != 1:
+            continue
+        i = candidates[0]
+        evidence = {"url": c["html_url"], "action": action, "full": bool(full)}
+        if evidence not in result.setdefault(str(i), []):
+            result[str(i)].append(evidence)
+    return result
+
+
 def _section(rec):
     """one PR's section of the checklist comment"""
     pr = rec["pr"]
@@ -162,7 +201,15 @@ def _section(rec):
     if rec.get("body") == "pending":
         text = "正文读不到，有没有待办无法确认。完整正文见 PR #%s，请核对。" % pr
     elif rec["s"] == "list":
-        text = "\n".join("%d. %s" % (i, it) for i, it in enumerate(rec["items"], 1))
+        parts = []
+        for i, it in enumerate(rec["items"]):
+            evidence = (rec.get("confirmations") or {}).get(str(i), [])
+            full = any(e["full"] for e in evidence)
+            parts.append("%d. %s%s" % (i + 1, "执行已确认（结果待核实）：" if full else "", it))
+            for e in evidence:
+                parts.append("   - 维护者[确认执行](%s)：%s%s" % (
+                    e["url"], e["action"], "" if e["full"] else "；仅确认此动作，其余步骤与核验仍待确认"))
+        text = "\n".join(parts)
     else:
         text = ("⚠️ 待办的写法不对，下面照搬正文里相关的原文，请人核实：\n\n```text\n%s\n```\n\n"
                 "完整正文见 PR #%s，请核对是否还有未列出的待办。") % (rec.get("raw", "").replace("```", "ˋˋˋ"), pr)
@@ -233,6 +280,8 @@ def conclude(d):
                 % (where, L["agent"]))
     if d.get("superseded"):
         todo += "（%s已挂着新一轮的流程标签，daemon 这次不动它的标签。）" % where
+    if any(r.get("confirmations") for r in fu):
+        todo += " 已确认执行的动作无需重做；其余步骤、核验结果和用户验收仍需确认。"
     lines.append(todo)
     if fu:
         lines.append("")
@@ -246,7 +295,8 @@ def conclude(d):
     covers = sorted({int(r["pr"]) for r in recs})
     conc = {"target": str(tgt), "kind": kind, "state": st, "cell": cell, "superseded": bool(d.get("superseded")),
             "reminder": reminder, "covers": covers,
-            "fu": [{k: r.get(k) for k in ("pr", "s", "items", "raw", "body", "ended", "merged_at", "cleanup_skipped", "fb_note")}
+            "fu": [{k: r.get(k) for k in ("pr", "s", "items", "raw", "body", "ended", "merged_at", "cleanup_skipped", "fb_note")
+                         + (("confirmations",) if r.get("confirmations") else ())}
                    for r in fu],
             "newest": str(d["newest"]), "ap": ap or None}
     fp = fingerprint(conc)
@@ -348,11 +398,11 @@ def main(argv):
             section = f.read()
         print(json.dumps(parse(body, marks, section), ensure_ascii=False))
         return 0
-    if cmd in ("conclude", "ended", "notice"):
+    if cmd in ("conclude", "ended", "notice", "confirmations"):
         d = json.load(sys.stdin)
-        print(json.dumps({"conclude": conclude, "ended": ended, "notice": notice}[cmd](d), ensure_ascii=False))
+        print(json.dumps({"conclude": conclude, "ended": ended, "notice": notice, "confirmations": confirmations}[cmd](d), ensure_ascii=False))
         return 0
-    sys.stderr.write("usage: merge_followup.py parse|conclude|ended|notice\n")
+    sys.stderr.write("usage: merge_followup.py parse|conclude|ended|notice|confirmations\n")
     return 64
 
 

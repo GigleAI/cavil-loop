@@ -67,6 +67,12 @@ A PR body says what still has to happen after the merge — a data migration aft
 
 or a single line `<!-- merge-followup:none -->` when nothing is left. Workers are told to write it on every PR and reviewers check it. After the merge the daemon posts **one** comment on the issue the PR belongs to (on the PR itself when it belongs to no issue), listing every follow-up of that issue that has not ended, and hands it to a human (`pending/human`; a closed issue gets `Done` plus `pending/human` as a reminder). A follow-up ends only when a maintainer closes the issue by hand after that PR's merge — being closed by the merge itself does not count. The external requester bot is told "需求已完成" only when the evidence says nothing is left; otherwise it is told the request still has follow-ups, or that a maintainer will confirm.
 
+<details><summary>Details: carry execution acknowledgements into the reminder</summary>
+
+Before merging, a human with write access can comment on the PR with a single line `已执行：<exact 做什么 text>` or `已执行：` followed by one exact backtick-quoted file path from that action. The reminder carries that acknowledgement and its source link forward for that task only; a file acknowledgement leaves the other steps and verification pending. A bare `已执行`, quoted text, bots, untrusted authors and replies edited after the merge do not confirm a task. These acknowledgements record execution, not successful verification, and do not replace user acceptance or the maintainer closing the issue.
+
+</details>
+
 | What the merged PR's body says | Issue still open | Issue closed |
 |---|---|---|
 | Follow-ups listed (or the markers are written wrong — the original text is quoted for a human to check) | Checklist comment, `pending/human` | Checklist comment, `Done` + `pending/human` |
