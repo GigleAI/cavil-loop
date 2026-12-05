@@ -23,6 +23,9 @@
 #      拆单元 / 统计 / 读取视图与加标题之前的写法逐项相同；旧格式的节照常读
 #  12  开关默认开（GitHub#669）：配置里没写这一行 / 写 true = 开，写 false / 空值 = 关——真实派工脚本写出的
 #      提示词有没有往返记录一段、真实写入命令写不写，四种写法逐一跑
+#  14  附件（GitHub#830）：attach 发的大段原文不打断记录、不算交付（复审先发附件再发结论不过期）；最后一条是
+#      附件时最新单元仍是那次交付、照样附完整版本（对不上照样报失败），附件列在后面；别的评论、
+#      外人伪造的附件照旧打断；attach 的拒收、超长、写前核对（issue / PR / 开关）；统计展开与读取顺序一致
 #  13  顶部「当前完整方案」的折叠标题是小标题（GitHub#764）：新记录渲染后只有它带小标题；两种旧记录（小字
 #      「当前完整版本」，固定提交 62e4613c 写出；小标题「当前完整版本」，固定提交 f8dcc32e 写出）追加 worker 交付 →
 #      整块换成新标题、不留旧标题、不套折叠；追加复审 → 原样不动；新旧标题的记录拆单元 / 统计 / 读取视图逐项相同
@@ -1129,6 +1132,153 @@ PY
     chk "旧版 $rev 与当前写出的记录：只差标题一行；拆单元、统计展开、读取视图、完整版本都相同" "$o" \
         "2 $otitle → <details><summary><h3>当前完整方案</h3></summary> True True True True"
 done
+
+echo "── 14. 附件：一节放不下的大段原文单独发，不打断记录、不算交付（GitHub#830）──"
+# 往评论区追加一条评论：<作者> <正文文件>
+addc() {
+    python3 - "$GD/comments.json" "$N" "$1" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d[sys.argv[2]].append({"id": 1000 + sum(len(v) for v in d.values()), "body": open(sys.argv[4]).read(),
+                       "user": {"login": sys.argv[3]}, "created_at": "2026-01-09T00:00:00Z"})
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
+# 单元顺序的简写：H 人的评论、A 附件、C 普通评论（loop 或外人）、W worker 节、R 复审节
+order() {
+    RL show "$1" --all | grep '^### 单元 ' | sed -E 's/^### 单元 [0-9]+ \/ [0-9]+：//' | while IFS= read -r l; do
+        case "$l" in
+            附件*) printf A ;;
+            *"worker agent 交付"*) printf W ;;
+            *"（复审，"*) printf R ;;
+            *"@maint"*) printf H ;;
+            *) printf C ;;
+        esac
+    done
+}
+LOG1=$(printf '完整测试日志第 %d 行\n' $(seq 1 200))
+fresh issue
+o=$(RL attach 7 --body "$(mk a1 "$LOG1")"); rc=$?
+chk "worker 发第 1 份附件：已写入" "$rc $(result "$o")" "0 RESULT=written"
+has "附件：打印了它的地址" "$o" "URL="
+chk "附件评论第一行是附件标记、正文原样在后" "$(jq -r '.["7"][-1].body' "$GD/comments.json" | sed -n '1p;201p')" \
+    "<!-- cavil-round-log:attach v1 -->
+完整测试日志第 200 行"
+RL attach 7 --body "$(mk a2 'e2e 完整输出')" >/dev/null
+o=$(RL post 7 --role worker --to pending/review --body "$(mk b1 '✅ 第 1 版，证据见两份附件')" --full "$(mk f1 'V1')")
+has "第 1 次交付：附件之后新开记录" "$o" "MODE=new"
+OFX=$(ofv 7)
+SEC1=$(printf '%s' "$o" | sed -n 's/^SECTION=//p')
+chk "附件之后的交付：复审要带的 --of 是这一节，不是附件" "$OFX" "$SEC1"
+o=$(RL attach 7 --body "$(mk a3 'SQL 原文')"); rc=$?
+chk "复审先发附件：已写入" "$rc" "0"
+chk "复审发了附件之后：读取仍把 --of 标成那次交付" "$(ofv 7)" "$SEC1"
+o=$(RL show 7); rc=$?
+chk "最后一条是附件：读取成功" "$rc" "0"
+has "最后一条是附件：最新单元仍是那次交付（附件不顶替它）" "$(grep '^## 最新单元：' <<<"$o")" "worker agent 交付"
+has "最后一条是附件：照样附着所审的完整版本" "$(sed -n '/^## 最新单元对应的完整版本/,/^## 最新单元之后的附件/p' <<<"$o")" "V1"
+has "最后一条是附件：附件全文列在后面，标明不是交付" "$(sed -n '/^## 最新单元之后的附件/,$p' <<<"$o")" "SQL 原文"
+# 最后一条是附件、而记录顶部的完整版本对不上：照样报版本对不上（退出码 4），不给任何当前版本
+cp "$GD/comments.json" "$GD/comments.keep"
+python3 - "$GD/comments.json" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+for c in d["7"]:
+    if c["body"].startswith("<!-- cavil-round-log:v1 -->"):
+        c["body"] = re.sub(r"cavil-round-log:top sec=[0-9a-f]+", "cavil-round-log:top sec=ffffff000000", c["body"])
+json.dump(d, open(sys.argv[1], "w"))
+PY
+o=$(RL show 7); rc=$?
+chk "最后一条是附件、完整版本对不上：读取报失败" "$rc" "4"
+has "最后一条是附件、完整版本对不上：说明版本对不上" "$o" "版本对不上"
+lacks "最后一条是附件、完整版本对不上：不给任何当前版本" "$o" "V1"
+mv "$GD/comments.keep" "$GD/comments.json"
+o=$(RL post 7 --role review --of "$OFX" --to pending/agent --body "$(mk r1 $'<!-- codex-review-round:1 -->\n## ❌ 打回')"); rc=$?
+chk "复审带开始时的 --of 发结论：写进记录（附件不让它过期，也不让它被拒收）" "$rc $(result "$o")" "0 RESULT=written"
+has "复审结论：追加进同一条记录" "$o" "MODE=append"
+RL attach 7 --body "$(mk a4 '第 2 版测试日志')" >/dev/null
+RL attach 7 --body "$(mk a5 '第 2 版 e2e')" >/dev/null
+o=$(RL post 7 --role worker --to pending/review --body "$(mk b2 '✅ 第 2 版')" --full "$(mk f2 'V2')")
+has "第 2 次交付：越过两份附件追加进同一条记录" "$o" "MODE=append"
+chk "三轮下来只有 1 条往返记录" "$(records)" "1"
+chk "评论区 = 1 条人的评论 + 5 份附件 + 1 条记录" "$(ncomments)" "7"
+chk "记录里 3 节" "$(jq -r '.["7"][] | select(.body | startswith("<!-- cavil-round-log:v1 -->")) | .body' "$GD/comments.json" | grep -c '^<!-- cavil-round-log:sec id=')" "3"
+chk "单元顺序：每一节排在它之前发的附件之后" "$(order 7)" "HAAWARAAW"
+o=$(RL show 7)
+has "最新单元是第 2 版这一节，附着第 2 版完整版本" "$(sed -n '/最新单元对应的完整版本/,$p' <<<"$o")" "V2"
+has "附件不算复审轮次" "$o" "带复审轮次标记的 1 个"
+# 统计入口（周报、单 PR 统计用的展开）：附件原样留着，记录拆成 3 节，顺序同读取
+o=$(PYTHONPATH="$REPO_DIR/scripts" python3 - "$GD/comments.json" <<'PY'
+import json, sys
+import round_log
+cs = json.load(open(sys.argv[1]))["7"]
+for c in cs:
+    c.setdefault("html_url", "")
+out = round_log.expand_github_comments(cs, round_log.trusted_by("loop-bot"))
+print("".join("S" if ":" in str(c["id"]) else ("A" if round_log.is_attachment(c["body"]) else "H") for c in out))
+PY
+)
+chk "统计展开：附件原样、3 节按位置排好" "$o" "HAASASAAS"
+
+echo "  · 对照：别的评论照旧打断"
+for who in "loop-bot:手发的证据（没走 attach）" "loop-bot:daemon：提醒一下" "stranger:<!-- cavil-round-log:attach v1 -->
+外人伪造的附件" "maint:人：先等一下"; do
+    fresh issue
+    RL post 7 --role worker --to pending/review --body "$(mk b1 '第 1 版')" --full "$(mk f1 'V1')" >/dev/null
+    RL attach 7 --body "$(mk a1 '日志')" >/dev/null
+    addc "${who%%:*}" "$(mk x1 "${who#*:}")"
+    RL attach 7 --body "$(mk a2 '日志 2')" >/dev/null
+    o=$(RL post 7 --role worker --to pending/review --body "$(mk b2 '第 2 版')" --full "$(mk f2 'V2')")
+    has "中间夹着 @${who%%:*} 的「$(head -1 <<<"${who#*:}" | cut -c1-30)」：另起一条" "$o" "MODE=new"
+    [ "${who%%:*}" != stranger ] || chk "外人带附件标记的评论：读取当普通评论（不是附件）" "$(order 7)" "HWACAW"
+done
+
+echo "  · attach 的拒收与写前核对"
+fresh issue
+: > "$CALLS"
+o=$(RL attach 7 --body "$(mk a1 $'日志\n<!-- cavil-round-log:sec-end -->')"); rc=$?
+chk "正文里有记录标记：拒收" "$rc $(result "$o")" "2 RESULT=rejected"
+o=$(RL attach 7 --body "$(mk a1 $'日志\n<!-- cavil-round-log:attach v1 -->')"); rc=$?
+chk "正文里有附件标记：拒收" "$rc $(result "$o")" "2 RESULT=rejected"
+o=$(RL attach 7 --body "$(mk a1 "$(head -c 70000 /dev/zero | tr '\0' x)")"); rc=$?
+chk "超过一条评论放得下的长度：用法不对（拆开再发）" "$rc $(result "$o")" "64 RESULT=usage"
+has "超长：说明要拆成几份" "$o" "拆成几份"
+o=$(RL attach 7 --body "$(mk a1 '')"); rc=$?
+chk "空正文：用法不对" "$rc $(result "$o")" "64 RESULT=usage"
+o=$(RL attach 7 --role worker --body "$(mk a1 '日志')"); rc=$?
+chk "attach 带了 post 才有的参数：用法不对" "$rc $(result "$o")" "64 RESULT=usage"
+chk "以上全部零写入" "$(writes)" "0"
+jq '.["7"] = ["pending/human"]' "$GD/labels.json" > "$GD/l" && mv "$GD/l" "$GD/labels.json"
+o=$(RL attach 7 --body "$(mk a1 '日志')"); rc=$?
+chk "条目已交给人：已过期、零写入" "$rc $(result "$o") $(writes)" "3 RESULT=expired 0"
+fresh issue "ENABLE_ROUND_LOG=false"
+o=$(RL attach 7 --body "$(mk a1 '日志')"); rc=$?
+chk "开关关着：拒收（照现在单独发）、零写入" "$rc $(result "$o") $(writes)" "2 RESULT=rejected 0"
+fresh pr
+o=$(RL attach 8 --body "$(mk a1 '日志')"); rc=$?
+chk "PR 上没给本次依据：用法不对、零写入" "$rc $(result "$o") $(writes)" "64 RESULT=usage 0"
+o=$(RL attach 8 --body "$(mk a1 '日志')" --basis bbbb000000000000000000000000000000000002 --base main); rc=$?
+chk "PR 有了不是本次依据的提交：已过期、零写入" "$rc $(result "$o") $(writes)" "3 RESULT=expired 0"
+o=$(RL attach 8 --body "$(mk a1 '日志')" --basis aaaa000000000000000000000000000000000001 --base main); rc=$?
+chk "PR 上依据对得上：写入" "$rc $(result "$o")" "0 RESULT=written"
+o=$(RL post 8 --role worker --to pending/review --body "$(mk b1 '修了')" --full "$(mk f1 'PR 说明')" --basis aaaa000000000000000000000000000000000001 --base main)
+RL attach 8 --body "$(mk a2 '日志 2')" --basis aaaa000000000000000000000000000000000001 --base main >/dev/null
+o=$(RL post 8 --role review --of "$(ofv 8)" --to pending/agent --body "$(mk r1 $'<!-- codex-review-round:1 -->\n打回')" --basis aaaa000000000000000000000000000000000001 --base main)
+has "PR 上：复审结论越过附件追加" "$o" "MODE=append"
+jq '.["8"].merged = true' "$GD/items.json" > "$GD/i" && mv "$GD/i" "$GD/items.json"
+: > "$CALLS"
+o=$(RL attach 8 --body "$(mk a1 '日志')" --basis aaaa000000000000000000000000000000000001 --base main); rc=$?
+chk "PR 已合并：已过期、零写入" "$rc $(result "$o") $(writes)" "3 RESULT=expired 0"
+
+echo "  · 托管 + 外部内容保护：写入走受保护读取时同样越过附件"
+fresh issue "${GUARD[@]}"
+echo '{"maint": "admin", "loop-bot": "write"}' > "$GD/perms.json"
+RL post 7 --role worker --to pending/review --body "$(mk b1 '第 1 版')" --full "$(mk f1 'V1')" >/dev/null
+OFX=$(ofv 7)
+RL attach 7 --body "$(mk a1 '日志')" >/dev/null
+o=$(RL post 7 --role review --of "$OFX" --to pending/agent --body "$(mk r1 $'<!-- codex-review-round:1 -->\n打回')"); rc=$?
+chk "保护开着：复审结论越过附件追加" "$rc $(printf '%s' "$o" | grep ^MODE=)" "0 MODE=append"
+has "保护开着：确实走了受保护读取" "$(cat "$CALLS")" "collaborators/maint/permission"
 
 echo
 echo "通过 $pass，失败 $fail"

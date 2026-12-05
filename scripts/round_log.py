@@ -55,7 +55,11 @@
     <!-- cavil-round-log:sec-end -->
     ……更多节……
 
-拆单元：普通评论一条一个单元；往返记录每节一个单元，位置是「紧跟在它追加时评论区最新那条之后」；
+附件（GitHub#830）：一节放不下的大段原文（完整测试日志、SQL 原文……）由写入命令的 attach 单独发成一条评论，
+第一行是 ATTACH 标记。只认 `trusted(login)` 为真的账号发的附件；它不算交付（复审的 --of 不会指到它），也不打断
+往返记录——记录之后只有附件时，下一节照样追加进去（排在附件之后，靠节标记里的 after=）。
+
+拆单元：普通评论一条一个单元（附件也一条一个，kind=attach）；往返记录每节一个单元，位置是「紧跟在它追加时评论区最新那条之后」；
 同一节编号出现多次（改写超时其实成功了、又另起了一条新记录）只留位置靠后的那份（所在评论编号更大）。
 只认 `trusted(login)` 为真的账号写的记录；别的账号带同样标记的评论只当普通评论。
 """
@@ -75,6 +79,10 @@ def _trim(s):
 
 
 HEAD = "<!-- cavil-round-log:v1 -->"
+# 附件评论的第一行（GitHub#830）：只由 attach 写；和记录标记同一个前缀，所以正文里出现它照样拒收
+ATTACH = "<!-- cavil-round-log:attach v1 -->"
+# 一条 GitHub 评论最多 65536 个字符；附件整条（标记 + 正文）留一点余量
+MAX_ATTACH_CHARS = 65000
 TOP_END = "<!-- cavil-round-log:top-end -->"
 SEC_END = "<!-- cavil-round-log:sec-end -->"
 RE_TOP = re.compile(r"^<!-- cavil-round-log:top sec=([0-9a-f]{6,32}) -->$")
@@ -107,6 +115,22 @@ class Superseded(FormatError):
 
 def is_record(body):
     return _trim((body or "").split("\n", 1)[0]) == HEAD
+
+
+def is_attachment(body):
+    return _trim((body or "").replace("\r\n", "\n").split("\n", 1)[0]) == ATTACH
+
+
+def attachment_body(text):
+    """attach 要发的整条评论：标记一行 + 正文原样。正文里有记录 / 附件标记 → FormatError（拒收）；
+    整条超过一条评论放得下的长度 → Usage（拆成几份分别发）。"""
+    check_body(text, "附件正文")
+    if not (text or "").strip():
+        raise Usage("附件正文是空的")
+    out = ATTACH + "\n" + text.strip("\n") + "\n"
+    if len(out) > MAX_ATTACH_CHARS:
+        raise Usage("附件有 %d 字，超过一条评论放得下的 %d 字：拆成几份分别 attach" % (len(out), MAX_ATTACH_CHARS))
+    return out
 
 
 def parse_record(body):
@@ -178,12 +202,31 @@ def units(comments, trusted):
                 if prev is None or prev["id"] < cid:   # 同一节多份：留所在评论编号更大的
                     best[s["sec"]] = u
             continue
-        out.append({"kind": "comment", "id": cid, "author": c.get("author"), "url": c.get("url", ""),
+        tr = _trusted(c, trusted)
+        out.append({"kind": "attach" if tr and is_attachment(c.get("body")) else "comment", "id": cid, "author": c.get("author"), "url": c.get("url", ""),
                     "at": c.get("at", ""), "body": c.get("body") or "", "key": (cid, 0, "", 0, 0),
-                    "_trusted": _trusted(c, trusted)})
+                    "_trusted": tr})
     out.extend(best.values())
     out.sort(key=lambda u: u["key"])
     return out
+
+
+def latest_delivery(us):
+    """最新的一次交付：往返记录里最新的 worker 节，或 loop 账号单独发的评论；附件不算交付（GitHub#830）。
+    → 单元，或 None（线程里还没有任何交付 = 交付就是正文本身）。读取视图标 --of 和写入命令判过期用这同一个挑法。"""
+    for u in reversed(us):
+        if u["kind"] == "section" and u["role"] == "worker":
+            return u
+        if u["kind"] == "comment" and u.get("_trusted"):
+            return u
+    return None
+
+
+def delivery_key(u):
+    """交付在 --of 里的写法：节编号 / comment-<评论编号> / body。"""
+    if u is None:
+        return "body"
+    return u["sec"] if u["kind"] == "section" else "comment-%s" % u["id"]
 
 
 def version_of(unit, all_units):
@@ -215,6 +258,8 @@ def round_mark(body):
 
 
 def desc(u):
+    if u["kind"] == "attach":
+        return "附件 #%s（@%s，%s；一节放不下的原文，不是交付）%s" % (u["id"], u["author"], u["at"], (" " + u["url"]) if u["url"] else "")
     if u["kind"] == "comment":
         return "评论 #%s（@%s，%s）%s" % (u["id"], u["author"], u["at"], (" " + u["url"]) if u["url"] else "")
     who = "worker agent 交付" if u["role"] == "worker" else "复审"
@@ -233,19 +278,18 @@ def render(us, show_all):
         for i, u in enumerate(us, 1):
             lines += ["", "### 单元 %d / %d：%s" % (i, len(us), desc(u)), "", u["body"]]
         lines.append("")
-    last = us[-1]
+    # 最新单元 = 最后一个不是附件的单元（GitHub#830）：附件只是证据，不能顶替交付或复审结论——「最新一条是不是
+    # 复审结论」照它判，完整版本也照它附（读不到同样报版本对不上）；它之后的附件另列在后面
+    k = len(us)
+    while k > 0 and us[k - 1]["kind"] == "attach":
+        k -= 1
+    if k == 0:
+        k = len(us)   # 只有附件：最后一份附件就是最新单元
+    last, trailing = us[k - 1], us[k:]
     lines += ["", "## 最新单元：%s" % desc(last), ""]
     # 复审发结论时要原样带上这个值（--of）：写入命令据它判断这期间有没有新的交付
-    rev = None
-    for u in reversed(us):
-        if u["kind"] == "section" and u["role"] == "worker":
-            rev = u["sec"]
-            break
-        if u["kind"] == "comment" and u.get("_trusted"):
-            rev = "comment-%s" % u["id"]
-            break
-    # 线程里还没有任何交付（agent 的评论或记录里的一节）：所审的交付是正文本身
-    lines += ["（复审对这次交付发结论时，写入命令带上 `--of %s`）" % (rev or "body"), ""]
+    # 线程里还没有任何交付（agent 的评论或记录里的一节）：所审的交付是正文本身；附件不算交付
+    lines += ["（复审对这次交付发结论时，写入命令带上 `--of %s`）" % delivery_key(latest_delivery(us)), ""]
     lines.append(last["body"])
     if last["kind"] == "section":
         v = version_of(last, us)
@@ -253,6 +297,10 @@ def render(us, show_all):
             return ("❌ 版本对不上：最新一节（节 %s）对应的完整版本在记录里找不到。没有输出任何当前版本。"
                     "照读评论失败的规则处理。\n" % last["sec"]), 4
         lines += ["", "## 最新单元对应的完整版本", "", v]
+    if trailing:
+        lines += ["", "## 最新单元之后的附件（%d 份，只是证据，不是交付）" % len(trailing)]
+        for u in trailing:
+            lines += ["", "### %s" % desc(u), "", u["body"]]
     # 复审轮次的材料：只列事实，不替复审算当前轮次——重置点还要看评论的编辑和标签事件，这些不在评论视图里
     # （PR #625 复审第 5 轮）。算作一轮复审的只有两种：往返记录里的复审节、loop 账号写的单独评论，且第一个
     # 非空行整行是轮次标记；别人写的评论一律只当「不是 loop 账号写的评论」列出（可能是重置点），
@@ -446,13 +494,10 @@ def plan(inp):
         #   ③ 所审的那一版之后又有了交付（新的一节，或 loop 账号又单独发了评论），或者它已经找不到 → 过期，不发
         if not of:
             raise Usage("复审要给 --of（读取时最新单元标出的值）")
-        latest = None
-        for u in reversed(us):
-            if (u["kind"] == "section" and u["role"] == "worker") or (u["kind"] == "comment" and u.get("_trusted")):
-                latest = u
-                break
-        # 还没有任何交付（只有正文，如首次开 PR 时交付说明写在 PR 正文里）= 所审的是正文：记作 body
-        latest_key = "body" if latest is None else (latest["sec"] if latest["kind"] == "section" else "comment-%s" % latest["id"])
+        # 还没有任何交付（只有正文，如首次开 PR 时交付说明写在 PR 正文里）= 所审的是正文：记作 body；
+        # 附件不算交付（复审先发附件、再发结论，不让自己的结论过期，GitHub#830）
+        latest = latest_delivery(us)
+        latest_key = delivery_key(latest)
         if latest_key != of:
             raise Superseded("所审的那一版（%s）读取之后已经不是最新的交付（现在是 %s），这条复审结论过期了" % (of, latest_key or "无"))
         if latest is None:
@@ -479,9 +524,18 @@ def plan(inp):
     if len(nb) > cap:
         raise FormatError("这一节加上完整版本超过 %d 字，放不进一条评论" % cap)
     out["new_body"] = nb
-    # 能追加：评论区最新一条就是可信账号写的往返记录（中途有任何新评论 → 来回被打断，另起一条）
-    if comments and is_record(comments[-1].get("body")) and _trusted(comments[-1], trusted):
-        cur = comments[-1]
+    # 能追加：评论区最新的可信往返记录之后只有可信账号用 attach 发的附件（GitHub#830）；中途有任何别的新评论
+    # （人、外部账号、daemon 提醒、交人评论、手发的证据）→ 来回被打断，另起一条
+    rec = None
+    for i in range(len(comments) - 1, -1, -1):
+        c = comments[i]
+        if is_record(c.get("body")) and _trusted(c, trusted):
+            rec = i
+            break
+        if not (is_attachment(c.get("body")) and _trusted(c, trusted)):
+            break
+    if rec is not None:
+        cur = comments[rec]
         top, _ = parse_record(cur["body"])
         text = cur["body"].replace("\r\n", "\n").rstrip("\n")
         if role == "worker":
@@ -551,7 +605,7 @@ def expand_github_comments(comments, trusted):
     out = []
     for u in us:
         raw = raw_by_id[u["id"]]
-        if u["kind"] == "comment":
+        if u["kind"] != "section":   # 普通评论、附件：原样
             out.append(raw)
             continue
         d = dict(raw)
@@ -581,6 +635,10 @@ def main():
             text, rc = render(us, bool(inp.get("all")))
             sys.stdout.write(text)
             return rc
+        if cmd == "attach":
+            # {body: 附件正文} → {body: 要发的整条评论}（GitHub#830）
+            json.dump({"body": attachment_body(inp["body"])}, sys.stdout, ensure_ascii=False)
+            return 0
         if cmd == "plan":
             json.dump(plan(inp), sys.stdout, ensure_ascii=False)
             return 0
@@ -599,7 +657,7 @@ def main():
     except (ValueError, KeyError, TypeError) as e:
         sys.stdout.write("❌ 输入读不懂：%s\n" % e)
         return 5
-    sys.stderr.write("用法: round_log.py show|plan|expand < 输入 JSON；round_log.py is-record < 评论正文\n")
+    sys.stderr.write("用法: round_log.py show|plan|expand|attach < 输入 JSON；round_log.py is-record < 评论正文\n")
     return 2
 
 
