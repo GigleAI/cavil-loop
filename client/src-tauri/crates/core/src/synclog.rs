@@ -73,6 +73,12 @@ struct Line {
     error: Option<String>,
     /// GitHub#808: items its pages showed before the read ended
     landed: Option<u64>,
+    /// GitHub#824: straight or through which kind of proxy (never the proxy's address)
+    via: Option<String>,
+    /// GitHub#824: body bytes as they came over the line, every try of the request added up
+    bytes: Option<u64>,
+    /// GitHub#824: tries the back end made for this request
+    sends: Option<u64>,
 }
 
 fn word(v: &Option<String>, allowed: &[&str], name: &str) -> Result<(), String> {
@@ -96,6 +102,12 @@ fn check(l: &Line) -> Result<(), String> {
     word(&l.error, RESULTS, "error")?;
     word(&l.phase, PHASES, "phase")?;
     word(&l.outcome, OUTCOMES, "outcome")?;
+    // GitHub#824: how a request went — the words of proxy.rs's `Via`, the one list of them
+    if let Some(v) = &l.via {
+        if !crate::proxy::Via::ALL.iter().any(|w| w.word() == v) {
+            return Err("sync log: unknown via".into());
+        }
+    }
     reference(&l.source, "source")?;
     reference(&l.item, "item")?;
     if let Some(g) = &l.gql {
@@ -216,6 +228,19 @@ mod tests {
     }
 
     #[test]
+    fn how_a_request_went_over_the_line_is_written() {
+        let d = tmp("net");
+        let log = SyncLog::new(d.clone(), MAX_BYTES);
+        for via in crate::proxy::Via::ALL {
+            log.write(&json!({ "stage": "repo-open", "page": 1, "try": 1, "ms": 2700, "result": "ok", "status": 200, "via": via.word(), "bytes": 80000, "sends": 2 }), 0).unwrap();
+        }
+        let got = lines(&d.join(FILE));
+        assert_eq!(got.iter().map(|l| l["via"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["direct", "env", "system", "system-socks", "pac-unsupported", "unknown"]);
+        assert_eq!((got[0]["bytes"].as_u64(), got[0]["sends"].as_u64()), (Some(80000), Some(2)));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn anything_but_the_fixed_shape_is_refused_and_not_written() {
         let d = tmp("refuse");
         let log = SyncLog::new(d.clone(), MAX_BYTES);
@@ -233,6 +258,10 @@ mod tests {
             json!("a string"),
             json!({ "page": "three" }),
             json!({ "landed": "many" }),
+            json!({ "via": "127.0.0.1:7897" }),
+            json!({ "via": "proxy" }),
+            json!({ "bytes": "50000" }),
+            json!({ "sends": -1 }),
         ];
         for b in bad {
             assert!(log.write(&b, 0).is_err(), "{b}");

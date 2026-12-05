@@ -2,6 +2,9 @@
 // Publish one development build of the client (GitHub#215) and keep only the latest few.
 // Run by .github/workflows/client.yml on a push to main, after the tests and the Mac build passed.
 //
+// Run today by the maintainers' Mac (scripts/mac-release.sh), on the draft the Client workflow handed
+// over (scripts/handover.mjs).
+//
 // A development build is a GitHub pre-release tagged `client/vX.Y.Z-dev.N` (scripts/dev-version.mjs),
 // never marked Latest. Installed apps on the development channel take it
 // (src-tauri/crates/core/src/update.rs); apps on the release channel never see it.
@@ -16,6 +19,9 @@
 //     publish time recorded, no tag yet); a draft that was public once is kept like a public one. A published release of this version
 //     that is not complete is never changed (the maintainer's choice on #628, PR #630 Q1 = B): the
 //     run fails and writes nothing; the next commit's higher version comes out over it.
+//     Files go into an existing draft through `putFiles` (GitHub#826): one at a time, only those not
+//     already there with the same content, each tried a few times; the hand-over's Windows files are
+//     only checked, never replaced — so an upload that breaks off never takes them out of the draft.
 //   - read again: it must now be published, a pre-release, with every file — or this run fails.
 // Then the old ones go: of the published development builds (exact tag shape AND marked
 // pre-release), all but the `--keep` highest versions are deleted with their tags; and drafts of a
@@ -29,7 +35,8 @@
 //        --notes-file notes.md [--keep 10] [--repo GigleAI/cavil-loop]
 //   node scripts/dev-release.mjs --files 0.5.1-dev.387     the files a development build carries, one a line
 //   node scripts/dev-release.mjs --check 0.5.1-dev.387     read-only: is that build published complete
-import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -339,6 +346,145 @@ export function createDraft(repo, list, version, sha, paths, notesFile) {
   }
 }
 
+// ---- putting files into a draft (GitHub#826) ----------------------------------------------
+
+/**
+ * The files of `release` that were handed over to the Mac (the Windows installer and its signature,
+ * scripts/handover.mjs): both there and uploaded → these two names, else none. What the Mac fetched
+ * from the draft is these very files, so they are only checked against it, never replaced.
+ */
+export function handedFiles(release, version) {
+  const w = windowsFiles(version);
+  return buildState(release, w).state === 'complete' ? w : [];
+}
+
+const DIGEST = /^sha256:([0-9a-f]{64})$/;
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+/**
+ * For each local file, what to do with the draft `release`, from one read and before any write
+ * (GitHub#826). An existing file is replaced only when it is certainly different and not handed over:
+ * replacing deletes it first, and a handed-over file deleted by an upload that then breaks off cannot
+ * be put back by the Mac.
+ *   skip    there, uploaded, same content (by GitHub's sha256 digest; no digest → the asset is
+ *           downloaded and hashed)
+ *   upload  not there, a failed-upload placeholder, or uploaded with other content
+ *   stop    anything that cannot be judged (two of one name, a state word not known, no id to
+ *           download it by, a download that fails or comes back another size), or a handed-over file
+ *           missing, unfinished or different
+ * `download(asset)` → Buffer (throws on failure); `local(path)` → Buffer.
+ * → [{ path, name, action, why? }]
+ */
+export function putPlan(release, paths, keep, download, local = (p) => readFileSync(p)) {
+  const assets = Array.isArray(release?.assets) ? release.assets : null;
+  return paths.map((path) => {
+    const name = basename(path);
+    const held = keep.includes(name);
+    const stop = (why) => ({ path, name, action: 'stop', why });
+    if (!assets) return stop('发版的文件列表读不懂');
+    const same = assets.filter((a) => a?.name === name);
+    if (same.length > 1) return stop(`草稿里有 ${same.length} 个同名文件`);
+    if (!same.length) return held ? stop('交接来的文件不在草稿里') : { path, name, action: 'upload' };
+    const a = same[0];
+    const placeholder = NOT_UPLOADED.includes(a.state) || (a.state === 'uploaded' && a.size === 0);
+    if (placeholder) return held ? stop('交接来的文件在草稿里没上传完') : { path, name, action: 'upload' };
+    if (a.state !== 'uploaded' || !Number.isSafeInteger(a.size) || a.size < 0) return stop(`读不出是否已上传完成（state ${String(a.state)}）`);
+    const mine = sha256(local(path));
+    let theirs = DIGEST.exec(String(a.digest ?? ''))?.[1];
+    if (!theirs) {
+      // GitHub gave no digest it is known to give: download its copy (read only) and hash that
+      if (!Number.isSafeInteger(a.id)) return stop('没有摘要，也没有可下载的编号，比不了是否相同');
+      let buf;
+      try {
+        buf = download(a);
+      } catch (e) {
+        return stop(`没有摘要，下载比对失败：${String(e.message ?? e).trim()}`);
+      }
+      if (buf.length !== a.size) return stop(`没有摘要，下载到 ${buf.length} 字节，草稿里记的是 ${a.size}`);
+      theirs = sha256(buf);
+    }
+    if (theirs === mine) return { path, name, action: 'skip' };
+    return held ? stop('交接来的文件和本机这份内容不同') : { path, name, action: 'upload' };
+  });
+}
+
+/** One release asset's bytes, by its id (drafts have no public download link). Throws on failure. */
+export function downloadAsset(repo, asset) {
+  const p = spawnSync('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 30 });
+  if (p.status !== 0) throw new Error(String(p.stderr).trim() || `gh 退出码 ${p.status}`);
+  return p.stdout;
+}
+
+/** How often one file's upload is tried, and the pause between tries (CAVIL_UPLOAD_RETRY_MS, for tests). */
+export const UPLOAD_TRIES = 3;
+const retryPause = () => {
+  const ms = Number(process.env.CAVIL_UPLOAD_RETRY_MS ?? 5000);
+  return Number.isFinite(ms) && ms >= 0 ? ms : 5000;
+};
+
+/**
+ * The draft `tag` in a fresh `list`, still exactly the one the caller judged writable (PR #827 review
+ * rounds 1–2). Every field the judgement rests on is checked for a valid value first, then compared —
+ * two missing values are never "the same":
+ *   want.id   a positive safe integer (the release the caller read); want.sha a full commit
+ *   the list  one release of that tag, whose id is a positive safe integer equal to want.id,
+ *             draft === true, published_at === null, target_commitish === want.sha
+ * Anything else — published meanwhile, moved, replaced, a field missing or of another type — throws:
+ * nothing is written. → the release
+ */
+const validId = (x) => Number.isSafeInteger(x) && x > 0;
+export function writableDraft(list, tag, want) {
+  if (!validId(want?.id)) throw new Error(`${tag}：读到的发版编号不可用（${String(want?.id)}），确认不了是哪一份草稿，什么都不写`);
+  if (!/^[0-9a-f]{40}$/.test(String(want?.sha ?? ''))) throw new Error(`${tag}：这次构建的提交号不完整（${String(want?.sha)}），什么都不写`);
+  const same = list.filter((r) => r?.tag_name === tag);
+  if (same.length !== 1) throw new Error(`${tag}：${same.length ? `有 ${same.length} 个同名发版` : '发版不见了'}`);
+  const r = same[0];
+  const bad = [];
+  if (!validId(r.id)) bad.push(`发版编号读不出（${String(r.id)}）`);
+  else if (r.id !== want.id) bad.push(`换了一个发版（编号 ${r.id}，原来是 ${want.id}）`);
+  if (r.draft !== true) bad.push(r.draft === false ? '已经公开' : '读不出是不是草稿');
+  if (r.published_at !== null) bad.push(typeof r.published_at === 'string' ? '公开过' : '读不出有没有公开过');
+  if (r.target_commitish !== want.sha) bad.push(`记下的提交是 ${String(r.target_commitish ?? '（没有）')}，不是 ${want.sha}`);
+  if (bad.length) throw new Error(`${tag} 已不是原来那份从没公开过的草稿：${bad.join('；')}`);
+  return r;
+}
+
+/**
+ * Put `paths` into the draft `tag` (GitHub#826): the one way every script fills a draft — this one,
+ * scripts/handover.mjs create (the Windows files from Actions) and publish (a release, on the Mac).
+ * `want` = { id, sha }: the draft the caller judged, and the commit these files were built from.
+ * Reads the release, checks it is still that draft (writableDraft), judges every file (putPlan) and
+ * writes nothing when any is `stop`; then uploads the rest one file a call, each up to UPLOAD_TRIES
+ * times, reading the draft again and checking it before every try; and checks it once more after the
+ * last, so the caller publishes right after a fresh check. `gh release upload --clobber` deletes a
+ * same-named file before sending the new one, so only one file at a time is ever between the two,
+ * and never one of `keep`. Throws when the draft changed, or a file could not be judged or put in.
+ */
+export function putFiles(repo, tag, paths, keep, want) {
+  const fresh = () => writableDraft(readReleases(repo), tag, want);
+  const plan = putPlan(fresh(), paths, keep, (a) => downloadAsset(repo, a));
+  const stops = plan.filter((x) => x.action === 'stop');
+  if (stops.length) throw new Error(`${tag}：${stops.map((x) => `${x.name}：${x.why}`).join('；')}——什么都不写，草稿原样保留`);
+  const skipped = plan.filter((x) => x.action === 'skip').map((x) => x.name);
+  if (skipped.length) console.log(`${tag} 里已有、内容相同，不动：${skipped.join(', ')}`);
+  for (const x of plan.filter((y) => y.action === 'upload')) {
+    for (let i = 1; ; i++) {
+      // the draft may have been published or moved while the last file went up, or during the pause
+      fresh();
+      try {
+        gh(['release', 'upload', tag, x.path, '--repo', repo, '--clobber']);
+        break;
+      } catch (e) {
+        const why = String(e.stderr ?? e.message).trim();
+        if (i >= UPLOAD_TRIES) throw new Error(`${tag}：${x.name} 试了 ${i} 次都没传上去（${why}）`);
+        console.log(`${x.name} 第 ${i} 次上传失败（${why}），${retryPause()} 毫秒后再试`);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryPause());
+      }
+    }
+  }
+  fresh();
+}
+
 // ---- talking to GitHub (the gh CLI, with the workflow's token) ---------------------------
 
 export function gh(args) {
@@ -547,10 +693,12 @@ function main() {
   } else {
     if (d.action === 'create') createDraft(repo, before, version, sha, paths, notes);
     else {
-      // Filling in a draft of this version (never public: installed apps cannot see it) replaces every
-      // file from this build: the files depend on each other (latest.json carries each package's
-      // signature), so a file from this build next to one from an earlier build would not verify.
-      gh(['release', 'upload', tag, ...paths, '--repo', repo, '--clobber']);
+      // Filling in a draft of this version (never public: installed apps cannot see it): every file of
+      // this build that is not already there with the same content goes in — the files depend on each
+      // other (latest.json carries each package's signature), so a file from an earlier build is never
+      // left next to this one. The hand-over's Windows files are checked, not replaced (GitHub#826).
+      const r = before.find((x) => x?.tag_name === tag);
+      putFiles(repo, tag, paths, handedFiles(r, version), { id: r.id, sha });
     }
     gh(['release', 'edit', tag, '--repo', repo, '--draft=false', '--prerelease', '--latest=false']);
     const after = readReleases(repo).filter((r) => r?.tag_name === tag);

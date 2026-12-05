@@ -22,7 +22,15 @@
 //   publish  (the Mac, releases only — development builds go through dev-release.mjs, which fills the
 //            draft) every file in, then public, then read back: public, not a pre-release, every file
 //            uploaded, the tag on the commit
-//   stale    (the nightly run) any draft that has waited longer than --hours: listed, exit 1
+//   stale    (the nightly run) any client draft that never was public and has waited longer than
+//            --hours: listed, exit 1 — handed over and waiting for the Mac, or one that is no longer a
+//            complete hand-over (its Windows files gone), which the Mac will never pick up (GitHub#826).
+//            First one line on the whole: how long development builds have waited for the Mac, then
+//            what the Mac last said of itself (scripts/mac-status.mjs statusReport: an old or missing
+//            status is "not known", never "stopped"; no log text — the run's log is public)
+// Files go into a draft through dev-release.mjs putFiles (create's fill, publish): one at a time, only
+// what is not there with the same content, the draft checked to be still the same never-public one on
+// this commit before every write; publish only checks the handed-over Windows files.
 //
 //   node scripts/handover.mjs create --version V --sha S --dir D --notes-file N [--repo R]
 //   node scripts/handover.mjs waiting [--repo R]
@@ -32,8 +40,8 @@
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { buildState, createDraft, decide, devFiles, devReleases, gh, parseDev, readReleases, TAG_PREFIX, tagOn, tagState, windowsFiles } from './dev-release.mjs';
+import { buildState, createDraft, decide, devFiles, devReleases, downloadAsset, gh, handedFiles, parseDev, putFiles, readReleases, TAG_PREFIX, tagOn, tagState, windowsFiles } from './dev-release.mjs';
+import { statusReport } from './mac-status.mjs';
 import { VERSION_SHAPE } from './update-manifest.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -80,12 +88,57 @@ export function waiting(list) {
   return dev[0] ?? null;
 }
 
-/** The handed-over drafts older than `hours` at `now`. A draft whose creation time cannot be read counts as old. */
+/**
+ * Every client draft that never was public and is older than `hours` at `now` (a creation time that
+ * cannot be read counts as old), whether or not it is still a complete hand-over: one whose Windows
+ * files an upload broke off with is never picked up by the Mac again, and was never reported either
+ * (GitHub#826: 0.5.4-dev.757–761). → [{ tag, version, sha, created, handed }]
+ */
 export function stale(list, hours, now = Date.now()) {
-  return handedOver(list).filter((d) => {
-    const t = Date.parse(d.created ?? '');
-    return !Number.isFinite(t) || now - t > hours * 3600_000;
-  });
+  const handed = new Set(handedOver(list).map((d) => d.id));
+  const out = [];
+  for (const r of list) {
+    if (r?.draft !== true || r?.published_at !== null || typeof r?.tag_name !== 'string' || !r.tag_name.startsWith(TAG_PREFIX)) continue;
+    const version = r.tag_name.slice(TAG_PREFIX.length);
+    if (!channelOf(version)) continue;
+    const t = Date.parse(r.created_at ?? '');
+    if (Number.isFinite(t) && now - t <= hours * 3600_000) continue;
+    out.push({ tag: r.tag_name, version, sha: String(r.target_commitish ?? ''), created: r.created_at ?? null, handed: handed.has(r.id) });
+  }
+  return out;
+}
+
+/**
+ * The nightly check's lines (each one `::error::…`), from one read of the list; [] = nothing waits too
+ * long. First, when development drafts above the newest published development build were handed over
+ * and the oldest has waited more than `hours`: one line on the whole line of builds, then the Mac's
+ * own status; then one line per stale draft (`stale`).
+ */
+export function staleReport(list, hours, now = Date.now()) {
+  const old = stale(list, hours, now);
+  if (!old.length) return [];
+  const out = [];
+  const topVersion = devReleases(list)[0]?.version;
+  const top = topVersion && list.find((r) => r?.tag_name === `${TAG_PREFIX}${topVersion}` && r?.draft === false);
+  const queued = handedOver(list)
+    .filter((d) => d.channel === 'dev' && (!topVersion || devCmp(parseDev(d.version), parseDev(topVersion)) > 0))
+    .sort((a, b) => devCmp(parseDev(a.version), parseDev(b.version)));
+  const first = queued.map((d) => Date.parse(d.created ?? '')).filter(Number.isFinite).sort((a, b) => a - b)[0];
+  if (queued.length && (first === undefined || now - first > hours * 3600_000)) {
+    const since = first === undefined ? '交出时间读不出' : `最早的 ${queued[0].version} 已经交给 Mac ${Math.floor((now - first) / 3600_000)} 小时`;
+    out.push(`::error::Mac 一直没发出开发版：最新公开的是 ${top ? `${topVersion}（${top.published_at ?? '发布时间读不出'}）` : '（没有）'}，${since}；在等 Mac 的：${queued.map((d) => d.version).join('、')}`);
+  }
+  out.push(`::error::${statusReport(list, now)}`);
+  for (const d of old) {
+    const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，建于 ${d.created ?? '读不出'}）`;
+    const higherOut = topVersion && channelOf(d.version) === 'dev' && devCmp(parseDev(topVersion), parseDev(d.version)) > 0;
+    out.push(
+      d.handed
+        ? `::error::${at}交给 Mac 已经超过 ${hours} 小时还没发布：看一下 Mac 上的 mac-release.sh status`
+        : `::error::${at}已经超过 ${hours} 小时还没发布，而且交接文件不全（Windows 安装包或签名不在了，多半是上次发布中途失败），Mac 不会再接它：${higherOut ? '已有更高的版本发出，下次发布时会删掉它' : '等更高的版本发出后会被删掉——前提是 Mac 能发出更高的版本（看上面一行）'}`,
+    );
+  }
+  return out;
 }
 
 /** The files in `dir` that belong to `version` and are named in `names`; throws when one is missing. */
@@ -152,7 +205,8 @@ function create(a) {
   const t = tagState(repo, tag);
   if (t.state !== 'absent') throw new Error(`${tag} 的标签${t.state === 'present' ? '已经存在：这个版本做过' : `读不出（${t.why}）`}：什么都不写`);
   if (d.action === 'create') createDraft(repo, list, version, sha, paths, notes);
-  else gh(['release', 'upload', tag, ...paths, '--repo', repo, '--clobber']);
+  // the Windows files come from this run: whatever of them the draft has is replaced if it differs
+  else putFiles(repo, tag, paths, [], { id: list.find((x) => x?.tag_name === tag).id, sha });
   const back = handedOver(readReleases(repo)).find((x) => x.tag === tag && x.sha === sha);
   if (!back) throw new Error(`交完再读，${tag} 不是「从没公开过、在 ${sha.slice(0, 7)} 上、带齐 Windows 文件」的草稿`);
   console.log(`✅ ${tag} 交给 Mac：草稿，带着 ${files.join(', ')}`);
@@ -167,10 +221,13 @@ function fetchDraft(a) {
     const asset = (r[0].assets ?? []).find((x) => x?.name === name);
     if (!asset || !Number.isSafeInteger(asset.id)) throw new Error(`${tag} 的草稿里没有 ${name}`);
     const out = join(dir, name);
-    // the asset's own address: drafts have no public download link
-    const p = spawnSync('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 30 });
-    if (p.status !== 0) throw new Error(`下载 ${name} 失败：${String(p.stderr).trim()}`);
-    writeFileSync(out, p.stdout);
+    let buf;
+    try {
+      buf = downloadAsset(repo, asset);
+    } catch (e) {
+      throw new Error(`下载 ${name} 失败：${e.message}`);
+    }
+    writeFileSync(out, buf);
     if (statSync(out).size !== asset.size) throw new Error(`${name} 下载到 ${statSync(out).size} 字节，草稿里是 ${asset.size}`);
   }
   writeFileSync(notesOut, String(r[0].body ?? ''));
@@ -187,7 +244,7 @@ function publish(a) {
   if (same.length !== 1 || same[0].draft !== true || same[0].published_at !== null) throw new Error(`${tag} 不是唯一的、从没公开过的草稿：什么都不写`);
   const t = tagOn(repo, tag, sha);
   if (!t.ok) throw new Error(`${tag}：${t.why}：什么都不写`);
-  gh(['release', 'upload', tag, ...paths, '--repo', repo, '--clobber']);
+  putFiles(repo, tag, paths, handedFiles(same[0], version), { id: same[0].id, sha });
   gh(['release', 'edit', tag, '--repo', repo, '--draft=false', '--prerelease=false', '--latest=false']);
   const after = readReleases(repo).filter((r) => r?.tag_name === tag);
   if (after.length !== 1 || after[0].draft !== false || after[0].prerelease !== false || buildState(after[0], files).state !== 'complete') {
@@ -209,9 +266,9 @@ function main() {
   if (cmd === 'stale') {
     const hours = Number(opt('hours'));
     if (!(hours > 0)) throw new Error('--hours 要是正数');
-    const old = stale(readReleases(repo), hours);
-    if (!old.length) return console.log(`没有等了超过 ${hours} 小时的草稿`);
-    for (const d of old) console.log(`::error::${d.tag}（${d.sha.slice(0, 7)}）交给 Mac 已经超过 ${hours} 小时还没发布（建于 ${d.created ?? '读不出'}）：看一下 Mac 上的 mac-release.sh status`);
+    const lines = staleReport(readReleases(repo), hours);
+    if (!lines.length) return console.log(`没有等了超过 ${hours} 小时的草稿`);
+    for (const l of lines) console.log(l);
     process.exit(1);
   }
   if (cmd === 'create') return create({ repo, version: opt('version'), sha: opt('sha'), dir: opt('dir') ?? 'dist-release', notes: opt('notes-file') });

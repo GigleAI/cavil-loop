@@ -2,6 +2,7 @@
 // the Mac builds, and which ones the nightly run reports as waiting too long.
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +73,19 @@ describe('the hand-over to the Mac', () => {
     const list = [draft('0.5.3-dev.1', { created_at: '2026-11-25T10:00:00Z' }), draft('0.5.3-dev.2', { created_at: '2026-11-25T22:00:00Z' }), draft('0.5.3-dev.3', { created_at: undefined })];
     expect(stale(list, 12, now).map((d) => d.version)).toEqual(['0.5.3-dev.1', '0.5.3-dev.3']);
     expect(stale(list, 14, now).map((d) => d.version)).toEqual(['0.5.3-dev.3']);
+  });
+
+  it('too long also covers a never-public draft that is no longer a complete hand-over (GitHub#826), and says which it is', () => {
+    const now = Date.parse('2026-11-25T23:00:00Z');
+    const old = '2026-11-25T10:00:00Z';
+    const list = [
+      draft('0.5.3-dev.1', { created_at: old }),
+      draft('0.5.3-dev.2', { created_at: old, assets: [asset('Cavil-Loop-0.5.3-dev.2-arm64.app.tar.gz.sig')] }),
+      draft('0.5.3-dev.3', { created_at: old, published_at: '2026-11-24T00:00:00Z' }),
+      pub('0.5.3-dev.4'),
+      draft('0.5.3-dev.5', { created_at: old, tag_name: 'release/v2026.11.01.1' }),
+    ];
+    expect(stale(list, 12, now).map((d) => [d.version, d.handed])).toEqual([['0.5.3-dev.1', true], ['0.5.3-dev.2', false]]);
   });
 });
 
@@ -160,5 +174,113 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     expect(r.code, r.out).toBe(0);
     expect(r.writes).toEqual(['create']);
     expect(r.out).toContain('交给 Mac：草稿');
+  });
+});
+
+// GitHub#826: the other two ways files go into a draft use the same putFiles as dev-release.mjs — a
+// release published by the Mac (publish), and Actions putting its Windows files into a draft of this
+// commit (create's fill) — and the nightly check lists drafts the Mac will never pick up again.
+describe('publish, create and stale against a fake gh (GitHub#826)', () => {
+  const script = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'handover.mjs');
+  const bytes = (f: string) => `${f} bytes`;
+  const dg = (t: string) => `sha256:${createHash('sha256').update(t).digest('hex')}`;
+  const same = (n: string, i: number) => ({ id: 8000 + i, name: n, state: 'uploaded', size: bytes(n).length, digest: dg(bytes(n)) });
+  function world(releases: unknown[], fail: string[], local: string[], tags: string[] = [], extra: Record<string, unknown> = {}) {
+    const dir = tempDir();
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'gh'), FAKE_GH);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const state = join(dir, 'state.json');
+    writeFileSync(state, JSON.stringify({ releases, tags, tagSha: {}, fail, calls: [], deleted: [], tagsDeleted: [], nextId: 5000, sha: SHA, ...extra }));
+    const out = join(dir, 'dist-release');
+    mkdirSync(out);
+    for (const f of local) writeFileSync(join(out, f), bytes(f));
+    writeFileSync(join(dir, 'notes.md'), '开发版\n');
+    const run = (args: string[]) => {
+      const r = spawnSync(process.execPath, [script, ...args, '--repo', 'o/r'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, CAVIL_UPLOAD_RETRY_MS: '0' }, encoding: 'utf8' });
+      return { code: r.status, out: r.stdout + r.stderr };
+    };
+    const read = () => JSON.parse(readFileSync(state, 'utf8')) as { releases: { tag_name: string; draft: boolean; assets: { name: string; digest?: string }[] }[]; calls: string[][] };
+    return { run, read, out, notes: join(dir, 'notes.md') };
+  }
+  const uploads = (calls: string[][]) => calls.filter((c) => c[0] === 'release' && c[1] === 'upload').map((c) => c[3]);
+
+  it('publish (a release): a Mac file that never goes up leaves the Windows files in the draft; the next round publishes it whole, never touching them', () => {
+    const R = '0.6.0';
+    const win = windowsFiles(R);
+    const big = macFiles(R)[1];
+    // a release's tag is pushed by the workflow before its draft is made (client.yml, job release)
+    const w = world([draft(R, { assets: win.map(same) })], ['upload:' + big, 'upload:' + big, 'upload:' + big], devFiles(R), [`client/v${R}`]);
+    const first = w.run(['publish', '--tag', `client/v${R}`, '--sha', SHA, '--dir', w.out]);
+    expect(first.code).toBe(1);
+    expect(first.out).toContain(`${big} 试了 3 次都没传上去`);
+    let s = w.read();
+    expect(s.releases[0].assets.filter((a) => win.includes(a.name)).map((a) => a.name).sort()).toEqual([...win].sort());
+    expect(waiting(s.releases as never)?.tag).toBe(`client/v${R}`);
+    const again = w.run(['publish', '--tag', `client/v${R}`, '--sha', SHA, '--dir', w.out]);
+    expect(again.code, again.out).toBe(0);
+    s = w.read();
+    expect(s.releases[0].draft).toBe(false);
+    expect(uploads(s.calls).filter((n) => win.includes(n))).toEqual([]);
+    expect(s.releases[0].assets.map((a) => a.name).sort()).toEqual([...devFiles(R)].sort());
+  });
+
+  // PR #827 review round 1: both entries check the draft again before every write
+  it('publish: the release draft published by someone else while the Mac uploads → no further upload, not edited', () => {
+    const R = '0.6.0';
+    const T = `client/v${R}`;
+    // list reads in publish: 1 = its own check, 2 = putFiles before judging, 3 = before the first upload, 4 = before the second
+    const w = world([draft(R, { assets: windowsFiles(R).map(same) })], [], devFiles(R), [T], { afterList: { 4: { tag: T, set: { draft: false, published_at: '2026-12-04T13:00:00Z' } } } });
+    const r = w.run(['publish', '--tag', T, '--sha', SHA, '--dir', w.out]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已不是原来那份从没公开过的草稿');
+    const s = w.read();
+    expect(uploads(s.calls)).toHaveLength(1);
+    expect(s.calls.filter((c) => c[0] === 'release' && c[1] === 'edit')).toEqual([]);
+  });
+
+  it("create's fill: the draft moved to another commit before the upload → nothing written", () => {
+    const win = windowsFiles(V);
+    // list reads in create: 1 = the plan, 2 = putFiles before judging
+    const w = world([draft(V, { assets: [same(win[0], 0)] })], [], win, [], { afterList: { 2: { tag: `client/v${V}`, set: { target_commitish: OTHER } } } });
+    const r = w.run(['create', '--version', V, '--sha', SHA, '--dir', w.out, '--notes-file', w.notes]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已不是原来那份从没公开过的草稿');
+    expect(uploads(w.read().calls)).toEqual([]);
+  });
+
+  it.each([
+    ['publish', (w: any) => ['publish', '--tag', 'client/v0.6.0', '--sha', SHA, '--dir', w.out], '0.6.0'],
+    ['create', (w: any) => ['create', '--version', V, '--sha', SHA, '--dir', w.out, '--notes-file', w.notes], V],
+  ] as const)('%s: a draft with no id → nothing written (review round 2)', (_, args, ver) => {
+    const win = windowsFiles(ver);
+    const d = draft(ver, { assets: ver === V ? [same(win[0], 0)] : win.map(same) }) as Record<string, unknown>;
+    delete d.id;
+    const w = world([d], [], ver === V ? win : devFiles(ver), ver === V ? [] : [`client/v${ver}`]);
+    const r = w.run(args(w));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('发版编号不可用');
+    expect(w.read().calls.filter((c) => c[0] === 'release')).toEqual([]);
+  });
+
+  it("create's fill (Actions): only the missing Windows signature goes in, the installer already there is left alone", () => {
+    const win = windowsFiles(V);
+    const w = world([draft(V, { assets: [same(win[0], 0)] })], [], win);
+    const r = w.run(['create', '--version', V, '--sha', SHA, '--dir', w.out, '--notes-file', w.notes]);
+    expect(r.code, r.out).toBe(0);
+    expect(uploads(w.read().calls)).toEqual([win[1]]);
+    expect(r.out).toContain('交给 Mac：草稿');
+  });
+
+  it('stale: a draft that lost its Windows files is listed as one the Mac will not pick up; a fresh hand-over is not listed', () => {
+    const old = draft('0.5.4-dev.757', { created_at: '2026-01-01T00:00:00Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440 }] });
+    const fresh = draft('0.5.4-dev.763', { created_at: new Date().toISOString() });
+    const w = world([old, fresh], [], []);
+    const r = w.run(['stale', '--hours', '12']);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('client/v0.5.4-dev.757');
+    expect(r.out).toContain('交接文件不全');
+    expect(r.out).not.toContain('0.5.4-dev.763');
   });
 });

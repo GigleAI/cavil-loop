@@ -6,7 +6,7 @@
 # 依赖：bash、git、node（client/ 不用装依赖：app-store.mjs 只用 Node 自带模块）。不碰网络、不碰苹果：
 # 每一轮都**真的**起 client/scripts/mac-release.sh round；它固定的 PATH 以 $HOME/.cargo/bin 打头，
 # 假 HOME 里那一格放假的 stat（macOS 的 stat -f）、git（clone 成本仓库 client/ 的一份拷贝）、gh（发版
-# 列表为空）和 node 外壳（handover.mjs 答「没有等 Mac 的草稿」，其余记下 ASC_TESTFLIGHT 后交给真 node，
+# 列表为空；Mac 自己的状态（mac-status.mjs，GitHub#826）另记一份，不算进这里的读写）和 node 外壳（handover.mjs 答「没有等 Mac 的草稿」，其余记下 ASC_TESTFLIGHT 后交给真 node，
 # 所以 app-store.mjs 是真跑的）。
 #
 # 守的是：Mac 设置文件按 README 第 8 步写入的任何先后、任何中间状态，都不会有一轮按公开方式走——
@@ -73,12 +73,14 @@ exit 0
 EOF
   cat > "$bin/gh" <<'EOF'
 #!/bin/bash
-echo "$*" >> "$FAKE_LOG.gh"
+# the Mac's own status (mac-status.mjs, GitHub#826) is counted apart: these checks are about app-store.mjs
+if [ -n "${FAKE_GH_STATUS:-}" ]; then echo "$*" >> "$FAKE_LOG.gh-status"; else echo "$*" >> "$FAKE_LOG.gh"; fi
 case "$*" in *releases*) echo '[[]]' ;; *) exit 1 ;; esac
 EOF
   cat > "$bin/node" <<'EOF'
 #!/bin/bash
 case "$1" in
+  */mac-status.mjs) export FAKE_GH_STATUS=1 ;;
   */handover.mjs)
     # FAKE_HOLD=desktop: the round stops here (settings already read, desktop part under way) until released
     if [ "${FAKE_HOLD:-}" = desktop ]; then : > "$FAKE_LOG.held"; while [ ! -e "$FAKE_LOG.release" ]; do sleep 0.1; done; fi

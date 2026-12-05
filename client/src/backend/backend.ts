@@ -7,7 +7,7 @@
 //   test/support/...    the suites: the same Rust code as a child process
 
 import type { SourceSnapshot } from '../shared/types';
-import type { Endpoints, FetchLike } from '../data/github';
+import { withNet, type Endpoints, type FetchLike } from '../data/github';
 
 export interface Backend {
   call<T = any>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -57,6 +57,8 @@ interface Proxied {
   /** GitHub#807: with 'network' — where the request broke (connect / head / body / whole) and whether it ran out of time */
   phase?: string;
   timeout?: boolean;
+  /** GitHub#824: how it went over the line — via (direct / which kind of proxy), bytes, sends */
+  net?: unknown;
 }
 
 /**
@@ -75,9 +77,9 @@ export function proxyFetch(backend: Backend, session: number): FetchLike {
       ...(typeof init?.body === 'string' ? { body: init.body } : {}),
     });
     // GitHub#807: the back end's words for where it broke go along (GitHubClient puts them in the sync log)
-    if (r.error) throw Object.assign(new Error(r.message ?? r.error), { phase: r.phase, timedOut: r.timeout === true });
+    if (r.error) throw withNet(Object.assign(new Error(r.message ?? r.error), { phase: r.phase, timedOut: r.timeout === true }), r.net);
     const status = r.status ?? 0;
     const body = status === 204 || status === 205 || status === 304 ? null : (r.body ?? '');
-    return new Response(body, { status, headers: r.headers ?? [] });
+    return withNet(new Response(body, { status, headers: r.headers ?? [] }), r.net);
   };
 }
