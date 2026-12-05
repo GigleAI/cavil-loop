@@ -266,6 +266,92 @@ if [ "$(date +%H:%M)" != 23:59 ]; then
   chk "没有问草稿" "$(calls quiet handover)" 0
 fi
 
+echo "== 磁盘：过期的本应用构建单元被清掉，别的留着；空间不够就跳过（PR #823）"
+# The units are real: a small crate with this app's package and library names and a build script, plus
+# a dependency with one, built by the real cargo for the host and for an explicit target triple — the
+# two shapes of target directory (target/<profile>, target/<triple>/<profile>). Built once, aged five
+# days, then built again under a new version (as each Mac build stamps one), so two sets exist.
+REAL_CARGO="$(command -v cargo || true)"
+chk "有 cargo（建真的构建单元要用）" "$([ -n "$REAL_CARGO" ] && echo yes || echo no)" yes
+if [ -n "$REAL_CARGO" ]; then
+  CR="$SANDBOX/crate"
+  mkdir -p "$CR/src" "$CR/dep/src"
+  printf 'fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n' > "$CR/build.rs"
+  cp "$CR/build.rs" "$CR/dep/build.rs"
+  printf 'pub fn run() {}\n' > "$CR/src/lib.rs"
+  printf 'fn main() { cavil_loop_client_lib::run(); other_dep::f(); }\n' > "$CR/src/main.rs"
+  printf 'pub fn f() {}\n' > "$CR/dep/src/lib.rs"
+  printf '[package]\nname = "other-dep"\nversion = "1.0.0"\nedition = "2021"\n' > "$CR/dep/Cargo.toml"
+  crate_toml() {
+    printf '[package]\nname = "cavil-loop-client"\nversion = "%s"\nedition = "2021"\n[[bin]]\nname = "cavil-loop-client"\npath = "src/main.rs"\n[lib]\nname = "cavil_loop_client_lib"\npath = "src/lib.rs"\ncrate-type = ["staticlib", "rlib"]\n[dependencies]\nother-dep = { path = "dep" }\n[workspace]\n' "$1" > "$CR/Cargo.toml"
+  }
+  HOST="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+  # $1 = scenario: build both shapes into its checkout's target directory
+  cbuild() {
+    local t="$SANDBOX/$1/work/repo/client/src-tauri/target"
+    CARGO_TARGET_DIR="$t" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" &&
+      CARGO_TARGET_DIR="$t" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" --target "$HOST"
+  }
+  # the per-version units cargo made (directly in build / .fingerprint / deps of a target directory)
+  units() { find "$SANDBOX/$1/work/repo/client/src-tauri/target" | grep -E "/(build|\.fingerprint|deps)/$2" | grep -Ev "/(build|\.fingerprint|deps)/[^/]+/" | sort; }
+  APP='(cavil-loop-client-|cavil_loop_client-|cavil_loop_client_lib-|libcavil_loop_client_lib-)'
+  # the build checkout as a round leaves it (a clone of the upstream), the Rust target directory inside
+  disk_mac() {
+    mac "$1"
+    G clone -q "$SANDBOX/$1/up" "$SANDBOX/$1/work/repo"
+    crate_toml 0.0.1; cbuild "$1" || echo "cargo build failed" >&2
+    units "$1" "$APP" > "$SANDBOX/$1.old"
+    units "$1" "other-dep-|other_dep-|libother_dep-" > "$SANDBOX/$1.dep"
+    cat "$SANDBOX/$1.old" "$SANDBOX/$1.dep" | while read -r u; do touch -d '5 days ago' "$u"; done
+    crate_toml 0.0.2; cbuild "$1" || echo "cargo build failed" >&2
+    units "$1" "$APP" | comm -13 "$SANDBOX/$1.old" - > "$SANDBOX/$1.new"
+  }
+  gone() { local n=0 u; while read -r u; do [ -e "$u" ] || n=$((n + 1)); done < "$SANDBOX/$1.$2"; echo "$n"; }
+  lines() { wc -l < "$SANDBOX/$1.$2" | tr -d ' '; }
+
+  disk_mac prune
+  chk "旧版本的单元建出来了：两种目录形状都有" "$(grep -q "/target/$HOST/debug/deps/libcavil_loop_client_lib-" "$SANDBOX/prune.old" && grep -q '/target/debug/deps/libcavil_loop_client_lib-' "$SANDBOX/prune.old" && grep -q '/target/debug/build/cavil-loop-client-' "$SANDBOX/prune.old" && echo yes || echo no)" yes
+  chk "新版本另有一套单元（换了版本 = 换了编号）" "$([ "$(lines prune new)" -ge 8 ] && echo yes || echo no)" yes
+  printf '#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 1 1 52428800 1%% /"\n' > "$SANDBOX/prune/home/.cargo/bin/df"
+  chmod +x "$SANDBOX/prune/home/.cargo/bin/df"
+  rc=0; E='FAKE_JOB=' run prune "$NEW" round >/dev/null 2>&1 || rc=$?
+  chk "这一轮跑完" "$rc" 0
+  chk "过期的本应用单元全清掉了" "$(gone prune old)" "$(lines prune old)"
+  chk "新版本的单元一个不少" "$(gone prune new)" 0
+  chk "别的依赖的单元（同样过期）一个不少" "$(gone prune dep)" 0
+  chk "依赖确实有过期单元可删" "$([ "$(lines prune dep)" -ge 4 ] && echo yes || echo no)" yes
+  chk "空间够：照常问草稿" "$(calls prune 'handover waiting')" 1
+  chk "状态：没有要做的" "$(st prune state)" nothing
+  rc=0; E='FAKE_JOB=' CARGO_TARGET_DIR="$SANDBOX/prune/work/repo/client/src-tauri/target" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" || rc=$?
+  chk "清过之后 cargo 照常构建" "$rc" 0
+
+  disk_mac low
+  # 5 GB free before and after: the debug target goes, the round waits
+  printf '#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 1 1 5242880 1%% /"\n' > "$SANDBOX/low/home/.cargo/bin/df"
+  chmod +x "$SANDBOX/low/home/.cargo/bin/df"
+  rc=0; E='FAKE_JOB=' run low "$NEW" round >/dev/null 2>&1 || rc=$?
+  chk "空间不够：这一轮照常结束" "$rc" 0
+  chk "空间不够：调试构建整个删了" "$([ -e "$SANDBOX/low/work/repo/client/src-tauri/target/debug" ] && echo kept || echo gone)" gone
+  chk "空间不够：指定架构的发布构建还在" "$([ -d "$SANDBOX/low/work/repo/client/src-tauri/target/$HOST/debug/deps" ] && echo kept || echo gone)" kept
+  chk "空间不够：没问草稿、没构建" "$(calls low handover)" 0
+  chk "空间不够：状态「跳过」" "$(st low state)" skipped
+  chk "空间不够：状态写明剩多少、门槛多少" "$(st low note)" "磁盘只剩 5 GB（不到 12 GB），这一轮不构建"
+  chk "空间不够：日志说这一轮在等" "$(daylog low | grep -c 'only 5 GB free (< 12): this round waits')" 1
+  chk "空间不够：锁放掉了" "$([ -e "$SANDBOX/low/work/round.lock" ] || [ -L "$SANDBOX/low/work/round.lock" ] && echo held || echo free)" free
+
+  # free space that cannot be read: no check, nothing removed, the round goes on
+  mac nodf
+  G clone -q "$SANDBOX/nodf/up" "$SANDBOX/nodf/work/repo"
+  mkdir -p "$SANDBOX/nodf/work/repo/client/src-tauri/target/debug/deps"
+  printf '#!/bin/bash\necho "df: no such option" >&2\nexit 1\n' > "$SANDBOX/nodf/home/.cargo/bin/df"
+  chmod +x "$SANDBOX/nodf/home/.cargo/bin/df"
+  rc=0; E='FAKE_JOB=' run nodf "$NEW" round >/dev/null 2>&1 || rc=$?
+  chk "空间读不出：这一轮跑完" "$rc" 0
+  chk "空间读不出：照常问草稿" "$(calls nodf 'handover waiting')" 1
+  chk "空间读不出：调试构建没动" "$([ -d "$SANDBOX/nodf/work/repo/client/src-tauri/target/debug/deps" ] && echo kept || echo gone)" kept
+  chk "空间读不出：状态是这一轮的结果，不是跳过" "$(st nodf state)" nothing
+fi
+
 echo "== 安装：定时任务跑 launch，状态脚本装在旁边"
 L=life
 mac "$L"
