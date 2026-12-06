@@ -149,6 +149,18 @@ export interface Mark {
 
 const REF_RE = /(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9-]*\/\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*)?#([0-9]+)/g;
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+/** GitHub's other author associations: a known "no" */
+const UNTRUSTED = new Set(['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'MANNEQUIN', 'NONE']);
+
+/**
+ * May a comment by an author of this standing (GitHub's authorAssociation) be acted on? The one rule for the
+ * wait registrations below and the proposal a hand-over lists ticks from (GitHub#832). null = a value this
+ * client does not know, or none read: not known, never a "no".
+ */
+export function trustedAssociation(a: unknown): boolean | null {
+  if (typeof a !== 'string') return null;
+  return TRUSTED.has(a) ? true : UNTRUSTED.has(a) ? false : null;
+}
 
 /**
  * The registrations that count, oldest first — the daemon's rule (scripts/_lib.sh `blocked_mark_pick`):
@@ -160,7 +172,7 @@ const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 export function countingMarks(comments: readonly MarkComment[], since: string): MarkComment[] {
   return comments
     .filter((c) => (c.body ?? '').includes(BLOCKED_MARK))
-    .filter((c) => TRUSTED.has(c.authorAssociation ?? ''))
+    .filter((c) => trustedAssociation(c.authorAssociation) === true)
     .filter((c) => !c.body.includes(RESOLVED_MARK))
     .filter((c) => since === '' || (c.createdAt ?? '') > since)
     .sort((a, b) => ((a.createdAt ?? '') < (b.createdAt ?? '') ? -1 : (a.createdAt ?? '') > (b.createdAt ?? '') ? 1 : (a.id ?? 0) - (b.id ?? 0)));

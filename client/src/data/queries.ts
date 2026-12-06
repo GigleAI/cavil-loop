@@ -274,7 +274,7 @@ query CavilReviewComments($id: ID!, $after: String) {
 
 const DETAIL_COMMENTS = `comments(first: 100, after: $commentsAfter) @include(if: $withComments) {
   pageInfo { hasNextPage endCursor }
-  nodes { id url createdAt lastEditedAt bodyHTML body viewerCanUpdate author { login } }
+  nodes { id url createdAt lastEditedAt authorAssociation bodyHTML body viewerCanUpdate author { login } }
 }`;
 
 /**

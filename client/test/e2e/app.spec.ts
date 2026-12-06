@@ -3794,7 +3794,7 @@ test('GitHub#832: a choice ticked in the detail, the reply box empty — the 托
     '- [ ] **B. 拆成 sub-issue**',
   ].join('\n');
   const at = 'https://github.com/GigleAI/cavil-loop/issues/138#issuecomment-832';
-  w.comments.set('gigleai/cavil-loop#138', [{ id: 'C_P', url: at, createdAt: '2026-11-02T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: proposal }]);
+  w.comments.set('gigleai/cavil-loop#138', [{ id: 'C_P', url: at, createdAt: '2026-11-02T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: proposal, authorAssociation: 'COLLABORATOR' }]);
   const { app, page } = await launch(env);
   await signInWithSources(page);
   await card(page, 138).click();

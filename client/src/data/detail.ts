@@ -21,6 +21,8 @@ interface GqlComment {
   id: string;
   url: string;
   createdAt: string;
+  /** GitHub#832 (issue / PR comments): the author's standing in the repository */
+  authorAssociation?: string;
   /** GitHub#832 (issue / PR comments): GitHub's last edit, null = never edited */
   lastEditedAt?: string | null;
   bodyHTML: string;
@@ -224,7 +226,7 @@ export function buildTimeline(raw: Pick<RawDetail, 'item' | 'comments' | 'review
   const out: TimelineEntry[] = [];
   for (const c of raw.comments) {
     const tasks = taskEntry(c.bodyHTML, c.body, c.viewerCanUpdate);
-    const choices = entryChoices(c.body, c.bodyHTML, c.createdAt, c.lastEditedAt);
+    const choices = entryChoices(c.body, c.bodyHTML, c.createdAt, c.lastEditedAt, c.authorAssociation);
     out.push({ kind: 'comment', id: c.id, url: c.url, author: c.author?.login ?? null, at: c.createdAt, bodyHtml: c.bodyHTML, ...(tasks ? { tasks } : {}), ...(choices ? { choices } : {}), ...editSource(c.body, c.viewerCanUpdate), ...quoteSource(c.body), ...wallSecs(c.body) });
   }
   for (const r of raw.reviews) {

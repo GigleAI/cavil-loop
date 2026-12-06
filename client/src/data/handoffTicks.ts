@@ -8,13 +8,16 @@
 //   - `pickHandoffTicks` (when a hand-over is composed, by the controller and by the panel's preview
 //     from the same detail): which comment is the current proposal, and the block to send.
 //
-// The current proposal is the comment, not written by the signed-in account, with option boxes whose
-// version is the newest. A comment's version time is when it was posted — ticking a box later does
+// The current proposal is the comment, not written by the signed-in account and by an author who may be
+// acted on (GitHub's authorAssociation, the one rule in shared/blocked.ts: owner / member / collaborator —
+// anybody else can comment on a public repository, and their boxes are never sent as the person's choice),
+// with option boxes whose version is the newest. A comment's version time is when it was posted — ticking a box later does
 // not make an old proposal new — except for a round log (one comment the agents rewrite in place),
 // whose version is the time of the section its top full version came from. Nothing is guessed: a
-// round log that cannot be read is let go only when GitHub's last edit of it is strictly older than
-// the version picked (its content cannot have changed since); otherwise, and when the picked
-// comment's boxes cannot be read, the block names links only and never an option.
+// round log that cannot be read, or a comment whose author's standing cannot be read, is let go only
+// when it provably cannot hold a newer version than the one picked (a plain comment: posted before it;
+// a round log: GitHub's last edit of it strictly before it); otherwise, and when the picked comment's
+// boxes cannot be read, the block names links only and never an option.
 //
 // An option box is a task-list item whose text starts with a capital letter and `.` `、` `)` (bold or
 // not) — the `- [ ] **A. …**` the proposal template writes; a plain to-do list is not one, nor a box
@@ -31,6 +34,7 @@ import { isRoundLog, roundLogTop } from '../shared/agentMetrics';
 import { TICKS_MARK, ticksBlock, type EntryChoices, type HandoffTicks } from '../shared/handoff';
 import { planTasks, renderedTaskBoxes } from './taskList';
 import { outsideWords } from '../shared/i18n';
+import { trustedAssociation } from '../shared/blocked';
 
 interface Node {
   type: string;
@@ -72,13 +76,14 @@ const knownTime = (s: unknown): s is string => typeof s === 'string' && Number.i
 
 /**
  * What one comment holds for a hand-over. `source` = its markdown, `html` = GitHub's rendering,
- * `editedAt` = GitHub's lastEditedAt as read (null = never edited, anything else unreadable = not known).
+ * `editedAt` = GitHub's lastEditedAt as read (null = never edited, anything else unreadable = not known),
+ * `association` = the author's authorAssociation as read.
  * Undefined when the comment has no boxes and no earlier tick list.
  */
-export function entryChoices(source: unknown, html: string, createdAt: string, editedAt: unknown): EntryChoices | undefined {
+export function entryChoices(source: unknown, html: string, createdAt: string, editedAt: unknown, association: unknown): EntryChoices | undefined {
   const edited = editedAt === null ? { editedAt: null } : knownTime(editedAt) ? { editedAt } : {};
   const sent = typeof source === 'string' ? sentBlock(source) : undefined;
-  const base = { ...edited, ...(sent !== undefined ? { sent } : {}) };
+  const base = { trusted: trustedAssociation(association), ...edited, ...(sent !== undefined ? { sent } : {}) };
   if (!renderedTaskBoxes(html).length) return sent === undefined ? undefined : { versionAt: createdAt, ...base, options: [] };
   if (typeof source !== 'string') return { versionAt: createdAt, ...base, options: null };
   let range: { from: number; to: number } | null = null;
@@ -123,17 +128,19 @@ const time = (s: string) => Date.parse(s);
 export function pickHandoffTicks(timeline: readonly TimelineEntry[], viewer: string | null): string | null {
   const mine = (e: TimelineEntry) => viewer !== null && e.author !== null && e.author.toLowerCase() === viewer.toLowerCase();
   const comments = timeline.filter((e) => e.kind === 'comment' && e.choices);
-  // a comment with option boxes in its current version, or one whose version / boxes cannot be read
-  const candidates = comments.filter((e) => !mine(e) && (e.choices!.options === null || e.choices!.options.length > 0));
-  const known = candidates.filter((e) => e.choices!.versionAt !== null && knownTime(e.choices!.versionAt));
+  // a comment with option boxes in its current version, or one whose version / boxes cannot be read; never one
+  // whose author is known not to be trusted
+  const candidates = comments.filter((e) => !mine(e) && e.choices!.trusted !== false && (e.choices!.options === null || e.choices!.options.length > 0));
+  const known = candidates.filter((e) => e.choices!.trusted === true && e.choices!.versionAt !== null && knownTime(e.choices!.versionAt));
   // the timeline is newest first: on equal version times the newer comment stays picked
   let picked: TimelineEntry | null = null;
   for (const e of known) if (!picked || time(e.choices!.versionAt!) > time(picked.choices!.versionAt!)) picked = e;
-  // a version not known is let go only when it provably cannot be newer than the one picked
+  // a version or an author not known is let go only when it provably cannot be newer than the one picked
   const unsure = candidates.filter((e) => {
     if (known.includes(e)) return false;
     const c = e.choices!;
-    const last = c.editedAt === null ? e.at : c.editedAt;
+    // a version read is the time of what it holds now; one not read is no later than the comment's last edit
+    const last = c.versionAt !== null ? c.versionAt : c.editedAt === null ? e.at : c.editedAt;
     return !(picked && knownTime(last) && time(last) < time(picked.choices!.versionAt!));
   });
   let ticks: HandoffTicks;

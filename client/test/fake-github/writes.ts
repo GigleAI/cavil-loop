@@ -563,6 +563,7 @@ function commentAnswer(store: Store, c: FakeComment, repoKey: string) {
     url: c.url,
     createdAt: c.createdAt,
     lastEditedAt: c.lastEditedAt ?? null,
+    authorAssociation: c.authorAssociation ?? 'NONE',
     author: c.author,
     body: c.body ?? '',
     bodyHTML: c.body !== undefined ? renderMarkdown(c.body) : c.bodyHTML,

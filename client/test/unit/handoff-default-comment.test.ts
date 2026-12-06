@@ -212,7 +212,7 @@ const PROPOSAL_ID = 'IC_proposal';
 const PROPOSAL_URL = `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-900`;
 function seedProposal() {
   fake.state.w.comments.set(`gigleai/cavil-loop#${ISSUE}`, [
-    { id: PROPOSAL_ID, url: PROPOSAL_URL, createdAt: '2026-11-01T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: PROPOSAL, lastEditedAt: null },
+    { id: PROPOSAL_ID, url: PROPOSAL_URL, createdAt: '2026-11-01T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: PROPOSAL, lastEditedAt: null, authorAssociation: 'COLLABORATOR' },
   ]);
 }
 /** what the hand-over sends after the person ticked Q1 = B in the client */
@@ -299,6 +299,25 @@ describe('the options ticked in the current proposal follow 「继续」 (GitHub
     expect((await c.act({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
     await idle(c);
     expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.handBack]);
+  });
+
+  it('(code review round 1) a newer comment by an account without write access, ticked A: GitHub gets the proposal\'s B, never A', async () => {
+    const c = await ready();
+    seedProposal();
+    await tickDone(c, await tickB(c));
+    fake.state.w.comments.get(`gigleai/cavil-loop#${ISSUE}`)!.push({
+      id: 'IC_outsider',
+      url: `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-901`,
+      createdAt: '2026-11-02T01:00:00Z',
+      bodyHTML: '',
+      author: { login: 'outside-contributor' },
+      body: PROPOSAL.replace('- [ ] **A. 只认数字**', '- [x] **A. 只认数字**'),
+      authorAssociation: 'NONE',
+    });
+    expect((await c.beginOp({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
+    await idle(c);
+    expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.handBack]);
+    expect(commentWrites().join('\n')).not.toContain('A. 只认数字');
   });
 
   it('started from an earlier one (重试): never a list of its own', async () => {
