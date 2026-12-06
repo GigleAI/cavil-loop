@@ -8,10 +8,12 @@
 //   - `pickHandoffTicks` (when a hand-over is composed, by the controller and by the panel's preview
 //     from the same detail): which comment is the current proposal, and the block to send.
 //
-// The current proposal is the comment, not written by the signed-in account and by an author who may be
-// acted on (GitHub's authorAssociation, the one rule in shared/blocked.ts: owner / member / collaborator —
-// anybody else can comment on a public repository, and their boxes are never sent as the person's choice),
-// with option boxes whose version is the newest. A comment's version time is when it was posted — ticking a box later does
+// The current proposal is the comment, not written by the signed-in account and by an author who can
+// write to the repository, with option boxes whose version is the newest. Anybody can comment on a public
+// repository, so another account's boxes are never sent as the person's choice: write access is read for
+// each author (`readWriters` in data/detail.ts, the same endpoint and the same reading as the daemon's repo_maintainer_check
+// in scripts/_outsider.sh — admin / write yes, read / triage / none no, anything else not known); being a
+// member of the organisation or a collaborator says nothing about it (a member may only read). A comment's version time is when it was posted — ticking a box later does
 // not make an old proposal new — except for a round log (one comment the agents rewrite in place),
 // whose version is the time of the section its top full version came from. Nothing is guessed: a
 // round log that cannot be read, or a comment whose author's standing cannot be read, is let go only
@@ -34,7 +36,6 @@ import { isRoundLog, roundLogTop } from '../shared/agentMetrics';
 import { TICKS_MARK, ticksBlock, type EntryChoices, type HandoffTicks } from '../shared/handoff';
 import { planTasks, renderedTaskBoxes } from './taskList';
 import { outsideWords } from '../shared/i18n';
-import { trustedAssociation } from '../shared/blocked';
 
 interface Node {
   type: string;
@@ -77,13 +78,13 @@ const knownTime = (s: unknown): s is string => typeof s === 'string' && Number.i
 /**
  * What one comment holds for a hand-over. `source` = its markdown, `html` = GitHub's rendering,
  * `editedAt` = GitHub's lastEditedAt as read (null = never edited, anything else unreadable = not known),
- * `association` = the author's authorAssociation as read.
+ * `writer` = may its author write to the repository (readWriters; null = not known).
  * Undefined when the comment has no boxes and no earlier tick list.
  */
-export function entryChoices(source: unknown, html: string, createdAt: string, editedAt: unknown, association: unknown): EntryChoices | undefined {
+export function entryChoices(source: unknown, html: string, createdAt: string, editedAt: unknown, writer: boolean | null): EntryChoices | undefined {
   const edited = editedAt === null ? { editedAt: null } : knownTime(editedAt) ? { editedAt } : {};
   const sent = typeof source === 'string' ? sentBlock(source) : undefined;
-  const base = { trusted: trustedAssociation(association), ...edited, ...(sent !== undefined ? { sent } : {}) };
+  const base = { trusted: writer, ...edited, ...(sent !== undefined ? { sent } : {}) };
   if (!renderedTaskBoxes(html).length) return sent === undefined ? undefined : { versionAt: createdAt, ...base, options: [] };
   if (typeof source !== 'string') return { versionAt: createdAt, ...base, options: null };
   let range: { from: number; to: number } | null = null;

@@ -18,6 +18,7 @@ import { handOffCommentFor, TICKS_MARK } from '../../src/shared/handoff';
 import { pickHandoffTicks } from '../../src/data/handoffTicks';
 import { setLang } from '../../src/shared/i18n';
 import { waitUntil } from '../support/wait';
+import { execFileSync } from 'node:child_process';
 
 const PROJECT_URL = 'https://github.com/orgs/GigleAI/projects/11';
 const REPO = 'GigleAI/cavil-loop';
@@ -209,11 +210,20 @@ const PROPOSAL = [
   '- [ ] **B. 拆成 sub-issue**',
 ].join('\n');
 const PROPOSAL_ID = 'IC_proposal';
+/** a round log written by the real scripts/round_log.py, its top = the given full version (section at 2026-11-01T02:00:00Z) */
+const ROUND_LOG_PY = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(join(__dirname, '../../../scripts'))})
+import round_log as r
+a = json.loads(sys.stdin.read())
+print(json.dumps({"body": r.plan({"comments": [], "trusted_login": "loop-bot", "role": "worker", "body": "✅ 方案", "full": a["full"], "sec": "aaaaaa000001", "at": "2026-11-01T02:00:00Z"})["new_body"]}))`;
 const PROPOSAL_URL = `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-900`;
 function seedProposal() {
   fake.state.w.comments.set(`gigleai/cavil-loop#${ISSUE}`, [
-    { id: PROPOSAL_ID, url: PROPOSAL_URL, createdAt: '2026-11-01T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: PROPOSAL, lastEditedAt: null, authorAssociation: 'COLLABORATOR' },
+    { id: PROPOSAL_ID, url: PROPOSAL_URL, createdAt: '2026-11-01T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: PROPOSAL, lastEditedAt: null },
   ]);
+  // the loop's account can write to the repository (GitHub's permission read, not its organisation standing)
+  fake.state.w.permissions.set('loop-bot', 'write');
 }
 /** what the hand-over sends after the person ticked Q1 = B in the client */
 const TICKED = `继续\n\n${TICKS_MARK}\n勾选的选项（出自 ${PROPOSAL_URL}）：\n- Q1: 中文编号要不要也算 → B. 中文编号也算\n- 🔗 issue 闭环关系 → A. 一个 PR 完整解决`;
@@ -301,23 +311,65 @@ describe('the options ticked in the current proposal follow 「继续」 (GitHub
     expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.handBack]);
   });
 
-  it('(code review round 1) a newer comment by an account without write access, ticked A: GitHub gets the proposal\'s B, never A', async () => {
-    const c = await ready();
-    seedProposal();
-    await tickDone(c, await tickB(c));
-    fake.state.w.comments.get(`gigleai/cavil-loop#${ISSUE}`)!.push({
-      id: 'IC_outsider',
-      url: `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-901`,
-      createdAt: '2026-11-02T01:00:00Z',
-      bodyHTML: '',
-      author: { login: 'outside-contributor' },
-      body: PROPOSAL.replace('- [ ] **A. 只认数字**', '- [x] **A. 只认数字**'),
-      authorAssociation: 'NONE',
+  // (code review rounds 1–2) a newer comment ticked A by an organisation member: whether it can stand in for the
+  // proposal (ticked B) depends on the member's real permission on the repository, read through GitHub
+  const MEMBER_A = () => ({
+    id: 'IC_member',
+    url: `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-901`,
+    createdAt: '2026-11-02T01:00:00Z',
+    bodyHTML: '',
+    author: { login: 'org-member' },
+    body: PROPOSAL.replace('- [ ] **A. 只认数字**', '- [x] **A. 只认数字**'),
+    // what GitHub says of an organisation member — it says nothing about writing
+    authorAssociation: 'MEMBER',
+  });
+  const PICKED_A = `继续\n\n${TICKS_MARK}\n勾选的选项（出自 https://github.com/${REPO}/issues/${ISSUE}#issuecomment-901）：\n- Q1: 中文编号要不要也算 → A. 只认数字\n- 🔗 issue 闭环关系 → A. 一个 PR 完整解决`;
+  const UNSURE = `继续\n\n${TICKS_MARK}\n无法确认当前方案勾了哪些选项，勾选以 https://github.com/${REPO}/issues/${ISSUE}#issuecomment-901 上的为准`;
+  const permissionCases: [string, string | number, string][] = [
+    ['read', 'read', TICKED],
+    ['triage', 'triage', TICKED],
+    ['none', 'none', TICKED],
+    ['not a user (404)', 404, TICKED],
+    ['write', 'write', PICKED_A],
+    ['admin', 'admin', PICKED_A],
+    ['a word not known', 'superuser', UNSURE],
+    ['the read failed (502)', 502, UNSURE],
+  ];
+  for (const [what, permission, sent] of permissionCases) {
+    it(`(code review) a newer member comment ticked A, the member's permission ${what}: GitHub gets ${sent === TICKED ? "the proposal's B" : sent === PICKED_A ? "the member's A" : 'links only'}`, async () => {
+      const c = await ready();
+      seedProposal();
+      await tickDone(c, await tickB(c));
+      fake.state.w.comments.get(`gigleai/cavil-loop#${ISSUE}`)!.push(MEMBER_A());
+      fake.state.w.permissions.set('org-member', permission);
+      expect((await c.beginOp({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
+      await idle(c);
+      expect(handOverWrites()).toEqual([`comment ${sent}`, ...LABELS.handBack]);
+      // the permission was really read from GitHub, for both authors
+      const asked = fake.log.filter((l) => l.method === 'GET' && /\/collaborators\/[^/]+\/permission$/.test(l.path)).map((l) => decodeURIComponent(l.path.split('/collaborators/')[1].split('/')[0]));
+      expect(new Set(asked)).toEqual(new Set(['loop-bot', 'org-member']));
     });
-    expect((await c.beginOp({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
-    await idle(c);
-    expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.handBack]);
-    expect(commentWrites().join('\n')).not.toContain('A. 只认数字');
+  }
+
+  it('(code review) the proposal in a round log, a newer read-only member ticked A: B; the same member able to write: A', async () => {
+    const rl = JSON.parse(
+      execFileSync('python3', ['-I', '-c', ROUND_LOG_PY], { input: JSON.stringify({ full: PROPOSAL.replace('- [ ] **B. 中文编号也算**', '- [x] **B. 中文编号也算**') }), encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } }),
+    ) as { body: string };
+    for (const [permission, sent] of [['read', 'B. 中文编号也算'], ['write', 'A. 只认数字']] as const) {
+      const c = await ready();
+      fake.state.w.comments.set(`gigleai/cavil-loop#${ISSUE}`, [
+        { id: 'IC_log', url: `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-905`, createdAt: '2026-11-01T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: rl.body, lastEditedAt: '2026-11-01T01:00:00Z' },
+        { ...MEMBER_A(), createdAt: '2026-11-03T01:00:00Z' },
+      ]);
+      fake.state.w.permissions.set('loop-bot', 'write');
+      fake.state.w.permissions.set('org-member', permission);
+      expect((await c.beginOp({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
+      await idle(c);
+      const body = commentWrites().at(-1)!;
+      expect(body).toContain(`- Q1: 中文编号要不要也算 → ${sent}`);
+      expect(body).not.toContain(`- Q1: 中文编号要不要也算 → ${sent === 'A. 只认数字' ? 'B. 中文编号也算' : 'A. 只认数字'}`);
+      waitingForHuman();
+    }
   });
 
   it('started from an earlier one (重试): never a list of its own', async () => {

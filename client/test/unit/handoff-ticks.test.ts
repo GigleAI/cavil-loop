@@ -71,8 +71,8 @@ interface C {
   body: string;
   edited?: string | null;
   html?: string;
-  /** GitHub's authorAssociation; absent = COLLABORATOR (the loop's account and the maintainers can write); null = not read */
-  assoc?: string | null;
+  /** may the author write to the repository (as the detail read finds it); absent = yes (the loop's account); null = not known */
+  writer?: boolean | null;
 }
 const url = (id: string) => `https://github.com/GigleAI/cavil-loop/issues/832#issuecomment-${id}`;
 function timeline(cs: C[]) {
@@ -83,13 +83,13 @@ function timeline(cs: C[]) {
       url: url(c.id),
       createdAt: c.at,
       ...(c.edited === undefined ? {} : { lastEditedAt: c.edited }),
-      ...(c.assoc === null ? {} : { authorAssociation: c.assoc ?? 'COLLABORATOR' }),
       bodyHTML: c.html ?? renderMarkdown(c.body),
       body: c.body,
       viewerCanUpdate: true,
       author: { login: c.author },
     })),
     reviews: [],
+    writers: Object.fromEntries(cs.map((c) => [c.author.toLowerCase(), c.writer === undefined ? true : c.writer])),
   });
 }
 const pick = (cs: C[], viewer: string | null = ME) => pickHandoffTicks(timeline(cs), viewer);
@@ -243,29 +243,26 @@ describe('which comment is the current proposal (GitHub#832)', () => {
       expect(pick([old, { ...log, body, edited: undefined }])).toContain('无法确认');
     }
   });
-  it('8. (code review round 1) a newer comment by an account that may not be trusted never stands in for the proposal; one whose standing is not known gives links only', () => {
-    const outsiderA = (at: string, assoc: string | null): C => ({ id: '9', author: 'outside-contributor', at, body: proposal([0]), assoc });
-    // a plain proposal ticked B, a newer outsider's comment ticked A
+  it('8. (code review) only an author who can write to the repository: a newer comment by one who cannot (an organisation member with read access) never stands in; one not known gives links only', () => {
+    const member = (at: string, writer: boolean | null): C => ({ id: '9', author: 'org-member', at, body: proposal([0]), writer });
     const plain: C = { id: '1', author: BOT, at: '2026-12-01T01:00:00Z', body: proposal([1]) };
-    for (const assoc of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'MANNEQUIN']) {
-      const got = items(pick([outsiderA('2026-12-01T02:00:00Z', assoc), plain]));
-      expect(got).toContain('- Q1: 中文编号要不要也算 → B. 中文编号也算');
-      expect(got).not.toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
-    }
-    // the positive side: the same comment by a trusted account is the newer proposal
-    for (const assoc of ['OWNER', 'MEMBER', 'COLLABORATOR']) expect(items(pick([outsiderA('2026-12-01T02:00:00Z', assoc), plain]))).toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
-    // standing not read, or a value not known: posted after the proposal — links only; posted before it — let go
-    for (const assoc of [null, 'SOMETHING_NEW']) {
-      expect(pick([outsiderA('2026-12-01T02:00:00Z', assoc), plain])).toBe(`${TICKS_MARK}\n无法确认当前方案勾了哪些选项，勾选以 ${url('9')} 上的为准`);
-      expect(items(pick([plain, outsiderA('2026-12-01T00:30:00Z', assoc)]))).toContain('- Q1: 中文编号要不要也算 → B. 中文编号也算');
-    }
+    const got = items(pick([member('2026-12-01T02:00:00Z', false), plain]));
+    expect(got).toContain('- Q1: 中文编号要不要也算 → B. 中文编号也算');
+    expect(got).not.toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
+    // the positive side: the same comment by an author who can write is the newer proposal
+    expect(items(pick([member('2026-12-01T02:00:00Z', true), plain]))).toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
+    // not known: posted after the proposal — links only; posted before it — let go
+    expect(pick([member('2026-12-01T02:00:00Z', null), plain])).toBe(`${TICKS_MARK}\n无法确认当前方案勾了哪些选项，勾选以 ${url('9')} 上的为准`);
+    expect(items(pick([plain, member('2026-12-01T00:30:00Z', null)]))).toContain('- Q1: 中文编号要不要也算 → B. 中文编号也算');
     // the same with the proposal in a round log (its top version ticked B at T5)
     const rl = roundLogs(proposal([]), proposal([1]), '2026-12-01T05:00:00Z');
     const log: C = { id: '1', author: BOT, at: '2026-12-01T01:00:00Z', body: rl.second, edited: '2026-12-01T05:00:00Z' };
-    const withOutsider = items(pick([outsiderA('2026-12-01T06:00:00Z', 'NONE'), log]));
-    expect(withOutsider).toContain('- Q1: 中文编号要不要也算 → B. 中文编号也算');
-    expect(withOutsider).not.toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
-    // and a round log whose author may not be trusted is never the proposal either
-    expect(items(pick([{ ...log, assoc: 'NONE' }, { ...plain, body: proposal([0]) }]))).toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
+    const withMember = items(pick([member('2026-12-01T06:00:00Z', false), log]));
+    expect(withMember).toContain('- Q1: 中文编号要不要也算 → B. 中文编号也算');
+    expect(withMember).not.toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
+    expect(items(pick([member('2026-12-01T06:00:00Z', true), log]))).toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
+    expect(pick([member('2026-12-01T06:00:00Z', null), log])).toContain('无法确认');
+    // and a round log whose author cannot write is never the proposal either
+    expect(items(pick([{ ...log, writer: false }, { ...plain, author: 'maintainer-2', body: proposal([0]) }]))).toContain('- Q1: 中文编号要不要也算 → A. 只认数字');
   });
 });

@@ -146,7 +146,7 @@ export const TICKS_MARK = '<!-- cavil-handoff-ticks -->';
 export interface EntryChoices {
   /** this version's time: the comment's posting time, or a round log's top section time; null = a round log that cannot be read */
   versionAt: string | null;
-  /** GitHub#832 review round 1: may its author be acted on (shared/blocked.ts trustedAssociation); null = not known */
+  /** GitHub#832 code review: may its author write to the repository (data/detail.ts readWriters); null = not known */
   trusted: boolean | null;
   /** GitHub's last edit of the comment: null = never edited; absent = not known */
   editedAt?: string | null;

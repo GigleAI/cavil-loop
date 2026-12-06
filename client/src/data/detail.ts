@@ -21,8 +21,6 @@ interface GqlComment {
   id: string;
   url: string;
   createdAt: string;
-  /** GitHub#832 (issue / PR comments): the author's standing in the repository */
-  authorAssociation?: string;
   /** GitHub#832 (issue / PR comments): GitHub's last edit, null = never edited */
   lastEditedAt?: string | null;
   bodyHTML: string;
@@ -93,6 +91,12 @@ export interface RawDetail {
   comments: GqlComment[];
   reviews: GqlReview[];
   mergeMethods: MergeMethod[];
+  /**
+   * GitHub#832: may the author of a comment with task boxes write to the repository (by lower-cased
+   * login; readWriters below) — only such a comment can be the proposal a hand-over lists
+   * ticks from. Absent / a login missing = not known.
+   */
+  writers?: Record<string, boolean | null>;
 }
 
 /** Read the whole detail (all pages) or throw: a half-read discussion is never shown as complete. */
@@ -162,7 +166,36 @@ export async function fetchRawDetail(client: GitHubClient, repo: string, number:
     }
     r.comments = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: all };
   }
-  return { item: first!, comments, reviews, mergeMethods };
+  // GitHub#832: the authors whose boxes a hand-over may list — read after the discussion; a read that fails is
+  // "not known" for that author and never fails the detail
+  const authors = comments.filter((c) => c.author?.login && renderedTaskBoxes(c.bodyHTML).length).map((c) => c.author!.login);
+  const writers = await readWriters(client, repo, authors);
+  return { item: first!, comments, reviews, mergeMethods, writers };
+}
+
+/**
+ * GitHub#832:
+ * Write access to `repo` of each login (lower-cased keys), one read per login: GitHub's legacy `permission`
+ * of repos/<repo>/collaborators/<login>/permission — admin / write (maintain reads as write) yes, read /
+ * triage / none no, an account that is not a user (deleted) no; any other value or a read that fails is
+ * null, "not known", never either answer. Read with every detail read, never kept longer: a permission
+ * taken away in between must count.
+ */
+export async function readWriters(client: GitHubClient, repo: string, logins: readonly string[]): Promise<Record<string, boolean | null>> {
+  const unique = [...new Set(logins.map((l) => l.toLowerCase()))];
+  const out: Record<string, boolean | null> = {};
+  await Promise.all(
+    unique.map(async (login) => {
+      try {
+        const r = await client.rest<{ permission?: unknown }>('GET', `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`);
+        const p = r?.permission;
+        out[login] = p === 'admin' || p === 'write' ? true : p === 'read' || p === 'triage' || p === 'none' ? false : null;
+      } catch (e) {
+        out[login] = e instanceof GitHubError && e.status === 404 && /is not a user/i.test(e.said ?? e.message) ? false : null;
+      }
+    }),
+  );
+  return out;
 }
 
 /**
@@ -221,12 +254,12 @@ const desc = (a: { at: string }, b: { at: string }) => (a.at < b.at ? 1 : a.at >
  * A review sits at the time it was submitted, its line comments under it
  * (newest first too). Pending reviews (an unsent draft) are not shown.
  */
-export function buildTimeline(raw: Pick<RawDetail, 'item' | 'comments' | 'reviews'>): TimelineEntry[] {
+export function buildTimeline(raw: Pick<RawDetail, 'item' | 'comments' | 'reviews' | 'writers'>): TimelineEntry[] {
   const it = raw.item;
   const out: TimelineEntry[] = [];
   for (const c of raw.comments) {
     const tasks = taskEntry(c.bodyHTML, c.body, c.viewerCanUpdate);
-    const choices = entryChoices(c.body, c.bodyHTML, c.createdAt, c.lastEditedAt, c.authorAssociation);
+    const choices = entryChoices(c.body, c.bodyHTML, c.createdAt, c.lastEditedAt, c.author?.login ? (raw.writers?.[c.author.login.toLowerCase()] ?? null) : null);
     out.push({ kind: 'comment', id: c.id, url: c.url, author: c.author?.login ?? null, at: c.createdAt, bodyHtml: c.bodyHTML, ...(tasks ? { tasks } : {}), ...(choices ? { choices } : {}), ...editSource(c.body, c.viewerCanUpdate), ...quoteSource(c.body), ...wallSecs(c.body) });
   }
   for (const r of raw.reviews) {
