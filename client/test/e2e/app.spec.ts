@@ -3775,6 +3775,56 @@ const INJECTED193 =
   '<img alt="i" src="data:image/png;base64,xx" onerror="parent.postMessage({cavil:\'pwned-onerror\'},\'*\')">' +
   '<button id="inj" onclick="parent.postMessage({cavil:\'pwned-onclick\'},\'*\')">inj</button>';
 
+test('GitHub#832: a choice ticked in the detail, the reply box empty — the 托管 dialog quotes 「继续」 with the ticked options, and GitHub gets exactly that', async () => {
+  openIssue(138);
+  const w = env.fake.state.w;
+  const proposal = [
+    '## 方案',
+    '',
+    '**Q1: 中文编号要不要也算**（默认 A —— 稳）',
+    '',
+    '背景：决定中文编号算不算。',
+    '',
+    '- [ ] **A. 只认数字** — 照旧',
+    '- [ ] **B. 中文编号也算** — 多认一种',
+    '',
+    '### 🔗 issue 闭环关系',
+    '',
+    '- [x] **A. 一个 PR 完整解决**',
+    '- [ ] **B. 拆成 sub-issue**',
+  ].join('\n');
+  const at = 'https://github.com/GigleAI/cavil-loop/issues/138#issuecomment-832';
+  w.comments.set('gigleai/cavil-loop#138', [{ id: 'C_P', url: at, createdAt: '2026-11-02T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: proposal }]);
+  const { app, page } = await launch(env);
+  await signInWithSources(page);
+  await card(page, 138).click();
+  const iframe = page.getByTestId('timeline-frame');
+  const frame = page.frameLocator('[data-testid="timeline-frame"]');
+  await expect(iframe).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
+  // the person ticks Q1 = B in the client: GitHub's comment changes, nothing else is written
+  await frame.locator('details.entry[data-entry="C_P"] input[data-task="1"]').click();
+  await expect.poll(() => w.comments.get('gigleai/cavil-loop#138')![0].body).toContain('- [x] **B. 中文编号也算**');
+  const shown = `继续\n\n勾选的选项（出自 ${at}）：\n- Q1: 中文编号要不要也算 → B. 中文编号也算\n- 🔗 issue 闭环关系 → A. 一个 PR 完整解决`;
+  const quick = page.getByTestId('detail').locator('.reply .row.end');
+  await quick.getByTestId('autopilot').click();
+  await expect(page.getByTestId('autopilot-explain-comment')).toHaveText('回复框是空的，先发一条评论：');
+  // the dialog quotes it line for line (the hidden mark is not shown)
+  await expect.poll(() => page.getByTestId('autopilot-comment').innerText()).toBe(shown);
+  await shot(page, '832-autopilot-ticks');
+  const before = writes().length;
+  await page.getByTestId('confirm-ok').click();
+  await expect.poll(() => writes().slice(before).length).toBe(4);
+  // GitHub got that very text, with the hidden mark the next hand-over knows it by, then the labels
+  const sent = `继续\n\n<!-- cavil-handoff-ticks -->\n${shown.split('\n').slice(2).join('\n')}`;
+  expect(writes().slice(before)).toEqual([
+    ['POST', '/api/repos/GigleAI/cavil-loop/issues/138/comments', { body: sent }],
+    ['POST', '/api/repos/GigleAI/cavil-loop/issues/138/labels', { labels: ['autopilot'] }],
+    ['POST', '/api/repos/GigleAI/cavil-loop/issues/138/labels', { labels: ['pending/agent'] }],
+    ['DELETE', '/api/repos/GigleAI/cavil-loop/issues/138/labels/pending%2Fhuman', undefined],
+  ]);
+  await app.close();
+});
+
 test('GitHub#193: tick a choice in the detail — one character changes on GitHub; someone else\'s edit is never overwritten; read-only / offline boxes stay put; only the frame\'s own script runs', async () => {
   const w = env.fake.state.w;
   const at = (d: number) => `2026-11-0${d}T01:00:00Z`;

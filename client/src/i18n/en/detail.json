@@ -328,5 +328,7 @@
   "评论、重新打开并托管 issue #{number}？": "Comment, reopen and put issue #{number} on autopilot?",
   "重新打开并托管 issue #{number}？": "Reopen and put issue #{number} on autopilot?",
   "这个 issue 已关闭：评论发成功后先重新打开，再改标签；没能重新打开就什么标签都不动。": "This issue is closed: once the comment went out it is reopened, then the labels change; if it cannot be reopened, no label is touched.",
-  "这个 issue 已关闭：先重新打开，再改标签；没能重新打开就什么标签都不动。": "This issue is closed: it is reopened first, then the labels change; if it cannot be reopened, no label is touched."
+  "这个 issue 已关闭：先重新打开，再改标签；没能重新打开就什么标签都不动。": "This issue is closed: it is reopened first, then the labels change; if it cannot be reopened, no label is touched.",
+  "无法确认当前方案勾了哪些选项，勾选以 {links} 上的为准": "Could not tell which options are ticked in the current proposal; the ticks at {links} are what counts",
+  "勾选的选项（出自 {url}）：": "Ticked options (from {url}):"
 }

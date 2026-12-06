@@ -34,6 +34,8 @@ export interface FakeComment {
   body?: string;
   /** GitHub#429: the author's standing in the repository (GitHub's authorAssociation); absent = NONE. GitHub#434: the REST list's author_association too */
   authorAssociation?: string;
+  /** GitHub#832: GitHub's lastEditedAt — absent / null = never edited; the comment edit below sets it */
+  lastEditedAt?: string | null;
 }
 
 export interface FakeReview {
@@ -560,6 +562,7 @@ function commentAnswer(store: Store, c: FakeComment, repoKey: string) {
     id: c.id,
     url: c.url,
     createdAt: c.createdAt,
+    lastEditedAt: c.lastEditedAt ?? null,
     author: c.author,
     body: c.body ?? '',
     bodyHTML: c.body !== undefined ? renderMarkdown(c.body) : c.bodyHTML,
@@ -945,6 +948,7 @@ export function handleGraphql(store: Store, op: string | undefined, v: Record<st
       const [k, c] = cm;
       if (w.cannotUpdate.has(c.id) || w.readOnlyRepos.has(k.split('#')[0])) return err('Resource not accessible by integration', 'FORBIDDEN');
       c.body = text;
+      c.lastEditedAt = w.clock();
       return { data: { updateIssueComment: { issueComment: { body: text } } } };
     }
     const it = findByNodeId(store, v.id);

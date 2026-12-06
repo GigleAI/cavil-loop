@@ -10,6 +10,7 @@ import { ITEM_DETAIL_QUERY, REVIEW_COMMENTS_QUERY } from './queries';
 import { planTasks, renderedTaskBoxes } from './taskList';
 import { isRoundLog, roundLogOf, wallSecsOf } from '../shared/agentMetrics';
 import { hasWords, withoutHidden } from './quote';
+import { entryChoices } from './handoffTicks';
 
 const MAX_PAGES = 50;
 
@@ -20,6 +21,8 @@ interface GqlComment {
   id: string;
   url: string;
   createdAt: string;
+  /** GitHub#832 (issue / PR comments): GitHub's last edit, null = never edited */
+  lastEditedAt?: string | null;
   bodyHTML: string;
   author: GqlAuthor | null;
   /** markdown source and "may this account change it" (issue / PR comments; GitHub#193) */
@@ -221,7 +224,8 @@ export function buildTimeline(raw: Pick<RawDetail, 'item' | 'comments' | 'review
   const out: TimelineEntry[] = [];
   for (const c of raw.comments) {
     const tasks = taskEntry(c.bodyHTML, c.body, c.viewerCanUpdate);
-    out.push({ kind: 'comment', id: c.id, url: c.url, author: c.author?.login ?? null, at: c.createdAt, bodyHtml: c.bodyHTML, ...(tasks ? { tasks } : {}), ...editSource(c.body, c.viewerCanUpdate), ...quoteSource(c.body), ...wallSecs(c.body) });
+    const choices = entryChoices(c.body, c.bodyHTML, c.createdAt, c.lastEditedAt);
+    out.push({ kind: 'comment', id: c.id, url: c.url, author: c.author?.login ?? null, at: c.createdAt, bodyHtml: c.bodyHTML, ...(tasks ? { tasks } : {}), ...(choices ? { choices } : {}), ...editSource(c.body, c.viewerCanUpdate), ...quoteSource(c.body), ...wallSecs(c.body) });
   }
   for (const r of raw.reviews) {
     if (r.state === 'PENDING') continue;

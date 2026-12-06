@@ -14,7 +14,8 @@ import { HarnessBackend } from '../support/harness';
 import { startFakeGitHub, FakeGitHub } from '../fake-github/server';
 import { FAKE_TOKEN, FIXTURE_NOW, tempDir, trustedList } from './helpers';
 import { opActions, opReusableDraft, type OpRecord } from '../../src/shared/ops';
-import { handOffCommentFor } from '../../src/shared/handoff';
+import { handOffCommentFor, TICKS_MARK } from '../../src/shared/handoff';
+import { pickHandoffTicks } from '../../src/data/handoffTicks';
 import { setLang } from '../../src/shared/i18n';
 import { waitUntil } from '../support/wait';
 
@@ -182,6 +183,136 @@ describe('a new hand-over with nothing in the reply box', () => {
     c.startOp({ kind: 'handBack', key: K(ISSUE) });
     await idle(c);
     expect(handOverWrites()).toEqual(['comment Continue', ...LABELS.handBack]);
+  });
+});
+
+// GitHub#832: a proposal of the agent on #ISSUE, in the template's question format, the closure A ticked by default
+const PROPOSAL = [
+  '## 方案',
+  '',
+  '**Q1: 中文编号要不要也算**（默认 A —— 稳）',
+  '',
+  '背景：决定中文编号算不算。',
+  '',
+  '- [ ] **A. 只认数字** — 照旧',
+  '  - 好处：简单',
+  '  - 代价：漏认',
+  '- [ ] **B. 中文编号也算** — 多认一种',
+  '  - 好处：全',
+  '  - 代价：复杂',
+  '',
+  '不勾会怎样：按 A 走',
+  '',
+  '### 🔗 issue 闭环关系',
+  '',
+  '- [x] **A. 一个 PR 完整解决**',
+  '- [ ] **B. 拆成 sub-issue**',
+].join('\n');
+const PROPOSAL_ID = 'IC_proposal';
+const PROPOSAL_URL = `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-900`;
+function seedProposal() {
+  fake.state.w.comments.set(`gigleai/cavil-loop#${ISSUE}`, [
+    { id: PROPOSAL_ID, url: PROPOSAL_URL, createdAt: '2026-11-01T01:00:00Z', bodyHTML: '', author: { login: 'loop-bot' }, body: PROPOSAL, lastEditedAt: null },
+  ]);
+}
+/** what the hand-over sends after the person ticked Q1 = B in the client */
+const TICKED = `继续\n\n${TICKS_MARK}\n勾选的选项（出自 ${PROPOSAL_URL}）：\n- Q1: 中文编号要不要也算 → B. 中文编号也算\n- 🔗 issue 闭环关系 → A. 一个 PR 完整解决`;
+/** the person ticks Q1 = B from the detail panel's way (a send record), and it goes through */
+async function tickB(c: Controller): Promise<string> {
+  const d = await c.loadDetail(K(ISSUE));
+  expect(d.ok).toBe(true);
+  const s = c.startSend({ kind: 'toggleTask', key: K(ISSUE), entryId: PROPOSAL_ID, index: 1, checked: true, seenSource: PROPOSAL });
+  expect(s.ok).toBe(true);
+  return s.id!;
+}
+const tickDone = (c: Controller, id: string) => waitUntil(() => c.getState().sends.every((x) => x.id !== id || x.state !== 'sending'), 'the tick answered');
+
+describe('the options ticked in the current proposal follow 「继续」 (GitHub#832)', () => {
+  for (const kind of KINDS) {
+    it(`${kind}: a tick made in the client, then the hand-over: the list goes out first, then the labels — what the panel previews`, async () => {
+      const c = await ready();
+      seedProposal();
+      const tick = await tickB(c);
+      await tickDone(c, tick);
+      // GitHub holds the tick now
+      expect((fake.state.w.comments.get(`gigleai/cavil-loop#${ISSUE}`) ?? [])[0].body).toContain('- [x] **B. 中文编号也算**');
+      const s = await c.beginOp({ kind, key: K(ISSUE) });
+      expect(s.ok).toBe(true);
+      await idle(c);
+      expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS[kind]]);
+      // the panel's preview is the same rule on the same detail: the very text that went out
+      const detail = c.cachedDetail(K(ISSUE))!;
+      expect(handOffCommentFor('', false, pickHandoffTicks(detail.timeline, c.getState().viewer))).toBe(TICKED);
+    });
+
+    it(`${kind}: text in the reply box: that text only, no list`, async () => {
+      const c = await ready();
+      seedProposal();
+      await tickDone(c, await tickB(c));
+      expect((await c.beginOp({ kind, key: K(ISSUE), comment: '我选 B' })).ok).toBe(true);
+      await idle(c);
+      expect(handOverWrites()).toEqual(['comment 我选 B', ...LABELS[kind]]);
+    });
+  }
+
+  it('a tick still on its way: refused, nothing sent; once it is through, the hand-over carries it', async () => {
+    const c = await ready();
+    seedProposal();
+    const hold = fake.holdWhen((e) => e.operation === 'CavilUpdateComment');
+    const tick = await tickB(c);
+    await waitUntil(() => c.getState().sends.some((x) => x.id === tick && x.state === 'sending'), 'the tick on its way');
+    const early = await c.beginOp({ kind: 'handBack', key: K(ISSUE) });
+    expect(early.ok).toBe(false);
+    expect(early.error).toContain('有勾选还在发往 GitHub');
+    // the same gate when started directly
+    expect(c.startOp({ kind: 'handBack', key: K(ISSUE) }).ok).toBe(false);
+    hold();
+    await tickDone(c, tick);
+    expect(handOverWrites()).toEqual([]);
+    expect((await c.beginOp({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
+    await idle(c);
+    expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.handBack]);
+  });
+
+  it('no detail held: it is read first; a read that fails starts nothing, the next one goes out', async () => {
+    const c = await ready();
+    seedProposal();
+    const comments = fake.state.w.comments.get(`gigleai/cavil-loop#${ISSUE}`)!;
+    comments[0].body = PROPOSAL.replace('- [ ] **B. 中文编号也算**', '- [x] **B. 中文编号也算**');
+    expect(c.cachedDetail(K(ISSUE))).toBeNull();
+    fake.state.w.failDetail.add(`gigleai/cavil-loop#${ISSUE}`);
+    const failed = await c.beginOp({ kind: 'autopilot', key: K(ISSUE) });
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toContain('没读到这一条的评论');
+    expect(handOverWrites()).toEqual([]);
+    expect(c.getState().ops).toEqual([]);
+    fake.state.w.failDetail.clear();
+    expect((await c.beginOp({ kind: 'autopilot', key: K(ISSUE) })).ok).toBe(true);
+    await idle(c);
+    expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.autopilot]);
+  });
+
+  it('through act (the remote / table entry): read first, the list too', async () => {
+    const c = await ready();
+    seedProposal();
+    fake.state.w.comments.get(`gigleai/cavil-loop#${ISSUE}`)![0].body = PROPOSAL.replace('- [ ] **B. 中文编号也算**', '- [x] **B. 中文编号也算**');
+    expect((await c.act({ kind: 'handBack', key: K(ISSUE) })).ok).toBe(true);
+    await idle(c);
+    expect(handOverWrites()).toEqual([`comment ${TICKED}`, ...LABELS.handBack]);
+  });
+
+  it('started from an earlier one (重试): never a list of its own', async () => {
+    const c = await ready();
+    seedProposal();
+    await tickDone(c, await tickB(c));
+    fake.state.w.failLabel = 'pending/agent';
+    const s = await c.beginOp({ kind: 'handBack', key: K(ISSUE) });
+    await idle(c);
+    fake.state.w.failLabel = null;
+    expect(commentWrites()).toEqual([`comment ${TICKED}`]);
+    expect((await c.opFinish(s.id!)).ok).toBe(true);
+    await idle(c);
+    expect(commentWrites()).toEqual([`comment ${TICKED}`]);
   });
 });
 

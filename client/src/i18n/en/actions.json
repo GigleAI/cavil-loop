@@ -279,5 +279,8 @@
   "把「{login}」设为负责人": "make “{login}” an assignee",
   "去掉负责人「{login}」": "remove the assignee “{login}”",
   "已去掉负责人「{login}」": "Removed the assignee “{login}”",
-  "已把「{login}」设为负责人": "Made “{login}” an assignee"
+  "已把「{login}」设为负责人": "Made “{login}” an assignee",
+  "这一条有勾选还在发往 GitHub（或还不确定有没有勾上），等它有了结果再交": "A ticked box of this item is still on its way to GitHub (or not sure to have gone through); hand it over once it has a result",
+  "没读到这一条的评论（不知道勾了哪些选项），没有交出：{why}": "Could not read this item's comments (which options are ticked is unknown); not handed over: {why}",
+  "读的时候这一条的勾选又有了变化，没有交出；请再点一次": "The ticks of this item changed while it was read; not handed over — press again"
 }

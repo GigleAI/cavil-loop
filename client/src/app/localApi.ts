@@ -65,7 +65,7 @@ export function localApi(c: Controller, backend: Backend): CavilApi {
     createLook: (id) => c.createLook(Number(id)),
     createRetry: (id) => c.createRetry(Number(id)),
     applyCreateWatch: (id, key) => c.applyCreateWatch(Number(id), String(key)),
-    startOp: async (action, from) => c.startOp(action, from === undefined ? {} : { from: String(from) }),
+    startOp: (action, from) => c.beginOp(action, from === undefined ? {} : { from: String(from) }),
     opResend: (id) => c.opResend(String(id)),
     opFinish: (id) => c.opFinish(String(id)),
     opUnlock: async (id) => c.opUnlock(String(id)),
