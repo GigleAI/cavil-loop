@@ -122,6 +122,7 @@ export function localApi(c: Controller, backend: Backend): CavilApi {
     windowFrame: () => c.windowFrame(),
     startDrag: () => c.startDrag(),
     toggleZoom: () => c.toggleZoom(),
+    zoom: (step) => c.zoom(step),
     // GitHub#314: straight to the back end, which runs every command (the controller has no part in it)
     daemonStatus: () => backend.call('daemonStatus'),
     daemonInstall: () => backend.call('daemonInstall'),

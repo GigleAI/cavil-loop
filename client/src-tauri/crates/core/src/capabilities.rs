@@ -14,6 +14,9 @@
 //     syncing with its window closed instead; iOS has it (src-tauri/src/bg_refresh.rs), Android not yet
 //   - the icon's number counts 收件箱's 待我处理 (GitHub#778): a phone's home-screen icon is where a person
 //     sees what waits on them; a desktop's Dock / taskbar number stays the unread count (GitHub#185)
+//   - the zoom keys (Ctrl+= / Ctrl+- / Ctrl+0, GitHub#834) taken by the window itself: every desktop system
+//     except macOS, whose 缩放 menu already takes ⌘= / ⌘- / ⌘0 (src-tauri/src/lib.rs `app_menu`, built on
+//     macOS only) — the window taking them too would step twice. A phone does not zoom (GitHub#800)
 // A phone or tablet (iOS, Android) runs no daemon, has no login items and is updated by its store:
 // everything is off there until the sub-items that bring each part turn it on (the background reminder: on
 // iOS since GitHub#779; the remote daemon: not yet).
@@ -29,16 +32,17 @@ pub struct Capabilities {
     pub background_refresh: bool,
     pub remote_daemon: bool,
     pub inbox_badge: bool,
+    pub zoom_keys: bool,
 }
 
 pub fn for_os(os: &str) -> Capabilities {
     match os {
-        "macos" => Capabilities { local_daemon: true, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false },
-        "windows" => Capabilities { local_daemon: false, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false },
-        "ios" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: true, remote_daemon: false, inbox_badge: true },
-        "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false, inbox_badge: true },
+        "macos" => Capabilities { local_daemon: true, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false, zoom_keys: false },
+        "windows" => Capabilities { local_daemon: false, launch_at_login: true, self_update: true, background_refresh: false, remote_daemon: true, inbox_badge: false, zoom_keys: true },
+        "ios" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: true, remote_daemon: false, inbox_badge: true, zoom_keys: false },
+        "android" => Capabilities { local_daemon: false, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: false, inbox_badge: true, zoom_keys: false },
         // Linux and every other desktop system
-        _ => Capabilities { local_daemon: true, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: true, inbox_badge: false },
+        _ => Capabilities { local_daemon: true, launch_at_login: false, self_update: false, background_refresh: false, remote_daemon: true, inbox_badge: false, zoom_keys: true },
     }
 }
 
@@ -50,11 +54,11 @@ mod tests {
     #[test]
     fn every_system_says_what_it_does_today() {
         let row = |os: &str| serde_json::to_value(for_os(os)).unwrap();
-        assert_eq!(row("macos"), json!({ "localDaemon": true, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
-        assert_eq!(row("windows"), json!({ "localDaemon": false, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
-        assert_eq!(row("linux"), json!({ "localDaemon": true, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false }));
+        assert_eq!(row("macos"), json!({ "localDaemon": true, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false, "zoomKeys": false }));
+        assert_eq!(row("windows"), json!({ "localDaemon": false, "launchAtLogin": true, "selfUpdate": true, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false, "zoomKeys": true }));
+        assert_eq!(row("linux"), json!({ "localDaemon": true, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": true, "inboxBadge": false, "zoomKeys": true }));
         assert_eq!(row("freebsd"), row("linux"));
-        assert_eq!(row("ios"), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": true, "remoteDaemon": false, "inboxBadge": true }));
-        assert_eq!(row("android"), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false, "inboxBadge": true }));
+        assert_eq!(row("ios"), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": true, "remoteDaemon": false, "inboxBadge": true, "zoomKeys": false }));
+        assert_eq!(row("android"), json!({ "localDaemon": false, "launchAtLogin": false, "selfUpdate": false, "backgroundRefresh": false, "remoteDaemon": false, "inboxBadge": true, "zoomKeys": false }));
     }
 }

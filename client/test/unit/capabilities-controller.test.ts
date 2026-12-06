@@ -24,11 +24,11 @@ afterEach(async () => {
   await fake.close();
 });
 
-const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true };
-const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false };
+const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true, zoomKeys: false };
+const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false, zoomKeys: false };
 
 /** a controller whose shell answers `capabilities` with `answer` (a function: called; 'absent': no such method) */
-async function stateWith(answer: unknown | 'absent' | (() => Promise<unknown>)) {
+async function controllerWith(answer: unknown | 'absent' | (() => Promise<unknown>)) {
   const dir = tempDir();
   const endpoints = { api: fake.api, web: fake.web };
   const backend = new HarnessBackend({ db: join(dir, 'cache.sqlite'), endpoints, credentials: new FileStore(join(dir, 'cred')), opened: [] });
@@ -67,7 +67,11 @@ async function stateWith(answer: unknown | 'absent' | (() => Promise<unknown>)) 
   // the shell is asked once at start; wait until that answer (or failure) has been taken
   if (answer !== 'absent') await expect.poll(() => asked).toBe(1);
   await new Promise((r) => setTimeout(r, 20));
-  return c.getState().capabilities;
+  return { c, backend };
+}
+
+async function stateWith(answer: unknown | 'absent' | (() => Promise<unknown>)) {
+  return (await controllerWith(answer)).c.getState().capabilities;
 }
 
 describe('the device capabilities the shell says', () => {
@@ -85,5 +89,45 @@ describe('the device capabilities the shell says', () => {
     expect(await stateWith({ ...PHONE, localDaemon: 'false' })).toBeNull();
     expect(await stateWith({ ...PHONE, selfUpdate: null })).toBeNull();
     for (const v of [null, undefined, 'ios', 1, [false, false, false, false, false]]) expect(await stateWith(v), JSON.stringify(v)).toBeNull();
+  });
+});
+
+// GitHub#834: the window's own zoom keys step the level only where the shell says the window takes them. On macOS the
+// 缩放 menu has already stepped for ⌘= (a second step from the window would skip a level); a phone does not zoom; a
+// shell that says nothing is taken as "no". The step goes to the real back end, which keeps the level.
+describe('the window\'s zoom keys (GitHub#834)', () => {
+  const WINDOWS: Capabilities = { localDaemon: false, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false, zoomKeys: true };
+  const level = async (b: HarnessBackend) => ((await b.call('zoom', { step: 'get' })) as { percent: number }).percent;
+
+  it('where the window takes them: in / out / reset step the kept level, one press after another, in order', async () => {
+    const { c, backend } = await controllerWith(WINDOWS);
+    expect(c.getState().capabilities?.zoomKeys).toBe(true);
+    expect(await level(backend)).toBe(100);
+    await c.zoom('in');
+    expect(await level(backend)).toBe(110);
+    // three presses at once: each one a step of its own (none reads the level another is still writing)
+    await Promise.all([c.zoom('in'), c.zoom('in'), c.zoom('in')]);
+    expect(await level(backend)).toBe(175);
+    await c.zoom('out');
+    expect(await level(backend)).toBe(150);
+    await c.zoom('reset');
+    expect(await level(backend)).toBe(100);
+    await c.zoom('out');
+    expect(await level(backend)).toBe(90);
+  });
+
+  it('a Mac (its menu zooms), a phone, a shell that says nothing: no step; nor an unknown step where the window takes them', async () => {
+    for (const answer of [MAC, PHONE, 'absent']) {
+      const { c, backend } = await controllerWith(answer);
+      await c.zoom('in');
+      await c.zoom('reset');
+      expect(await level(backend), JSON.stringify(answer)).toBe(100);
+    }
+    const { c, backend } = await controllerWith(WINDOWS);
+    for (const s of ['get', 'sideways', '', null, 1]) await c.zoom(s);
+    expect(await level(backend)).toBe(100);
+    // the same controller does step on a real key afterwards: the refusals above were the step, not the setup
+    await c.zoom('out');
+    expect(await level(backend)).toBe(90);
   });
 });

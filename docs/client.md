@@ -257,7 +257,7 @@ Make the window narrower than 640 points and it switches to a phone-style layout
 
 ## Keyboard shortcuts
 
-Keys follow GitHub's web pages where they can. Press `?` for the full list (also in the "快捷键" (shortcuts) section of the developer notes); Settings → "快捷键" (shortcuts) changes them. The common ones:
+Keys follow GitHub's web pages where they can. Press `?` for the full list (also in the "快捷键" (shortcuts) section of the developer notes); Settings → "快捷键" (shortcuts) changes them. The table writes the Mac's keys; on Windows and Linux, Ctrl takes ⌘'s place. The common ones:
 
 | Keys | Does |
 |---|---|
@@ -272,7 +272,7 @@ Keys follow GitHub's web pages where they can. Press `?` for the full list (also
 | ⌘F | find text on the page (the detail's discussion included; the search box is not touched); ↩ / ⇧↩ or ⌘G / ⌘⇧G next / previous, Esc closes |
 | `L` / `A` / `M` / `R` in details | labels / assignees / milestone / jump to the reply box (with words selected in the discussion: quote them into it) |
 | ⌘↩ | send a reply, confirm a dialog |
-| ⌘= / ⌘- / ⌘0 | zoom in / out / actual size |
+| ⌘= / ⌘- / ⌘0 | zoom in / out / actual size of the whole window, kept for the next start (macOS: the "缩放" (zoom) menu; Windows and Linux: Ctrl+= or Ctrl++ / Ctrl+- / Ctrl+0, which work anywhere — while typing, under a dialog, in the discussion) |
 
 <details><summary>Details: changing keys</summary>
 

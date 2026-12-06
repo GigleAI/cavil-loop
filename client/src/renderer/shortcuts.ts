@@ -275,7 +275,7 @@ export function keyProblem(id: ShortcutId, spec: CustomKey, mac: boolean = isMac
   if (spec.ctrl && mac && !alt && !shift && ['q', 'f'].includes(k)) return t('macOS 把 {key} 留给锁屏 / 全屏，换一个', { key: specText({ key: k, mod: true, ctrl: true }, mac) });
   if (alt && !/^[a-z0-9]$/.test(k)) return t('按住 ⌥ / Alt 时只能配字母或数字');
   if (mod && !alt) {
-    if (['=', '-', '+', '0'].includes(k)) return t('{key} 是菜单里的缩放键，换一个', { key: specText({ key: k, mod: true }, mac) });
+    if (['=', '-', '+', '0'].includes(k)) return t('{key} 是缩放键，换一个', { key: specText({ key: k, mod: true }, mac) });
     if (!shift && ['q', 'h', 'm'].includes(k)) return t('{key} 由系统使用（退出 / 隐藏 / 最小化），换一个', { key: specText({ key: k, mod: true }, mac) });
     if (!shift && ['c', 'v', 'x', 'a', 'z'].includes(k)) return t('{key} 是输入框里的编辑键（复制 / 粘贴 / 剪切 / 全选 / 撤销），换一个', { key: specText({ key: k, mod: true }, mac) });
     if (mac && shift && ['3', '4', '5'].includes(k)) return t('macOS 把 {key} 留给截图，窗口收不到，换一个', { key: specText({ key: k, mod: true, shift: true }, mac) });
@@ -501,6 +501,42 @@ export function matches(spec: KeySpec, e: KeyLike, mac: boolean = isMac()): bool
   // GitHub#487: with ⌥ held macOS types another character (⌥A → å): a letter key of a ⌥ shortcut is its position
   if (spec.alt && /^[a-z]$/.test(spec.key) && typeof e.code === 'string' && /^Key[A-Z]$/.test(e.code)) return e.code === `Key${spec.key.toUpperCase()}`;
   return spec.key.length === 1 ? e.key.toLowerCase() === spec.key : e.key === spec.key;
+}
+
+/** GitHub#834: one step of the window's zoom, as the back end's `zoom` command takes it */
+export type ZoomStep = 'in' | 'out' | 'reset';
+
+/**
+ * GitHub#834: the zoom keys where the window takes them itself (the shell's `zoomKeys`: every desktop but macOS, whose
+ * 缩放 menu takes ⌘= / ⌘- / ⌘0 before the page sees them). The only list of them: the window's listener and the
+ * discussion frame's forwarding (`ZOOM_FRAME_KEYS`) are both built from it, judged by the same `matches` as every
+ * shortcut. Ctrl+= and Ctrl++ (Shift+= on a US keyboard, the + key of a layout that has one, the keypad's +) zoom
+ * in, Ctrl+- (and the keypad's -) out, Ctrl+0 (the 0 key's position, the keypad's 0 too) back to 100 %. They are
+ * not in SHORTCUTS: they act in every state — before sign-in, under a dialog, while typing — where that table's
+ * rules would keep a shortcut quiet; and they cannot be changed (keyProblem refuses them for any shortcut).
+ */
+export const ZOOM_KEYS: readonly { key: string; shift: boolean; step: ZoomStep }[] = [
+  { key: '=', shift: false, step: 'in' },
+  { key: '+', shift: false, step: 'in' },
+  { key: '+', shift: true, step: 'in' },
+  { key: '-', shift: false, step: 'out' },
+  { key: '0', shift: false, step: 'reset' },
+];
+
+/** GitHub#834: which zoom step this key press is (null: none). Never while an input method is composing. */
+export function zoomKey(e: KeyLike): ZoomStep | null {
+  if (composing(e)) return null;
+  // mac=false: these keys are only ever taken where ⌘ is not the zoom key (see ZOOM_KEYS); Ctrl or ⌘ both count, as everywhere
+  for (const z of ZOOM_KEYS) if (matches({ key: z.key, mod: true, shift: z.shift }, e, false)) return z.step;
+  return null;
+}
+
+/** GitHub#834: the zoom keys as the discussion frame compares them (added to what it forwards where the window takes them) */
+export const ZOOM_FRAME_KEYS: readonly FrameKey[] = ZOOM_KEYS.map((z) => ({ key: z.key, mod: true, shift: z.shift, alt: false }));
+
+/** GitHub#834: the three zoom keys as shown — "Ctrl+= / Ctrl+- / Ctrl+0", or "⌘= / ⌘- / ⌘0" on macOS */
+export function zoomKeysText(mac: boolean = isMac()): string {
+  return ['=', '-', '0'].map((k) => keyParts({ key: k, mod: true }, mac).join(mac ? '' : '+')).join(' / ');
 }
 
 /**

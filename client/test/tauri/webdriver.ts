@@ -85,12 +85,29 @@ export class WebDriver {
     return this.cmd('GET', this.s(`/element/${await this.find(css)}/displayed`));
   }
 
+  /**
+   * GitHub#834: one key chord, pressed and let go as a person does — every key down in order, then up in reverse
+   * (W3C actions: the driver sends the window real key events). A key is a character or a WebDriver key code
+   * (`KEY.control`, …); the keys go to whatever has the focus.
+   */
+  async chord(...keys: string[]): Promise<void> {
+    const down = keys.map((value) => ({ type: 'keyDown', value }));
+    const up = [...keys].reverse().map((value) => ({ type: 'keyUp', value }));
+    await this.cmd('POST', this.s('/actions'), { actions: [{ type: 'key', id: 'keyboard', actions: [...down, ...up] }] });
+    await this.cmd('DELETE', this.s('/actions'));
+  }
+
   async url(): Promise<string> {
     return this.cmd('GET', this.s('/url'));
   }
 
   async exec<T = any>(script: string, args: unknown[] = []): Promise<T> {
     return this.cmd('POST', this.s('/execute/sync'), { script, args });
+  }
+
+  /** GitHub#834: `script` ends by calling its last argument with the answer (W3C "execute async script") */
+  async execAsync<T = any>(script: string, args: unknown[] = []): Promise<T> {
+    return this.cmd('POST', this.s('/execute/async'), { script, args });
   }
 
   /** Into the iframe matching `css`, or back to the top document with null. */
@@ -104,6 +121,9 @@ export class WebDriver {
     return Buffer.from(await this.cmd<string>('GET', this.s('/screenshot')), 'base64');
   }
 }
+
+/** WebDriver's codes for the modifier keys (W3C WebDriver, "keyboard actions") */
+export const KEY = { control: '\uE009', shift: '\uE008' } as const;
 
 /** Poll `fn` until it returns true. */
 export async function until(fn: () => Promise<boolean> | boolean, what: string, timeoutMs = 20_000): Promise<void> {

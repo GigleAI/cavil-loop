@@ -3458,6 +3458,16 @@ export class Controller {
     await this.deps.desktop?.toggleZoom().catch(() => undefined);
   }
 
+  /**
+   * GitHub#834: a zoom key the window took (Ctrl+= / Ctrl+- / Ctrl+0). Only where the shell says the window takes them
+   * — on macOS the 缩放 menu already stepped, and a second step here would skip a level. One step at a time, in the
+   * order pressed (the back end reads the kept level and writes the next; two at once would read the same one).
+   */
+  async zoom(step: unknown): Promise<void> {
+    if (!this.state.capabilities?.zoomKeys || (step !== 'in' && step !== 'out' && step !== 'reset')) return;
+    await this.cache.enqueue(() => this.backend.call('zoom', { step })).catch(() => undefined);
+  }
+
   /** GitHub#434: the other flow labels (empty = the default). The waiting label is `handBack.blocked` (setHandBack). */
   setBlockedLabels(patch: Partial<BlockedLabels>): void {
     const flow = typeof patch.flow === 'string' ? patch.flow.trim() || DEFAULT_BLOCKED_LABELS.flow : this.state.blockedLabels.flow;

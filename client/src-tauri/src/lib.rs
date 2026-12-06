@@ -6,7 +6,9 @@
 //   - the platform: keychain on macOS, Credential Manager on Windows (GitHub#577), where the profile lives, test mode
 //   - the desktop side (desktop.rs, mac.rs, win.rs): notifications, Dock badge / taskbar number, launch at
 //     login, closing the window hides it (Windows: into the notification area), the sync beat (GitHub#169)
-//   - page zoom (GitHub#155): the 显示 menu's ⌘+ / ⌘- / ⌘0 (macOS), level kept by crates/core/src/zoom.rs
+//   - page zoom (GitHub#155): the 缩放 menu's ⌘= / ⌘- / ⌘0 (macOS); elsewhere the window takes Ctrl+= / Ctrl+- / Ctrl+0
+//     itself and asks the back end's `zoom` command (GitHub#834), whose new level is set on the window here; level
+//     kept by crates/core/src/zoom.rs
 //   - the window's size and place kept across restarts (GitHub#333, window.rs; rules: crates/core/src/window_state.rs)
 //   - updating itself (GitHub#184, updater.rs): Tauri's updater plugin; when and which release: crates/core/src/update.rs
 //
@@ -136,7 +138,15 @@ fn args_theme(args: &Value) -> Option<Theme> {
 async fn backend(app: tauri::AppHandle, state: tauri::State<'_, AppState>, cmd: String, args: Option<Value>) -> Result<Value, String> {
     // GitHub#516: read before the call takes the arguments; used only once the back end accepted them
     let theme = if cmd == "setTheme" { args.as_ref().and_then(args_theme) } else { None };
+    // GitHub#834: a zoom step asked by the window (its Ctrl+= / Ctrl+- / Ctrl+0); reading the level ("get") changes nothing
+    let zoom_step = cmd == "zoom" && args.as_ref().and_then(|a| a.get("step")).and_then(Value::as_str).is_some_and(|s| s != "get");
     let out = dispatch(&state.engine, &cmd, args.unwrap_or(Value::Null)).await?;
+    // the level the back end stepped to and kept, on the window — the same as the menu's step (`zoom`)
+    if zoom_step {
+        if let Some(percent) = out.get("percent").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()) {
+            set_window_zoom(&app, percent);
+        }
+    }
     // GitHub#471: the menu is the back end's words too — built again in the language just set
     #[cfg(target_os = "macos")]
     if cmd == "setLanguage" {
@@ -362,10 +372,19 @@ fn zoom(app: &tauri::AppHandle, step: Option<cavil_core::zoom::Step>) {
         }
         None => cavil_core::zoom::saved(store),
     };
+    set_window_zoom(app, percent);
+}
+
+/// Set a level on the window: the one place that does it, for the menu, the start and the window's own keys (GitHub#834).
+fn set_window_zoom(app: &tauri::AppHandle, percent: u32) {
     if let Some(w) = app.get_webview_window("main") {
         if let Err(e) = w.set_zoom(f64::from(percent) / 100.0) {
             eprintln!("cavil: zoom failed: {e}");
         }
+    }
+    // test mode: what the window was set to (the real-app tests read it next to the page's own size)
+    if let Some(desk) = app.try_state::<Desktop>() {
+        desk.record(json!({ "op": "zoom", "percent": percent }));
     }
 }
 

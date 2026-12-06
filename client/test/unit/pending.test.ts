@@ -1496,8 +1496,8 @@ describe('details read ahead of the click (GitHub#328)', () => {
 // 收件箱 holds what concerns the signed-in account (the 「只看我的」 conditions apply whatever its switch: written by
 // it or assigned to it), so the number expected here is counted from the board by that rule, independently of the
 // client's own code; the items these tests label get the account as assignee on the fake, as on GitHub.
-const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true };
-const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false };
+const PHONE: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true, zoomKeys: false };
+const MAC: Capabilities = { localDaemon: true, launchAtLogin: true, selfUpdate: true, backgroundRefresh: false, remoteDaemon: true, inboxBadge: false, zoomKeys: false };
 
 describe('a phone: the icon counts what waits, a return to the foreground reads at once (GitHub#778)', () => {
   /** the shell's answers have landed (the badge follows a change one moment later) */

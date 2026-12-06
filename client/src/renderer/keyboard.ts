@@ -2,7 +2,8 @@
 // The decision itself is `resolve` in shortcuts.ts; the single keydown listener is `useKeyboard` (App).
 import { useEffect, useRef } from 'react';
 import { findEscape, findEscapeFromFrame } from './findInPage';
-import { composing, frameAllowed, resolveKey, typingOf, type KeyLike, type KeySpec, type Layer, type Page, type ShortcutId, type Typing } from './shortcuts';
+import { api } from './api';
+import { composing, frameAllowed, resolveKey, typingOf, zoomKey, type KeyLike, type KeySpec, type Layer, type Page, type ShortcutId, type Typing } from './shortcuts';
 
 /**
  * A handler returns false when the key did nothing it should keep from the page (it is then left
@@ -56,6 +57,25 @@ export function topLayer(): Layer {
 let signedInNow = false;
 /** the page showing (GitHub#369): set by App together with signedInNow */
 let pageNow: Page = 'board';
+/** GitHub#834: the window takes the zoom keys itself (the shell's `zoomKeys`; not said = no): set by App with the two above */
+let zoomKeysNow = false;
+
+/** GitHub#834: whether the window takes the zoom keys (the shortcut list says which keys zoom) */
+export function zoomKeysOn(): boolean {
+  return zoomKeysNow;
+}
+
+/**
+ * GitHub#834: a zoom key, where the window takes them: the step goes to the back end, which keeps the level, and the
+ * shell sets it on the window. Before any shortcut and whatever is on top or focused (see ZOOM_KEYS); true = taken.
+ */
+function zoomPress(e: KeyLike): boolean {
+  if (!zoomKeysNow) return false;
+  const step = zoomKey(e);
+  if (!step) return false;
+  void Promise.resolve(api().zoom(step)).catch(() => undefined);
+  return true;
+}
 
 /**
  * One key press, decided by `resolve` and run by the mounted handler: the id that acted, or null.
@@ -82,8 +102,11 @@ export function frameKey(key: unknown, mod: unknown = false, shift: unknown = fa
   // GitHub#442: the frame reports the physical key as it got it ('' = none reported). It is judged by the very rule
   // a key pressed in the window is (`matches`): a digit goes by its key position, never by the character it typed
   if (typeof code !== 'string' || !/^[A-Za-z0-9]{0,32}$/.test(code)) return false;
+  const ev = frameEvent(key, mod, shift, code, meta, ctrl, alt);
+  // GitHub#834: a zoom key from the discussion zooms the whole window, as it does anywhere else
+  if (zoomPress(ev)) return true;
   // GitHub#487: only what the frame may forward — the same rule that built its list (`frameAllowed`)
-  return press(frameEvent(key, mod, shift, code, meta, ctrl, alt), 'none', frameAllowed) !== null;
+  return press(ev, 'none', frameAllowed) !== null;
 }
 
 /**
@@ -118,14 +141,17 @@ export function frameEvent(key: string, mod: boolean, shift: boolean, code: stri
 
 /**
  * The one keydown listener of the window. `signedIn` decides whether any shortcut acts at all;
- * `page` which page's own keys act (GitHub#369: the settings page's Esc).
+ * `page` which page's own keys act (GitHub#369: the settings page's Esc); `zoomKeys` whether the window takes the
+ * zoom keys itself (GitHub#834) — those act whatever `signedIn` and `page` say.
  */
-export function useKeyboard(signedIn: boolean, page: Page = 'board'): void {
+export function useKeyboard(signedIn: boolean, page: Page = 'board', zoomKeys = false): void {
   signedInNow = signedIn;
   pageNow = page;
+  zoomKeysNow = zoomKeys;
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (zoomPress(e)) return void e.preventDefault();
       // GitHub#502: while the find bar is open, a plain Esc closes it first (before 回到首页 / 离开回复框 / 回到看板);
       // a dialog, picker or the shortcut list on top keeps its own Esc
       if (signedInNow && !composing(e) && findEscape(e, topLayer() !== 'none')) return void e.preventDefault();
