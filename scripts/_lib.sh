@@ -6576,7 +6576,7 @@ autopilot_to_human() {   # <state_file> <PR> <原因代号> <期望的许可结�
     local sf="$1" pr="$2" why="$3" reason="$5" next="${6:-}" fp0 fp1 q head me cmts marker body
     local HO_WANT="$4" HO_STOP="$AP_STOP" HO_SKEY="$AP_STOP_KEY" HO_N="$AP_N" HO_KIND="$AP_KIND" HO_PARENT="$AP_PARENT"
     local HO_HEAD="$AP_HEAD" HO_BASE="$AP_BASE" HO_REF="$AP_REF" HO_OFFER_FILES="$AP_OFFER_FILES"
-    local HO_BASE_SHA="$AP_BASE_SHA" HO_PATHS_FILES="$AP_PATHS_FILES" lasth="" offer=""
+    local HO_BASE_SHA="$AP_BASE_SHA" HO_PATHS_FILES="$AP_PATHS_FILES" lasth="" offer="" AP_OFFER_A0=""
     [ -n "$next" ] || next="要继续托管：处理好之后把 PR 的标签改成 \`${LABEL_PENDING_REVIEW}\`（重新复审，通过后 daemon 再检查、合并）。不托管了：自己审、自己合并。"
     # ① 基准
     if ! autopilot_fingerprint "$pr" "$HO_N" "$HO_PARENT"; then
@@ -6617,9 +6617,17 @@ autopilot_to_human() {   # <state_file> <PR> <原因代号> <期望的许可结�
     # ④ 说明
     if ! printf '%s' "$cmts" | jq -e --arg T "$marker" --arg me "$me" --arg L "$lasth" \
             'any(.[][]?; ((.user.login // "") | ascii_downcase) == ($me | ascii_downcase) and ((.body // "") | contains($T)) and ((.created_at // "") > $L))' >/dev/null 2>&1; then
+        # 授权说明是用拉取时的目标分支提交和分叉点算的：发之前（刚才的重判之后）两样都得没变，变了或读不到就留到下一轮
+        if [ -n "$offer" ] && { [ -z "$AP_BASE_SHA" ] || [ "$AP_BASE_SHA" != "$HO_BASE_SHA" ] \
+                || [ "$(git -C "$PROJECT_ROOT" merge-base "$HO_HEAD" "$AP_BASE_SHA" 2>/dev/null)" != "$AP_OFFER_A0" ]; }; then
+            log "托管：PR #$pr 授权说明算好之后目标分支提交或分叉点变了（或读不到），本轮不写，下轮重算"; return 0
+        fi
         [ -z "$offer" ] || next="${next}要让 daemon 在解冲突 / 复审之后自动合并，照下面「授权自动合并」一段做。"
-        body="$(printf '⚠️ **自动处理已暂停，转人工（`%s`）**\n\n**原因**：%s\n\n**怎么继续**：%s\n\n%s%s\n%s' \
-            "$LABEL_PENDING_HUMAN" "托管自动合并已停下。$reason" "$next" "${offer:+$offer$'\n\n'}" "$(autopilot_daemon_sig)" "$marker")"
+        # 因需人过目文件交人：另起一行记下这次的受控文件（之后改动撤掉了也认得出交过人，见 autopilot_paths_handed）
+        local handed=""
+        [ -z "$HO_OFFER_FILES" ] || handed="<!-- cavil-loop:paths-handover pr=$pr files=$(printf '%s' "$HO_OFFER_FILES" | jq -r 'map(@uri) | join(",")') -->"$'\n'
+        body="$(printf '⚠️ **自动处理已暂停，转人工（`%s`）**\n\n**原因**：%s\n\n**怎么继续**：%s\n\n%s%s\n%s%s' \
+            "$LABEL_PENDING_HUMAN" "托管自动合并已停下。$reason" "$next" "${offer:+$offer$'\n\n'}" "$(autopilot_daemon_sig)" "$handed" "$marker")"
         if ! run_gh "托管交人说明评论 (PR #$pr)" gh_write api -X POST "repos/$REPO/issues/$pr/comments" -f "body=$body"; then
             log "托管：PR #$pr 交人说明没发出去，不翻标签，下轮再试"; return 0
         fi
@@ -6819,7 +6827,8 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
 # 回复不改变任何标签，开工只靠人改标签；daemon 发的评论不会被人编辑或删除（维护者确认，不处理那种情况）。
 #
 # 合并检查里的位置（autopilot_permit）：
-#   碰过需人过目文件 = 现在命中，或 PR 上有 daemon 发的授权说明。没碰过 → 一个调用都不多（说明从复审测试记录那次
+#   碰过需人过目文件 = 现在命中，或 PR 上 daemon 因此交过人、记下的受控文件按现在的配置仍受控（授权说明的 files=，
+#   以及每次这类交人都写的 paths-handover 标记，授权段没生成出来时也有；autopilot_paths_handed）。没碰过 → 一个调用都不多（说明从复审测试记录那次
 #   读评论里找，那次读取挪到这里、两处共用）。碰过 → autopilot_grant_judge：
 #     none / scope → 交人（原因代号还是 paths / github-dir，命中的文件是依据；交人说明带新说明、新编号）
 #     valid        → 继续其余关卡；合并前复判还要求用到的说明编号和回复编号不变（AP_GRANT_ID）
@@ -6837,13 +6846,33 @@ autopilot_grant_steps() {   # <编号>：交人说明里的三步操作原文（
         "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_REVIEW" "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_HUMAN"
 }
 
-# PR 上有没有 daemon 发的授权说明（AP_COMMENTS 已读）。0 = 有
-autopilot_offer_exists() {   # <写入账号>
-    local me="$1"
-    [ -n "$me" ] || return 1
-    printf '%s' "$AP_COMMENTS" | jq -e --arg me "$me" '
-        any(.[][]?; ((.user.login // "") | ascii_downcase) == ($me | ascii_downcase)
-                    and ((.body // "") | contains("<!-- cavil-loop:auth-offer ")))' >/dev/null 2>&1
+# 这些文件里有没有现在仍受控的（按现在的配置：配了清单走清单和测试文件开关，没配只认 .github/）。0 = 有
+autopilot_paths_controlled() {   # <文件 JSON 数组>
+    local ex=off
+    [ "$AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS" = on ] && ex=on
+    if [ -n "$AUTOPILOT_HUMAN_PATHS" ]; then
+        printf '%s' "$1" | jq -e --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
+            "$AUTOPILOT_PATHS_JQ"'
+            (rules($spec; $def) | map(.re)) as $res
+            | any(.[]; {filename: ., status: "modified"} | select(rec_exempt($ex) | not) | (rec_hits($res) | length) > 0)' >/dev/null 2>&1
+    else
+        printf '%s' "$1" | jq -e 'any(.[]; startswith(".github/"))' >/dev/null 2>&1
+    fi
+}
+
+# PR 是不是「之前因需人过目文件交过人、那些文件现在仍受控」（AP_COMMENTS 已读）。0 = 是；1 = 不是；2 = 判不了。
+# 依据只读 PR 评论：写入账号发的授权说明（files=）和每次这类交人都写的隐藏标记 paths-handover（files=，授权段没生成
+# 出来时也有），换机器、删本机状态都认得出（daemon 的评论不会被人删改）。按现在的配置再判那些文件：维护者把清单
+# 删了 / 改小了，之前的交人就不再算数，和没碰过的 PR 一样走
+autopilot_paths_handed() {   # <写入账号>
+    local me="$1" files
+    [ -n "$me" ] || return 2
+    printf '%s' "$AP_COMMENTS" | grep -qF -e '<!-- cavil-loop:auth-offer ' -e '<!-- cavil-loop:paths-handover ' || return 1
+    files=$(printf '%s' "$AP_COMMENTS" | jq -c --arg pr "$AP_PR_NUM" --arg me "$me" \
+            '{pr: $pr, me: $me, comments: [.[] | if type == "array" then .[] else error("page") end]}' 2>/dev/null \
+        | python3 -B "$MERGE_FOLLOWUP_PY" handed-files 2>/dev/null) || return 2
+    [ -n "$files" ] || return 2
+    autopilot_paths_controlled "$files"
 }
 
 # 拉下目标分支和 PR 的提交（不写 FETCH_HEAD、不动 origin/*，和冲突检查同一种拉法），再确认要用的提交都在本机。
@@ -6859,36 +6888,48 @@ autopilot_grant_fetch() {   # <PR> <目标分支> <提交…>
     done
 }
 
-# 一个文件在某个提交里的「模式 对象」（不在就是空）
-autopilot_grant_entry() {   # <提交> <文件>
-    git -C "$PROJECT_ROOT" --literal-pathspecs ls-tree "$1" -- "$2" 2>/dev/null | awk -F'\t' 'NR == 1 { split($1, a, " "); print a[1] " " a[3] }'
+# 一个文件在某个提交里的「模式 对象」：stdout 有值 = 在；空 = 确定不在；return 2 = 读不了（提交读不到、ls-tree 失败）。
+# 输出按 NUL 分隔读（-z），只认路径完全相同的那一条：文件名里可以有换行等任何合法字符
+autopilot_grant_entry() {   # <提交> <文件> <临时文件>
+    local meta path
+    git -C "$PROJECT_ROOT" cat-file -e "$1^{tree}" 2>/dev/null || return 2
+    git -C "$PROJECT_ROOT" --literal-pathspecs ls-tree -z "$1" -- "$2" > "$3" 2>/dev/null || return 2
+    [ -s "$3" ] || return 0
+    IFS=$'\t' read -r -d '' meta path < "$3" || return 2
+    [ "$path" = "$2" ] || return 0
+    # meta = "<模式> <类型> <对象>"
+    printf '%s %s' "${meta%% *}" "${meta##* }"
 }
-# 把「A0 → A」对一个文件的改动重放到 H0 上：stdout 是结果的「模式 对象」（空 = 不在），return 1 = 冲突。
-# 三方合并按文件做（git merge-file），不依赖新版 git 的 merge-tree --merge-base
+# 把「A0 → A」对一个文件的改动重放到 H0 上：stdout 是结果的「模式 对象」（空 = 不在）；return 1 = 冲突；
+# 2 = 读不了。三方合并按文件做（git merge-file），不依赖新版 git 的 merge-tree --merge-base
 autopilot_grant_replay() {   # <A0> <A> <H0> <文件> <临时目录>
-    local e0 ea eh m0 ma mh m b
-    e0=$(autopilot_grant_entry "$1" "$4"); ea=$(autopilot_grant_entry "$2" "$4"); eh=$(autopilot_grant_entry "$3" "$4")
+    local e0 ea eh m0 ma mh m b rc=0
+    e0=$(autopilot_grant_entry "$1" "$4" "$5/ls") || return 2
+    ea=$(autopilot_grant_entry "$2" "$4" "$5/ls") || return 2
+    eh=$(autopilot_grant_entry "$3" "$4" "$5/ls") || return 2
     if [ "$e0" = "$ea" ]; then printf '%s' "$eh"; return 0; fi
     if [ "$e0" = "$eh" ] || [ "$ea" = "$eh" ]; then printf '%s' "$ea"; return 0; fi
     # 两边都改了：三处都得是普通文件，内容逐行三方合并，模式只能有一边改
     [ -n "$e0" ] && [ -n "$ea" ] && [ -n "$eh" ] || return 1
     m0=${e0%% *}; ma=${ea%% *}; mh=${eh%% *}
-    case "$m0 $ma $mh" in *120000*|*160000*) return 1 ;; esac
+    case "$m0 $ma $mh" in *120000*|*160000*|*040000*) return 1 ;; esac
     if [ "$m0" = "$ma" ]; then m="$mh"; elif [ "$m0" = "$mh" ]; then m="$ma"; elif [ "$ma" = "$mh" ]; then m="$ma"; else return 1; fi
     git -C "$PROJECT_ROOT" cat-file blob "${e0#* }" > "$5/base" 2>/dev/null \
         && git -C "$PROJECT_ROOT" cat-file blob "${ea#* }" > "$5/theirs" 2>/dev/null \
         && git -C "$PROJECT_ROOT" cat-file blob "${eh#* }" > "$5/ours" 2>/dev/null || return 2
-    git merge-file -q "$5/ours" "$5/base" "$5/theirs" >/dev/null 2>&1 || return 1
+    # merge-file：0 = 干净；1–127 = 冲突的块数；出错是负数（退出码 255）
+    git merge-file -q "$5/ours" "$5/base" "$5/theirs" >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0) ;; 255) return 2 ;; *) return 1 ;; esac
     b=$(git -C "$PROJECT_ROOT" hash-object -w "$5/ours" 2>/dev/null) || return 2
     printf '%s %s' "$m" "$b"
 }
 
 # 范围核对。0 = 一致；1 = 不一致（AP_GRANT_WHY 列出文件）；2 = 判不了（AP_GRANT_WHY）
 autopilot_grant_scope() {   # <PR> <A> <A0> <H> <目标分支> <目标分支提交> <授权文件 JSON> <现在命中 JSON>
-    local pr="$1" a="$2" a0="$3" h="$4" base="$5" tip="$6" fa="$7" fn="$8" d h0 f r rc bad=() extra
-    extra=$(jq -rn --argjson a "$fa" --argjson n "$fn" '$n - $a | .[]' 2>/dev/null) || { AP_GRANT_WHY="受控文件清单读不懂"; return 2; }
-    if [ -n "$extra" ]; then
-        AP_GRANT_WHY="授权说明里没有列出的受控文件：$(printf '%s\n' "$extra" | awk 'NF{printf "%s`%s`", (n++?"、":""), $0}')"
+    local pr="$1" a="$2" a0="$3" h="$4" base="$5" tip="$6" fa="$7" fn="$8" d h0 f r rh rc bad="[]" extra
+    extra=$(jq -cn --argjson a "$fa" --argjson n "$fn" '$n - $a' 2>/dev/null) || { AP_GRANT_WHY="受控文件清单读不懂"; return 2; }
+    if [ "$extra" != "[]" ]; then
+        AP_GRANT_WHY="授权说明里没有列出的受控文件：$(printf '%s' "$extra" | jq -r 'map("`" + . + "`") | join("、")')"
         return 1
     fi
     if ! autopilot_grant_fetch "$pr" "$base" "$a" "$a0" "$h" "$tip"; then
@@ -6897,18 +6938,21 @@ autopilot_grant_scope() {   # <PR> <A> <A0> <H> <目标分支> <目标分支提�
     h0=$(git -C "$PROJECT_ROOT" merge-base "$h" "$tip" 2>/dev/null) || h0=""
     [ -n "$h0" ] || { AP_GRANT_WHY="算不出 PR 现在的分叉点"; return 2; }
     d=$(mktemp -d) || { AP_GRANT_WHY="建不了临时目录"; return 2; }
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
+    # 文件名按 NUL 分隔交给循环：名字里有换行也是一个文件
+    while IFS= read -r -d '' f; do
         rc=0; r=$(autopilot_grant_replay "$a0" "$a" "$h0" "$f" "$d") || rc=$?
+        if [ "$rc" = 0 ]; then
+            rh=$(autopilot_grant_entry "$h" "$f" "$d/ls") || rc=2
+        fi
         case "$rc" in
-            0) [ "$r" = "$(autopilot_grant_entry "$h" "$f")" ] || bad+=("$f") ;;
-            1) bad+=("$f") ;;
-            *) rm -rf "$d"; AP_GRANT_WHY="读不了 \`$f\` 的内容"; return 2 ;;
+            0) [ "$r" = "$rh" ] || bad=$(jq -cn --argjson b "$bad" --arg f "$f" '$b + [$f]') ;;
+            1) bad=$(jq -cn --argjson b "$bad" --arg f "$f" '$b + [$f]') ;;
+            *) rm -rf "$d"; AP_GRANT_WHY="读不了 $(jq -rn --arg f "$f" '"`" + $f + "`"') 在授权时或现在的内容"; return 2 ;;
         esac
-    done < <(jq -rn --argjson a "$fa" --argjson n "$fn" '$a + $n | unique | .[]')
+    done < <(jq -jn --argjson a "$fa" --argjson n "$fn" '$a + $n | unique | .[] | . + "\u0000"')
     rm -rf "$d"
-    [ ${#bad[@]} -eq 0 ] && return 0
-    AP_GRANT_WHY="这些文件现在的改动和授权时不一样：$(printf '%s\n' "${bad[@]}" | awk 'NF && !s[$0]++{printf "%s`%s`", (n++?"、":""), $0}')"
+    [ "$bad" = "[]" ] && return 0
+    AP_GRANT_WHY="这些文件现在的改动和授权时不一样：$(printf '%s' "$bad" | jq -r 'map("`" + . + "`") | join("、")')"
     return 1
 }
 
@@ -6984,7 +7028,7 @@ autopilot_grant_gate() {   # <PR> <现在命中的文件 JSON> <交人原因代�
     esac
     AP_V=human; AP_STOP="$code"; AP_OFFER_FILES="$hit"
     [ "$code" = paths ] && AP_STOP_KEY="$hit"
-    [ -n "$reason" ] || reason="这个 PR 之前改过需人过目的文件、发过「授权自动合并」说明；现在的改动已不碰它们，但没有有效授权，托管不自动合并。"
+    [ -n "$reason" ] || reason="这个 PR 之前因为改了需人过目的文件交过人；现在的改动已不碰它们，但没有有效授权，托管不自动合并。"
     if [ "$AP_GRANT" = scope ]; then
         reason="${reason}已有的授权对不上：${AP_GRANT_WHY}。"
     elif [ -n "$AP_GRANT_WHY" ]; then
@@ -6999,7 +7043,7 @@ autopilot_grant_gate() {   # <PR> <现在命中的文件 JSON> <交人原因代�
 # 内容全从调用方给的现读材料算出：提交 A、目标分支、目标分支提交、受控文件、PR 文件列表（AP_PATHS_FILES）
 autopilot_offer_build() {   # <PR> <A> <目标分支> <目标分支提交> <受控文件 JSON> <PR 已有评论（页的数组）>
     local pr="$1" a="$2" base="$3" tip="$4" files="$5" cmts="$6" a0 code i rows f anchor
-    AP_OFFER_TEXT=""
+    AP_OFFER_TEXT=""; AP_OFFER_A0=""
     autopilot_grant_fetch "$pr" "$base" "$a" "$tip" || { log "  托管：PR #$pr 拉不到提交，交人说明这次不带授权段"; return 1; }
     a0=$(git -C "$PROJECT_ROOT" merge-base "$a" "$tip" 2>/dev/null) || a0=""
     [[ "$a0" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { log "  托管：PR #$pr 算不出分叉点，交人说明这次不带授权段"; return 1; }
@@ -7012,15 +7056,15 @@ autopilot_offer_build() {   # <PR> <A> <目标分支> <目标分支提交> <受�
     done
     [ -n "$code" ] || { log "  托管：PR #$pr 生成不出不重复的说明编号，交人说明这次不带授权段"; return 1; }
     rows=""
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
+    while IFS= read -r -d '' f; do
         anchor=$(printf '%s' "$f" | cfg_sha256) || anchor=""
-        rows="$rows$(printf '%s' "$AP_PATHS_FILES" | jq -r --arg f "$f" --arg u "https://github.com/$REPO/pull/$pr/files${anchor:+#diff-$anchor}" '
+        rows="$rows$(printf '%s' "$AP_PATHS_FILES" | jq -r --arg f "$f" --arg u "https://github.com/$REPO/compare/$a0...$a${anchor:+#diff-$anchor}" '
             [ .[][]? | select(.filename == $f) ] | first // {}
             | "- `\($f)`（\(.status // "改动")，+\(.additions // "?") / -\(.deletions // "?")）[查看](\($u))"' 2>/dev/null)"$'\n'
-    done < <(printf '%s' "$files" | jq -r '.[]')
+    done < <(printf '%s' "$files" | jq -j '.[] | . + "\u0000"')
     [ -n "$rows" ] || rows="- （现在的改动已不碰需人过目的文件；授权表示同意按现在的改动合并）"$'\n'
-    AP_OFFER_TEXT="$(printf '### 授权自动合并（可选）\n\n维护者看过下面这些需人过目的改动、同意之后让 daemon 在解冲突 / 复审之后自动合并，可以照下面三步做；要自己合并就不用管这一段。\n\n说明编号：`%s`　提交：`%s`　目标分支：`%s`\n\n受控改动：\n%s\n%s\n\n授权只放行上面列出的这些改动：之后改动超出、内容变了或目标分支变了，daemon 会重新交人并给出新编号。只认有写权限的真人、没被编辑过的回复；回复本身不会让 daemon 开工，开工靠改标签。\n\n<!-- cavil-loop:auth-offer pr=%s code=%s head=%s base=%s mergebase=%s files=%s -->' \
+    AP_OFFER_A0="$a0"
+    AP_OFFER_TEXT="$(printf '### 授权自动合并（可选）\n\n维护者看过下面这些需人过目的改动、同意之后让 daemon 在解冲突 / 复审之后自动合并，可以照下面三步做；要自己合并就不用管这一段。「查看」链接固定在本说明的提交上，PR 之后再更新也不会变。\n\n说明编号：`%s`　提交：`%s`　目标分支：`%s`\n\n受控改动：\n%s\n%s\n\n授权只放行上面列出的这些改动：之后改动超出、内容变了或目标分支变了，daemon 会重新交人并给出新编号。只认有写权限的真人、没被编辑过的回复；回复本身不会让 daemon 开工，开工靠改标签。\n\n<!-- cavil-loop:auth-offer pr=%s code=%s head=%s base=%s mergebase=%s files=%s -->' \
         "$code" "${a:0:7}" "$base" "$rows" "$(autopilot_grant_steps "$code")" \
         "$pr" "$code" "$a" "$(printf '%s' "$base" | jq -sRr @uri)" "$a0" \
         "$(printf '%s' "$files" | jq -r 'map(@uri) | join(",")')")"
@@ -7234,9 +7278,14 @@ autopilot_permit() {   # <state_file> <PR 编号>
        && ! AP_COMMENTS=$(gh api --paginate --slurp "repos/$REPO/issues/$pr/comments" 2>/dev/null); then
         AP_COMMENTS=""; AP_REASON="读不到 PR #$pr 的评论"; return 0
     fi
-    if [ "$AP_GRANT" != valid ] && [ -n "$AP_COMMENTS" ] && autopilot_offer_exists "$wme"; then
-        rc=0; autopilot_grant_gate "$pr" '[]' "$( [ -n "$AUTOPILOT_HUMAN_PATHS" ] && echo paths || echo github-dir)" "" || rc=$?
-        [ "$rc" = 0 ] || return 0
+    if [ "$AP_GRANT" != valid ] && [ -n "$AP_COMMENTS" ]; then
+        rc=0; AP_PR_NUM="$pr" autopilot_paths_handed "$wme" || rc=$?
+        case "$rc" in
+            0) rc=0; autopilot_grant_gate "$pr" '[]' "$( [ -n "$AUTOPILOT_HUMAN_PATHS" ] && echo paths || echo github-dir)" "" || rc=$?
+               [ "$rc" = 0 ] || return 0 ;;
+            1) ;;
+            *) AP_REASON="读不懂 PR #$pr 上之前的交人说明"; return 0 ;;
+        esac
     fi
     rc=0; [ -n "$wme" ] || rc=2
     [ "$rc" = 2 ] || autopilot_review_evidence "$pr" "$AP_HEAD" "$AP_RAT" "$AP_COMMENTS" "$wme" || rc=$?

@@ -18,9 +18,10 @@
 #   confirmations (stdin JSON)       exact action/file execution evidence from trusted pre-merge PR replies
 #   ended     (stdin JSON)           which records ended (a maintainer closed the target after that PR's merge)
 #   notice    (stdin JSON)           the bot's result comment for one PR (table 2), from the same conclusion
-#   grant-authors / grant (stdin JSON) "授权自动合并 <编号>" replies on an autopilot PR (GitHub#837): who wrote
-#                                    reply-shaped comments (their write access is looked up by the shell), and
-#                                    which reply is a valid authorization — rules above `grant` below
+#   grant-authors / grant / handed-files (stdin JSON)  "授权自动合并 <编号>" replies on an autopilot PR (GitHub#837):
+#                                    who wrote reply-shaped comments (their write access is looked up by the shell),
+#                                    which reply is a valid authorization, and which files the loop's notes ever listed
+#                                    as controlled — rules above `grant` below
 #
 # Reading rules (`parse`):
 #   * a marker counts only on a line of its own, outside code fences, indented code blocks and quotes
@@ -400,6 +401,7 @@ def notice(d):
 GRANT_RE = re.compile(r"(?:授权自动合并|同意当前改动[，,][ \t]*解冲突后自动合并)[ \t]*([A-Za-z0-9]{6})[ \t]*[。.]?")
 OFFER_RE = re.compile(r"<!-- cavil-loop:auth-offer pr=(\d+) code=([A-Z0-9]{6}) head=([0-9a-f]{40,64}) "
                       r"base=(\S+) mergebase=([0-9a-f]{40,64}) files=(\S*) -->")
+HANDED_RE = re.compile(r"<!-- cavil-loop:paths-handover pr=(\d+) files=(\S*) -->")
 TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
@@ -443,6 +445,21 @@ def _offers(d):
                         "files": [unquote(x) for x in m[6].split(",") if x],
                         "at": c.get("created_at") or "", "id": c.get("id")})
     return out
+
+
+def handed_files(d):
+    """every file the loop account's notes on this PR ever listed as controlled: the files of each authorization
+    offer and of each paths hand-over marker (written on every hand-over for controlled files, offer or not)"""
+    me, out = d.get("me", "").lower(), set()
+    for o in _offers(d):
+        out.update(o["files"])
+    for c in d.get("comments", []):
+        if not me or _login(c.get("user")) != me:
+            continue
+        for m in HANDED_RE.finditer(c.get("body") or ""):
+            if m[1] == str(d.get("pr")):
+                out.update(unquote(x) for x in m[2].split(",") if x)
+    return sorted(out)
 
 
 def grant(d):
@@ -535,11 +552,11 @@ def main(argv):
         d = json.load(sys.stdin)
         print(json.dumps({"conclude": conclude, "ended": ended, "notice": notice, "confirmations": confirmations}[cmd](d), ensure_ascii=False))
         return 0
-    if cmd in ("grant", "grant-authors"):
+    if cmd in ("grant", "grant-authors", "handed-files"):
         d = json.load(sys.stdin)
-        print(json.dumps((grant if cmd == "grant" else grant_authors)(d), ensure_ascii=False))
+        print(json.dumps({"grant": grant, "grant-authors": grant_authors, "handed-files": handed_files}[cmd](d), ensure_ascii=False))
         return 0
-    sys.stderr.write("usage: merge_followup.py parse|conclude|ended|notice|confirmations|grant|grant-authors\n")
+    sys.stderr.write("usage: merge_followup.py parse|conclude|ended|notice|confirmations|grant|grant-authors|handed-files\n")
     return 64
 
 

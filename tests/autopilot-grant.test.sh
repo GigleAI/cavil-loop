@@ -39,6 +39,16 @@ case "$1" in has-session) exit 1 ;; ls|list-sessions) exit 1 ;; esac
 exit 0
 SH
 chmod +x "$SANDBOX/bin/tmux"
+# git 读失败注入：假 GitHub 目录里有 F_git_ls_tree 时 ls-tree 失败，其余原样交给真 git
+REAL_GIT=$(command -v git)
+cat > "$SANDBOX/bin/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+    if [ "\$a" = ls-tree ] && [ -n "\${FAKE_GH_DIR:-}" ] && [ -e "\$FAKE_GH_DIR/F_git_ls_tree" ]; then echo "fatal: injected" >&2; exit 128; fi
+done
+exec "$REAL_GIT" "\$@"
+SH
+chmod +x "$SANDBOX/bin/git"
 
 pass=0; fail=0
 chk() {
@@ -159,6 +169,15 @@ requeue() {   # <标签> [秒] [操作人]：人把 pending/human 换成 <标签
     lab 8 "[\"$1\"]" '["pending/human"]'
 }
 tick() { : > "$CALLS"; T=$((T + 60)); setnow; env CODING_AGENT_CONFIG="$CONF" bash "$SCRIPTS/agent-poll.sh" >/dev/null 2>&1; }
+review_starts() { grep -c '托管：PR #8 派复审，记下复审的提交' "$W/state/poll.log" 2>/dev/null || true; }
+review_pass() {   # 复审 agent 做的事：贴通过评论（带测试重跑记录，时间在派复审之后），把标签翻成 pending/merge
+    local h; h=$(jq -r '.["8"].head.sha' "$GD/items.json")
+    jset comments.json '.["8"] += [{id:(3000 + (.["8"] | length)), user:{login:"loop-bot"}, created_at:$t,
+            body:("## ✅ 复审通过\n\n<!-- autopilot-review-pass head=" + $h + " passed=12 failed=0 -->")}]' \
+        --arg h "$h" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    ev 8 labeled pending/merge loop-bot; ev 8 unlabeled doing/agent loop-bot
+    lab 8 '["pending/merge"]' '["doing/agent","pending/review"]'
+}
 n_calls() { grep -cE -- "$1" "$CALLS" 2>/dev/null || true; }
 merged() { jq -r '.["8"].merged' "$GD/items.json"; }
 labels_of() { jq -r '(.["8"] // []) | sort | join(",")' "$GD/labels.json"; }
@@ -180,9 +199,12 @@ C1=$(last_code)
 OFFER=$(bodies | grep -F 'auth-offer' | tail -1)
 chk "标记里记着提交、目标分支、分叉点、受控文件" \
     "$(printf '%s' "$OFFER" | grep -cE "head=$A base=main mergebase=$M0 files=\.github%2Fworkflows%2Fci\.yml -->")" 1
-chk "正文给人看：编号、受控文件和查看链接" "$(comments_with "说明编号：\`$C1\`")/$(comments_with "- \`$CI\`（modified，+1 / -1）[查看](https://github.com/example/ap/pull/8/files#diff-")" "1/1"
-STEPS=$(cd "$REPO_DIR" && env -i PATH="$PATH" HOME="$HOME" bash -c 'LABEL_PENDING_HUMAN=pending/human LABEL_PENDING_MERGE=pending/merge LABEL_PENDING_AGENT_DEFAULT=pending/agent LABEL_PENDING_REVIEW=pending/review; eval "$(sed -n "/^autopilot_grant_steps() {/,/^}/p" scripts/_lib.sh)"; autopilot_grant_steps "<编号>"')
-chk "正文里有三步原文（编号已填）" "$(comments_with "${STEPS//<编号>/$C1}")" 1
+chk "正文给人看：编号、受控文件，查看链接固定在说明的提交上（比较分叉点和提交）" \
+    "$(comments_with "说明编号：\`$C1\`")/$(comments_with "- \`$CI\`（modified，+1 / -1）[查看](https://github.com/example/ap/compare/$M0...$A#diff-")" "1/1"
+# 三步原文取自真实轮询发出的正文（编号换回占位），和两份文档逐字比
+STEPS=$(bodies | grep -F '①等 PR 的标签里有' | tail -1)
+chk "正文里有三步原文，编号已填" "$(printf '%s' "$STEPS" | grep -cF "②再回复 \`授权自动合并 $C1\`")" 1
+STEPS="${STEPS//$C1/<编号>}"
 for d in docs/operations.md docs/operations.zh.md; do
     chk "$d 里的三步原文和交人说明一字不差" \
         "$(sed -n '/<!-- autopilot-grant:steps:begin -->/,/<!-- autopilot-grant:steps:end -->/p' "$REPO_DIR/$d" | grep -cxF -- "$STEPS")" 1
@@ -207,16 +229,26 @@ T=$((T + 1)); requeue pending/merge
 tick
 chk "issue 原话加编号（前后空行、句号）同样有效" "$(merged)" true
 
-fresh; tick; C1=$(last_code)
+# 走真实派工：允许起 worker，派复审的次数从 daemon 的日志数（「派复审，记下复审的提交」，每派一次复审写一行）
+fresh 'MAX_CONCURRENT_WORKERS=5'; tick; C1=$(last_code)
 T=$((T + 1)); reply "授权自动合并 $C1"
 T=$((T + 1)); ev 8 labeled pending/review maint; lab 8 '["pending/review"]' '[]'
 tick
-chk "只加了 pending/review、pending/human 还在 → 复审不派、不合并" "$(merged)/$(has_label pending/human)" "false/yes"
+chk "加了 pending/review、pending/human 还在 → 复审派 0 次、不合并" "$(review_starts)/$(merged)/$(has_label pending/human)" "0/false/yes"
 T=$((T + 1)); ev 8 unlabeled pending/human maint; lab 8 '[]' '["pending/human"]'
-# 复审通过（假装复审把标签翻成 pending/merge）
-ev 8 labeled pending/merge loop-bot; ev 8 unlabeled pending/review loop-bot; lab 8 '["pending/merge"]' '["pending/review"]'
 tick
-chk "已有 pending/review 时只摘 pending/human 也算重新放行 → 复审后合并" "$(merged)" true
+chk "已有 pending/review 时只摘 pending/human → 复审派 1 次（daemon 认领了 PR）" "$(review_starts)/$(has_label doing/agent)" "1/yes"
+# 复审 agent 的那一部分（贴测试重跑记录、把标签翻成 pending/merge）由测试代做；daemon 的复审记录是真实派工时记下的
+review_pass
+tick
+chk "复审通过后 → 合并" "$(merged)" true
+
+fresh 'MAX_CONCURRENT_WORKERS=5'; tick; C1=$(last_code)
+T=$((T + 1)); reply "授权自动合并 $C1"
+T=$((T + 1)); ev 8 unlabeled pending/human maint; lab 8 '[]' '["pending/human"]'
+tick; tick
+chk "PR 上没有别的队列标签时只摘 pending/human → 复审派 0 次、没进合并检查、不合并" \
+    "$(review_starts)/$(n_calls '^gh api -X PUT [^ ]*/pulls/8/merge')/$(merged)/$(labels_of)" "0/0/false/autopilot"
 
 fresh 'AUTOPILOT_HUMAN_PATHS="default /docs/"'; tick; C1=$(last_code)
 chk "配了清单的路径同样带授权说明" "$(n_offers)/$(comments_with '改动碰了合并前需人过目的文件：`.github/workflows/ci.yml`')" "1/1"
@@ -362,6 +394,58 @@ reply "授权自动合并 $C1" maint $((T + 1)); requeue pending/merge $((T + 2)
 B=$(commit_file "$CI" "$WF_MAIN" 改回去); head_to "$B"; files '[]'
 T=$((T + 5)); tick
 chk "授权过、之后 worker 把受控改动撤了 → 和授权时不一样 → 不合并" "$(merged)/$(has_label pending/human)" "false/yes"
+
+# ─────────────────────────────────────────────────────────────────────────
+section "【7b】那次交人没生成出授权段（拉不到提交）→ 之后受控改动撤掉了，仍要人确认"
+fresh
+git -C "$W/project" remote set-url origin "$W/nowhere.git"
+tick
+chk "拉不到提交 → 照旧交人、交人说明不带授权段" "$(handed)/$(n_offers)/$(comments_with '改动碰了 `.github/` 目录')" "yes/no/false/0/1"
+git -C "$W/project" remote set-url origin "$W/origin.git"
+B=$(commit_file "$CI" "$WF_MAIN" 改回去); head_to "$B"; files '[]'
+ev 8 labeled pending/merge maint $((T + 1)); ev 8 unlabeled pending/human maint $((T + 1)); lab 8 '["pending/merge"]' '["pending/human"]'
+T=$((T + 5)); tick
+chk "撤掉受控改动、维护者重新入队 → 不合并、再交人，这次带授权说明" "$(handed)/$(n_offers)" "yes/no/false/1"
+chk "  → 原因写明之前因需人过目文件交过人" "$(comments_with '之前因为改了需人过目的文件交过人')" 1
+
+section "【7c】授权说明算好之后、发出之前目标分支推进了 → 这一轮不发，下一轮按新提交重算"
+fresh
+# 交人函数读已有评论（这一轮第 2 次读评论）之后就开始算授权说明：这次读之前推进主干
+g checkout -q main; M1=$(commit_file README.md "hi2" 主干推进); g checkout -q pr
+printf 'cd %q && git -C %q push -qf origin %s:refs/heads/main >/dev/null 2>&1; jq %q items.json > i.tmp && mv i.tmp items.json\n' \
+    "$GD" "$W/seed" "$M1" '.["8"].base.sha = "'"$M1"'"' > "$GD/hook_issues_8_comments_2"
+tick
+chk "目标分支提交变了 → 这一轮不发说明、不翻标签" "$(n_offers)/$(has_label pending/human)/$(grep -c '目标分支提交或分叉点变了' "$W/state/poll.log")" "0/no/1"
+tick
+chk "下一轮 → 按新提交发说明、交人" "$(n_offers)/$(handed)" "1/yes/no/false"
+
+section "【7d】文件读不到 ≠ 文件不在；文件名带换行也按完整名字比"
+fresh; tick; C1=$(last_code)
+reply "授权自动合并 $C1" maint $((T + 1)); requeue pending/merge $((T + 2))
+: > "$GD/F_git_ls_tree"
+T=$((T + 5)); tick
+chk "比较文件时读不到 → 判不了：不合并、不交人、零写入" "$(merged)/$(has_label pending/human)/$(n_calls '^gh api -X (POST|PUT|DELETE|PATCH) ')" "false/no/0"
+chk "  → 日志写明读不了" "$(grep -c '读不了 `.github/workflows/ci.yml` 在授权时或现在的内容' "$W/state/poll.log")" 1
+rm -f "$GD/F_git_ls_tree"
+tick
+chk "恢复后 → 合并" "$(merged)" true
+
+fresh; tick; C1=$(last_code)
+reply "授权自动合并 $C1" maint $((T + 1)); requeue pending/merge $((T + 2))
+g rm -q "$CI"; g commit -qm 删掉工作流; B=$(g rev-parse HEAD); head_to "$B"
+T=$((T + 5)); tick
+chk "受控文件确实被删了（修改变删除）→ 不合并、交人" "$(merged)/$(has_label pending/human)" "false/yes"
+
+NL=$'.github/we\nird.yml'
+fresh
+A=$(commit_file "$NL" "x" 换行文件名); push_pr "$A"
+jset items.json '.["8"].head.sha = $h' --arg h "$A"; reviewed "$A"
+files "$(jq -cn --arg a "$CI" --arg b "$NL" '[{filename:$a, status:"modified", additions:1, deletions:1}, {filename:$b, status:"added", additions:1, deletions:0}]')"
+tick; C1=$(last_code)
+chk "文件名带换行：授权说明的受控文件按完整名字记" "$(bodies | grep -F 'auth-offer' | grep -cF 'files=.github%2Fwe%0Aird.yml,.github%2Fworkflows%2Fci.yml -->')" 1
+reply "授权自动合并 $C1" maint $((T + 1)); requeue pending/merge $((T + 2))
+T=$((T + 5)); tick
+chk "文件名带换行：改动和授权时一样 → 合并" "$(merged)" true
 
 # ─────────────────────────────────────────────────────────────────────────
 section "【8】读不全 → 判不了：不合并、不交人；恢复后照常"

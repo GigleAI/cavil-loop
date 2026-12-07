@@ -198,7 +198,8 @@ off_run() {   # <scripts 根> <配置行（可空）> <场景> → 输出一份�
     # 不是这里要比的行为：两边都抹成同一个占位
     echo "── state"; jq -S 'del(.autopilot.handoff) | del(.merge_followup) | '"$COMPAT_MERGE_STATE_JQ" "$STATE" | sed -E 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<时间>/g; s/"r[0-9a-z]+\|/"<规则版本>|/g'
     echo "── 标签"; jq -S . "$GD/labels.json"
-    echo "── 评论"; jq -S '[.[] | .[] | .body | sub("\\n<!-- cavil-loop:autopilot-handover [^>]*-->$"; "")]' "$GD/comments.json"
+    # 交人说明末尾的隐藏标记不比：交人本身的标记（GitHub#382），以及因需人过目文件交人时记下受控文件的那一行（GitHub#837）
+    echo "── 评论"; jq -S '[.[] | .[] | .body | sub("\\n<!-- cavil-loop:autopilot-handover [^>]*-->$"; "") | sub("\\n<!-- cavil-loop:paths-handover [^>]*-->$"; "")]' "$GD/comments.json"
 }
 if ! compat_skip "没配清单时的调用、state、评论、标签与改动前" "$SANDBOX/old" "$REPO_DIR" scripts; then
     for sc in clean dotgithub emptypages readfail packagejson; do
@@ -240,7 +241,8 @@ chk "到达性 · 这一轮读了文件列表（决定时 + 合并前各一次�
 fresh "$ON"; happy
 files "$(jq -nc '[range(0; 12) | {filename: ("pkg\(. + 100)/package.json")}]')"
 tick
-chk "命中 12 个 → 说明只列 10 个，写「等 12 个」" "$(comments_with '`pkg109/package.json` 等 12 个')/$(comments_with 'pkg110')" "1/0"
+# 只看给人读的文字：隐藏标记（交人时记下全部受控文件，GitHub#837）不算
+chk "命中 12 个 → 说明只列 10 个，写「等 12 个」" "$(comments_with '`pkg109/package.json` 等 12 个')/$(jq -r '(.["8"] // [])[].body' "$GD/comments.json" | grep -v '^<!-- cavil-loop:' | grep -c 'pkg110' || true)" "1/0"
 
 # ─────────────────────────────────────────────────────────────────────────
 section "【3】条目写法：开头 / 只认根目录，不写 = 任何深度；末尾 / = 目录"
@@ -505,17 +507,18 @@ cmp_run() {   # <scripts 根> <开关配置行（可空）> <场景>
     happy
     case "$sc" in only) files "$T_ONLY" ;; mix) files "$T_MIX" ;; esac
     local all=""
-    # 命中时合并检查要看 PR 上有没有授权回复（GitHub#837）：多读一次评论、查写入账号的次数也跟着变。这和测试文件
-    # 开关无关，两边都去掉这两种读再比（写入、其余读取、state、标签、评论全文照旧逐字节比）
+    # 命中时合并检查要看 PR 上有没有授权回复（GitHub#837）：多读一次评论、查写入账号的次数也跟着变，交人说明多一行
+    # 记受控文件的隐藏标记。这和测试文件开关无关，两边都去掉这三样再比（写入、其余读取、state、标签、评论全文照旧逐字节比）
     for i in 1 2 3; do tick "$root/scripts"; all="$all── 第 $i 轮调用"$'\n'"$(compat_merge_calls < "$CALLS" \
-        | grep -vE '^gh api (user --jq \.login|--paginate --slurp repos/[^ ]+/issues/[0-9]+/comments)$')"$'\n'; done
+        | grep -vE '^(gh api (user --jq \.login|--paginate --slurp repos/[^ ]+/issues/[0-9]+/comments)|<!-- cavil-loop:paths-handover [^>]*-->)$')"$'\n'; done
     if printf '%s' "$all" | grep -qE ' -X PUT [^ ]*/pulls/[0-9]+/merge( |$)'; then   # 见 compat_cut_after_merge
         printf '%s' "$all" | compat_cut_after_merge; return
     fi
     printf '%s' "$all"
     echo "── state"; jq -S 'del(.merge_followup) | '"$COMPAT_MERGE_STATE_JQ" "$STATE" | sed -E 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<时间>/g; s/"r[0-9a-z]+\|/"<规则版本>|/g'   # 规则版本同上
     echo "── 标签"; jq -S . "$GD/labels.json"
-    echo "── 评论"; jq -S '[.[] | .[] | .body]' "$GD/comments.json"
+    # 因需人过目文件交人时多记一行受控文件（GitHub#837），和开关无关，两边都去掉这一行再比全文
+    echo "── 评论"; jq -S '[.[] | .[] | .body | gsub("\\n<!-- cavil-loop:paths-handover [^>]*-->"; "")]' "$GD/comments.json"
 }
 if ! compat_skip "开关关掉时的调用、state、评论、标签与改动前" "$SANDBOX/old" "$REPO_DIR" scripts; then
     # 改动前的那份也写同一行：#548 之前的脚本不认这一项，等于不写；合并基线已带 #548 时
