@@ -6,6 +6,7 @@ import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH } from '../shared/viewSettings';
 import { boardMode, buildTable, columnSlot, foldRuns, foldTally, isOwnGroup, moveColumn, tableDropPlan, type Group, type Row, type Table } from '../data/table';
 import type { DropPlan } from '../data/board';
 import { issuePrLinks } from '../data/prNest';
+import { sameLabel } from '../data/pending';
 import { DONE_DAYS_CHOICES, DONE_DAYS_MAX, DONE_DAYS_MIN, SLICE_DONE, SLICE_INBOX, validDoneDays, type SpecialSlice } from '../data/inbox';
 import { api } from './api';
 import { Person } from './Avatar';
@@ -87,7 +88,8 @@ export function fadedTitle(r: { pulled: boolean; carried: boolean }, inbox = fal
   return lines.length ? lines.join('\n') : undefined;
 }
 
-function Cell({ col, item, all, now, dark }: { col: TableColumn; item: Item; all: Item[]; now: number; dark: boolean }) {
+/** `hideLabel`: a label the labels cell leaves out (GitHub#841: 收件箱's 待我处理 already says it); the editor still lists it */
+function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item: Item; all: Item[]; now: number; dark: boolean; hideLabel?: string }) {
   switch (col) {
     case 'assignees':
       return (
@@ -102,7 +104,7 @@ function Cell({ col, item, all, now, dark }: { col: TableColumn; item: Item; all
     case 'labels':
       return (
         <span className="labels">
-          {item.labels.map((l) => (
+          {item.labels.filter((l) => hideLabel === undefined || !sameLabel(l.name, hideLabel)).map((l) => (
             <span key={l.name} className={`label${item.edits?.some((m) => m.label === l.name && ['saving', 'verifying', 'observing'].includes(m.status)) ? ' pending' : ''}`} style={labelStyle(l.color, dark)}>
               <Verbatim from="github">{l.name}</Verbatim>
             </span>
@@ -1127,7 +1129,7 @@ export function TableView({
                       pinned={pinnedLabels?.(r.item.repo)}
                     />
                   ) : (
-                    <Cell col={c} item={r.item} all={items} now={now} dark={dark} />
+                    <Cell col={c} item={r.item} all={items} now={now} dark={dark} hideLabel={r.hideLabel} />
                   )}
                 </td>
               );

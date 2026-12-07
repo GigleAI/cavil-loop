@@ -47,8 +47,13 @@ export interface PendingChange {
 
 /** GitHub label names are case-insensitive. */
 export function hasLabel(item: Item, label: string): boolean {
+  return item.labels.some((l) => sameLabel(l.name, label));
+}
+
+/** `name` (a label an item carries) is `label` (a configured name): the one comparison `hasLabel` goes by; blank = none. */
+export function sameLabel(name: string, label: string): boolean {
   const want = label.trim().toLowerCase();
-  return want !== '' && item.labels.some((l) => l.name.toLowerCase() === want);
+  return want !== '' && name.toLowerCase() === want;
 }
 
 /** A to-do: carrying the label, open or closed (GitHub#462: a closed item with the label still waits for a human). */

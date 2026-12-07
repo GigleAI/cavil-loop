@@ -44,6 +44,8 @@ export interface Row {
   projectTitles: string[];
   /** GitHub#752, 「收件箱」: a row there because of a GitHub notification — its reason; absent otherwise */
   why?: string;
+  /** GitHub#841, 「收件箱」's 待我处理: the pending label its labels cell leaves out (`Listed.hideLabel`); absent otherwise */
+  hideLabel?: string;
 }
 
 export interface Group {
@@ -534,6 +536,7 @@ function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] 
     rows: rows.map((f) => {
       const r: Row = { id: `${f.item.key}@${key}`, item: f.item, depth: f.under === null ? 0 : 1, pulled: false, carried: f.carried, under: f.under, projectKeys: [], projectTitles: [] };
       if (f.why !== null && f.why !== 'pending') r.why = f.why;
+      if (f.hideLabel !== undefined) r.hideLabel = f.hideLabel;
       return r;
     }),
   });
@@ -552,6 +555,8 @@ function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] 
 export interface FlatRow {
   item: Item;
   why: Listed['why'];
+  /** as in the list (GitHub#841); a brought-along issue never has it */
+  hideLabel?: string;
   carried: boolean;
   /** the issue this PR is shown under; null = top level */
   under: string | null;
