@@ -61,6 +61,11 @@ export type { InboxThread };
 export interface Listed {
   item: Item;
   why: 'pending' | string | null;
+  /**
+   * GitHub#841: in 收件箱 by the pending label — that label's name, as this item's repository names it. The table
+   * leaves it out of the row's labels cell: 待我处理's head already says it. Absent for every other row.
+   */
+  hideLabel?: string;
 }
 
 /** Newest update first; the same time by key, so a list never reorders between two renders. */
@@ -90,7 +95,8 @@ export function inboxList(
   for (const th of threads) if (!why.has(th.key)) why.set(th.key, th.reason);
   const out: Listed[] = [];
   for (const it of mineScope(items, pick, viewer)) {
-    if (isPending(it, pendingLabel(it.repo))) out.push({ item: it, why: 'pending' });
+    const label = pendingLabel(it.repo);
+    if (isPending(it, label)) out.push({ item: it, why: 'pending', hideLabel: label });
     else {
       const r = why.get(it.key);
       if (r) out.push({ item: it, why: r });
