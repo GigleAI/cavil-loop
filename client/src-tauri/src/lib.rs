@@ -625,10 +625,12 @@ pub fn run() {
                 None => win,
             };
             win.build()?;
-            // the zoom level kept from the last run
-            zoom(&handle, None);
+            // test mode: "start" is each run's first record (the real-app tests find a run by it), so it goes
+            // before anything else this run records — the kept zoom level below records "zoom" (GitHub#836)
             let desk = app.state::<Desktop>();
             desk.record(json!({ "op": "start", "hidden": hidden, "pid": std::process::id() }));
+            // the zoom level kept from the last run
+            zoom(&handle, None);
             #[cfg(desktop)]
             window::record_start(&handle, &place, place_kept);
             #[cfg(any(target_os = "macos", target_os = "ios"))]
