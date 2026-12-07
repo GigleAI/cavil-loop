@@ -447,6 +447,22 @@ reply "授权自动合并 $C1" maint $((T + 1)); requeue pending/merge $((T + 2)
 T=$((T + 5)); tick
 chk "文件名带换行：改动和授权时一样 → 合并" "$(merged)" true
 
+# 文件名末尾带制表符：授权前后都在，授权之后又改了它 → 必须认出「变了」。把末尾制表符丢掉的读法会把三处都当成
+# 「不在」，于是误判成一致、照样合并
+TB=$'.github/tail.yml\t'
+fresh
+g checkout -q main; M1=$(commit_file "$TB" "a" 主干加带制表符的文件); push_main "$M1"; g checkout -q pr
+g merge -q --no-edit main >/dev/null 2>&1; A=$(commit_file "$TB" "b" 改带制表符的文件); push_pr "$A"
+jset items.json '.["8"].head.sha = $h | .["8"].base.sha = $b' --arg h "$A" --arg b "$M1"; reviewed "$A"
+files "$(jq -cn --arg a "$CI" --arg b "$TB" '[{filename:$a, status:"modified", additions:1, deletions:1}, {filename:$b, status:"modified", additions:1, deletions:1}]')"
+tick; C1=$(last_code)
+chk "文件名末尾带制表符：授权说明按完整名字记" "$(bodies | grep -F 'auth-offer' | grep -cF 'files=.github%2Ftail.yml%09,')" 1
+reply "授权自动合并 $C1" maint $((T + 1)); requeue pending/merge $((T + 2))
+B=$(commit_file "$TB" "c" 授权后又改了它); head_to "$B"
+T=$((T + 5)); tick
+chk "文件名末尾带制表符：授权之后又改了 → 不合并、交人，点名这个文件" \
+    "$(merged)/$(has_label pending/human)/$(comments_with '这些文件现在的改动和授权时不一样：`.github/tail.yml')" "false/yes/1"
+
 # ─────────────────────────────────────────────────────────────────────────
 section "【8】读不全 → 判不了：不合并、不交人；恢复后照常"
 fresh; tick; C1=$(last_code)

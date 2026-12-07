@@ -1253,8 +1253,14 @@ the code of the latest note and repeat the three steps.
   The base inserting lines elsewhere in the same file is still the same change; moving the change, one line more or
   less, one more controlled file, the list growing later so other changes become controlled, or a new target branch do
   not match: no merge, a new hand-over with a new code.
-- **A PR that no longer touches them but had a note**: a PR that touched controlled files and got a note still needs a
-  valid authorization, even when its current changes no longer touch them.
+- **A PR that no longer touches them but was handed over for them**: when a PR is handed over because it touched
+  controlled files, the daemon records those files in that hand-over note — whether or not a coded authorization
+  section could be generated that time (it cannot when the commits cannot be fetched). From then on, even when the
+  changes no longer touch those files, the PR needs a valid authorization as long as they are still controlled
+  **under the current list**; after a hand-over without the section, the next hand-over posts one with a code. When a
+  maintainer removes or narrows the list so the files are no longer controlled, the earlier hand-over no longer
+  counts and the PR merges like any autopilot PR. A PR handed over before this feature was enabled has no such
+  record and merges like any autopilot PR once the controlled changes are gone.
 - **Cannot read** (comments, permissions, label events, commits): no merge, no write this round; hand-over only after
   the unreadable cap.
 - **Relation to the list**: "controlled changes" are exactly the files this list matches (`.github/` without a list). A

@@ -6891,11 +6891,14 @@ autopilot_grant_fetch() {   # <PR> <目标分支> <提交…>
 # 一个文件在某个提交里的「模式 对象」：stdout 有值 = 在；空 = 确定不在；return 2 = 读不了（提交读不到、ls-tree 失败）。
 # 输出按 NUL 分隔读（-z），只认路径完全相同的那一条：文件名里可以有换行等任何合法字符
 autopilot_grant_entry() {   # <提交> <文件> <临时文件>
-    local meta path
+    local rec meta path
     git -C "$PROJECT_ROOT" cat-file -e "$1^{tree}" 2>/dev/null || return 2
     git -C "$PROJECT_ROOT" --literal-pathspecs ls-tree -z "$1" -- "$2" > "$3" 2>/dev/null || return 2
     [ -s "$3" ] || return 0
-    IFS=$'\t' read -r -d '' meta path < "$3" || return 2
+    # 整条记录原样读（IFS 为空：路径首尾的空格、制表符都保留），再按第一个制表符切成「元数据」和「路径」
+    IFS= read -r -d '' rec < "$3" || return 2
+    case "$rec" in *$'\t'*) ;; *) return 2 ;; esac
+    meta="${rec%%$'\t'*}"; path="${rec#*$'\t'}"
     [ "$path" = "$2" ] || return 0
     # meta = "<模式> <类型> <对象>"
     printf '%s %s' "${meta%% *}" "${meta##* }"
