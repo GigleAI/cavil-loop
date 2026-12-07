@@ -122,6 +122,66 @@ describe('GitHub#840 (PR #844 review round 1): 「全部」 grouped by priority 
   });
 });
 
+describe('GitHub#840 (PR #844 review round 2): which issue a PR goes under, and where a brought-along issue shows', () => {
+  const rows = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => [g.key, g.rows.map((r) => [r.item.number, r.depth, r.under === null ? null : Number(r.under.split('#')[1]), r.carried])]);
+
+  it('problem 6: a p0 PR linked to a p2 issue (its issue, by the table\'s one reading) and a p0 issue stays alone in p0 — never moved under the p0 issue; hierarchy on and off', () => {
+    const p = item(R, 10, { kind: 'pr', labels: [lab('priority/p0')] });
+    const i1 = item(R, 1, { labels: [lab('priority/p2')], linkedPrs: linked([p]) });
+    const i2 = item(R, 2, { labels: [lab('priority/p0')], linkedPrs: linked([p]) });
+    const all = [i1, i2, p];
+    for (const hierarchy of [true, false]) {
+      // the one reading: by milestone (the PR follows its issue) it goes under #1
+      expect(rows(buildTable(all, [], T({ groupBy: 'milestone', sliceByRepo: false, hierarchy }), TODAY, true, [], all)), String(hierarchy)).toEqual([['none', [[1, 0, null, false], [10, 1, 1, false], [2, 0, null, false]]]]);
+      expect(rows(buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: false, hierarchy }), TODAY, true, [], all)), String(hierarchy)).toEqual([
+        ['priority:priority/p0', [[2, 0, null, false], [10, 0, null, false]]],
+        ['priority:priority/p2', [[1, 0, null, false]]],
+      ]);
+    }
+  });
+
+  it('problem 7: a brought-along issue shows once, at the first section and group shown holding one of its PRs — whatever the rows\' own order', () => {
+    const A = 'o/a';
+    const B = 'o/b';
+    const C = 'o/c';
+    const p10 = item(A, 10, { kind: 'pr', labels: [lab('priority/p0')] });
+    const p2 = item(B, 2, { kind: 'pr', labels: [lab('priority/p2')] });
+    const i = item(C, 1, { linkedPrs: linked([p10, p2]) });
+    const all = [i, p10, p2];
+    const build = (layer: boolean, repoOrder: string[] = []) => buildTable([p10, p2], [], T({ groupBy: 'priority', sliceByRepo: layer, slice: null }), TODAY, true, repoOrder, all, [], true);
+    // repositories alphabetical: o/a first — the issue goes into o/a's p0 group, though PR #2 comes first by number
+    expect(rows(build(true))).toEqual([
+      ['repo:o/a|priority:priority/p0', [[1, 0, null, true], [10, 1, 1, false]]],
+      ['repo:o/b|priority:priority/p2', [[2, 0, null, false]]],
+    ]);
+    // the saved repository order puts o/b first: then there
+    expect(rows(build(true, [B, A, C]))).toEqual([
+      ['repo:o/b|priority:priority/p2', [[1, 0, null, true], [2, 1, 1, false]]],
+      ['repo:o/a|priority:priority/p0', [[10, 0, null, false]]],
+    ]);
+    // no repository layer: the first group, p0
+    expect(rows(build(false))).toEqual([
+      ['priority:priority/p0', [[1, 0, null, true], [10, 1, 1, false]]],
+      ['priority:priority/p2', [[2, 0, null, false]]],
+    ]);
+    for (const t of [build(true), build(true, [B, A, C]), build(false)]) expect(t.groups.flatMap((g) => g.rows).filter((r) => r.item.key === i.key)).toHaveLength(1);
+  });
+
+  it('the same input through 「全部」 and 收件箱: the brought-along issue lands in the same group, the PRs alike', () => {
+    const p0 = item(R, 10, { kind: 'pr', author: ME, labels: [lab('priority/p0'), HUMAN], updatedAt: at(20) });
+    const p2 = item(R, 11, { kind: 'pr', author: ME, labels: [lab('priority/p2'), HUMAN], updatedAt: at(26) });
+    const i = item(R, 1, { author: 'x', linkedPrs: linked([p0, p2]) });
+    const all = [i, p0, p2];
+    const where = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => [g.key.replace(/^flat:inbox:/, ''), g.rows.map((r) => [r.item.number, r.under === null ? null : Number(r.under.split('#')[1]), r.carried])]);
+    const table = buildTable([p0, p2], [], T({ groupBy: 'priority', sliceByRepo: false, sort: { field: 'updated', dir: 'desc' } }), TODAY, true, [], all, [], true);
+    expect(where(table)).toEqual(where(inbox(all, [], 'priority')));
+    expect(where(table)).toEqual([
+      ['priority:priority/p0', [[1, null, true], [10, 1, false]]],
+      ['priority:priority/p2', [[11, null, false]]],
+    ]);
+  });
+});
+
 describe('GitHub#840 (PR #844 review round 1, problems 2 and 3): one order of the groups', () => {
   it('numbers compare by size however long; the same order in 「全部」, 收件箱 and 最近完成', () => {
     expect(naturalCompare('priority/p999999999999', 'priority/p1000000000000')).toBeLessThan(0);

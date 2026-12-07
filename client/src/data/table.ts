@@ -312,15 +312,17 @@ function arrange(
   parents: Map<string, string>,
   pulled: ReadonlySet<string>,
   carried: ReadonlySet<string>,
+  /** GitHub#840: rows grouped by their own value — a PR only under the issue `follow` names (`listHosts`' strict) */
+  strict = false,
 ): Row[] {
   const sorted = [...items].sort(sort);
   const row = (item: Item, depth: number, under: string | null): Row => ({ id: `${item.key}@${groupKey}`, item, depth, under, pulled: pulled.has(item.key), carried: carried.has(item.key), projectKeys: [], projectTitles: [] });
   if (!hierarchy) {
     if (!prs) return sorted.map((item) => row(item, 0, null));
-    return nestPrs(sorted, (it) => it, sortSetting, follow).map(({ entry, under }) => row(entry, under ? 1 : 0, under));
+    return nestPrs(sorted, (it) => it, sortSetting, follow, strict).map(({ entry, under }) => row(entry, under ? 1 : 0, under));
   }
   const here = new Map(sorted.map((it) => [it.key, it]));
-  const hosts = prs ? listHosts(sorted, follow) : new Map<string, string>();
+  const hosts = prs ? listHosts(sorted, follow, strict) : new Map<string, string>();
   // a parent link that counts (`validParents`: never a cycle), whose parent is in this group
   const parentOf = (it: Item): string | null => {
     const p = parents.get(it.key);
@@ -531,17 +533,20 @@ export function buildTable(
   /** what is laid out: the picked items plus the carried issues placed by their own value */
   const placed = ownCarried.length ? [...picked, ...ownCarried] : picked;
   const pickedByKey = new Map(placed.map((it) => [it.key, it]));
-  // GitHub#840: grouped by priority every row goes by its own labels — a PR is under its issue only when both land in
-  // the same group (as in 收件箱), so a priority/p0 PR is found under p0 whatever its issue carries. An issue brought
-  // along only for its PRs goes with them: its repository section is that of its first PR (in the table's order),
-  // its group the first group (in the groups' order) holding one of its PRs (`groupItems`)
+  // GitHub#840: grouped by priority every row goes by its own labels — a PR is under the issue `follow` names (the
+  // one reading for the whole table, never re-matched inside a group) only when both land in the same group, as in
+  // 收件箱; so a priority/p0 PR is found under p0 whatever its issue carries. An issue brought along only for its PRs
+  // shows once, at the first place shown holding one of them: the first repository section (the sections' own order)
+  // holding one of its PRs, and there the first group holding one (`groupItems`)
   const ownValue = settings.groupBy === 'priority';
   const firstFollower = new Map<string, Item>();
   if (ownValue) {
     const own = new Set(ownCarried.map((it) => it.key));
-    for (const it of [...picked].sort(sort)) {
+    for (const it of picked) {
       const h = follow.get(it.key);
-      if (h !== undefined && own.has(h) && !firstFollower.has(h)) firstFollower.set(h, it);
+      if (h === undefined || !own.has(h)) continue;
+      const cur = firstFollower.get(h);
+      if (!cur || compareRepo(it.repo, cur.repo) < 0) firstFollower.set(h, it);
     }
   }
   /** whose value decides where an item goes: its own, or the issue it follows (that issue's matched anchor, GitHub#622) */
@@ -787,7 +792,7 @@ function groupItems(
 ): Group[] {
   const lay = (list: Item[], key: string) => {
     const w = withPulled(list, pull);
-    return arrange(w.items, key, settings.sort, sort, settings.hierarchy, prs, follow, parents, w.pulled, carried);
+    return arrange(w.items, key, settings.sort, sort, settings.hierarchy, prs, follow, parents, w.pulled, carried, settings.groupBy === 'priority');
   };
   if (settings.groupBy === 'none') {
     const key = `${prefix}all`;
