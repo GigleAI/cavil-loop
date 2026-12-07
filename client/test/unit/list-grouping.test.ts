@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { doneList, inboxList, SLICE_DONE, SLICE_INBOX } from '../../src/data/inbox';
-import { buildTable, priorityLabels } from '../../src/data/table';
+import { buildTable, naturalCompare, priorityLabels } from '../../src/data/table';
 import { DEFAULT_LISTS, DEFAULT_TABLE, DEFAULT_VIEW, isValidView, normalizeView } from '../../src/shared/viewSettings';
 import { DEFAULT_MINE_FILTER } from '../../src/shared/uiPrefs';
 import type { InboxThread, Item, TableSettings } from '../../src/shared/types';
@@ -69,6 +69,78 @@ describe('GitHub#840: which labels are a priority, and the groups they make', ()
       [R, ['repo:o/r|priority:priority/p1']],
       [S, ['repo:o/s|priority:priority/p1']],
     ]);
+  });
+});
+
+describe('GitHub#840 (PR #844 review round 1): 「全部」 grouped by priority — every row by its own labels', () => {
+  /** each group: [key, [number, depth, under number | null, carried]] */
+  const rows = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => [g.key, g.rows.map((r) => [r.item.number, r.depth, r.under === null ? null : Number(r.under.split('#')[1]), r.carried])]);
+
+  it('problem 1: a p0 PR of an issue with no priority is under p0 (PRs under issues on), in 「全部」 with and without the repository layer and with its repository picked', () => {
+    const p = item(R, 10, { kind: 'pr', labels: [lab('priority/p0')] });
+    const i = item(R, 1, { linkedPrs: linked([p]) });
+    const other = item(S, 2, { labels: [lab('priority/p0')] });
+    const all = [i, p, other];
+    // no repository layer
+    expect(rows(buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY, true, [], all))).toEqual([
+      ['priority:priority/p0', [[2, 0, null, false], [10, 0, null, false]]],
+      ['none', [[1, 0, null, false]]],
+    ]);
+    // 「全部」 with the repository layer: same, per repository
+    const layered = buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: true, slice: null }), TODAY, true, [], all);
+    expect(rows(layered)).toEqual([
+      ['repo:o/r|priority:priority/p0', [[10, 0, null, false]]],
+      ['repo:o/r|none', [[1, 0, null, false]]],
+      ['repo:o/s|priority:priority/p0', [[2, 0, null, false]]],
+    ]);
+    // the one repository picked
+    expect(rows(buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: true, slice: R }), TODAY, true, [], all))).toEqual([
+      ['priority:priority/p0', [[10, 0, null, false]]],
+      ['none', [[1, 0, null, false]]],
+    ]);
+    // the same labels in one group: the PR right under its issue, as before
+    const i0 = item(R, 1, { labels: [lab('priority/p0')], linkedPrs: linked([p]) });
+    expect(rows(buildTable([i0, p], [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY, true, [], [i0, p]))).toEqual([['priority:priority/p0', [[1, 0, null, false], [10, 1, 1, false]]]]);
+    // grouped by milestone nothing changes: the PR follows its issue (GitHub#275)
+    expect(rows(buildTable(all, [], T({ groupBy: 'milestone', sliceByRepo: false }), TODAY, true, [], all))).toEqual([['none', [[1, 0, null, false], [10, 1, 1, false], [2, 0, null, false]]]]);
+  });
+
+  it('problem 1: a search that matched only the PR brings its issue into the PR\'s group — two PRs in p0 and p2: into p0, the p2 PR alone', () => {
+    const p0 = item(R, 10, { kind: 'pr', labels: [lab('priority/p0')], updatedAt: at(20) });
+    const p2 = item(R, 11, { kind: 'pr', labels: [lab('priority/p2')], updatedAt: at(26) });
+    const i = item(R, 1, { linkedPrs: linked([p0, p2]) });
+    const all = [i, p0, p2];
+    for (const layer of [false, true]) {
+      const t = buildTable([p0, p2], [], T({ groupBy: 'priority', sliceByRepo: layer, slice: null }), TODAY, true, [], all, [], true);
+      const pre = layer ? 'repo:o/r|' : '';
+      expect(rows(t), String(layer)).toEqual([
+        [`${pre}priority:priority/p0`, [[1, 0, null, true], [10, 1, 1, false]]],
+        [`${pre}priority:priority/p2`, [[11, 0, null, false]]],
+      ]);
+      expect(t.carriedCount).toBe(1);
+    }
+  });
+});
+
+describe('GitHub#840 (PR #844 review round 1, problems 2 and 3): one order of the groups', () => {
+  it('numbers compare by size however long; the same order in 「全部」, 收件箱 and 最近完成', () => {
+    expect(naturalCompare('priority/p999999999999', 'priority/p1000000000000')).toBeLessThan(0);
+    expect(naturalCompare('priority/p2', 'priority/p10')).toBeLessThan(0);
+    expect(naturalCompare('priority/p10', 'priority/p2')).toBeGreaterThan(0);
+    expect(naturalCompare('priority/a', 'priority/b')).toBeLessThan(0);
+    expect(naturalCompare('priority/p2', 'priority/p2')).toBe(0);
+    const names = ['priority/p1000000000000', 'priority/p10', 'priority/p999999999999', 'priority/high', 'priority/p2', 'priority/P02x'];
+    const its = names.map((n, k) => item(R, k + 1, { author: ME, labels: [lab(n), HUMAN], state: 'closed', stateReason: 'completed', updatedAt: at(22 + k) }));
+    const none = item(R, 99, { author: ME, labels: [HUMAN], state: 'closed', stateReason: 'completed', updatedAt: at(27) });
+    const all = [...its, none];
+    // text by text (h before p), the numbers by size, 无优先级 last
+    const want = ['priority/high', 'priority/p2', 'priority/P02x', 'priority/p10', 'priority/p999999999999', 'priority/p1000000000000', '无优先级'];
+    const titles = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => g.title);
+    expect(titles(buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY, true, [], all))).toEqual(want);
+    expect(titles(inbox(all, [], 'priority'))).toEqual(want);
+    const done = doneList(all, 7, NOW, DEFAULT_MINE_FILTER, ME);
+    expect(done.rows).toHaveLength(all.length);
+    expect(titles(buildTable(all, [], T({ slice: SLICE_DONE, lists: { ...DEFAULT_LISTS, done: 'priority' } }), TODAY, true, [], all, [], false, { kind: 'done', rows: done.rows }))).toEqual(want);
   });
 });
 

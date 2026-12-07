@@ -176,9 +176,46 @@ export function priorityLabels(item: Item): Item['labels'] {
   return item.labels.filter((l) => l.name.toLowerCase().startsWith(PRIORITY_PREFIX));
 }
 
-/** Names in "natural" order as a plain string: every run of digits padded, so `p2` sorts before `p10`. */
-function naturalKey(name: string): string {
-  return name.toLowerCase().replace(/\d+/g, (d) => d.replace(/^0+(?=\d)/, '').padStart(12, '0'));
+/**
+ * Two names in "natural" order: runs of digits compare by their number (any length: `p2` < `p10`,
+ * `p999999999999` < `p1000000000000`), the rest as text (lower-cased); equal so far, the plain text decides.
+ */
+export function naturalCompare(a: string, b: string): number {
+  const pa = a.toLowerCase().split(/(\d+)/);
+  const pb = b.toLowerCase().split(/(\d+)/);
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    const x = pa[i];
+    const y = pb[i];
+    if (x === y) continue;
+    // split() puts the digit runs at the odd places
+    if (i % 2 === 1) {
+      const nx = x.replace(/^0+/, '');
+      const ny = y.replace(/^0+/, '');
+      if (nx.length !== ny.length) return nx.length - ny.length;
+      if (nx !== ny) return nx < ny ? -1 : 1;
+      continue;
+    }
+    return x < y ? -1 : 1;
+  }
+  if (pa.length !== pb.length) return pa.length - pb.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * GitHub#840: the one order of a grouping's groups, for 「全部」 and the two flat lists alike — grouped by repository,
+ * the saved repository order (GitHub#304); otherwise each group's own `order`, a priority label's name in natural order
+ * (`naturalCompare`), then the key.
+ */
+function seedOrder(by: GroupBy, compareRepo: (a: string, b: string) => number): (a: Seed, b: Seed) => number {
+  if (by === 'repo') return (a, b) => compareRepo(a.title, b.title);
+  return (a, b) => {
+    if (a.order !== b.order) return a.order < b.order ? -1 : 1;
+    if (a.preset.by === 'priority' && b.preset.by === 'priority') {
+      const n = naturalCompare(a.title, b.title);
+      if (n !== 0) return n;
+    }
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  };
 }
 
 /** Sorts after every value's order (they all start with '1' or '2'). */
@@ -204,7 +241,7 @@ function groupsOf(item: Item, by: GroupBy, projects: Map<string, ProjectMeta>, t
   if (by === 'priority') {
     const labels = priorityLabels(item);
     if (!labels.length) return [none()];
-    return [...new Set(labels.map((l) => seed({ key: `priority:${l.name.toLowerCase()}`, title: l.name, subtitle: null, current: false, empty: false, order: `1${naturalKey(l.name)}`, preset: { by: 'priority', label: l.name }, color: l.color })))];
+    return [...new Set(labels.map((l) => seed({ key: `priority:${l.name.toLowerCase()}`, title: l.name, subtitle: null, current: false, empty: false, order: '1', preset: { by: 'priority', label: l.name }, color: l.color })))];
   }
   if (by === 'repo')
     return [seed({ key: `repo:${item.repo.toLowerCase()}`, title: item.repo, subtitle: null, current: false, empty: false, order: `1${item.repo.toLowerCase()}`, preset: { by: 'repo', repo: item.repo } })];
@@ -494,11 +531,26 @@ export function buildTable(
   /** what is laid out: the picked items plus the carried issues placed by their own value */
   const placed = ownCarried.length ? [...picked, ...ownCarried] : picked;
   const pickedByKey = new Map(placed.map((it) => [it.key, it]));
+  // GitHub#840: grouped by priority every row goes by its own labels — a PR is under its issue only when both land in
+  // the same group (as in 收件箱), so a priority/p0 PR is found under p0 whatever its issue carries. An issue brought
+  // along only for its PRs goes with them: its repository section is that of its first PR (in the table's order),
+  // its group the first group (in the groups' order) holding one of its PRs (`groupItems`)
+  const ownValue = settings.groupBy === 'priority';
+  const firstFollower = new Map<string, Item>();
+  if (ownValue) {
+    const own = new Set(ownCarried.map((it) => it.key));
+    for (const it of [...picked].sort(sort)) {
+      const h = follow.get(it.key);
+      if (h !== undefined && own.has(h) && !firstFollower.has(h)) firstFollower.set(h, it);
+    }
+  }
   /** whose value decides where an item goes: its own, or the issue it follows (that issue's matched anchor, GitHub#622) */
-  const placedBy = (it: Item) => {
-    const host = follow.get(it.key);
-    return pickedByKey.get(host === undefined ? '' : (carried?.anchor.get(host) ?? host)) ?? it;
-  };
+  const placedBy = ownValue
+    ? (it: Item) => firstFollower.get(it.key) ?? it
+    : (it: Item) => {
+        const host = follow.get(it.key);
+        return pickedByKey.get(host === undefined ? '' : (carried?.anchor.get(host) ?? host)) ?? it;
+      };
   const group = (list: Item[], prefix: string, section: string | null) => groupItems(list, prefix, section, settings, byKey, today, sort, prsUnderIssues, follow, placedBy, compareRepo, parents, pull, carriedKeys);
   /** distinct items shown as pulled rows in these groups */
   const pulledIn = (gs: Group[]) => new Set(gs.flatMap((g) => g.rows.filter((r) => r.pulled).map((r) => r.item.key))).size;
@@ -601,7 +653,7 @@ function flatTable(
   } else {
     const seeds = new Map<string, Seed>();
     const where = list.map((l) => groupsOf(l.item, by, projects, today, seeds));
-    const ordered = [...seeds.values()].sort(by === 'repo' ? (a, b) => compareRepo(a.title, b.title) : (a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.key < b.key ? -1 : 1));
+    const ordered = [...seeds.values()].sort(seedOrder(by, compareRepo));
     const at = new Map(ordered.map((sd, i) => [sd.key, i]));
     const parts: Listed[][] = ordered.map(() => []);
     list.forEach((l, i) => where[i].forEach((k) => parts[at.get(k)!].push(l)));
@@ -746,11 +798,25 @@ function groupItems(
   const scoped = (rows: Row[], column: string | null): Row[] =>
     !mode || !column ? rows : rows.map((r) => ({ ...r, ...dragScope(r.item, column, mode, byKey, placedBy(r.item) !== r.item) }));
   const seeds = new Map<string, Seed>();
-  for (const it of items) for (const g of groupsOf(placedBy(it), settings.groupBy, byKey, today, seeds)) seeds.get(g)!.items.push(it);
+  if (settings.groupBy === 'priority') {
+    // GitHub#840: every row by its own value; an issue brought along only for its PRs (`carried` and placed here)
+    // into the first group holding one of them, by its own value only when none of them is in this list
+    const at = new Map<string, string[]>();
+    const brought: Item[] = [];
+    for (const it of items) {
+      if (carried.has(it.key)) brought.push(it);
+      else at.set(it.key, groupsOf(it, settings.groupBy, byKey, today, seeds));
+    }
+    const order = seedOrder(settings.groupBy, compareRepo);
+    for (const c of brought) {
+      const theirs = [...new Set(items.filter((it) => follow.get(it.key) === c.key).flatMap((it) => at.get(it.key) ?? []))].map((k) => seeds.get(k)!);
+      at.set(c.key, theirs.length ? [theirs.sort(order)[0].key] : groupsOf(c, settings.groupBy, byKey, today, seeds));
+    }
+    for (const it of items) for (const g of at.get(it.key)!) seeds.get(g)!.items.push(it);
+  } else for (const it of items) for (const g of groupsOf(placedBy(it), settings.groupBy, byKey, today, seeds)) seeds.get(g)!.items.push(it);
   return [...seeds.values()]
     .filter((s) => s.items.length > 0)
-    // grouped by repository: the saved repository order (GitHub#304); every other grouping by its own order
-    .sort(settings.groupBy === 'repo' ? (a, b) => compareRepo(a.title, b.title) : (a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.key < b.key ? -1 : 1))
+    .sort(seedOrder(settings.groupBy, compareRepo))
     .map((s) => {
       const key = `${prefix}${s.key}`;
       const column = groupColumn(settings.groupBy, s.key);

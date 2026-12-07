@@ -639,12 +639,19 @@ test('GitHub#813: ⌘1 / ⌘2 / ⌘3 (Ctrl+1 / 2 / 3 elsewhere) go to 收件箱 
 // the items the window holds, by the rule written out here.
 test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iteration — each list its own grouping, kept across a restart', async () => {
   const data = pages();
-  const give: Record<number, string> = { [PENDING_OPEN]: 'priority/p0', [NOTIFIED]: 'priority/p0', [PENDING_CLOSED]: 'priority/p2', [NOTIFIED_2]: '' };
+  // PR #844 review round 1, problem 5: an open PR of mine with a notification and priority/p0, whose open issue is
+  // someone else's (never listed itself) and has no priority — it comes along only for the PR
+  const nodes = recorded.flatMap((pg: any) => pg.items.nodes).map((n: any) => n.content).filter((c: any) => c?.number != null);
+  const openPrs = new Map(nodes.filter((c: any) => c.__typename === 'PullRequest' && c.state === 'OPEN' && isMineRaw(c)).map((c: any) => [c.number, c]));
+  const host = nodes.find((c: any) => c.__typename === 'Issue' && c.state === 'OPEN' && !isMineRaw(c) && (c.closedByPullRequestsReferences?.nodes ?? []).some((r: any) => openPrs.has(r.number)));
+  expect(host).toBeTruthy();
+  const pair = { issue: host.number as number, pr: (host.closedByPullRequestsReferences.nodes as any[]).find((r) => openPrs.has(r.number)).number as number };
+  const give: Record<number, string> = { [PENDING_OPEN]: 'priority/p0', [NOTIFIED]: 'priority/p0', [PENDING_CLOSED]: 'priority/p2', [NOTIFIED_2]: '', [pair.issue]: '', [pair.pr]: 'priority/p0' };
   let given = 0;
   const walk = (v: any): void => {
     if (Array.isArray(v)) return v.forEach(walk);
     if (!v || typeof v !== 'object') return;
-    if (v.content?.__typename === 'Issue' && give[v.content.number] !== undefined && v.content.labels) {
+    if ((v.content?.__typename === 'Issue' || v.content?.__typename === 'PullRequest') && give[v.content.number] !== undefined && v.content.labels) {
       const kept = v.content.labels.nodes.filter((l: any) => !l.name.toLowerCase().startsWith('priority/'));
       const p = give[v.content.number];
       v.content.labels = { ...v.content.labels, nodes: [...kept, ...(p ? [{ name: p, color: 'b60205' }] : [])] };
@@ -653,13 +660,15 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
     Object.values(v).forEach(walk);
   };
   walk(data);
-  expect(given).toBe(4);
+  expect(given).toBe(6);
   await env.fake.close();
   env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
   env.fake.state.inbox.pollSecs = 1;
   env.fake.state.inbox.threads = [];
   notify(NOTIFIED, '9001', 'mention');
   notify(NOTIFIED_2, '9002', 'assign');
+  const prUrl = `${env.fake.api}/repos/${REPO}/pulls/${pair.pr}`;
+  env.fake.state.inbox.threads.push({ id: '9003', unread: true, reason: 'review_requested', updated_at: new Date(Date.now() - 60_000).toISOString(), subject: { title: `pr ${pair.pr}`, url: prUrl, latest_comment_url: prUrl, type: 'PullRequest' }, repository: { full_name: REPO } });
 
   let app = await launchApp(env);
   let page = app.page;
@@ -669,11 +678,14 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   const all = await items(page);
   const key = (n: number) => `${lc(REPO)}#${n}`;
   const prio = (i: Item) => [...new Set(i.labels.map((l) => l.name.toLowerCase()).filter((n) => n.startsWith('priority/')))];
-  const listed = [...all.filter((i) => human(i) && mine(i)), all.find((i) => i.key === key(NOTIFIED))!, all.find((i) => i.key === key(NOTIFIED_2))!];
+  const listed = [...all.filter((i) => human(i) && mine(i)), ...[NOTIFIED, NOTIFIED_2, pair.pr].map((n) => all.find((i) => i.key === key(n))!)];
+  // the issue is in the window, not listed itself (mine, open, not pending, no notification)
+  expect(all.find((i) => i.key === key(pair.issue))).toBeTruthy();
+  expect(listed.some((i) => i.key === key(pair.issue))).toBe(false);
   // every listed item in the group of each of its priority labels, 无优先级 for none; groups p0, p2, then 无优先级
   const want = new Map<string, string[]>();
   for (const i of listed) for (const p of prio(i).length ? prio(i).map((p) => `flat:inbox:priority:${p}`) : ['flat:inbox:none']) want.set(p, [...(want.get(p) ?? []), i.key].sort());
-  expect(want.get('flat:inbox:priority:priority/p0')).toEqual([key(PENDING_OPEN), key(NOTIFIED)].sort());
+  expect(want.get('flat:inbox:priority:priority/p0')).toEqual([key(PENDING_OPEN), key(NOTIFIED), key(pair.pr)].sort());
   expect(want.get('flat:inbox:priority:priority/p2')).toEqual([key(PENDING_CLOSED)]);
   expect(want.get('flat:inbox:none')).toEqual([key(NOTIFIED_2)]);
   const groupOrder = [...want.keys()].sort((a, b) => (a === 'flat:inbox:none' ? 1 : b === 'flat:inbox:none' ? -1 : a < b ? -1 : 1));
@@ -691,15 +703,28 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
     expect((await listedIn(k)).sort(), k).toEqual(want.get(k));
     await expect(page.locator(`[data-testid="group"][data-key="${k}"] [data-testid="group-count"]`)).toHaveText(String(want.get(k)!.length));
   }
-  // in p0 the pending one comes before the notification, whatever their update times; the label is the head
-  expect(await listedIn('flat:inbox:priority:priority/p0')).toEqual([key(PENDING_OPEN), key(NOTIFIED)]);
+  // in p0 the pending one comes first, whatever the update times; the PR's issue right above the PR — brought along
+  // (faded, no number, not counted), the PR under it; that issue is nowhere else (not in 无优先级)
+  const p0Rows = await page.$$eval('[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="row"]', (rs) =>
+    rs.map((r) => [r.getAttribute('data-key'), r.getAttribute('data-depth'), r.getAttribute('data-under'), r.hasAttribute('data-carried'), r.querySelector('[data-testid="row-no"]')?.textContent ?? null]),
+  );
+  expect(p0Rows).toHaveLength(4);
+  expect(p0Rows[0]).toEqual([key(PENDING_OPEN), '0', null, false, '1']);
+  const at = p0Rows.findIndex((r) => r[0] === key(pair.issue));
+  expect(at).toBeGreaterThan(0);
+  expect(p0Rows[at]).toEqual([key(pair.issue), '0', null, true, '']);
+  expect(p0Rows[at + 1]).toEqual([key(pair.pr), '1', key(pair.issue), false, expect.any(String)]);
+  expect(p0Rows.filter((r) => r[0] === key(NOTIFIED))).toHaveLength(1);
+  expect(p0Rows.map((r) => r[4]).filter((n) => n !== '')).toEqual(['1', '2', '3']);
+  await expect(page.locator(`[data-testid="row"][data-key="${key(pair.issue)}"]`)).toHaveCount(1);
+  await expect(page.locator(`[data-testid="row"][data-key="${key(pair.pr)}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'review_requested');
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="group-label"]')).toHaveText('priority/p0');
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:none"] [data-testid="group-head"] b')).toHaveText('无优先级');
   await expect(page.locator(`[data-testid="row"][data-key="${key(NOTIFIED)}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'mention');
   await expect(page.getByTestId('group-add')).toHaveCount(0);
   await expect(page.getByTestId('list-line')).toContainText('按优先级分组');
   // the left column's number still counts only what waits on the human
-  await expect(page.getByTestId('slice-inbox-count')).toHaveText(String(listed.length - 2));
+  await expect(page.getByTestId('slice-inbox-count')).toHaveText(String(listed.filter((i) => human(i)).length));
   await shot(page, 'inbox-840-priority');
 
   // ---- 「全部」: still by iteration, its own setting; changed there, 收件箱 keeps priority ----
@@ -716,6 +741,9 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   await expect(page.getByTestId('group-by-label')).toContainText('分组（最近完成）');
   await expect(page.getByTestId('group-by')).toHaveValue('none');
   await expect(page.locator('[data-testid="group-by"] option[value="parts"]')).toHaveCount(0);
+  await expect.poll(() => page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-key')))).toEqual(['flat:done']);
+  await page.getByTestId('group-by').selectOption('repo');
+  await expect.poll(() => page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-key')))).toEqual([`flat:done:repo:${lc(REPO)}`]);
 
   // ---- a restart keeps all three ----
   await page.getByTestId('slice-inbox').click();
@@ -728,5 +756,8 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   await expect(page.getByTestId('group-by')).toHaveValue('priority');
   await page.locator('[data-testid="slice"][data-value=""]').click();
   await expect(page.getByTestId('group-by')).toHaveValue('status');
+  await page.getByTestId('slice-done').click();
+  await expect(page.getByTestId('group-by')).toHaveValue('repo');
+  await expect.poll(() => page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-key')))).toEqual([`flat:done:repo:${lc(REPO)}`]);
   await app.close();
 });
