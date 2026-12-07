@@ -729,3 +729,64 @@ test('GitHub#841: 「收件箱」\'s 待我处理 leaves the pending label out o
   for (const k of prKeys) await expect.poll(() => labelsOf(k)).toEqual(want(k, false));
   await app.close();
 });
+
+test('GitHub#841: a repository that names its pending label itself — 待我处理 leaves that name out whatever its case, an item with only it shows an empty cell that still opens the editor with it ticked; 全部 shows it', async () => {
+  // two open issues of ME: one carries only "Needs-Me", one "Needs-Me" and "bug"; the repository's pending
+  // label is set to "needs-me" (another case), so 待我处理 lists both and must leave "Needs-Me" out — never "pending/human"
+  const CUSTOM = { name: 'Needs-Me', color: '5319e7' };
+  const BUG = { name: 'bug', color: 'd73a4a' };
+  const [ONLY, MORE]: number[] = openMine.slice(0, 2).map((c: any) => c.number);
+  expect([ONLY, MORE].every((n) => typeof n === 'number')).toBe(true);
+  const data = loadCavilProjectPages();
+  let changed = 0;
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    const c = v.content;
+    if (c && typeof c === 'object' && c.__typename === 'Issue' && c.labels && (c.number === ONLY || c.number === MORE)) {
+      c.labels = { ...c.labels, nodes: c.number === ONLY ? [CUSTOM] : [CUSTOM, BUG] };
+      changed++;
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  expect(changed).toBeGreaterThanOrEqual(2);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+  env.fake.state.inbox.pollSecs = 1;
+  env.fake.state.inbox.threads = [];
+
+  let app = await launchApp(env);
+  await ready(app.page);
+  // the repository's own pending label (a per-repository rename), read when the app starts
+  await app.backend.call('setSetting', { key: 'repoLabels', value: { [lc(REPO)]: { hand: { human: 'needs-me' } } } });
+  await app.close();
+  app = await launchApp(env);
+  const page = app.page;
+  await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.repoLabels)) ?? null, { timeout: 15_000 }).toEqual({ [lc(REPO)]: { hand: { human: 'needs-me' } } });
+  await expect.poll(async () => (await items(page)).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => (window as any).cavil.setView({ layout: 'table' }));
+  const key = (n: number) => `${lc(REPO)}#${n}`;
+  const pendingGroup = '[data-testid="group"][data-key="flat:inbox:pending"]';
+  const cell = (k: string, scope = '') => page.locator(`${scope} [data-testid="row"][data-key="${k}"] [data-testid="cell"][data-col="labels"]`);
+  const labelsOf = (k: string, scope = '') => cell(k, scope).locator('.label').allTextContents();
+
+  await page.getByTestId('slice-inbox').click();
+  // listed under the repository's own name (the default "pending/human" is on neither)
+  await expect.poll(() => groupKeys(page, 'flat:inbox:pending'), { timeout: 15_000 }).toEqual(expect.arrayContaining([key(ONLY), key(MORE)]));
+  await expect.poll(() => labelsOf(key(MORE), pendingGroup)).toEqual(['bug']);
+  await expect.poll(() => labelsOf(key(ONLY), pendingGroup)).toEqual([]);
+  await shot(page, '841-inbox-custom-label');
+  // the empty cell still opens the label editor, the hidden label ticked there
+  await cell(key(ONLY), pendingGroup).click();
+  await expect(page.locator('[data-testid="cell-label-picker"] [data-testid="picker-item"][data-name="Needs-Me"]')).toHaveAttribute('data-checked', 'yes');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('cell-label-picker')).toHaveCount(0);
+
+  // 全部: the same items show it again
+  await page.getByTestId('slice-inbox').click();
+  await expect(page.getByTestId('slice-inbox')).not.toHaveClass(/on/);
+  await expect.poll(() => labelsOf(key(MORE))).toEqual(['Needs-Me', 'bug']);
+  await expect.poll(() => labelsOf(key(ONLY))).toEqual(['Needs-Me']);
+  await app.close();
+});
