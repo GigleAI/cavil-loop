@@ -578,7 +578,15 @@ export interface SourceRetry {
 export type ColumnMode = 'iteration' | 'status' | 'milestone';
 /** GitHub#350: 'graph' = the dependency graph */
 export type Layout = 'board' | 'table' | 'graph';
-export type GroupBy = 'iteration' | 'status' | 'milestone' | 'repo' | 'none';
+/** GitHub#840: 'priority' = the item's labels named `priority/…` (one group per such label) */
+export type GroupBy = 'iteration' | 'status' | 'milestone' | 'priority' | 'repo' | 'none';
+/** GitHub#840: how 「收件箱」 is grouped — 'parts' = 待我处理 / GitHub 通知 (GitHub#768, the default), else a grouping */
+export type InboxGroupBy = GroupBy | 'parts';
+/** GitHub#840: the grouping of each of the two flat lists, kept apart from `groupBy` (「全部」 and the repositories) */
+export interface ListGroupings {
+  inbox: InboxGroupBy;
+  done: GroupBy;
+}
 export type SortField = 'manual' | 'updated' | 'title' | 'number' | 'repo' | 'iteration' | 'status' | 'milestone';
 export type TableColumn =
   | 'title'
@@ -605,6 +613,8 @@ export interface TableSettings {
   hierarchy: boolean;
   /** GitHub#205: column widths dragged by hand, CSS px; a column not in here has its default width */
   widths: Partial<Record<TableColumn, number>>;
+  /** GitHub#840: how 「收件箱」 / 「最近完成」 are grouped (`groupBy` is 「全部」's and the repositories') */
+  lists: ListGroupings;
 }
 
 /** What the last import of a saved web view brought in, and what it could not. */

@@ -70,7 +70,7 @@ describe('folded table groups (GitHub#231)', () => {
     expect(f.status).toEqual(['status:Todo', 'none']);
     f = setFold(f, 'iteration', 'none', false);
     expect(f).toEqual({ status: ['status:Todo', 'none'] });
-    for (const [by, key, folded] of [['priority', 'x', true], ['status', '', true], ['status', 3, true], ['status', 'x', 'yes']] as const)
+    for (const [by, key, folded] of [['size', 'x', true], ['status', '', true], ['status', 3, true], ['status', 'x', 'yes']] as const)
       expect(setFold(f, by, key, folded)).toBe(f);
     expect(setFold(f, 'status', 'never-folded', false)).toBe(f);
   });

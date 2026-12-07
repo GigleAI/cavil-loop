@@ -1,7 +1,7 @@
 // View settings: defaults, validation, and reading what an older build saved.
 // Pure; shared by the controller and the renderer.
 
-import type { ColumnMode, GroupBy, Layout, ShowClosed, ShowClosedKey, SortField, TableColumn, TableSettings, ViewSettings } from './types';
+import type { ColumnMode, GroupBy, InboxGroupBy, Layout, ListGroupings, ShowClosed, ShowClosedKey, SortField, TableColumn, TableSettings, ViewSettings } from './types';
 import { DEFAULT_QUERY, DEFAULT_TABLE_COLUMNS, NOT_IN_API } from './viewImport';
 import { onlyDoneHiders } from './filter';
 
@@ -9,7 +9,25 @@ export { DEFAULT_QUERY };
 
 export const MODES: readonly ColumnMode[] = ['iteration', 'status', 'milestone'];
 export const LAYOUTS: readonly Layout[] = ['board', 'table', 'graph'];
-export const GROUP_BYS: readonly GroupBy[] = ['iteration', 'status', 'milestone', 'repo', 'none'];
+export const GROUP_BYS: readonly GroupBy[] = ['iteration', 'status', 'milestone', 'priority', 'repo', 'none'];
+/** GitHub#840: what 「收件箱」 can be grouped by — its own two parts first (the default), then every grouping */
+export const INBOX_GROUP_BYS: readonly InboxGroupBy[] = ['parts', ...GROUP_BYS];
+/** GitHub#840: the flat lists' groupings as before there was a choice: 收件箱 in its two parts, 最近完成 one group */
+export const DEFAULT_LISTS: ListGroupings = { inbox: 'parts', done: 'none' };
+
+function validLists(v: unknown): v is ListGroupings {
+  const x = v as ListGroupings;
+  return typeof x === 'object' && x !== null && !Array.isArray(x) && INBOX_GROUP_BYS.includes(x.inbox) && GROUP_BYS.includes(x.done);
+}
+
+/** GitHub#840: each list's saved grouping when it is one this build knows; anything else (absent: saved before #840) is its default. */
+function normalizeLists(v: unknown): ListGroupings {
+  const r = (typeof v === 'object' && v !== null && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
+  return {
+    inbox: INBOX_GROUP_BYS.includes(r.inbox as InboxGroupBy) ? (r.inbox as InboxGroupBy) : DEFAULT_LISTS.inbox,
+    done: GROUP_BYS.includes(r.done as GroupBy) ? (r.done as GroupBy) : DEFAULT_LISTS.done,
+  };
+}
 export const SORT_FIELDS: readonly SortField[] = ['manual', 'updated', 'title', 'number', 'repo', 'iteration', 'status', 'milestone'];
 export const TABLE_COLUMNS: readonly TableColumn[] = [
   'title',
@@ -33,6 +51,7 @@ export const DEFAULT_TABLE: TableSettings = {
   slice: null,
   hierarchy: NOT_IN_API.hierarchy,
   widths: {},
+  lists: DEFAULT_LISTS,
 };
 
 /** GitHub#205: the narrowest / widest a table column can be dragged to. */
@@ -147,7 +166,8 @@ function validTable(t: unknown): t is TableSettings {
     typeof x.sliceByRepo === 'boolean' &&
     (x.slice === null || typeof x.slice === 'string') &&
     typeof x.hierarchy === 'boolean' &&
-    validWidths(x.widths)
+    validWidths(x.widths) &&
+    validLists(x.lists)
   );
 }
 
@@ -187,6 +207,7 @@ export function normalizeView(raw: unknown): ViewSettings {
     slice: tpick('slice', (v) => v === null || typeof v === 'string'),
     hierarchy: tpick('hierarchy', (v) => typeof v === 'boolean'),
     widths: tpick('widths', validWidths),
+    lists: normalizeLists(t.lists),
   };
   // GitHub#464: settings saved before the switch existed have no `showClosed`: their search is migrated once
   const query = pick('query', (v) => typeof v === 'string');

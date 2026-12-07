@@ -89,6 +89,8 @@ export type GroupPreset =
   | { by: 'status'; status: string }
   | { by: 'milestone'; title: string }
   | { by: 'repo'; repo: string }
+  /** GitHub#840: a priority label's group — never offered a "+" (a new issue is not given labels by its group) */
+  | { by: 'priority'; label: string }
   | { by: 'none'; field?: 'iteration' | 'status' | 'milestone' };
 
 /**
