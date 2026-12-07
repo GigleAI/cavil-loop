@@ -4,7 +4,7 @@
 
 import type { Label } from './types';
 import type { Said } from './i18n';
-import type { Handoff } from './handoff';
+import type { EntryChoices, Handoff } from './handoff';
 
 /**
  * Every write the client can make. Each one is sent to GitHub as it is; the
@@ -205,6 +205,8 @@ export interface TimelineEntry {
    * `wallSecs` is the sum of the sections' known times. Absent for anything else.
    */
   roundLog?: { sections: number; workers: number; reviews: number; missing: number; latest?: string };
+  /** GitHub#832 (comment only): its option boxes and version, for the comment an empty-box hand-over sends (data/handoffTicks.ts) */
+  choices?: EntryChoices;
   /** review only: its line comments, newest first */
   lineComments?: { id: string; url: string; author: string | null; at: string; path: string; line: number | null; bodyHtml: string }[];
 }

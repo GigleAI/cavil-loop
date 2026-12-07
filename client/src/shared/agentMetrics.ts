@@ -182,6 +182,33 @@ export function roundLogSections(source: unknown): RoundLogSection[] | undefined
   });
 }
 
+/**
+ * GitHub#832: the full version at the top of a readable round log — where it sits in the source
+ * (`from` / `to`: character offsets of its body, between the two top markers) and the time of the
+ * section it came from (`at`, the time round_log.py wrote that delivery; replacing the top in place
+ * moves it). Undefined when the source is not a readable round log, has no top, or its top names a
+ * section the record does not hold: such a record's version is not known.
+ */
+export function roundLogTop(source: unknown): { sec: string; at: string; from: number; to: number } | undefined {
+  const sections = roundLogSections(source);
+  if (!sections || typeof source !== 'string') return undefined;
+  let offset = 0;
+  let top: { sec: string; from: number } | null = null;
+  for (const ln of source.split('\n')) {
+    const s = ln.replace(new RegExp(`${WS}+$`), '');
+    const next = offset + ln.length + 1;
+    if (!top) {
+      const m = RL_TOP.exec(s);
+      if (m) top = { sec: m[1], from: next };
+    } else if (s === RL_TOP_END) {
+      const sec = sections.find((x) => x.sec === top!.sec);
+      return sec ? { sec: top.sec, at: sec.at, from: top.from, to: offset } : undefined;
+    }
+    offset = next;
+  }
+  return undefined;
+}
+
 // the role word is the daemon's own (round_log.py writes in one language), never the window's
 const TITLE_PARTS = new RegExp(`^⏱️ [^·]+ · (?:worker|${outsideWords('复审')}) · (.*)$`);
 

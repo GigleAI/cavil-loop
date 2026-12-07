@@ -17,6 +17,7 @@ import { normalizeAutopilotConfirm, normalizeBackgroundRefresh, normalizeClearAl
 import { normalizeRepoOrder, reorderRepos } from '../shared/repoOrder';
 import { changeKey, repairKeys, type CustomKeys } from '../renderer/shortcuts';
 import { handOffCommentFor, normalizeHandoff, type Handoff } from '../shared/handoff';
+import { pickHandoffTicks } from '../data/handoffTicks';
 import { LABEL_EXISTS_CODE, labelJobOutcome, labelSpecs, permissionOf, pressBlocked, type LabelAttempt, type LabelJob, type LabelPermission, type LabelRole } from '../shared/labelSetup';
 import { importView, pickView } from '../shared/viewImport';
 import { itemKey, parseSource, sourceLabel } from '../shared/sources';
@@ -598,6 +599,13 @@ export class Controller {
   private followUp: unknown = null;
   /** bodies / comments with a box being ticked right now: one read-change-write each at a time (GitHub#193) */
   private tasksInFlight = new Set<string>();
+  /**
+   * GitHub#832: ticked boxes of an item on their way through `act` (by item), and the detail-read number a
+   * cached detail must pass to show the last tick that got its answer (a read started before that answer
+   * may hold the box as it was) — the tick list a hand-over sends is taken only from a detail that does.
+   */
+  private ticksInFlight = new Map<string, number>();
+  private tickFloor = new Map<string, number>();
   /** the back end's session: bumps on every login / logout, a round started in another session is dropped */
   private session = 0;
   /** the last sign-out applied here (a refresh ending the sign-in can be reported by several callers) */
@@ -4235,10 +4243,19 @@ export class Controller {
     const slot = sendSlot(action)!;
     if (this.tasksInFlight.has(slot) || this.sendHolding(slot)) return { ok: false, error: t('这一条上一次修改还没完成，等它完成再试'), warning: null };
     this.tasksInFlight.add(slot);
+    const tick = action.kind === 'toggleTask' ? action.key : null;
+    if (tick) this.ticksInFlight.set(tick, (this.ticksInFlight.get(tick) ?? 0) + 1);
     try {
       return await this.actNow(action);
     } finally {
       this.tasksInFlight.delete(slot);
+      if (tick) {
+        const n = (this.ticksInFlight.get(tick) ?? 1) - 1;
+        if (n > 0) this.ticksInFlight.set(tick, n);
+        else this.ticksInFlight.delete(tick);
+        // GitHub#832: its answer is in: a detail read before now may not show it
+        this.tickFloor.set(tick, this.detailReads);
+      }
     }
   }
 
@@ -5365,6 +5382,40 @@ export class Controller {
   // re-reads and evidence reads, and feeds their results in. `startOp` is the one send
   // gate: the panel, the board and `act` all go through it.
 
+  /** GitHub#832: a new hand-over with nothing of its own to say — the one that adds the ticked options */
+  private ticksWanted(action: OpAction, opts: { from?: string }): boolean {
+    if (action.kind !== 'autopilot' && action.kind !== 'handBack') return false;
+    return opts.from === undefined && !(typeof action.comment === 'string' && action.comment.trim());
+  }
+
+  /** GitHub#832: a ticked box of this item is on its way, or not sure */
+  private tickHolding(key: string): boolean {
+    return (this.ticksInFlight.get(key) ?? 0) > 0 || [...this.sends.values()].some((r) => r.key === key && r.action.kind === 'toggleTask' && sendHolds(r));
+  }
+
+  /** GitHub#832: the cached detail of an item, only when it was read after the last ticked box of it got its answer */
+  private currentDetail(key: string): ItemDetail | null {
+    const kept = this.detailCache.get(key);
+    return kept && kept.read > (this.tickFloor.get(key) ?? 0) ? kept.detail : null;
+  }
+
+  /**
+   * GitHub#832: the window's (and `act`'s) way into `startOp`. A new hand-over with nothing of its own lists the
+   * options ticked in the current proposal, so the item's discussion must be known as it is now: read first when
+   * no such copy is held. A read that fails starts nothing — not knowing is never "nothing ticked".
+   */
+  async beginOp(action: OpAction, opts: { from?: string } = {}): Promise<{ ok: boolean; error: string | null; id?: string }> {
+    if (action && this.ticksWanted(action, opts) && typeof action.key === 'string' && this.findItem(action.key)) {
+      if (this.tickHolding(action.key)) return { ok: false, error: t('这一条有勾选还在发往 GitHub（或还不确定有没有勾上），等它有了结果再交') };
+      if (!this.currentDetail(action.key)) {
+        const r = await this.readDetail(action.key);
+        if (!r.ok) return { ok: false, error: t('没读到这一条的评论（不知道勾了哪些选项），没有交出：{why}', { why: r.error ?? '' }) };
+        if (!this.currentDetail(action.key)) return { ok: false, error: t('读的时候这一条的勾选又有了变化，没有交出；请再点一次') };
+      }
+    }
+    return this.startOp(action, opts);
+  }
+
   /** The window's entry: refused at once (nothing sent) or started in the background. */
   startOp(action: OpAction, opts: { from?: string } = {}): { ok: boolean; error: string | null; id?: string } {
     const refuse = (error: string) => ({ ok: false, error });
@@ -5381,7 +5432,12 @@ export class Controller {
     // GitHub#722: a hand-over with no comment of its own sends 「继续」 (a new one only) — decided here, before the check
     // below, so a 「继续」 just sent from the reply box and still without a result is not sent a second time
     if (action.kind === 'autopilot' || action.kind === 'handBack') {
-      const comment = handOffCommentFor(typeof action.comment === 'string' ? action.comment : '', opts.from !== undefined);
+      // GitHub#832: with nothing of its own, a new one adds the options ticked in the current proposal — never
+      // while a ticked box of the item is still on its way, and only from a detail that shows the last one
+      const ticksWanted = this.ticksWanted(action, opts);
+      if (ticksWanted && this.tickHolding(item.key)) return refuse(t('这一条有勾选还在发往 GitHub（或还不确定有没有勾上），等它有了结果再交'));
+      const current = ticksWanted ? this.currentDetail(item.key) : null;
+      const comment = handOffCommentFor(typeof action.comment === 'string' ? action.comment : '', opts.from !== undefined, current ? pickHandoffTicks(current.timeline, this.state.viewer) : null);
       const reopen = action.reopen === true ? { reopen: true } : {};
       action = comment ? { ...action, comment } : { kind: action.kind, key: action.key, ...reopen };
     }
@@ -6922,7 +6978,7 @@ export class Controller {
 
   /** `act` for the five operations: started like the window does, then waited for (requests and re-reads). */
   private async actOp(action: OpAction): Promise<WriteResult> {
-    const s = this.startOp(action);
+    const s = await this.beginOp(action);
     if (!s.ok || !s.id) return { ok: false, error: s.error, warning: null };
     // the requests, the re-reads and the check made at once — not the later checks of a step whose answer never came
     const id = s.id;
@@ -7090,6 +7146,8 @@ export class Controller {
     const r = this.sends.get(id);
     if (!r) return null;
     const next = { ...r, ...patch };
+    // GitHub#832: a ticked box got an answer (or a new state): a detail read before now may not show it
+    if (next.action.kind === 'toggleTask') this.tickFloor.set(next.key, this.detailReads);
     this.sends.set(id, next);
     this.pruneSends();
     this.sendsChanged();

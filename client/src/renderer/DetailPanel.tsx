@@ -35,7 +35,8 @@ import { opDraftLeft, opLockOf, opReusableDraft, opText, type OpRecord } from '.
 import { sendHolds, sendSlot, sendTakeable, sendTakeText } from '../shared/sends';
 import { BlockedDialog } from './BlockedDialog';
 import { entryState } from '../shared/blocked';
-import { handOffCommentFor } from '../shared/handoff';
+import { handOffCommentFor, shownHandOffComment } from '../shared/handoff';
+import { pickHandoffTicks } from '../data/handoffTicks';
 import type { AutoCloseKind } from '../shared/tabs';
 import { editsTone, resultTone } from '../shared/noticeTone';
 import { useAutoDismiss } from './autoDismiss';
@@ -1602,9 +1603,11 @@ export function DetailPanel({
   // GitHub#451: the reply box's text goes out first — the buttons and the 托管 dialog say so
   const boxComment = reply.trim() ? reply : '';
   // GitHub#722: with nothing to send, a new hand-over sends this (the controller decides by the same rule)
-  const autoComment = handOffCommentFor('', false);
+  // GitHub#832: plus the options ticked in the current proposal, from the same detail the controller holds
+  const ticks = detail ? pickHandoffTicks(detail.timeline, state.phase === 'ready' ? state.viewer : null) : null;
+  const autoComment = shownHandOffComment(handOffCommentFor('', false, ticks));
   const dialogGiven = ask === 'autopilot' ? handOffComment().comment : '';
-  const dialogComment = ask === 'autopilot' ? handOffCommentFor(dialogGiven, Boolean(retryFrom)) : '';
+  const dialogComment = ask === 'autopilot' ? shownHandOffComment(handOffCommentFor(dialogGiven, Boolean(retryFrom), retryFrom ? null : ticks)) : '';
   const dialogAuto = Boolean(dialogComment) && !dialogGiven.trim();
   // the hand-back label names (the settings' / GitHub's) in the autopilot dialog's sentences
   const labelCodes = {

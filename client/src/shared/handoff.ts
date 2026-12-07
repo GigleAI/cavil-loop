@@ -124,7 +124,52 @@ export function missingHandoffLabels(checks: HandoffCheck[], hb: HandBackLabels)
  * carries what is left of that one's own comment (`opReusableDraft`: a comment that went out, or that a reply
  * made from it may have posted, is not there any more), even when that record is gone.
  */
-export function handOffCommentFor(given: string, fromEarlier: boolean): string {
+export function handOffCommentFor(given: string, fromEarlier: boolean, ticks: string | null = null): string {
   if (given.trim()) return given;
-  return fromEarlier ? '' : t('继续');
+  if (fromEarlier) return '';
+  // GitHub#832: the options the person ticked in the current proposal follow 「继续」 (handOffTicks)
+  return ticks ? `${t('继续')}\n\n${ticks}` : t('继续');
+}
+
+/** GitHub#832: a hand-over's comment as the window shows it before sending (the hidden mark left out) */
+export function shownHandOffComment(text: string): string {
+  return text
+    .split('\n')
+    .filter((l) => l.trim() !== TICKS_MARK)
+    .join('\n');
+}
+
+/** GitHub#832: the hidden first line of the tick list a hand-over sends — how the next one knows the person already sent it */
+export const TICKS_MARK = '<!-- cavil-handoff-ticks -->';
+
+/** GitHub#832: what one comment holds for a hand-over's tick list (made by data/handoffTicks.ts when a detail is read) */
+export interface EntryChoices {
+  /** this version's time: the comment's posting time, or a round log's top section time; null = a round log that cannot be read */
+  versionAt: string | null;
+  /** GitHub#832 code review: may its author write to the repository (data/detail.ts readWriters); null = not known */
+  trusted: boolean | null;
+  /** GitHub's last edit of the comment: null = never edited; absent = not known */
+  editedAt?: string | null;
+  /** the option boxes of the current version, in order; null = they cannot be read */
+  options: { question: string | null; option: string; checked: boolean }[] | null;
+  /** the tick list an earlier hand-over sent in this comment (from its hidden mark on) */
+  sent?: string;
+}
+
+/** GitHub#832: what the current proposal's ticked options are, as far as they can be told (data/handoffTicks.ts decides) */
+export type HandoffTicks =
+  | { kind: 'none' }
+  | { kind: 'list'; url: string; items: { question: string | null; option: string }[] }
+  /** the current proposal cannot be told, or its boxes cannot be read: links only, never an option */
+  | { kind: 'unsure'; urls: string[] };
+
+/** GitHub#832: the block that follows 「继续」, its hidden mark first; null = nothing to add */
+export function ticksBlock(ticks: HandoffTicks): string | null {
+  if (ticks.kind === 'none') return null;
+  if (ticks.kind === 'unsure') {
+    const links = ticks.urls.join(t('、'));
+    return `${TICKS_MARK}\n${t('无法确认当前方案勾了哪些选项，勾选以 {links} 上的为准', { links })}`;
+  }
+  const lines = ticks.items.map((i) => (i.question ? `- ${i.question} → ${i.option}` : `- ${i.option}`));
+  return `${TICKS_MARK}\n${t('勾选的选项（出自 {url}）：', { url: ticks.url })}\n${lines.join('\n')}`;
 }

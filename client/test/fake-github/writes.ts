@@ -34,6 +34,8 @@ export interface FakeComment {
   body?: string;
   /** GitHub#429: the author's standing in the repository (GitHub's authorAssociation); absent = NONE. GitHub#434: the REST list's author_association too */
   authorAssociation?: string;
+  /** GitHub#832: GitHub's lastEditedAt — absent / null = never edited; the comment edit below sets it */
+  lastEditedAt?: string | null;
 }
 
 export interface FakeReview {
@@ -99,6 +101,11 @@ export interface WritableState {
   failReviewCommentPages: boolean;
   /** items (`owner/repo#n` lower-cased) whose detail read answers HTTP 502 */
   failDetail: Set<string>;
+  /**
+   * GitHub#832: repos/o/r/collaborators/<login>/permission by lower-cased login — a permission word, or an HTTP
+   * status to answer with (404 = "is not a user"); absent = 'read'
+   */
+  permissions: Map<string, string | number>;
   /** GitHub#279: items (`owner/repo#n` lower-cased) whose one-item re-read answers HTTP 502 */
   failRefresh: Set<string>;
   /** repositories (`owner/repo` lower-cased) whose milestone list answers HTTP 502 (GitHub#214) */
@@ -239,6 +246,7 @@ export function defaultWritable(): WritableState {
     reviewCommentPageSize: 100,
     failReviewCommentPages: false,
     failDetail: new Set(),
+    permissions: new Map(),
     failRefresh: new Set(),
     clock: () => new Date().toISOString(),
     closingIssues: new Map(),
@@ -560,6 +568,7 @@ function commentAnswer(store: Store, c: FakeComment, repoKey: string) {
     id: c.id,
     url: c.url,
     createdAt: c.createdAt,
+    lastEditedAt: c.lastEditedAt ?? null,
     author: c.author,
     body: c.body ?? '',
     bodyHTML: c.body !== undefined ? renderMarkdown(c.body) : c.bodyHTML,
@@ -616,6 +625,14 @@ export function handleRest(store: Store, method: string, path: string, body: any
   const repo = `${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`;
   const key = repo.toLowerCase();
   const rest = m[3].replace(/\?.*$/, '');
+  // GitHub#832: an account's permission on the repository (the legacy word GitHub keeps in `permission`)
+  const pm = rest.match(/^\/collaborators\/([^/]+)\/permission$/);
+  if (pm && method === 'GET') {
+    const login = decodeURIComponent(pm[1]).toLowerCase();
+    const p = w.permissions.get(login) ?? 'read';
+    if (typeof p === 'number') return send(p, { message: p === 404 ? `${login} is not a user` : 'Server Error' }), true;
+    return send(200, { permission: p, user: { login } }), true;
+  }
   const known = store.repos.has(key) || [...store.projects.values()].some((pages) => pages.some((p) => p.items.nodes.some((n) => n.content?.repository?.nameWithOwner?.toLowerCase() === key)));
   if (!known) return false;
 
@@ -945,6 +962,7 @@ export function handleGraphql(store: Store, op: string | undefined, v: Record<st
       const [k, c] = cm;
       if (w.cannotUpdate.has(c.id) || w.readOnlyRepos.has(k.split('#')[0])) return err('Resource not accessible by integration', 'FORBIDDEN');
       c.body = text;
+      c.lastEditedAt = w.clock();
       return { data: { updateIssueComment: { issueComment: { body: text } } } };
     }
     const it = findByNodeId(store, v.id);
