@@ -268,6 +268,11 @@ export interface CavilApi {
   /** GitHub#467: an empty part of the top row double-clicked (macOS): zoom the window, or put it back */
   toggleZoom(): Promise<void>;
   /**
+   * GitHub#834: one zoom key (Ctrl+= / Ctrl+- / Ctrl+0) the window took itself: the back end steps and keeps the level,
+   * the shell sets it on the window. Only where the shell says the window takes them (`zoomKeys`); anything else does nothing.
+   */
+  zoom(step: 'in' | 'out' | 'reset'): Promise<void>;
+  /**
    * The local cavil-loop daemon (GitHub#314). Fixed requests only: the back end reads the daemon's
    * status script again before acting and decides every path, unit and command itself.
    */

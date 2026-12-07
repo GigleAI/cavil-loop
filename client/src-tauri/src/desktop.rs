@@ -785,6 +785,8 @@ mod tests {
         assert_eq!(c.local_daemon, !cfg!(windows));
         assert!(c.remote_daemon);
         assert!(!c.background_refresh);
+        // GitHub#834: the window takes the zoom keys exactly where no 缩放 menu takes them (`app_menu`: macOS only)
+        assert_eq!(c.zoom_keys, !cfg!(target_os = "macos"));
     }
 
     /// GitHub#577: the window is told one of three words; a test may name the system, only in test mode

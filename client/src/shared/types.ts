@@ -715,9 +715,11 @@ export interface Capabilities {
   remoteDaemon: boolean;
   /** GitHub#778: the app icon's number counts 收件箱's 待我处理 (phones); otherwise the unread ones (GitHub#185) */
   inboxBadge: boolean;
+  /** GitHub#834: the window takes Ctrl+= / Ctrl+- / Ctrl+0 itself (macOS: no — its 缩放 menu does; phones: no zoom) */
+  zoomKeys: boolean;
 }
 
-export const CAPABILITY_KEYS = ['localDaemon', 'launchAtLogin', 'selfUpdate', 'backgroundRefresh', 'remoteDaemon', 'inboxBadge'] as const;
+export const CAPABILITY_KEYS = ['localDaemon', 'launchAtLogin', 'selfUpdate', 'backgroundRefresh', 'remoteDaemon', 'inboxBadge', 'zoomKeys'] as const;
 
 export type LoginStatus = 'idle' | 'requesting' | 'waiting' | 'denied' | 'expired' | 'error';
 

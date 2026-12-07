@@ -18,6 +18,9 @@
 // nothing is kept by the resize itself: what the next start comes back at was kept by that
 // moment alone, and each test first checks nothing had been kept before it.
 //
+// GitHub#834: the zoom keys on Linux (the window takes them itself) are here too: the page's own width is what
+// shows the zoom, at a window size the test knows.
+//
 // Not covered here: where the window is (a headless display has no window manager to place
 // it), maximized, several screens. Their rules are tested in crates/core/src/window_state.rs.
 
@@ -28,7 +31,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFakeGitHub, type FakeGitHub } from '../fake-github/server';
-import { WebDriver, until } from './webdriver';
+import { KEY, WebDriver, until } from './webdriver';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const APP = process.env.CAVIL_TAURI_APP ?? join(root, 'src-tauri', 'target', 'debug', 'cavil-loop-client');
@@ -271,4 +274,45 @@ test('real app (GitHub#333): the restart an installed update asks for keeps the 
   // a start made by the test afterwards: the real window has the size
   await stopApp();
   await comesBackResized();
+});
+
+// GitHub#834: on Linux (as on Windows) the window takes Ctrl+= / Ctrl+- / Ctrl+0 itself — there is no 缩放 menu
+// there. Real key presses into the real window: the back end steps and keeps the level, the shell sets it on the
+// webview (its record: "zoom"), and the page really is zoomed — read from the page itself: at 110 % a 1280-wide
+// window is 1280 / 1.1 ≈ 1164 CSS pixels wide. A restart comes back at the kept level.
+test('real app (GitHub#834): Ctrl+= / Ctrl+- / Ctrl+0 zoom the real window, and a restart comes back at that level', async () => {
+  const zooms = (from = 0) => records().slice(from).filter((r) => r.op === 'zoom').map((r) => r.percent as number);
+  const widthNear = (w: number) => async () => Math.abs((await size())[0] - w) <= 1;
+  await startApp();
+  await wd.find('[data-testid="start-login"], [data-testid="oauth-settings-toggle"]');
+  await until(sizeIs(1280, 820), 'default size on screen');
+  // the start set the kept level, none yet: 100 %
+  expect(zooms()).toEqual([100]);
+  // the window has heard from the shell that it takes the zoom keys (asked once, at start); before that a key does nothing
+  const zoomKeys = () => wd.execAsync<boolean | null>('const done = arguments[arguments.length - 1]; window.cavil.get().then((s) => done(s.state.capabilities?.zoomKeys ?? null), () => done(null));');
+  await until(async () => (await zoomKeys()) === true, 'the shell said the window takes the zoom keys');
+
+  await wd.chord(KEY.control, '=');
+  await until(() => zooms().at(-1) === 110, 'the shell set 110 %', 10_000);
+  await until(widthNear(1164), 'the page zoomed to 110 %', 10_000);
+  await wd.chord(KEY.control, '=');
+  await until(() => zooms().at(-1) === 125, 'the shell set 125 %', 10_000);
+  await until(widthNear(1024), 'the page zoomed to 125 %', 10_000);
+  await wd.chord(KEY.control, '-');
+  await until(() => zooms().at(-1) === 110, 'back to 110 %', 10_000);
+  await wd.chord(KEY.control, '0');
+  await until(() => zooms().at(-1) === 100, 'back to 100 %', 10_000);
+  await until(sizeIs(1280, 820), 'the page at 100 % again', 10_000);
+  // one step per press: 100 at start, then exactly the four presses
+  expect(zooms()).toEqual([100, 110, 125, 110, 100]);
+
+  // left at 110 %, then a restart: the start sets the kept level, and the page is zoomed from the first look
+  await wd.chord(KEY.control, '=');
+  await until(() => zooms().at(-1) === 110, 'left at 110 %', 10_000);
+  await stopApp();
+  const from = records().length;
+  await startApp();
+  await wd.find('[data-testid="start-login"], [data-testid="oauth-settings-toggle"]');
+  expect(zooms(from)).toEqual([110]);
+  await until(widthNear(1164), 'kept 110 % on screen after the restart', 10_000);
 });

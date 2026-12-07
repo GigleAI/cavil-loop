@@ -26,7 +26,7 @@ import { sameLogin } from '../shared/assignees';
 import { pinnedLabels } from '../shared/pickOrder';
 import { blockedLabelsFor, handBackFor } from '../shared/repoLabels';
 import { renameLockOf, renameLockText } from '../shared/labelRename';
-import { frameForward, isMac, keyText } from './shortcuts';
+import { ZOOM_FRAME_KEYS, frameForward, isMac, keyText } from './shortcuts';
 import { useNarrow } from './narrow';
 import { copyText, isImageOnlyPaste, pasteImageNote } from './pasteImage';
 import { freshMark, sameDetail, shouldAutoRefresh } from './autoRefresh';
@@ -1157,8 +1157,9 @@ export function DetailPanel({
   useEffect(() => {
     if (readyRender === frame.render) findFrameReady(findHost.current);
   }, [readyRender, frame.render]);
-  // GitHub#487: the frame forwards the keys in effect on this machine — sent once it is ready, and again when they change
-  const fwdKeys = JSON.stringify(frameForward());
+  // GitHub#487: the frame forwards the keys in effect on this machine — sent once it is ready, and again when they change;
+  // GitHub#834: and the zoom keys, where the window takes them (keyboard.ts `frameKey` zooms with them)
+  const fwdKeys = JSON.stringify([...frameForward(), ...(state.capabilities?.zoomKeys ? ZOOM_FRAME_KEYS : [])]);
   useEffect(() => {
     if (readyRender !== frame.render) return;
     frameRef.current?.contentWindow?.postMessage({ cavil: 'keys', render: frame.render, fwd: JSON.parse(fwdKeys) }, '*');

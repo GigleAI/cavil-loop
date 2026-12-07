@@ -382,7 +382,8 @@ export function App() {
   const onSettings = signedIn && !help && page === 'settings' && front === HOME;
   // GitHub#487: the keys changed on this machine, for every key decision and tooltip drawn below
   setCustomKeys(snap?.state.shortcutKeys as CustomKeys | undefined);
-  useKeyboard(keysOn, onSettings ? 'settings' : 'board');
+  // GitHub#834: the zoom keys, where the shell says the window takes them (not said: no — the menu, or none, does)
+  useKeyboard(keysOn, onSettings ? 'settings' : 'board', snap?.state.capabilities?.zoomKeys === true);
   const [keysHelp, setKeysHelp] = useState(false);
   const [boardReq, setBoardReq] = useState<BoardRequest | null>(null);
   const reqSeq = useRef(0);

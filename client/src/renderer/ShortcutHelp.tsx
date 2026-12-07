@@ -1,7 +1,7 @@
 // The shortcut list (GitHub#192), drawn from the same table the keys act on (shortcuts.ts).
 import { useEffect, useRef } from 'react';
-import { SCOPE_TITLE, activeShortcuts, isCustom, isMac, keyParts, shownKeys, type Scope } from './shortcuts';
-import { useLayer, useShortcuts } from './keyboard';
+import { SCOPE_TITLE, activeShortcuts, isCustom, isMac, keyParts, shownKeys, zoomKeysText, type Scope } from './shortcuts';
+import { useLayer, useShortcuts, zoomKeysOn } from './keyboard';
 import { t, tKey } from '../shared/i18n';
 
 const ORDER: Scope[] = ['global', 'dialog', 'detail', 'graph', 'settings', 'reply', 'picker', 'help', 'find'];
@@ -64,8 +64,13 @@ export function ShortcutHelp({ onClose, onEdit }: { onClose: () => void; onEdit?
             </section>
           ))}
         </div>
-        <p className="small muted">
-          {t('单个字母的快捷键只在光标不在输入框里时生效；输入法正在拼字时，快捷键一律不响应。放大 / 缩小 / 实际大小在「缩放」菜单里（⌘= / ⌘- / ⌘0）。点过讨论区之后，键盘停在讨论区里，先点一下讨论区以外的地方。')}
+        <p className="small muted" data-testid="shortcut-help-notes">
+          {t('单个字母的快捷键只在光标不在输入框里时生效；输入法正在拼字时，快捷键一律不响应。')}{' '}
+          {/* GitHub#834: where the window takes the zoom keys there is no 缩放 menu; they work everywhere, the discussion too */}
+          {zoomKeysOn()
+            ? t('放大 / 缩小 / 实际大小：{keys}，在哪里都能按，包括讨论区和输入框里。', { keys: zoomKeysText() })
+            : t('放大 / 缩小 / 实际大小在「缩放」菜单里（{keys}）。', { keys: zoomKeysText() })}{' '}
+          {t('点过讨论区之后，键盘停在讨论区里，先点一下讨论区以外的地方。')}
         </p>
         <div className="row end">
           {onEdit && (

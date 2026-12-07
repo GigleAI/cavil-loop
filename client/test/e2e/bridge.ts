@@ -148,15 +148,16 @@ export const NOT_IN_SAFARI_14 = [
 export type Device = 'iphone' | 'ipad';
 export const DEVICES: Record<Device, { width: number; height: number }> = { iphone: { width: 390, height: 844 }, ipad: { width: 1180, height: 820 } };
 /** what an iOS shell answers (src-tauri/crates/core/src/capabilities.rs, `for_os("ios")`, pinned by its own test) */
-export const PHONE_CAPABILITIES: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true };
+export const PHONE_CAPABILITIES: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true, zoomKeys: false };
 
-export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean; /** GitHub#777: the window is an iPhone's (390×844) or an iPad's (1180×820), with a touchscreen, and the fake shell says that device's capabilities */ device?: Device; /** GitHub#780: another screen for `device` (the App Store's screenshot sizes): points and pixels per point */ screen?: { width: number; height: number; scale: number } } = {}): Promise<RunningApp> {
+export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean; /** GitHub#777: the window is an iPhone's (390×844) or an iPad's (1180×820), with a touchscreen, and the fake shell says that device's capabilities */ device?: Device; /** GitHub#780: another screen for `device` (the App Store's screenshot sizes): points and pixels per point */ screen?: { width: number; height: number; scale: number }; /** GitHub#834: what the fake shell says this device can do (default: says nothing; `device` sets a phone's) */ capabilities?: Capabilities } = {}): Promise<RunningApp> {
   const opened: string[] = [];
   // GitHub#733: calls held by the test (`holdCall`)
   const holds: { match: (cmd: string) => boolean; gate: Promise<void> }[] = [];
   const desktop = fakeDesktop();
   if (opts.system) desktop.system = opts.system;
   if (opts.device) desktop.capabilities = { ...PHONE_CAPABILITIES };
+  if (opts.capabilities) desktop.capabilities = { ...opts.capabilities };
   const backend = new HarnessBackend({
     db: join(env.userData, 'cache.sqlite'),
     endpoints: { api: env.fake.api, web: env.fake.web },
