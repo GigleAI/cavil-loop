@@ -651,7 +651,7 @@ decides again. Losing the state file (below) is the one case where the same wait
 | Labels on the item | Added to the assignees |
 |---|---|
 | A named waiting label `pending/human/<GitHub login>` | that account (a name that is not a GitHub user account adds no one) |
-| Only `pending/human` | whoever last handed the item to the agent — added the dispatch label (`pending/agent`, its `pending/agent/<suffix>` variants and the other dispatch labels) or the autopilot label; for a PR with none, the issue it belongs to, then a sub-issue's parent, up to three levels |
+| Only `pending/human` | whoever last handed the item to the agent — added the dispatch label (`pending/agent`, its `pending/agent/<suffix>` variants and the other dispatch labels) or the autopilot label; for a PR with none (whoever opened it), the issue it belongs to, then a sub-issue's parent, up to three levels |
 | Only `pending/human`, nobody handed it over | whoever asked for it — the same rule as [assigning new items](#assign-new-issues--prs-to-whoever-asked-for-them) |
 
 Only a person's account counts as having handed an item over — not the loop's accounts, a GitHub App or the requester
@@ -674,7 +674,9 @@ even between two polls. Within one wait:
 
 Before sending it reads the item twice — its labels, assignees, open / merged state, a PR's branch and latest commit,
 the issue chain and who handed it over — and sends only if both reads agree; otherwise it decides again next poll. A
-read that fails (list, events, item, the named account) means "decide next poll", never "no one".
+read that fails (list, events, item, the named account) means "decide next poll", never "no one"; if any waiting label
+on an item cannot be decided, nothing is sent for that item at all. An item gets at most one request per poll: with two
+named labels, the second person is decided again on the next poll.
 
 </details>
 
@@ -708,8 +710,9 @@ Progress lives in `$STATE_DIR/auto-assign-human.json` (not in `state.json`); an 
 logged, and nothing is sent. Deleting it makes every waiting item be decided again from what GitHub shows: someone
 already assigned, or assigned / unassigned after the label was added, gets nothing; otherwise one more request can go
 out for the same wait. To stop it altogether, turn the switch off; from the next poll it sends nothing and assignees
-already added stay. Requests: per poll one label list and one list per waiting label; an item is read again only when it
-changed.
+already added stay. Requests: per poll one label list and one list per waiting label; an item is read again when it
+changed, and at least every 10 minutes (GitHub's update time counts whole seconds, so a label taken off and put back
+within one second shows up only then).
 
 </details>
 

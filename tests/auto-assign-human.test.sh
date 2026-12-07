@@ -448,6 +448,59 @@ chk "这一轮被节奏跳过：0 个指派请求、没读标签" "$(writes)/$(n
 rm -f "$W/state/poll-pace.json"
 tick
 chk "下一次完整检查：发 1 个" "$(writes)/$(assignees 2)" "1/luosky"
+echo "── 11. 代码复审第 1 轮：人开的 PR 顺着关联找、每轮一个请求、判不了整条停、空账号、同一秒摘了又挂 ──"
+new_env; base_waiting
+item 3 issue carol; hand 3 luosky
+item 2 pr alice '.head_ref = "patch-1" | .body = "修一下\n\nCloses #3"'; lab_on 2 pending/human
+item 5 issue dave; hand 5 mona
+item 4 pr erin '.head_ref = "feature/issue-5" | .head_repo = "erin/widget" | .body = "Fixes #5"'; lab_on 4 pending/human
+tick
+chk "人开的 PR：顺着正文关联到 issue，加上在 issue 上交给 agent 的人（不是 PR 作者）" "$(assignees 2)/$(n_calls '^GET repos/acme/widget/issues/3/events')" "luosky/2"
+chk "fork 来的人开 PR：不看 fork 的分支名，按正文关联" "$(assignees 4)" mona
+new_env; base_waiting; user kim; user sam
+item 2 pr frank '.head_ref = "patch-2"'; lab_on 2 pending/human/kim; lab_on 2 pending/human/sam
+tick
+chk "两个点名：这一轮只发 1 个（先 kim）" "$(writes)/$(assignees 2)" "1/kim"
+lab_off 2 pending/human/sam
+tick
+chk "sam 的点名在两轮之间撤下：下一轮重读后 0 个请求，最终只有 kim" "$(reread 2)/$(writes)/$(assignees 2)" "读了/0/kim"
+new_env; base_waiting; user kim; user sam
+item 2 pr frank '.head_ref = "patch-2"'; lab_on 2 pending/human/kim; lab_on 2 pending/human/sam
+tick; tick
+chk "两个点名都保留（正对照）：下一轮再发给 sam，最终两个人" "$(n_calls 'WRITE assign #2 sam')/$(assignees 2)" "1/kim,sam"
+new_env; base_waiting; user kim; user sam
+item 2 issue frank
+labeled 2 pending/human/kim luosky; unlabeled 2 pending/human/kim luosky
+labeled 2 pending/human/sam luosky
+set_item 2 '.labels = ["pending/human/kim", "pending/human/sam"]'; touch_item 2
+tick
+chk "kim 的事件最后一笔是摘掉、sam 的正常：整条不动，sam 也不发" "$(writes)/$(rec 2 pending/human/sam)/$(hs '.pending["2"]')" "0/null/1"
+labeled 2 pending/human/kim luosky; touch_item 2
+tick
+chk "kim 的挂标签事件补上后：这一轮发 1 个" "$(writes)/$(assignees 2)" "1/kim"
+new_env; base_waiting
+item 2 issue alice; ev 2 '{event: "labeled", label: {name: "pending/agent"}, actor: {login: "", type: "User"}}'; lab_on 2 pending/human
+tick
+chk "交接事件的操作人账号名为空：判不了，0 个请求、不记" "$(writes)/$(rec 2)/$(hs '.pending["2"]')" "0/null/1"
+world '.events["2"][0].actor.login = "luosky"'; touch_item 2
+tick
+chk "账号名正常后：加上交接的维护者" "$(assignees 2)" luosky
+new_env; base_waiting
+item 2 issue alice; hand 2 luosky; ev 2 '{event: "labeled", label: {name: "pending/agent"}, actor: null}'; lab_on 2 pending/human
+tick
+chk "最近一次交接的操作人是 null（账号已删）：不算交接人，往前找到 luosky" "$(assignees 2)" luosky
+new_env; base_waiting
+waiting_issue 2 alice luosky
+tick; tick
+U=$(jq -r '.items["2"].updated_at' "$W/gh/world.json")
+unassign 2 luosky; lab_off 2 pending/human; lab_on 2 pending/human
+set_item 2 ".updated_at = \"$U\""    # 同一秒里摘了又挂：列表上的更新时间和上次一样
+tick
+chk "更新时间没变、上次核对不满 10 分钟：这一轮不读它（文档写明的时延）" "$(reread 2)/$(writes)" "没读/0"
+jq '.items["2"].checked_at -= 700' "$W/state/auto-assign-human.json" > "$W/s.tmp" && mv "$W/s.tmp" "$W/state/auto-assign-human.json"
+tick
+chk "满 10 分钟后重读：认出新的一次等人，发 1 个" "$(reread 2)/$(writes)/$(assignees 2)" "读了/1/luosky"
+
 fi
 
 report_counts "$pass" "$fail"

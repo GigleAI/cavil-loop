@@ -86,8 +86,9 @@
 #   点名标签 → 被点名的账号（users/<名字> 读到类型 User；名字不像账号、404、不是 User → 这次不加人）。
 #   普通标签：条目上还挂着任何点名标签 → 暂缓（不是最终结果，条目一变就重判：点名撤下后按下面找人）。
 #   否则在本条目事件里找最近一次「加上派工标签（含 fable / 追加的 / <派工标签>/<后缀>）或托管标签」的
-#   真人（User，不是 loop 写入 / 轮询账号，不是外部需求机器人）；没有 → 顺着上面提出者那条链往上
-#   （PR → 对应 issue；子 issue → 父 issue）每层照找；整条链都没有 → 提出者；也没有 → 这次不加人。
+#   真人（User，不是 loop 写入 / 轮询账号，不是外部需求机器人）；没有 → 往上一层每层照找（ah_up：PR → 对应 issue，
+#   不管 PR 是谁开的；拆出的子 issue → 父 issue；最多 AA_MAX_DEPTH 层）；整条链都没有 → 提出者（aa_resolve）；也没有 → 不加。
+#   事件的操作人在就必须有非空账号名和类型（缺 = 判不了）；操作人为 null（账号已删）= 不是能交接的人。
 #
 # ── 每一次等人最多发一次指派请求（本机记录完好时）──
 #   H 已在 assignee 里 → 不发（记 present）；E 之后事件里已有对 H 的指派 / 取消指派 → 不发（touched）。
@@ -96,7 +97,9 @@
 #     成功 + 读回有 H → assigned；成功 + 读回没有 H → unaccepted（GitHub 不接受）；成功 + 读回失败 → sent_ok；
 #     失败 / 没回话 → sent_unknown（日志「可能漏指派」）；记录停在 sent（发请求前后被杀）→ 下一轮记一行日志、改 sent_unknown。
 #   sent / sent_unknown 之后看到 H 已在名单 → present（req=unknown：只说明不用再发，不认定那次请求成功）。
-#   能再发的只有「这次记录没写进去（没发过）」和「新的一次等人」。记录文件被删：只能看 GitHub 现状
+#   能再发的只有「这次记录没写进去（没发过）」和「新的一次等人」。
+#   每轮每个条目最多发一次请求：发完条目已经变了，剩下的标签下一轮按新情况重判。
+#   条目上任何一个等人标签判不了（找不到挂标签事件、点名账号读不到……）→ 整条这一轮都不写不记，别的标签也不写。记录文件被删：只能看 GitHub 现状
 #   （present / touched 照样不发），两样都看不到时同一次等人可能再发一次——文档里写明，停手 = 关开关。
 #
 # ── 写前整条重判（L41）──
@@ -107,9 +110,10 @@
 # ── 读不到 ≠ 没有（L36）──
 #   仓库标签列表、任何一个条目列表任何一页读失败 → 本轮整段不动。事件、详情、点名账号、链上任何一层读不到 →
 #   这一条不写不记、判不了次数加一（同上面的降频，不放弃）。只有标签和条目列表全部完整读到时，才删掉已不再
-#   等人的记录。列表里更新时间没变、记录里这些标签都有了 → 不读它（省请求）；更新时间只决定读不读，不决定人选。
+#   等人的记录。列表里更新时间没变、记录里这些标签都有了、上次核对不满 AH_RECHECK_SECS（600 秒）→ 不读它（省请求）。
+#   更新时间只精确到秒，同一秒里摘了又挂看不出来，所以最晚 600 秒后一定重读一次。更新时间只决定读不读，不决定人选。
 #   记录：$STATE_DIR/auto-assign-human.json
-#     {"items": {"<N>": {"updated_at": …, "labels": {"<L>": {"event": E, "who": H, "state": …}}}}, "pending": {"<N>": 轮数}}
+#     {"items": {"<N>": {"updated_at": …, "checked_at": <秒>, "labels": {"<L>": {"event": E, "who": H, "state": …}}}}, "pending": {"<N>": 轮数}}
 #   读不懂 → 本轮跳过、不覆盖。
 #
 # ── 两段同时开（L3：同一个等人标签判断 aa_waiting_labels_of）──
@@ -195,8 +199,7 @@ aa_waiting_labels_of() {   # <条目 JSON>
 
 # ── 判定：AA_RES = found|none|unknown|gone|closed|assigned_already|waiting；AA_WHO；AA_DOC = 判定依据 ──
 # aa_resolve <仓库> <编号> <层数>：层数 0 = 要指派的条目本身。
-# AA_MODE = new（新建段，默认）| human（等人段：第 0 层不因已关闭 / 已有人停下，只要提出者和整条链）。
-# AA_CHAIN 依次记下走过的每一层「仓库 编号」，等人段在这几层上找「交给 agent 的人」。
+# AA_MODE = new（新建段，默认）| human（等人段找不到交接人时退回提出者：第 0 层不因已关闭 / 已有人停下）。
 aa_resolve() {
     local repo="$1" num="$2" depth="$3" ij rc=0 author atype isPR state created pj linked ref sha hrepo base body \
           url prc=0
@@ -208,7 +211,6 @@ aa_resolve() {
     fi
     [ "$rc" = 0 ] || { AA_RES=unknown; return; }
     if ! printf '%s' "$ij" | jq -e --argjson n "$num" "$AA_ISSUE_OK" >/dev/null 2>&1; then AA_RES=unknown; return; fi
-    AA_CHAIN+=("$repo $num")
     author=$(printf '%s' "$ij" | jq -r '.user.login'); atype=$(printf '%s' "$ij" | jq -r '.user.type')
     isPR=$(printf '%s' "$ij" | jq -r 'if .pull_request != null then "pr" else "issue" end')
     state=$(printf '%s' "$ij" | jq -r '.state'); created=$(printf '%s' "$ij" | jq -r '.created_at')
@@ -277,7 +279,7 @@ aa_resolve_source() {   # <仓库> <编号> <层数>
 }
 
 judge() {   # <编号> → AA_RES / AA_WHO / AA_DOC
-    AA_RES=unknown; AA_WHO=""; AA_DOC=""; AA_CHAIN=(); AA_MODE=new
+    AA_RES=unknown; AA_WHO=""; AA_DOC=""; AA_MODE=new
     aa_resolve "$REPO" "$1" 0
 }
 
@@ -392,16 +394,20 @@ cp "$WORK/state.json" "$AA_STATE.tmp" && mv "$AA_STATE.tmp" "$AA_STATE"
 # ════ 第二段：条目挂上等人标签时，把这次要处理的人加进 assignee（AUTO_ASSIGN_PENDING_HUMAN，GitHub#839）════
 # 规则写在文件头「等人段」；这里只按那几条做。
 AH_STATE="$STATE_DIR/auto-assign-human.json"
+# 更新时间没变也要隔这么久重新核对一次：GitHub 的更新时间只精确到秒，同一秒里摘了又挂看不出来
+AH_RECHECK_SECS=600
 AH_FINAL='["present","touched","assigned","unaccepted","sent","sent_unknown","sent_ok","no_person","not_account"]'
 AH_STATE_OK='type == "object" and (.items | type) == "object" and (.pending | type) == "object"
     and all(.pending[]; type == "number" and . >= 0 and . == floor)
     and all(.items[]; type == "object" and (.updated_at | type) == "string" and (.labels | type) == "object"
+        and (.checked_at == null or ((.checked_at | type) == "number" and .checked_at >= 0))
         and all(.labels[]; type == "object" and (.event | type) == "number" and (.who | type) == "string"
             and ((.state as $s | $final | index($s)) != null or .state == "deferred")))'
 AH_LIST_OK="type == \"array\" and all(.[]; (.number | type) == \"number\" and .number > 0 and .number == (.number | floor)
     and (.updated_at | $AA_TIME))"
 AH_REPO_LABELS_OK="type == \"array\" and all(.[]; (.name | $AA_NONEMPTY))"
-AH_ACTOR_OK='(.actor == null or ((.actor | type) == "object" and (.actor.login | type) == "string" and (.actor.type | type) == "string"))'
+# 操作人：null = 账号已删（明确不是能交接的人）；在就必须有非空的账号名和账号类型，缺一样 = 判不了
+AH_ACTOR_OK="(.actor == null or ((.actor | type) == \"object\" and (.actor.login | $AA_NONEMPTY) and (.actor.type | $AA_NONEMPTY)))"
 AH_EVENTS_OK="type == \"array\" and all(.[]; (.id | type) == \"number\" and (.event | type) == \"string\" and $AH_ACTOR_OK
     and (if .event == \"labeled\" or .event == \"unlabeled\" then (.label.name | $AA_NONEMPTY)
          elif .event == \"assigned\" or .event == \"unassigned\" then (.assignee.login | $AA_NONEMPTY)
@@ -467,12 +473,41 @@ ah_named_user() {   # <名字>
     printf '%s' "$out" | jq -r .login
 }
 
+# 往上一层，找「交给 agent 的人」时用（不看作者：人开的 PR 也顺着关联找，GitHub#839 代码复审第 1 轮问题 1）：
+#   PR → 它对应的 issue（来源分支在本仓库时先看分支名，再看正文的 Closes / Fixes / Resolves / Refs）；
+#   拆出的子 issue（split_parent_check 认的）→ 父 issue。
+# 结果放在 AH_UP（「仓库 编号」，没有上一层 = 空）、AH_UP_JSON（那一层的条目 JSON）；返回 1 = 判不了
+ah_up() {   # <仓库> <编号> <条目 JSON> <PR 详情 JSON（不是 PR = 空）>
+    local repo="$1" num="$2" ij="$3" pj="$4" linked="" rc=0 lj prc=0
+    AH_UP=""; AH_UP_JSON=""
+    if [ -n "$pj" ]; then
+        if [ "$(printf '%s' "$pj" | jq -r '.head.repo.full_name // "" | ascii_downcase')" = "$(requester_bot_lc "$repo")" ]; then
+            linked="$(branch_to_issue_num "$(printf '%s' "$pj" | jq -r '.head.ref')")"
+        fi
+        [ -n "$linked" ] || linked=$(printf '%s' "$pj" | jq -r '.body // ""' | pr_body_linked_issue)
+        { [ -n "$linked" ] && [ "$linked" != "$num" ]; } || return 0
+        lj=$(aa_get "$repo" "issues/$linked") || rc=$?
+        [ "$rc" != 2 ] || return 0
+        [ "$rc" = 0 ] || return 1
+        printf '%s' "$lj" | jq -e --argjson n "$linked" "$AA_ISSUE_OK" >/dev/null 2>&1 || return 1
+        printf '%s' "$lj" | jq -e '.pull_request == null' >/dev/null 2>&1 || return 0   # 对上的是 PR → 不往上
+        AH_UP="$repo $linked"; AH_UP_JSON="$lj"
+        return 0
+    fi
+    split_parent_check "$num" "$ij" || prc=$?
+    case "$prc" in
+        0) AH_UP="$SPLIT_PARENT_REPO $SPLIT_PARENT_NUM"; AH_UP_JSON="$SPLIT_PARENT_JSON" ;;
+        2) return 1 ;;
+    esac
+    return 0
+}
+
 # 一次完整判定：读条目、PR 详情、事件、往上的链，对每个当前挂着的等人标签给出一行
 #   <标签>␟<结果>␟<人选>␟<挂标签事件编号>␟<依据>（␟ = \037：人选可以是空的，制表符会被 read 合并掉）
 # 结果：write | present | touched | deferred | no_person | not_account | unknown
 # 返回 1 = 条目本身判不了（这一轮整条不动）
 ah_judge() {   # <编号>
-    local n="$1" ij pj="" ev wl isPR base L E res who doc hand lvl lrepo lnum lev
+    local n="$1" ij pj="" ev wl isPR base L E res who doc hand lev
     ij=$(aa_get "$REPO" "issues/$n") || return 1
     printf '%s' "$ij" | jq -e --argjson n "$n" "$AA_ISSUE_OK" >/dev/null 2>&1 || return 1
     wl=$(aa_waiting_labels_of "$ij") || return 1
@@ -508,27 +543,31 @@ ah_judge() {   # <编号>
             if [ -z "$gen_res" ]; then
                 hand=$(ah_handoff_in "$ev")
                 gen_doc=" hand0=$hand"
-                if [ -n "$hand" ]; then
+                # 本条目上没有 → 顺着关联往上找（PR → issue → 父 issue），最多 AA_MAX_DEPTH 层
+                local cur_repo="$REPO" cur_num="$n" cur_ij="$ij" cur_pj="$pj" depth=0
+                while [ -z "$hand" ] && [ "$depth" -lt "$AA_MAX_DEPTH" ]; do
+                    ah_up "$cur_repo" "$cur_num" "$cur_ij" "$cur_pj" || { gen_res=unknown; break; }
+                    [ -n "$AH_UP" ] || break
+                    depth=$((depth + 1))
+                    cur_repo="${AH_UP% *}"; cur_num="${AH_UP#* }"; cur_ij="$AH_UP_JSON"; cur_pj=""
+                    lev=$(ah_events_of "$cur_repo" "$cur_num") || { gen_res=unknown; break; }
+                    hand=$(ah_handoff_in "$lev")
+                    gen_doc+=" up$depth=$cur_repo#$cur_num:$hand"
+                done
+                if [ "$gen_res" = unknown ]; then
+                    :
+                elif [ -n "$hand" ]; then
                     gen_res=found; gen_who="${hand#* }"
                 else
-                    AA_RES=unknown; AA_WHO=""; AA_DOC=""; AA_CHAIN=(); AA_MODE=human
+                    # 整条链都没人交给过 agent → 提出者（和新建段同一个判定）
+                    AA_RES=unknown; AA_WHO=""; AA_DOC=""; AA_MODE=human
                     aa_resolve "$REPO" "$n" 0
                     gen_doc+=" chain:$(printf '%s' "$AA_DOC" | tr '\n' '|')"
-                    if [ "$AA_RES" = unknown ] || [ "$AA_RES" = gone ]; then
-                        gen_res=unknown
-                    else
-                        gen_res=""
-                        for lvl in "${AA_CHAIN[@]:1}"; do
-                            lrepo="${lvl% *}"; lnum="${lvl#* }"
-                            lev=$(ah_events_of "$lrepo" "$lnum") || { gen_res=unknown; break; }
-                            hand=$(ah_handoff_in "$lev")
-                            gen_doc+=" hand[$lvl]=$hand"
-                            if [ -n "$hand" ]; then gen_res=found; gen_who="${hand#* }"; break; fi
-                        done
-                        if [ -z "$gen_res" ]; then
-                            if [ "$AA_RES" = found ]; then gen_res=found; gen_who="$AA_WHO"; else gen_res=no_person; fi
-                        fi
-                    fi
+                    case "$AA_RES" in
+                        found) gen_res=found; gen_who="$AA_WHO" ;;
+                        unknown|gone) gen_res=unknown ;;
+                        *) gen_res=no_person ;;
+                    esac
                 fi
             fi
             doc+="$gen_doc"
@@ -557,13 +596,18 @@ ah_bump() {   # <编号> → 新的连续轮数
     jq -r --arg n "$1" '.pending[$n]' "$WORK/h.json"
 }
 
-# 处理一个条目；返回 0 = 有结论（可以记更新时间），1 = 判不了
+# 处理一个条目；返回 0 = 有结论（可以记更新时间），1 = 判不了，2 = 这一轮发过一次请求、其余标签下一轮再判
+# 每轮每个条目最多发一次请求：发完以后条目已经变了，剩下的标签要按新情况重判（L41）
 ah_item() {   # <编号>
-    local n="$1" first second L res who E doc st back unk=0 rc
+    local n="$1" first second L res who E doc st back unk=0 rc sent=0
     first=$(ah_judge "$n") || return 1
     second=$(ah_judge "$n") || return 1
     if [ "$first" != "$second" ]; then
         aa_log "等人 #$n 写之前重读，判定依据变了或读不到，本轮不写"
+        return 1
+    fi
+    # 任何一个等人标签判不了 → 整条这一轮都不动（不写别的人，也不记）
+    if printf '%s\n' "$first" | awk -F'\037' '$2 == "unknown" { bad = 1 } END { exit !bad }'; then
         return 1
     fi
     # 这次详情里已不挂的等人标签：那次等人已结束，记录删掉
@@ -572,7 +616,6 @@ ah_item() {   # <编号>
         --arg n "$n" --argjson cur "$(printf '%s\n' "$first" | cut -d $'\037' -f1 | jq -Rsc 'split("\n") | map(select(length > 0))')"
     while IFS=$'\037' read -r L res who E doc; do
         [ -n "$L" ] || continue
-        if [ "$res" = unknown ]; then unk=1; continue; fi
         st=$(jq -r --arg n "$n" --arg l "$L" --argjson e "$E" '.items[$n].labels[$l] | if . != null and .event == $e then .state else "" end' "$WORK/h.json")
         case "$st" in
             sent|sent_unknown)
@@ -597,14 +640,15 @@ ah_item() {   # <编号>
         if ! ah_save; then
             aa_log "⚠️ 等人：记录文件 $AH_STATE 写不进去，#$n 本轮不发指派"
             ah_set 'del(.items[$n].labels[$l])' --arg n "$n" --arg l "$L"
-            unk=1; continue
+            unk=1; break
         fi
+        sent=1
         rc=0
         gh_write api -X POST "repos/$REPO/issues/$n/assignees" -f "assignees[]=$who" >/dev/null 2>&1 || rc=$?
         if [ "$rc" != 0 ]; then
             ah_set '.items[$n].labels[$l].state = "sent_unknown"' --arg n "$n" --arg l "$L"
             aa_log "⚠️ 等人 #${n}（${L}）指派 @$who 的请求失败或没有回话，这次等人不再重发；可能漏指派"
-            continue
+            break
         fi
         if back=$(gh api "repos/$REPO/issues/$n" 2>/dev/null) && printf '%s' "$back" | jq -e "$AA_BACK_OK" >/dev/null 2>&1; then
             if printf '%s' "$back" | jq -e --arg w "$(requester_bot_lc "$who")" '[.assignees[].login | ascii_downcase] | index($w) != null' >/dev/null; then
@@ -618,13 +662,19 @@ ah_item() {   # <编号>
             ah_set '.items[$n].labels[$l].state = "sent_ok"' --arg n "$n" --arg l "$L"
             aa_log "等人 #${n}（${L}）已发出指派 @${who}，读回失败；这次等人不再重发"
         fi
+        break
     done <<< "$first"
     ah_save || true
-    [ "$unk" = 0 ]
+    [ "$unk" = 0 ] || return 1
+    # 发过一次：排在它后面的标签还没看，下一轮重判
+    if [ "$sent" = 1 ] && [ "$(printf '%s\n' "$first" | awk -F'\037' -v l="$L" 'found { n++ } $1 == l { found = 1 } END { print n + 0 }')" != 0 ]; then
+        return 2
+    fi
+    return 0
 }
 
 aa_waiting() {
-    local labels lists=() L enc rows items n upd keys tries t complete=1
+    local labels L enc rows items n upd keys tries t rc complete=1
     if [ -f "$AH_STATE" ]; then
         if ! jq -e --argjson final "$AH_FINAL" "$AH_STATE_OK" "$AH_STATE" >/dev/null 2>&1; then
             aa_log "⚠️ 等人：记录文件 $AH_STATE 读不懂，本轮跳过；确认无用后删掉它（删掉后已在等人的条目会按 GitHub 上的现状重新判一次）"
@@ -651,16 +701,21 @@ aa_waiting() {
 
     while IFS=$'\037' read -r n upd keys; do
         [ -n "$n" ] || continue
-        # 更新时间没变、记录里这些标签都有了 → 没有新情况，不读
-        if jq -e --arg n "$n" --arg u "$upd" --argjson k "$keys" '.items[$n] as $i | $i != null and $i.updated_at == $u and ($i.labels | keys) == $k' "$WORK/h.json" >/dev/null; then
+        # 更新时间没变、记录里这些标签都有了、上次核对不满 AH_RECHECK_SECS → 没有新情况，不读
+        if jq -e --arg n "$n" --arg u "$upd" --argjson k "$keys" --argjson now "$NOW" --argjson gap "$AH_RECHECK_SECS" \
+            '.items[$n] as $i | $i != null and $i.updated_at == $u and ($i.labels | keys) == $k
+             and (($i.checked_at // 0) | . <= $now and $now - . < $gap)' "$WORK/h.json" >/dev/null; then
             continue
         fi
         tries=$(jq -r --arg n "$n" '.pending[$n] // 0' "$WORK/h.json")
         if [ "$tries" -ge "$AA_SLOW_AFTER" ] && [ $(( (tries - AA_SLOW_AFTER + 1) % AA_SLOW_EVERY )) != 0 ]; then
             ah_bump "$n" >/dev/null; continue
         fi
-        if ah_item "$n"; then
-            ah_set '.items[$n].updated_at = $u | del(.pending[$n])' --arg n "$n" --arg u "$upd"
+        rc=0; ah_item "$n" || rc=$?
+        if [ "$rc" = 0 ]; then
+            ah_set '.items[$n].updated_at = $u | .items[$n].checked_at = $now | del(.pending[$n])' --arg n "$n" --arg u "$upd" --argjson now "$NOW"
+        elif [ "$rc" = 2 ]; then
+            :   # 这一轮发过一次请求，别的标签留到下一轮按新情况判（不记更新时间，下一轮必读）
         else
             t=$(ah_bump "$n")
             [ "$t" != "$AA_SLOW_AFTER" ] || aa_log "⚠️ 等人 #$n 已连续 $t 轮判不了要处理的人，改为每 $AA_SLOW_EVERY 轮重试一次；不会放弃"
