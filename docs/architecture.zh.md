@@ -142,8 +142,9 @@ PR 挂着 `pending/human`（且没有 `doing/agent` / 任何触发 label——�
 
 | PR | daemon 怎么做 |
 |---|---|
-| `PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS`（默认 2）天内有更新、同仓库 | 发一条评论，然后把 `pending/human` 改成 `pending/agent`（这条活上次是用 fable / 追加触发 label 派出去的就沿用那个）；worker 合入目标分支、解冲突，照常交回 |
-| 更久没动，或来自外部仓库 | 只发一条提醒评论，标签不动；要它解就自己改标 `pending/agent` |
+| 默认（`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`），或来自外部仓库 | 只发一条提醒评论，标签不动；要它解就自己改标 `pending/agent` |
+| `PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS` 设成 N > 0、N 天内有更新、同仓库 | 发一条评论，然后把 `pending/human` 改成 `pending/agent`（这条活上次是用 fable / 追加触发 label 派出去的就沿用那个）；worker 合入目标分支、解冲突，照常交回 |
+| 设了 N > 0 但超过 N 天没动 | 只发一条提醒评论，标签不动 |
 
 故意**不用** GitHub 自己的 `mergeable` 字段：它是懒算的、会过期。在一个真实 PR 上实测：`mergeable: true / clean` 是拿三版之前的 `main` 试合并出来的，隔 80 秒再问 4 次都不重算；别的 PR 则一直是 `null / unknown`。
 

@@ -13,6 +13,7 @@ agent-trust-paths 69
 autopilot-handover:1/3 106
 autopilot-handover:2/3 136
 autopilot-handover:3/3 177
+autopilot-grant 240
 autopilot-human-paths:1/3 176
 autopilot-human-paths:2/3 142
 autopilot-human-paths:3/3 222

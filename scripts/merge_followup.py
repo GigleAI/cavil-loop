@@ -18,6 +18,9 @@
 #   confirmations (stdin JSON)       exact action/file execution evidence from trusted pre-merge PR replies
 #   ended     (stdin JSON)           which records ended (a maintainer closed the target after that PR's merge)
 #   notice    (stdin JSON)           the bot's result comment for one PR (table 2), from the same conclusion
+#   grant-authors / grant (stdin JSON) "授权自动合并 <编号>" replies on an autopilot PR (GitHub#837): who wrote
+#                                    reply-shaped comments (their write access is looked up by the shell), and
+#                                    which reply is a valid authorization — rules above `grant` below
 #
 # Reading rules (`parse`):
 #   * a marker counts only on a line of its own, outside code fences, indented code blocks and quotes
@@ -45,6 +48,7 @@ import hashlib
 import json
 import re
 import sys
+from urllib.parse import unquote
 
 RAW_LIMIT = 4000
 CONTEXT = 20
@@ -390,6 +394,132 @@ def notice(d):
     return {"row": row, "done": row == 4, "body": title + "\n\n" + text + "\n"}
 
 
+# ── "授权自动合并 <编号>" (GitHub#837) ─────────────────────────────────────────────
+# Same reply shape as 已执行 above: the whole comment is the sentence, starting at column 0 (an indented
+# line is a code example), blank lines around it, a trailing 。/. and spaces around the code do not count.
+GRANT_RE = re.compile(r"(?:授权自动合并|同意当前改动[，,][ \t]*解冲突后自动合并)[ \t]*([A-Za-z0-9]{6})[ \t]*[。.]?")
+OFFER_RE = re.compile(r"<!-- cavil-loop:auth-offer pr=(\d+) code=([A-Z0-9]{6}) head=([0-9a-f]{40,64}) "
+                      r"base=(\S+) mergebase=([0-9a-f]{40,64}) files=(\S*) -->")
+TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
+def _login(x):
+    return ((x or {}).get("login") or "").lower()
+
+
+def _reply_code(c):
+    body = re.sub(r"\A(?:[ \t]*\r?\n)+", "", c.get("body") or "").rstrip()
+    m = GRANT_RE.fullmatch(body)
+    return m[1].upper() if m else None
+
+
+def _reply_ok(c, d):
+    """reply-shaped, by a human account that is neither the loop nor a known bot, never edited"""
+    u = c.get("user") or {}
+    at, upd = c.get("created_at") or "", c.get("updated_at") or ""
+    return (_reply_code(c) is not None and u.get("type") == "User" and _login(u)
+            and _login(u) not in {b.lower() for b in d.get("bots", [])}
+            and TIME_RE.fullmatch(at) is not None and upd == at)
+
+
+def grant_authors(d):
+    """the accounts whose write access `grant` needs (only authors of reply-shaped comments)"""
+    seen = {}
+    for c in d.get("comments", []):
+        if _reply_ok(c, d):
+            seen.setdefault(_login(c["user"]), c["user"].get("type"))
+    return [{"login": k, "type": v} for k, v in sorted(seen.items())]
+
+
+def _offers(d):
+    me, out = d.get("me", "").lower(), []
+    for c in d.get("comments", []):
+        if not me or _login(c.get("user")) != me:
+            continue
+        for m in OFFER_RE.finditer(c.get("body") or ""):
+            if m[1] != str(d.get("pr")):
+                continue
+            out.append({"code": m[2], "head": m[3], "base": unquote(m[4]), "mergebase": m[5],
+                        "files": [unquote(x) for x in m[6].split(",") if x],
+                        "at": c.get("created_at") or "", "id": c.get("id")})
+    return out
+
+
+def grant(d):
+    """The latest reply R that satisfies conditions ①–⑤ of the design on GitHub#837 (⑥ — target branch and the
+    scope replay — is the shell's, it needs git). Times are GitHub's, whole seconds; the daemon's own three writes
+    of one hand-over (offer O → add pending/human → remove pending/merge) are ordered by event id, never by time:
+      O's hand-over H = the first add of pending/human by the loop account at or after O's second;
+      C (hand-over done) = the first removal of pending/merge by the loop account after H (by id), at its second.
+      ① R is the whole sentence with a code, by a write-access human (not the loop, not a bot), never edited
+      ② exactly one offer by the loop account carries R's code
+      ③ C exists and R is strictly later than C's second
+      ④ H is the loop account's last add of pending/human on the PR
+      ⑤ after C's second (strictly) a human — not the loop account, not a bot — added a requeue label or removed
+         pending/human (order against R does not matter)
+    Same second = cannot tell = not satisfied. Several valid replies → the latest."""
+    me = d.get("me", "").lower()
+    bots = {b.lower() for b in d.get("bots", [])} | {me}
+    H, M = d["human"], d["merge"]
+    requeue, prefixes = set(d.get("requeue", [])), [x + "/" for x in d.get("requeue", []) if x]
+    offers = _offers(d)
+    evs = sorted((e for e in d.get("events", []) if e.get("event") in ("labeled", "unlabeled")
+                  and isinstance(e.get("id"), int)), key=lambda e: e["id"])
+    name = lambda e: ((e.get("label") or {}).get("name") or "")
+    mine = lambda e: _login(e.get("actor")) == me
+    adds_h = [e for e in evs if e["event"] == "labeled" and name(e) == H and mine(e)]
+    last_h = adds_h[-1]["id"] if adds_h else None
+
+    def handover(o):
+        h = next((e for e in adds_h if (e.get("created_at") or "") >= o["at"]), None)
+        if h is None:
+            return None, None
+        dq = next((e for e in evs if e["id"] > h["id"] and e["event"] == "unlabeled" and name(e) == M and mine(e)), None)
+        return h, (max(h.get("created_at") or "", dq.get("created_at") or "") if dq else None)
+
+    def released(c_at):
+        for e in evs:
+            a = e.get("actor") or {}
+            if (e.get("created_at") or "") <= c_at or a.get("type") != "User" or _login(a) in bots:
+                continue
+            n = name(e)
+            if e["event"] == "labeled" and (n in requeue or n == M or any(n.startswith(p) for p in prefixes)):
+                return True
+            if e["event"] == "unlabeled" and n == H:
+                return True
+        return False
+
+    replies = sorted((c for c in d.get("comments", []) if _reply_ok(c, d)),
+                     key=lambda c: (c["created_at"], c.get("id") or 0), reverse=True)
+    why = []
+    for r in replies:
+        code, who = _reply_code(r), _login(r["user"])
+        same = [o for o in offers if o["code"] == code]
+        if len(same) != 1:
+            why.append("回复里的编号 %s 对不上任何一份授权说明" % code if not same else "编号 %s 有不止一份说明" % code)
+            continue
+        if d.get("writers", {}).get(who) is not True:
+            why.append("回复授权的 @%s 在仓库里没有写权限" % who)
+            continue
+        o = same[0]
+        h, c_at = handover(o)
+        if h is None or c_at is None:
+            why.append("编号 %s 的回复发在那次交人做完之前" % code)
+            continue
+        if h["id"] != last_h:
+            why.append("编号 %s 是更早一次交人的，最新一次交人给了新编号" % code)
+            continue
+        if not r["created_at"] > c_at:
+            why.append("编号 %s 的回复和交人做完在同一秒或更早，分不出先后" % code)
+            continue
+        if not released(c_at):
+            why.append("编号 %s 回复之后还没有人把 PR 重新放回队列" % code)
+            continue
+        return {"result": "grant", "offer": o,
+                "reply": {"id": r.get("id"), "url": r.get("html_url") or "", "login": who, "at": r["created_at"]}}
+    return {"result": "none", "why": why[0] if why else ""}
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "parse":
@@ -405,7 +535,11 @@ def main(argv):
         d = json.load(sys.stdin)
         print(json.dumps({"conclude": conclude, "ended": ended, "notice": notice, "confirmations": confirmations}[cmd](d), ensure_ascii=False))
         return 0
-    sys.stderr.write("usage: merge_followup.py parse|conclude|ended|notice|confirmations\n")
+    if cmd in ("grant", "grant-authors"):
+        d = json.load(sys.stdin)
+        print(json.dumps((grant if cmd == "grant" else grant_authors)(d), ensure_ascii=False))
+        return 0
+    sys.stderr.write("usage: merge_followup.py parse|conclude|ended|notice|confirmations|grant|grant-authors\n")
     return 64
 
 

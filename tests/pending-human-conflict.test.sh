@@ -140,6 +140,8 @@ AUTO_CLEANUP_ON_MERGE=false
 POLL_BACKOFF_LADDER=""
 PRICE_AUTO_FETCH=0
 PENDING_HUMAN_CONFLICT_MAX_TRIES=3
+# 默认是 0（只提醒，GitHub#837）；下面多数场景测「明写了天数」的自动交回，【12】删掉这一行测默认
+PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2
 PATH="$SANDBOX/bin:\$PATH"
 CONF
     local STATE="$W/state/state.json" CALLS="$W/gh/calls.log" GD="$W/gh" SEED="$W/seed"
@@ -342,14 +344,18 @@ CONF
     chk "#21 同样到上限后不再拉" "$(judged 21)" 0
     rm -f "$GD/F_pull_21"
 
-    [ "$QUIET" = 1 ] || echo "【12】配置：自动解冲突天数设 0 → 最近更新的也只提醒；整段关掉 → 一次都不问"
+    [ "$QUIET" = 1 ] || echo "【12】配置：不写天数（默认 0）→ 最近更新的也只提醒、标签不动；整段关掉 → 一次都不问"
     local H24; H24=$(mkpr 24); main_touch 24
     set_pulls "$(snap 24 "$H24" main "$PH")"
     prj 24 "$H24" "$(iso_ago 60)" "$PH"
-    echo 'PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0' >> "$CONF"
+    sed -i '/^PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2$/d' "$CONF"
     tick
-    chk "天数 0：只提醒" "$(marker_count 24 "$H24" remind)" 1
-    chk "天数 0：不翻标签" "$(flipped 24 pending/agent)" 0
+    chk "不写天数（默认 0）：只提醒" "$(marker_count 24 "$H24" remind)" 1
+    chk "不写天数（默认 0）：不翻标签" "$(flipped 24 pending/agent)" 0
+    chk "不写天数（默认 0）：提醒里写明「冲突只提醒」和改标签开工" \
+        "$(jq -r '.[].body' "$GD/comments-24.json" | grep -c '本项目设为冲突只提醒、不自动派 worker' || true)/$(jq -r '.[].body' "$GD/comments-24.json" | grep -c '把标签改成 `pending/agent`' || true)" 1/1
+    tick
+    chk "不写天数（默认 0）：之后再跑一轮也不派工、不重复提醒" "$(flipped 24 pending/agent)/$(marker_count 24 "$H24" remind)" "0/1"
     local H25; H25=$(mkpr 25); main_touch 25
     set_pulls "$(snap 25 "$H25" main "$PH")"
     prj 25 "$H25" "$(iso_ago 60)" "$PH"
@@ -359,7 +365,7 @@ CONF
     chk "关掉：不拉 PR" "$(judged 25)" 0
 
     [ "$QUIET" = 1 ] || echo "【14】判定之后、写之前 PR 变了：改投别的分支 / 已关闭合并 / 现读缺状态字段 → 不写，下轮按现状判"
-    sed -i '/^PENDING_HUMAN_CONFLICT_CHECK=false$/d; /^PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0$/d' "$CONF"
+    sed -i '/^PENDING_HUMAN_CONFLICT_CHECK=false$/d' "$CONF"; echo 'PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2' >> "$CONF"
     g push -q "$W/origin.git" "$T0:refs/heads/release" 2>/dev/null     # release = 没被主干改过的 T0
     local H27 H28 H29; H27=$(mkpr 27); H28=$(mkpr 28); H29=$(mkpr 29); main_touch 27 28 29
     set_pulls "$(snap 27 "$H27" main "$PH")" "$(snap 28 "$H28" main "$PH")" "$(snap 29 "$H29" main "$PH")"

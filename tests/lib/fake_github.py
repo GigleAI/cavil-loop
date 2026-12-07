@@ -7,6 +7,7 @@ Invoked as `gh` (via a tiny wrapper on PATH). State lives in $FAKE_GH_DIR:
   labels.json     {"<n>": ["label", ...]}
   events.json     {"<n>": [ {event, label:{name}, actor:{login,type}} ]}   id 按位置补（写了 "id": null 的不补）
   comments.json   {"<n>": [ {id, body, user:{login}, created_at} ]}
+  now             （可选）写了就是 daemon 写入的时间（评论 / 事件 / 更新时间），不写用真实时间
   perms.json      {"<login>": "admin|write|read|none"}
   files.json      {"<pr>": [ {filename, previous_filename?} ]}   PR 详情的 changed_files 默认按它算（items 里可另写，
                   "__missing__" = 缺这个字段）；raw_pulls_<n>_files 文件 = 原样当作文件列表的响应（GitHub#337）
@@ -86,6 +87,13 @@ def save(name, data):
 
 
 def now_iso():
+    # 文件 now 里写了时间就用它（测「同一秒」这类按 GitHub 时间判先后的规则，GitHub#837）
+    try:
+        v = open(p("now")).read().strip()
+        if v:
+            return v
+    except FileNotFoundError:
+        pass
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 

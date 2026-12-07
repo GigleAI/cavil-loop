@@ -505,7 +505,10 @@ cmp_run() {   # <scripts 根> <开关配置行（可空）> <场景>
     happy
     case "$sc" in only) files "$T_ONLY" ;; mix) files "$T_MIX" ;; esac
     local all=""
-    for i in 1 2 3; do tick "$root/scripts"; all="$all── 第 $i 轮调用"$'\n'"$(compat_merge_calls < "$CALLS")"$'\n'; done
+    # 命中时合并检查要看 PR 上有没有授权回复（GitHub#837）：多读一次评论、查写入账号的次数也跟着变。这和测试文件
+    # 开关无关，两边都去掉这两种读再比（写入、其余读取、state、标签、评论全文照旧逐字节比）
+    for i in 1 2 3; do tick "$root/scripts"; all="$all── 第 $i 轮调用"$'\n'"$(compat_merge_calls < "$CALLS" \
+        | grep -vE '^gh api (user --jq \.login|--paginate --slurp repos/[^ ]+/issues/[0-9]+/comments)$')"$'\n'; done
     if printf '%s' "$all" | grep -qE ' -X PUT [^ ]*/pulls/[0-9]+/merge( |$)'; then   # 见 compat_cut_after_merge
         printf '%s' "$all" | compat_cut_after_merge; return
     fi
