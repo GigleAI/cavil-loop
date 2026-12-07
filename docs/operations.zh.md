@@ -154,6 +154,7 @@ PROJECT_OWNER=""                 # 看板 owner 跟仓库 owner 不同时才填
 PROJECT_GH_TOKEN=""              # 只用于读看板的 token；留空 = 复用 GH_TOKEN
 AUTO_ADD_PROJECTS=""             # 把本仓库 issue / PR 加进这些 Project（"myorg/4 myorg/11"）；留空 = 关闭
 AUTO_ASSIGN_REQUESTER=true       # 新建的 issue / PR 自动指派提出者
+AUTO_ASSIGN_PENDING_HUMAN=true   # 条目等人时，把要处理的人加进 assignee
 CI_FAILURE_REPORT_WORKFLOWS=""   # base 分支测试工作流失败自动报告（"tests.yml"）；留空 = 关闭
 # WRITE_GH_TOKEN=""              # 所有**写**用的 token；留空 = 复用 GH_TOKEN
 ```
@@ -551,6 +552,78 @@ assignee 由写身份写入（`WRITE_GH_TOKEN`，没配用 `GH_TOKEN`）。没�
 进度在 `$STATE_DIR/auto-assign.json`（故意不放进 `state.json`）；文件读不懂时不覆盖、只记日志。删掉它 = 从当时最新的条目重新起算。
 请求量：没有新条目时每轮多 1 次列表读取，每个新条目另有几次读取。某个条目一直读不到时，每轮都要把列表重读到它那里，所以长时间
 故障期间新条目很多时，每轮会多读几页，恢复后回落。
+
+</details>
+
+## 条目等人时，把要处理的人加进 assignee
+
+条目挂上等人标签（默认 `pending/human`）时，把要处理它的人加进 assignee——按「指派给我的」筛选，就能看到所有在等自己的条目。
+只加不摘。配置模板里是开的；配置里没有这一行就是关。开关：
+
+```bash
+AUTO_ASSIGN_PENDING_HUMAN=true    # 写成别的值或不写这一行 = 关
+```
+
+桌面客户端的项目设置里也能开关（「等人期间」分组）。
+
+⚠️ 可能漏加，不会重复加：每一次等人最多发一次指派请求。请求失败或 GitHub 没回话时不重试（`poll.log` 里写一行），下一次等人再重新判断。
+只有状态文件丢了（见下）时，同一次等人才可能再发一次。
+
+<details><summary>谁是要处理的人</summary>
+
+| 条目上的标签 | 加进 assignee 的人 |
+|---|---|
+| 点名的等人标签 `pending/human/<GitHub 账号>` | 被点名的账号（名字不是 GitHub 个人账号时不加人） |
+| 只有 `pending/human` | 最近一次把条目交给 agent 的人——加上派工标签（`pending/agent`、它的 `pending/agent/<后缀>` 变体和其他派工标签）或托管标签的人；PR 上找不到时，看它对应的 issue，再看子 issue 的父 issue，最多三层 |
+| 只有 `pending/human`，没人交给过 agent | 提出需求的人，规则同[新建条目自动指派](#新建的-issue--pr-自动指派提出者) |
+
+只有真人账号算「交给 agent 的人」：loop 自己的账号、GitHub App、外部需求机器人都不算。条目挂着点名标签时，`pending/human` 不加人；
+撤下点名标签后，下一轮按上表加人。后来才补打的点名是新的一次等人，同样加上被点名的人。已经在 assignee 里的人不动，别的 assignee
+一律不摘。已合并、已关闭但还挂着等人标签的条目同样处理。项目的等人标签本身带后缀（如 `pending/human/01`）时，它整体就是普通等人
+标签，再往后接一段 `/<账号>` 才是点名。
+
+</details>
+
+<details><summary>一次等人只发一次请求——人删掉的不会被加回</summary>
+
+一次等人从标签被加上那一刻（GitHub 记下的那个事件）算起；摘掉再挂回就是新的一次，两次检查之间发生也一样。同一次等人里：
+
+- 那个人已经在 assignee 里，或标签加上之后已经有人指派过 / 取消指派过他 → 不发
+- 否则先在状态文件里记下「已发」，再发一次请求；记不下来就不发
+- 之后不管结果如何（成功、被拒、没回话、守护程序中途被杀），这次等人都不再发第二次
+
+发之前把条目读两遍——标签、assignee、打开 / 合并状态、PR 的分支和最新提交、issue 链、交给 agent 的人——两遍一致才发，不一致就下一轮
+重新判断。任何一次读取失败（列表、事件、条目、点名账号）都当「下一轮再判」，不当「没有人」。
+
+</details>
+
+<details><summary>多久能看到</summary>
+
+标签加上之后的下一次完整检查。通常约 1 分钟：加标签会刷新条目的更新时间，空闲时的轻量检查能看到。轻量检查没看到变化（或守护程序
+正因为读 GitHub 失败而退避）时，要等下一次完整检查：轻量检查开着时最长 `POLL_IDLE_PROBE_MAX_SECS`（默认 10 分钟），关掉时按
+`POLL_BACKOFF_LADDER` 最慢的一档（默认 30 分钟）。
+
+</details>
+
+<details><summary>和「新建条目自动指派」同时开着时</summary>
+
+新条目第一次被处理时已经挂着等人标签，就交给这里的规则，不再另加提出者。写之前的两次读取之间才出现等人标签时，这一轮不写，下一轮
+重新判断。只开「新建条目自动指派」时，它照旧不看等人标签。
+
+</details>
+
+<details><summary>权限、状态文件与怎么停</summary>
+
+assignee 由写身份写入（`WRITE_GH_TOKEN`，没配用 `GH_TOKEN`）；没有仓库权限的人 GitHub 会默默忽略，这次等人记一行日志：
+
+```
+自动指派：等人 #42（pending/human）要处理的人 @someone 不能被指派（GitHub 没有接受，可能没有仓库权限），这次等人不再重试
+```
+
+进度在 `$STATE_DIR/auto-assign-human.json`（不放进 `state.json`）；文件读不懂时不覆盖、只记日志，也不发任何请求。删掉它 = 每个在等人的
+条目按 GitHub 上的现状重新判一次：人已在 assignee 里、或标签加上之后有过对他的指派 / 取消指派的，不发；两样都看不到的，同一次等人
+可能再发一次。要彻底停下：关掉开关，下一轮起不发任何请求，已经加上的 assignee 保留。请求量：每轮读 1 次标签列表、每个等人标签 1 次
+条目列表；条目有变化才重读它。
 
 </details>
 

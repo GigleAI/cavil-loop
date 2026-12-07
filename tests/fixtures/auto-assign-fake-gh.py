@@ -13,7 +13,15 @@
                       "drop_issue": ["body", ...], "drop_pull": ["body", "head.repo", ...],   回答里拿掉这些字段
                       "patch_issue": {...}, "patch_pull": {...}}},   回答里顶层字段换成这些值（造空串、编号对不上）
     "unassignable": ["<login>", ...],                   指派时 GitHub 不接受的账号（照常回 201，只是不加）
-    "faults": [{"path": "<不带查询串的路径>", "method": "GET"?, "times": n?}],   命中 = HTTP 502，times 省略 = 一直
+    "events": {"<n>": [{"id", "event", "label": {"name"}?, "assignee": {"login"}?, "actor": {"login", "type"}|null}]},
+                                                        条目的事件（等人段读，GitHub#839）；指派成功时自动追加 assigned 事件，
+    "no_assign_events": bool,                           …除非这个为真（模拟事件记录晚到）
+    "next_event": n,                                    下一个事件编号
+    "users": {"<login>": "User"|"Bot"|...},             `users/<名字>` 的回答；没列出的 404
+    "repo_labels": [...]?,                              仓库标签列表；不给 = 所有条目标签的并集
+    "faults": [{"path": "<不带查询串的路径>", "method": "GET"?, "times": n?, "apply": bool?}],   命中 = HTTP 502，
+                                                        times 省略 = 一直；apply = 写入照做、回话丢了（先改世界再回 502）；
+                                                        q = 只命中查询串里含这段的请求
     "hooks":  [{"path": "...", "nth": k, "jq": "<改 world 的 jq 过滤器>"}]     第 k 次 GET 这个路径前先改世界
   }
 每次调用往 calls.log 追一行：`<METHOD> <路径（带查询串）> token=<身份>`；写入另加 `WRITE ...`。
@@ -23,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 D = os.environ["FAKE_GH_DIR"]
 WP = os.path.join(D, "world.json")
@@ -108,11 +117,16 @@ if m_ == "GET":
             W["_gets"] = cnt
     save()
 
+APPLY_THEN_FAIL = False
 for fl in W.get("faults", []):
-    if fl["path"] == bare and fl.get("method", "GET") == m_ and fl.get("times", -1) != 0:
+    if fl["path"] == bare and fl.get("method", "GET") == m_ and fl.get("times", -1) != 0 \
+            and fl.get("q", "") in query:
         if fl.get("times", -1) > 0:
             fl["times"] -= 1
             save()
+        if fl.get("apply"):
+            APPLY_THEN_FAIL = True
+            break
         http_fail(502, "Bad Gateway")
 
 if path == "user":
@@ -140,7 +154,7 @@ def issue_view(n, single=False):
          "user": {"login": x["user"], "type": x.get("utype", "User")},
          "assignees": [{"login": a} for a in x.get("assignees", [])],
          "labels": [{"name": l} for l in x.get("labels", [])],
-         "body": x.get("body", ""), "created_at": x["created_at"], "updated_at": x["created_at"]}
+         "body": x.get("body", ""), "created_at": x["created_at"], "updated_at": x.get("updated_at", x["created_at"])}
     if x.get("parent"):
         v["parent_issue_url"] = x["parent"]
     if x.get("kind") == "pr":
@@ -153,8 +167,37 @@ def issue_view(n, single=False):
 if m_ == "GET" and bare == f"repos/{REPO}":
     emit({"full_name": REPO})
 
+def paged(rows):
+    per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
+    return rows[(page - 1) * per: page * per]
+
+
+if m_ == "GET" and bare == f"repos/{REPO}/labels":
+    names = W.get("repo_labels")
+    if names is None:
+        names = sorted({l for x in ITEMS.values() for l in x.get("labels", [])})
+    emit(paged([{"name": l} for l in names]))
+
+m = re.fullmatch(rf"repos/{re.escape(REPO)}/issues/(\d+)/events", bare)
+if m and m_ == "GET":
+    if m.group(1) not in ITEMS:
+        http_fail(404, "Not Found")
+    emit(paged(sorted(W.get("events", {}).get(m.group(1), []), key=lambda e: e["id"])))
+
+m = re.fullmatch(r"users/([^/]+)", bare)
+if m and m_ == "GET":
+    t = {k.lower(): (k, v) for k, v in W.get("users", {}).items()}.get(m.group(1).lower())
+    if t is None:
+        http_fail(404, "Not Found")
+    emit({"login": t[0], "type": t[1]})
+
 if m_ == "GET" and bare == f"repos/{REPO}/issues":
     live = [n for n, x in ITEMS.items()]
+    if q.get("state") == "all" and q.get("labels") and q.get("sort") != "created":
+        from urllib.parse import unquote
+        lab = unquote(q["labels"])
+        emit(paged([issue_view(n) for n in sorted(live, key=int)
+                    if not ITEMS[n].get("deleted") and lab in ITEMS[n].get("labels", [])]))
     if q.get("sort") == "created":
         rows = sorted((int(n) for n in live), reverse=True)
         per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
@@ -193,7 +236,16 @@ if m and m_ == "POST":
         logline(f"WRITE assign #{n} {w} token={WHO}")
         if w not in W.get("unassignable", []) and w not in x.setdefault("assignees", []):
             x["assignees"].append(w)
+            W["clock"] = W.get("clock", 0) + 1   # 指派会刷新条目的更新时间
+            x["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1767225600 + W["clock"]))
+            if not W.get("no_assign_events"):
+                eid = W.get("next_event", 1000); W["next_event"] = eid + 1
+                W.setdefault("events", {}).setdefault(n, []).append(
+                    {"id": eid, "event": "assigned", "assignee": {"login": w},
+                     "actor": {"login": W.get("logins", {}).get(WHO, "?"), "type": "User"}})
     save()
+    if APPLY_THEN_FAIL:
+        http_fail(502, "Bad Gateway")
     emit(issue_view(n))
 
 emit([] if m_ == "GET" else {})

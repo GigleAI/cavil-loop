@@ -167,6 +167,7 @@ PROJECT_OWNER=""                 # only when the board's owner differs from the 
 PROJECT_GH_TOKEN=""              # token used only for the board read; empty = reuse GH_TOKEN
 AUTO_ADD_PROJECTS=""             # add this repo's issues / PRs to these projects ("myorg/4 myorg/11"); empty = off
 AUTO_ASSIGN_REQUESTER=true       # assign new issues / PRs to whoever asked for them
+AUTO_ASSIGN_PENDING_HUMAN=true   # an item waiting on a person: add whoever has to act to its assignees
 CI_FAILURE_REPORT_WORKFLOWS=""   # report a failed test workflow on the base branch ("tests.yml"); empty = off
 # WRITE_GH_TOKEN=""              # token used for every WRITE; empty = reuse GH_TOKEN
 ```
@@ -626,6 +627,89 @@ Progress lives in `$STATE_DIR/auto-assign.json` (deliberately not in `state.json
 logged. Deleting it starts over from the newest item at that moment. Requests: one list read per poll when nothing new
 was created, plus a few reads per new item. While an item keeps failing, each poll re-reads the list down to it, so a
 long outage with many new items costs more list pages per poll until it recovers.
+
+</details>
+
+## Assign whoever has to act when an item waits on a person
+
+When an item gets the waiting label (`pending/human` by default), the person who has to act on it is added to its
+assignees — so "assigned to me" lists everything waiting on you. Only adds, never removes. On in the config template; a
+config without the line has it off. Turn it on or off with:
+
+```bash
+AUTO_ASSIGN_PENDING_HUMAN=true    # any other value, or no line = off
+```
+
+It is also a switch in the desktop client's project settings, group 「等人期间」.
+
+⚠️ It may miss an assignment, never repeat one: each wait gets at most one assign request. If that request fails or
+GitHub does not answer, the daemon does not retry (a line in `poll.log` says so) — the next time the item waits it
+decides again. Losing the state file (below) is the one case where the same wait can get a second request.
+
+<details><summary>Who has to act</summary>
+
+| Labels on the item | Added to the assignees |
+|---|---|
+| A named waiting label `pending/human/<GitHub login>` | that account (a name that is not a GitHub user account adds no one) |
+| Only `pending/human` | whoever last handed the item to the agent — added the dispatch label (`pending/agent`, its `pending/agent/<suffix>` variants and the other dispatch labels) or the autopilot label; for a PR with none, the issue it belongs to, then a sub-issue's parent, up to three levels |
+| Only `pending/human`, nobody handed it over | whoever asked for it — the same rule as [assigning new items](#assign-new-issues--prs-to-whoever-asked-for-them) |
+
+Only a person's account counts as having handed an item over — not the loop's accounts, a GitHub App or the requester
+bot. While a named label is on the item, `pending/human` adds no one; take the named label off and the next poll adds
+the person by the rule above. A named label added later is a new wait and adds its person too. Someone already in the
+assignees is left as is; other assignees are never removed. Merged or closed items still carrying the waiting label
+count. If the project's waiting label itself has a suffix (`pending/human/01`), that whole label is the plain waiting
+label; a further `/<login>` names someone.
+
+</details>
+
+<details><summary>One wait, one request — removed assignees stay removed</summary>
+
+A wait starts when the label is added (GitHub's event for it); taking the label off and putting it back is a new wait,
+even between two polls. Within one wait:
+
+- the person is already an assignee, or someone already assigned or unassigned them after the label was added → no request
+- otherwise the daemon first records "sent" in its state file, then sends one request; if the record cannot be written it does not send
+- after that, whatever happens (success, refusal, no answer, the daemon killed mid-way), that wait gets no second request
+
+Before sending it reads the item twice — its labels, assignees, open / merged state, a PR's branch and latest commit,
+the issue chain and who handed it over — and sends only if both reads agree; otherwise it decides again next poll. A
+read that fails (list, events, item, the named account) means "decide next poll", never "no one".
+
+</details>
+
+<details><summary>When it shows up</summary>
+
+On the next full poll after the label is added. Usually about a minute: adding a label updates the item, which the
+idle check sees. If that check sees no change (or the daemon is backing off after failed reads), it waits for the next
+full poll — at most `POLL_IDLE_PROBE_MAX_SECS` (default 10 minutes) with the idle check on, or the slowest step of
+`POLL_BACKOFF_LADDER` (default 30 minutes) with it off.
+
+</details>
+
+<details><summary>With "assign new items" on too</summary>
+
+A new item that already carries a waiting label when it is first handled is left to this rule: the requester is not
+added as well. If the label appears between the two reads before writing, nothing is written that poll and the item is
+decided again next poll. With only "assign new items" on, it ignores waiting labels as before.
+
+</details>
+
+<details><summary>Permissions, state file and stopping it</summary>
+
+The assignee is written by the write identity (`WRITE_GH_TOKEN`, else `GH_TOKEN`); GitHub silently ignores someone
+without access to the repository, which is logged once for that wait:
+
+```
+自动指派：等人 #42（pending/human）要处理的人 @someone 不能被指派（GitHub 没有接受，可能没有仓库权限），这次等人不再重试
+```
+
+Progress lives in `$STATE_DIR/auto-assign-human.json` (not in `state.json`); an unreadable file is left alone and
+logged, and nothing is sent. Deleting it makes every waiting item be decided again from what GitHub shows: someone
+already assigned, or assigned / unassigned after the label was added, gets nothing; otherwise one more request can go
+out for the same wait. To stop it altogether, turn the switch off; from the next poll it sends nothing and assignees
+already added stay. Requests: per poll one label list and one list per waiting label; an item is read again only when it
+changed.
 
 </details>
 

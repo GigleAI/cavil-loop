@@ -1378,6 +1378,30 @@ AUTO_ADD_PROJECTS=""               # e.g. / 例：AUTO_ADD_PROJECTS="myorg/4 myo
 # 不写这一行或写成别的值 = 关。
 AUTO_ASSIGN_REQUESTER=true
 
+# ── Assign whoever has to act when an item waits on a person (GitHub#839) / 等人时把要处理的人加进 assignee ──
+#
+# true = when an item gets the waiting label (LABEL_PENDING_HUMAN, or a named variant
+# <LABEL_PENDING_HUMAN>/<GitHub login>), add the person who has to act to its assignees, so it
+# shows up under "assigned to me":
+#   · a named label → that account; otherwise → whoever last handed the item (or the issue a PR
+#     belongs to, or a split-out sub-issue's parent) to the agent with the dispatch or autopilot
+#     label; nobody did → whoever asked for it
+#   · only adds, never removes; at most one assign request per wait (while
+#     $STATE_DIR/auto-assign-human.json is intact) — someone who removes themselves is not put back
+#   · merged / closed items still carrying the waiting label count too
+#   · the write goes through the WRITE identity (WRITE_GH_TOKEN, else GH_TOKEN)
+# Missing line or any other value = off.
+#
+# true = 条目挂上等人标签（LABEL_PENDING_HUMAN，或点名变体「等人标签/GitHub 账号」）时，把这次要处理的人加进
+# assignee，「指派给我的」里就能找到它。
+#   · 点名标签 → 被点名的账号；否则 → 最近一次用派工标签或托管标签把这件事（或 PR 对应的 issue、子 issue 的父 issue）
+#     交给 agent 的人；没人交过 → 提出需求的人
+#   · 只加不摘；每次等人最多发一次指派请求（本机记录 $STATE_DIR/auto-assign-human.json 完好时），人删掉的不会被加回来
+#   · 已合并、已关闭但还挂着等人标签的条目也处理
+#   · 写入走写身份（WRITE_GH_TOKEN，没配用 GH_TOKEN）
+# 不写这一行或写成别的值 = 关。
+AUTO_ASSIGN_PENDING_HUMAN=true
+
 # ── Report a failed test workflow on the base branch (GitHub#345) / base 分支测试工作流失败自动报告 ──
 #
 # One or more workflow file names, space or comma separated (e.g. "tests.yml"). Empty = off
