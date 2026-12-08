@@ -261,7 +261,7 @@ fresh; happy; : > "$GD/F_merge_405"; tick
 stable "GitHub 拒绝合并" merge-refused 'GitHub 拒绝合并'
 
 fresh 'REVIEW_MAX_ROUNDS=2'; happy
-jset checks.json '.[$h] = {check_runs:[{name:"unit",status:"completed",conclusion:"failure"}]}' --arg h "$H1"
+jset checks.json '.[$h] = {check_runs:[{id:71, name:"unit",status:"completed",conclusion:"failure"}]}' --arg h "$H1"
 sset '.autopilot.prs["8"].bounces = 2'; tick
 stable "打回 worker 次数到上限" bounce-cap '合并前检查已经打回 worker 2 次'
 
@@ -609,7 +609,7 @@ same_run() {   # <scripts 根> <场景>
     case "$sc" in
         merge) ;;
         wait-checks) jset checks.json '.[$h] = {check_runs:[{name:"unit",status:"in_progress"}]}' --arg h "$H1" ;;
-        to-worker)   jset checks.json '.[$h] = {check_runs:[{name:"unit",status:"completed",conclusion:"failure"}]}' --arg h "$H1" ;;
+        to-worker)   jset checks.json '.[$h] = {check_runs:[{id:71, name:"unit",status:"completed",conclusion:"failure"}]}' --arg h "$H1" ;;
         conflict)    jset items.json '.["8"].mergeable = false | .["8"].mergeable_state = "dirty"' ;;
         to-review)   jset items.json '.["8"].head.sha = $h' --arg h "$H2" ;;
         unknown)     : > "$GD/F_pulls_8_files" ;;
@@ -631,7 +631,9 @@ same_run() {   # <scripts 根> <场景>
     echo "── 评论"; jq -S '[.[] | .[] | .body]' "$GD/comments.json"
 }
 if ! compat_skip "没有交人的轮次与改动前" "$SANDBOX/old" "$REPO_DIR" scripts; then
-    for sc in merge wait-checks to-worker conflict to-review unknown in-review off-none; do
+    # 交回 worker 的两个场景（to-worker、conflict）不在这里比：GitHub#846 有意改了它们（冲突不等检查、交回前两次重判），
+    # 新行为由 tests/autopilot-conflict.test.sh 断言；场景定义留着给到达性用
+    for sc in merge wait-checks to-review unknown in-review off-none; do
         old=$(same_run "$SANDBOX/old" "$sc"); new=$(same_run "$REPO_DIR" "$sc")
         chk "场景 $sc → 和改动前逐字节一样" "$([ -n "$new" ] && [ "$old" = "$new" ] && echo same || echo differ)" same
         [ "$old" = "$new" ] || [ -z "${KEEP_SANDBOX:-}" ] || { printf '%s\n' "$old" > "$SANDBOX/same-$sc.old"; printf '%s\n' "$new" > "$SANDBOX/same-$sc.new"; }
@@ -640,7 +642,7 @@ fi
 # 到达性：上面比的不是空记录——这几个场景确实合并了 / 打回了 / 重审了
 fresh; happy; tick
 chk "到达性 · 正常的托管 PR 照常合并" "$(merged)" 1
-fresh; happy; jset checks.json '.[$h] = {check_runs:[{name:"unit",status:"completed",conclusion:"failure"}]}' --arg h "$H1"; tick
+fresh; happy; jset checks.json '.[$h] = {check_runs:[{id:71, name:"unit",status:"completed",conclusion:"failure"}]}' --arg h "$H1"; tick
 chk "到达性 · 检查没过 → 交回 worker（不是交人）" "$(labels_of 8)/$(comments_with 'cavil-loop:autopilot-handover')" "autopilot,pending/agent/0"
 fresh; happy; jset items.json '.["8"].head.sha = $h' --arg h "$H2"; tick
 chk "到达性 · 复审之后有新提交 → 重新交复审（不是交人）" "$(labels_of 8)" "autopilot,pending/review"
