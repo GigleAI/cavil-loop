@@ -142,8 +142,9 @@ While a PR sits at `pending/human` (and carries no `doing/agent` / trigger label
 
 | PR | What the daemon does |
 |---|---|
-| updated within `PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS` (default 2) days, same repository | one comment, then label `pending/human` → `pending/agent` (or the fable / extra trigger label it was last dispatched with); the worker merges the base in and hands back as usual |
-| older than that, or from a fork | one reminder comment, label unchanged; relabel `pending/agent` yourself to have it fixed |
+| default (`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`), or from a fork | one reminder comment, label unchanged; relabel `pending/agent` yourself to have it fixed |
+| `PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS` set to N > 0, updated within N days, same repository | one comment, then label `pending/human` → `pending/agent` (or the fable / extra trigger label it was last dispatched with); the worker merges the base in and hands back as usual |
+| N > 0 but older than N days | one reminder comment, label unchanged |
 
 GitHub's own `mergeable` field is deliberately not used. It is computed lazily and goes stale: measured on a real PR, `mergeable: true / clean` came from a test merge against a `main` three commits old, and asking four more times over 80 seconds did not recompute it; other PRs sat at `null / unknown`.
 
