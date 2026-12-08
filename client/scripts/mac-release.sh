@@ -185,11 +185,13 @@ busy_job() {
 
 # Every build stamps a new version, and the version is part of the hash cargo puts on this crate's own
 # units, so each build adds a new set to every target directory (target/<profile> and
-# target/<triple>/<profile>): build/cavil-loop-client-<hash> (the build script and its output),
-# .fingerprint/cavil-loop-client-<hash>, deps/{lib,}cavil_loop_client{,_lib}-<hash>.* (~50 MB a set in
-# release, ~130 MB in debug). Cargo never removes the old ones: 100+ sets per target within a week.
-# Remove this crate's units older than two days; other crates' units stay (they are reused), and a
-# unit removed too early is only rebuilt.
+# target/<triple>/<profile>; ~50 MB a set in release, ~130 MB in debug). Cargo never removes the old
+# ones: 100+ sets per target within a week. Where a unit lives depends on cargo's version:
+#   up to 1.99   build/cavil-loop-client-<hash>, .fingerprint/cavil-loop-client-<hash>,
+#                deps/{lib,}cavil_loop_client{,_lib}-<hash>.*
+#   1.100 on     build/cavil-loop-client/<hash>/ (out/, fingerprint/ and the rest inside)
+# Both are removed when older than two days; other crates' units stay (they are reused), and a unit
+# removed too early is only rebuilt.
 prune_target() {
   local p
   for p in "$WORK_DIR/repo/client/src-tauri/target"/*/ "$WORK_DIR/repo/client/src-tauri/target"/*/*/; do
@@ -197,6 +199,7 @@ prune_target() {
     find "${p}build" "${p}.fingerprint" -mindepth 1 -maxdepth 1 -name 'cavil-loop-client-*' -mtime +2 -exec rm -rf {} + 2>/dev/null || true
     find "${p}deps" -mindepth 1 -maxdepth 1 \( -name 'cavil_loop_client-*' -o -name 'cavil_loop_client_lib-*' -o -name 'libcavil_loop_client_lib-*' \) \
       -mtime +2 -exec rm -rf {} + 2>/dev/null || true
+    find "${p}build/cavil-loop-client" -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {} + 2>/dev/null || true
   done
   # the ipa copies: the last five (no ipa yet: ls fails, and under pipefail that must not end the round)
   { ls -t "$WORK_DIR/ios"/*.ipa 2>/dev/null || true; } | tail -n +6 | while read -r f; do rm -f "$f"; done
