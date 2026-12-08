@@ -254,6 +254,17 @@ chk "失败的检查运行缺编号 → 读不全：不发说明、不改标签�
 chk "  → 确实读了检查结果" "$(check_reads)" 1
 fresh; happy; jset checks.json '.[$h] = {statuses:[{context:"ci/x", state:"failure"}]}' --arg h "$H1"; tick
 chk "提交状态失败但缺编号 → 同样读不全、不写" "$(writes)/$(st unknown)" "0/1"
+# 字段在、值无效：编号 0、编号是小数、名字为空 —— 都算读不全；下一轮数据恢复正常后照常交回
+for bad in '.id = 0' '.id = 1.5' '.name = ""'; do
+    fresh; happy; fails_with 101; jset checks.json '.[$h].check_runs |= map(if .id == 101 then ('"$bad"') else . end)' --arg h "$H1"; tick
+    chk "失败检查（$bad）→ 读不全：不写、不计打回、判不了 +1" "$(writes)/$(bounced)/$(st unknown)/$(labels_of 8)" "0/0/1/autopilot,pending/merge"
+    fails_with 101; tick
+    chk "  → 下一轮身份完整了 → 正常交回 1 次" "$(comments_with '自动检查没过：test')/$(labels_of 8)/$(bounced)" "1/autopilot,pending/agent/1"
+done
+fresh; happy; jset checks.json '.[$h] = {statuses:[{id:0, context:"ci/x", state:"failure"}]}' --arg h "$H1"; tick
+chk "提交状态编号为 0 → 同样读不全、不写" "$(writes)/$(st unknown)" "0/1"
+fresh; happy; jset checks.json '.[$h] = {statuses:[{id:9, context:"", state:"failure"}]}' --arg h "$H1"; tick
+chk "提交状态名字为空 → 同样读不全、不写" "$(writes)/$(st unknown)" "0/1"
 # 提交状态（老式 commit status）：同名的两个状态互换失败，按状态编号认出来
 fresh; happy; jset checks.json '.[$h] = {statuses:[{id:301, context:"ci/test", state:"failure"}, {id:302, context:"ci/test", state:"success"}]}' --arg h "$H1"
 printf 'jq %q %q > %q.t && mv %q.t %q\n' \

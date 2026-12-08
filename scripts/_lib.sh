@@ -6385,14 +6385,15 @@ autopilot_checks() {   # <提交>
         ([ $r[0][]?.check_runs[]? ]) as $cr
         | ($s[0].statuses // []) as $ss
         # 没过的检查只筛这一次（GitHub#846）：给 worker 看的名字和写前核对用的身份都从这同一组记录派生。
-        # 身份缺编号或名字、类型不对 → 读不全（error），不拿缺了的身份去比
+        # 身份必须完整：编号是正整数、名字是非空字符串；缺了、类型不对、0、小数、空名字 → 读不全（error），不拿它去比
         | ([ $cr[] | select(.status == "completed"
                             and ((.conclusion // "") as $c | ["success", "neutral", "skipped"] | index($c) | not))
                    | {t: "run", id, name} ]
            + [ $ss[] | select(.state == "failure" or .state == "error") | {t: "status", id, name: .context} ]) as $bad
         | ([ $cr[] | select(.status != "completed") | .name ] + [ $ss[] | select(.state == "pending") | .context ]) as $wait
         | if ($bad | length) > 0 then
-            (if all($bad[]; (.id | type) == "number" and (.name | type) == "string") then
+            (if all($bad[]; (.id | type) == "number" and .id > 0 and .id == (.id | floor)
+                           and (.name | type) == "string" and .name != "") then
                "fail\t\($bad | map({t, id} + (if .t == "status" then {c: .name} else {} end)) | sort_by(.t, .id) | tojson)\t\($bad | map(.name) | join(", "))"
              else "error\t" end)
           elif ($wait | length) > 0 then "pending\t\($wait | join(", "))"
