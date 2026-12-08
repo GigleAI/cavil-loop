@@ -206,8 +206,8 @@ chk "登记表里这四项「不写时的值」是 1 / 3 / 3 / true" \
     "$(default_of MAX_CONCURRENT_WORKERS) $(default_of DISPATCH_MAX_RETRIES) $(default_of SELFHEAL_MAX_RETRIES) $(default_of AUTO_CLEANUP_ON_MERGE)" "1 3 3 true"
 
 # 冲突提醒：登记表说默认开、2 天内更新过的才自动交回——3 天没更新的那个只留提醒
-chk "登记表里冲突提醒这两项「不写时的值」是 true / 2" "$(default_of PENDING_HUMAN_CONFLICT_CHECK) $(default_of PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS)" "true 2"
-conflict_scenarios worker remind
+chk "登记表里冲突提醒这两项「不写时的值」是 true / 0" "$(default_of PENDING_HUMAN_CONFLICT_CHECK) $(default_of PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS)" "true 0"
+conflict_scenarios remind remind   # 不写天数 = 0：只提醒（GitHub#837）
 # 判不出时的重试上限：登记表说不写 = 10 轮
 chk "登记表里冲突检查重试上限「不写时的值」是 10" "$(default_of PENDING_HUMAN_CONFLICT_MAX_TRIES)" "10"
 chk "不写重试上限：判不出第 9 轮还在试（这一轮确实判了一次、记了数）" "$(unknown_round 8)" "9 trying"

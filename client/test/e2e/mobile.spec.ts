@@ -23,8 +23,15 @@ mkdirSync(screens, { recursive: true });
 
 const ME = 'user-6';
 const PROJECT_URL = 'https://github.com/orgs/GigleAI/projects/11';
-/** two open issues of ME in the recording; they get the pending label so 收件箱 lists them */
+/**
+ * two open issues of ME in the recording; they get the pending label so 收件箱 lists them, and one label more:
+ * 收件箱's 待我处理 leaves the pending label out of its cards (GitHub#841), and a card here still shows a label line
+ */
 const PENDING = [137, 139];
+const PENDING_LABELS = () => [
+  { name: 'pending/human', color: 'ededed' },
+  { name: 'bug', color: 'd73a4a' },
+];
 const keyOf = (n: number) => `gigleai/cavil-loop#${n}`;
 
 let env: AppEnv;
@@ -32,8 +39,8 @@ test.beforeEach(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cavil-e2e-mobile-'));
   env = { fake: await startFakeGitHub({ viewer: ME }), userData: join(dir, 'userData'), cred: join(dir, 'cred'), opened: join(dir, 'opened.txt'), requests: join(dir, 'requests.txt') };
   for (const n of PENDING) {
-    for (const r of env.fake.state.repos.get('gigleai/cavil-loop')!) if (r.number === n) r.labels = [{ name: 'pending/human', color: 'ededed' }];
-    for (const p of env.fake.state.projects.get('org/gigleai/11')!) for (const node of p.items.nodes) if (node.content?.number === n) node.content.labels.nodes = [{ name: 'pending/human', color: 'ededed' }];
+    for (const r of env.fake.state.repos.get('gigleai/cavil-loop')!) if (r.number === n) r.labels = PENDING_LABELS();
+    for (const p of env.fake.state.projects.get('org/gigleai/11')!) for (const node of p.items.nodes) if (node.content?.number === n) node.content.labels.nodes = PENDING_LABELS();
   }
 });
 test.afterEach(async () => {
