@@ -6782,8 +6782,8 @@ autopilot_unknown() {   # <state_file> <PR> <原因> [触发时的许可结论�
 
 # 改动有没有碰仓库自动化（.github/）：AP_FILES_V = ok / touches / unknown；touches 时 AP_PATHS_DETAIL 是碰到的文件
 # （JSON 数组，排序去重），AP_PATHS_FILES 是文件列表原样（授权说明用，GitHub#837）。在调用方自己的 shell 里调。
-# .github/ 下核对通过的变更历史归档（GitHub#849，autopilot_history_check）不算碰到；列表里有被修改的
-# .github/**/history.md 时，筛选读不出就是 unknown；没有时，读法和结论与以前一字不差
+# .github/ 下核对通过的变更历史归档（GitHub#849，autopilot_history_check）不算碰到。候选识别或筛选跑不成都是
+# unknown（GitHub#849 复审第 3 轮）；读得出的列表里没有被修改的 .github/**/history.md 时，请求和结论与以前一样
 autopilot_files_verdict() {   # <PR> <PR JSON>
     local files
     AP_FILES_V=unknown; AP_PATHS_DETAIL=""; AP_PATHS_FILES=""
@@ -6791,44 +6791,45 @@ autopilot_files_verdict() {   # <PR> <PR JSON>
         return 0
     fi
     AP_PATHS_FILES="$files"
+    # 一共三步，每一步都分清「成功」和「失败」，失败一律是 unknown（不合并、不交人、照读不到计数）：
+    #   ① 候选识别（autopilot_history_check）跑不成 → unknown
+    #   ② 归档核对：核对不了只是不放行（照旧受控），不会让结果更松
+    #   ③ 碰到的文件：一次算出排序去重的名单，跑失败或结果不是字符串数组 → unknown；成功且为空才算没碰
+    # 放行清单经文件交给 jq（文件名长度没有上限，不走命令行参数）。没有候选时放行清单是 []，读得出的文件列表
+    # 算出的结论和以前同一个表达式完全一样；以前「jq 跑失败 = 没碰」那条退路不再有
     autopilot_history_check "$1" "$2" "$files" github
-    # 有归档候选（AP_HIST_BASIS 非空）就走这一支，不管核对通过了没有：一次算出碰到的文件，跑失败、结果不是字符串
-    # 数组 → 判不了（unknown），绝不当成「没碰」。没有候选时一个字不改地走下面原来的判断（和改动前逐字节一样）。
-    # 放行清单经文件交给 jq（文件名长度没有上限，不走命令行参数）
-    if [ -n "$AP_HIST_BASIS" ]; then
-        local det
-        if ! det=$(printf '%s' "$files" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") "$AUTOPILOT_PATHS_JQ"'
-                [ .[][] | select(rec_history($h[0]) | not) | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) \
-           || ! printf '%s' "$det" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
-            AP_FILES_V=unknown; AP_PATHS_DETAIL=""; return 0
-        fi
-        if [ "$det" = '[]' ]; then AP_FILES_V=ok; else AP_FILES_V=touches; AP_PATHS_DETAIL="$det"; fi
+    [ "$AP_HIST_CHECK" = ok ] || return 0
+    local det
+    if ! det=$(printf '%s' "$files" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") "$AUTOPILOT_PATHS_JQ"'
+            [ .[][]? | select((type == "object" and rec_history($h[0])) | not)
+              | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) \
+       || ! printf '%s' "$det" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
         return 0
     fi
-    if printf '%s' "$files" | jq -e '[ .[][]? | (.filename // ""), (.previous_filename // empty) ] | any(startswith(".github/"))' >/dev/null 2>&1; then
-        AP_FILES_V=touches
-        AP_PATHS_DETAIL=$(printf '%s' "$files" | jq -c '[ .[][]? | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) || AP_PATHS_DETAIL='[]'
-    else
-        AP_FILES_V=ok
-    fi
+    if [ "$det" = '[]' ]; then AP_FILES_V=ok; else AP_FILES_V=touches; AP_PATHS_DETAIL="$det"; fi
 }
 
 # 变更历史归档（GitHub#849）：改动列表里「只改内容的 history.md」交给 history_exempt（_human_paths.sh）核对。
 # <范围> github = 只看 .github/ 下的（没配清单时只拦 .github/）；list = 命中清单的。结果放调用方的 shell：
 #   AP_HIST_OK     核对通过、不拿去比的路径（JSON 数组；没有候选或核对不了都是 []）
-#   AP_HIST_BASIS  判定依据（放行了哪些、目标分支提交、分叉点）：合并前复判、交人前重判都比它。没有候选时为空，
-#                  这时一个请求、一次 git 都不多
+#   AP_HIST_BASIS  判定依据（放行了哪些、目标分支提交、分叉点；候选识别失败时是 unread）：合并前复判、交人前重判、
+#                  交回 worker 前都比它。没有候选时为空，这时一个请求、一次 git 都不多
+#   AP_HIST_CHECK  ok / fail：候选识别本身跑没跑成。fail 时调用方一律按「读不全」处理（不合并、不交人、下轮再查）
 # 放行要全部成立：列表形状对、条数等于 PR 自报的 changed_files、提交拉得到、本机差异的路径集合等于列表的
 # 路径集合（新旧路径都算）、本机差异里这个文件 :100644 100644 … M、同目录有普通文件 AGENTS.md。读不到一律不放行
 autopilot_history_check() {   # <PR> <PR JSON> <文件列表（页的数组）> <github|list>
     local pr="$1" pj="$2" files="$3" scope="$4" cands n d ex=off
-    AP_HIST_OK='[]'; AP_HIST_BASIS=""
+    AP_HIST_OK='[]'; AP_HIST_BASIS=""; AP_HIST_CHECK=ok
     [ "$AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS" = on ] && ex=on
+    # 候选识别只有三种结果：成功且为空（照旧判断）、成功且有候选（往下核对）、失败（AP_HIST_CHECK=fail，调用方按
+    # 读不全处理，判定依据记成 unread）——失败绝不当成「没有候选」
     cands=$(printf '%s' "$files" | jq -c --arg scope "$scope" --arg spec "${AUTOPILOT_HUMAN_PATHS:-}" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
         "$AUTOPILOT_PATHS_JQ"'
         (if $scope == "list" then (rules($spec; $def) | map(.re // empty)) else ["^\\.github/"] end) as $res
-        | [ .[]? | arrays | .[] | select(history_cand) | select(rec_exempt($ex) | not) | select((rec_hits($res) | length) > 0) | .filename ] | unique' 2>/dev/null) || cands='[]'
-    [ -n "$cands" ] && [ "$cands" != '[]' ] || return 0
+        | [ .[]? | arrays | .[] | select(history_cand) | select(rec_exempt($ex) | not) | select((rec_hits($res) | length) > 0) | .filename ] | unique' 2>/dev/null) \
+       && printf '%s' "$cands" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1 \
+       || { AP_HIST_CHECK=fail; AP_HIST_BASIS=unread; return 0; }
+    [ "$cands" != '[]' ] || return 0
     AP_HIST_BASIS="[] $AP_BASE_SHA -"
     # 列表读全：形状对、条数等于自报数（没配清单的路径原本不核对条数，这里只为放行而核对）
     n=$(printf '%s' "$pj" | jq -r '.changed_files | if type == "number" and . >= 0 and . == floor then . else "" end' 2>/dev/null) || n=""
@@ -6905,6 +6906,8 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
             | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons) or rec_history($hist[0])) | not) | rec_hits($res)[] ] | unique) as $hits
             | if ($hits | length) > 0 then "hit\t\($hits | tojson)" else "ok\t" end
           end' 2>/dev/null) || out=""
+    # 认归档候选那一步跑不成（AP_HIST_CHECK=fail）：主判断自己读不全时用它自己的原因，否则就是读不全
+    case "$out" in ok$'\t'*|hit$'\t'*) [ "$AP_HIST_CHECK" = ok ] || out=$'unread\t认不出哪些是变更历史归档' ;; esac
     case "$out" in
         ok$'\t'*) AP_PATHS_V=ok ;;
         hit$'\t'*) AP_PATHS_V=hit; AP_PATHS_DETAIL="${out#*$'\t'}" ;;
@@ -7274,7 +7277,7 @@ autopilot_permit() {   # <state_file> <PR 编号>
     AP_RH=""; AP_RB=""; AP_RAT=""; AP_CHECKS=""; AP_CHECKS_DETAIL=""; AP_BODY=""; AP_TITLE=""
     AP_STOP=""; AP_STOP_KEY=""; AP_PARENT=""
     AP_COMMENTS=""; AP_GRANT=""; AP_GRANT_WHY=""; AP_GRANT_ID=""; AP_GRANT_URL=""; AP_GRANT_WHO=""; AP_GRANT_CODE=""
-    AP_OFFER_FILES=""; AP_BASE_SHA=""; AP_PATHS_FILES=""; AP_CHECKS_FAILKEY=""; AP_HEAD_REPO=""; AP_HIST_OK='[]'; AP_HIST_BASIS=""
+    AP_OFFER_FILES=""; AP_BASE_SHA=""; AP_PATHS_FILES=""; AP_CHECKS_FAILKEY=""; AP_HEAD_REPO=""; AP_HIST_OK='[]'; AP_HIST_BASIS=""; AP_HIST_CHECK=ok
     if ! pj=$(gh api "repos/$REPO/pulls/$pr" 2>/dev/null) || [ -z "$pj" ]; then
         AP_REASON="读不到 PR #$pr"; return 0
     fi

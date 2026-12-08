@@ -22,7 +22,8 @@
 # that branch. The one exception is the change-history archive (GitHub#849, end of this comment): it
 # also applies to the `.github/` path, and only does anything (reads the PR's commits into the local
 # clone) when the file list has a modified `history.md` under `.github/`; without one the `.github/`
-# path reads and decides exactly as before. With a value: the list is matched and read-completeness is checked in one jq program;
+# path makes the same GitHub calls and, for any file list it can read, the same decision as before —
+# but a filter that cannot run is now "can't read", never "nothing under .github/" (review round 3). With a value: the list is matched and read-completeness is checked in one jq program;
 # an entry that cannot be read is a hand-off naming it, never skipped; a file list that is not
 # provably whole (count ≠ the PR's `changed_files`, missing count, malformed, failed) is "can't read",
 # never "no hit". The two new hand-offs (`AP_STOP` = `paths` / `paths-config`) go through

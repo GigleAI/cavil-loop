@@ -17,8 +17,10 @@
 # 普通文件、只改了内容，最新提交上同目录有普通文件 AGENTS.md → 不比清单。提交要已在这个仓库里（先 git fetch）。
 # 本命令不读 GitHub：daemon 另外要求 GitHub 的改动文件列表读全、和本机差异的文件名单完全一致，这一半本命令不核对，
 # 只当给它的就是这份改动。不给 --git 就不认这条例外（照常比清单）。
-# --nul-paths：从文件读路径，按 NUL 分隔（例如 `git diff --name-only -z` 的输出），每个一项、和单个路径一样判。名字里有
-# 换行或制表符的路径只能这样给（命令行上的路径不收这两种字符）；这种路径在输出里写成带引号的 JSON 字符串。
+# --nul-paths：从文件读路径，按 NUL 分隔（例如 `git diff --name-only -z` 的输出），每个一项、和单个路径一样判，排在
+# 命令行上给的路径后面输出。名字里有换行或制表符的路径只能这样给（命令行上的路径不收这两种字符）；这种路径在输出里
+# 写成带引号的 JSON 字符串。清单文件先整个读完、确认是合法 UTF-8，才交给判定；不是能读的普通文件、读出错、不是 UTF-8、
+# 里面有写法不对的路径，都退出 2、不输出任何逐路径结论。
 #
 # 每一项输出一行（制表符分隔；改名的那一项写成「旧路径 -> 新路径」）：
 #   拦<TAB><路径>                      命中清单，只改它的托管 PR 会交人
@@ -38,15 +40,13 @@ usage() {
     exit 2
 }
 
-# 一个路径的写法检查，通过就打印规整后的路径。第二个参数 ctl = 允许换行和制表符（--nul-paths 读进来的）
-norm_path() {   # <路径> [ctl]
+# 命令行上一个路径的写法检查，通过就打印规整后的路径（--nul-paths 清单里的路径由 NUL_JQ 按同样的规则查）
+norm_path() {   # <路径>
     local p="${1#./}"
     case "$p" in
         ""|/*) echo "路径要写成仓库内的相对路径：「${p}」" >&2; return 1 ;;
+        *$'\n'*|*$'\t'*) echo "路径里不能有换行或制表符（这种路径用 --nul-paths 给）" >&2; return 1 ;;
     esac
-    if [ "${2:-}" != ctl ]; then
-        case "$p" in *$'\n'*|*$'\t'*) echo "路径里不能有换行或制表符（这种路径用 --nul-paths 给）" >&2; return 1 ;; esac
-    fi
     case "/$p/" in
         */../*|*/./*|*//*) echo "路径里不能有 . / .. 段或空段：「${p}」" >&2; return 1 ;;
     esac
@@ -54,7 +54,7 @@ norm_path() {   # <路径> [ctl]
 }
 
 # 每一项是一条改动记录，和 GitHub 改动文件列表的一项同形：单个路径 = 修改；--renamed = 改名 / 复制（新旧路径一起判）
-spec="" spec_set="" ex="" lessons="" recs=() gdir="" ghead="" gbase=""
+spec="" spec_set="" ex="" lessons="" recs=() gdir="" ghead="" gbase="" nul_lists=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --spec) [ $# -ge 2 ] || usage; spec="$2"; spec_set=1; shift 2 ;;
@@ -64,25 +64,7 @@ while [ $# -gt 0 ]; do
             old=$(norm_path "$2") || exit 2; new=$(norm_path "$3") || exit 2
             recs+=("$(jq -cn --arg f "$new" --arg o "$old" '{filename: $f, previous_filename: $o, status: "renamed"}')"); shift 3 ;;
         --lessons) [ $# -ge 2 ] || usage; lessons=$(norm_path "$2") || exit 2; shift 2 ;;
-        --nul-paths)
-            [ $# -ge 2 ] || usage
-            # 只收能读的普通文件（目录、读不了的一律退出 2）；读的时候出错也退出 2，不沿用上一次读到的路径
-            if [ ! -f "$2" ] || [ ! -r "$2" ]; then echo "--nul-paths 要给一个能读的路径清单文件：${2}" >&2; exit 2; fi
-            nf="$2"; shift 2
-            while :; do
-                p=""; rrc=0
-                IFS= read -r -d '' p || rrc=$?
-                if [ "$rrc" != 0 ]; then
-                    # 文件末尾：最后一项可能没有结尾的 NUL；>1 = 读出错
-                    [ "$rrc" = 1 ] || { echo "读不了路径清单文件：${nf}" >&2; exit 2; }
-                    [ -n "$p" ] || break
-                fi
-                if [ -n "$p" ]; then
-                    p=$(norm_path "$p" ctl && printf x) || exit 2; p="${p%x}"; p="${p%$'\n'}"
-                    recs+=("$(printf '%s' "$p" | jq -cRs '{filename: ., status: "modified"}')")
-                fi
-                [ "$rrc" = 0 ] || break
-            done < "$nf" ;;
+        --nul-paths) [ $# -ge 2 ] || usage; nul_lists+=("$2"); shift 2 ;;
         --git) [ $# -ge 4 ] || usage; gdir="$2"; ghead="$3"; gbase="$4"; shift 4
                [ -n "$gdir" ] && [ -n "$ghead" ] && [ -n "$gbase" ] || usage ;;
         --) shift; while [ $# -gt 0 ]; do p=$(norm_path "$1") || exit 2; recs+=("$(jq -cn --arg f "$p" '{filename: $f, status: "modified"}')"); shift; done ;;
@@ -92,6 +74,19 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$spec_set" ] || usage
 case "$ex" in on|off) ;; *) usage ;; esac
+# 路径清单文件：整个读完、确认合法再整体并进来；任何一步不成就退出 2（不沿用半份结果）
+# shellcheck disable=SC2016
+NUL_JQ='split("\u0000") | map(select(. != "")) | map(sub("^\\./"; ""))
+    | if any(.[]; . == "" or startswith("/") or (split("/") | any(.[]; . == "" or . == "." or . == "..")))
+      then error("bad") else map({filename: ., status: "modified"}) | .[] | tojson end'
+for nf in ${nul_lists[@]+"${nul_lists[@]}"}; do
+    if [ ! -f "$nf" ] || [ ! -r "$nf" ]; then echo "--nul-paths 要给一个能读的路径清单文件：${nf}" >&2; exit 2; fi
+    if ! iconv -f UTF-8 -t UTF-8 "$nf" >/dev/null 2>&1; then echo "读不了路径清单文件，或里面不是合法的 UTF-8：${nf}" >&2; exit 2; fi
+    if ! out=$(jq -Rsr "$NUL_JQ" "$nf" 2>/dev/null); then
+        echo "路径清单文件读不了，或里面有写法不对的路径（要仓库内相对路径，不能有 . / .. 段或空段）：${nf}" >&2; exit 2
+    fi
+    while IFS= read -r line; do [ -n "$line" ] && recs+=("$line"); done <<< "$out"
+done
 [ "${#recs[@]}" -gt 0 ] || usage
 
 # shellcheck source=_human_paths.sh

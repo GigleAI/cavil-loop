@@ -63,12 +63,16 @@ exec "$REAL_GIT" "\$@"
 SH
 chmod +x "$SANDBOX/bin/git"
 
-# 筛选失败注入：F_jq_hist 在时，排除归档的那一次 jq（没配清单的 .github/ 筛选、配了清单的命中计算）失败退出
+# 筛选失败注入：F_jq_hist 在时，排除归档的那一次 jq（没配清单的 .github/ 筛选、配了清单的命中计算）失败退出；
+# F_jq_cand 在时，认归档候选的那一次 jq 失败退出
 REAL_JQ=$(command -v jq)
 cat > "$SANDBOX/bin/jq" <<SH
 #!/usr/bin/env bash
 if [ -n "\${FAKE_GH_DIR:-}" ] && [ -e "\$FAKE_GH_DIR/F_jq_hist" ]; then
-    for a in "\$@"; do case "\$a" in *'rec_history(\$h[0]) | not'*|*'rec_history(\$hist[0])'*) echo "jq: injected" >&2; exit 5 ;; esac; done
+    for a in "\$@"; do case "\$a" in *'rec_history(\$h[0])'*|*'rec_history(\$hist[0])'*) echo "jq: injected" >&2; exit 5 ;; esac; done
+fi
+if [ -n "\${FAKE_GH_DIR:-}" ] && [ -e "\$FAKE_GH_DIR/F_jq_cand" ]; then
+    for a in "\$@"; do case "\$a" in *'select(history_cand)'*) echo "jq: injected" >&2; exit 5 ;; esac; done
 fi
 exec "$REAL_JQ" "\$@"
 SH
@@ -485,6 +489,25 @@ for mode in off list; do
     chk "$mode 只改归档：两样都恢复 → 发出合并请求" "$(merged)" true
 done
 
+# 更早的一步：认归档候选本身跑不成（第 3 轮复审问题 1），以及没有候选的 PR 筛选跑不成
+for mode in off list; do
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    put .github/AGENTS.md "规则 v2"; edit_hm; : > "$GD/F_jq_cand"; : > "$GD/F_jq_hist"
+    tick
+    chk "$mode 混合：认候选失败（筛选也失败）→ 不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(n_handovers)/$(unknown_n)" "false/0/0/1"
+    rm -f "$GD/F_jq_hist"; tick
+    chk "$mode 混合：只剩认候选失败 → 仍不合并、零写入、读不到计数 2" "$(merged)/$(writes)/$(unknown_n)" "false/0/2"
+    rm -f "$GD/F_jq_cand"; tick
+    chk "$mode 混合：恢复后 → 交人，受控文件只有 AGENTS.md" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/AGENTS.md)"
+
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    put .github/workflows/ci.yml "jobs: {x: 1}"; h=$(commit 改工作流); pr_to "$h"; : > "$GD/F_jq_hist"
+    tick
+    chk "$mode 没有归档候选、只改 .github/ 工作流：筛选失败 → 不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+    rm -f "$GD/F_jq_hist"; tick
+    chk "$mode 没有归档候选：恢复后 → 交人，受控文件是那个工作流" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/workflows/ci.yml)"
+done
+
 # ─────────────────────────────────────────────────────────────────────────
 section "【8】目录名里有换行：按完整路径比，合规归档照常放行；验算命令用 --nul-paths 给出同样结论"
 for mode in off list; do
@@ -503,6 +526,11 @@ done
 mkdir -p "$W/nuldir"; printf '.github/a.md\0docs/b.md' > "$W/nul-ok"
 chk "--nul-paths 正常清单（最后一项不带结尾 NUL）→ 逐项结论" \
     "$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on --nul-paths "$W/nul-ok" | cut -f1,2 | tr '\t\n' ':,')" "拦:.github/a.md,不拦:docs/b.md,"
+printf 'a/../b\0' > "$W/nul-bad"; printf '\377\0' > "$W/nul-notutf8"
+for bad in "$W/nul-bad" "$W/nul-notutf8" /proc/self/mem; do
+    out=$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on .github/ordinary.md --nul-paths "$bad" 2>/dev/null); rc=$?
+    chk "--nul-paths 清单 $(basename "$bad")（写法不对 / 不是 UTF-8 / 读的时候出错）→ 退出 2、不输出任何逐路径结论" "$rc/$out" "2/"
+done
 for pre in "" .github/ordinary.md; do
     out=$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on $pre --nul-paths "$W/nuldir" 2>/dev/null); rc=$?
     chk "--nul-paths 给了目录${pre:+（前面还有路径 $pre）} → 立刻退出 2、不输出逐路径结论" "$rc/$out" "2/"
