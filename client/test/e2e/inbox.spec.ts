@@ -812,7 +812,9 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
     if ((v.content?.__typename === 'Issue' || v.content?.__typename === 'PullRequest') && give[v.content.number] !== undefined && v.content.labels) {
       const kept = v.content.labels.nodes.filter((l: any) => !l.name.toLowerCase().startsWith('priority/'));
       const p = give[v.content.number];
-      v.content.labels = { ...v.content.labels, nodes: [...kept, ...(p ? [{ name: p, color: 'b60205' }] : [])] };
+      // GitHub#850: the issue brought along for the PR carries the pending label too (someone else's, so never listed itself)
+      const extra = v.content.number === pair.issue ? [{ name: 'pending/human', color: 'd93f0b' }] : [];
+      v.content.labels = { ...v.content.labels, nodes: [...kept, ...extra, ...(p ? [{ name: p, color: 'b60205' }] : [])] };
       given++;
     }
     Object.values(v).forEach(walk);
@@ -878,8 +880,20 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   await expect(page.locator(`[data-testid="row"][data-key="${key(pair.pr)}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'review_requested');
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="group-label"]')).toHaveText('priority/p0');
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:none"] [data-testid="group-head"] b')).toHaveText('无优先级');
-  // GitHub#841 merged in: regrouped, no group says a row waits on the human — its label stays in the labels cell
-  await expect(page.locator(`[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="row"][data-key="${key(PENDING_OPEN)}"] [data-testid="cell"][data-col="labels"]`)).toContainText('pending/human');
+  // GitHub#850: regrouped, a row listed for the pending label still leaves it out of its labels cell (GitHub#841 did
+  // only in 待我处理); the issue brought along for the PR carries the label too and keeps it, with its 随 PR 显示 tag
+  const p0Labels = (n: number) => page.$$eval(`[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="row"][data-key="${key(n)}"] [data-testid="cell"][data-col="labels"] .label`, (ls) => ls.map((l) => l.textContent));
+  await expect.poll(() => p0Labels(PENDING_OPEN)).toContain('priority/p0');
+  expect(await p0Labels(PENDING_OPEN)).not.toContain('pending/human');
+  expect(all.find((i) => i.key === key(PENDING_OPEN))!.labels.map((l) => l.name)).toContain('pending/human');
+  expect(await p0Labels(pair.issue)).toContain('pending/human');
+  await expect(page.locator(`[data-testid="row"][data-key="${key(pair.issue)}"] [data-testid="carried-tag"]`)).toHaveCount(1);
+  expect(await p0Labels(NOTIFIED)).toContain('priority/p0');
+  // the cell still opens the label editor, the pending label ticked there
+  await page.locator(`[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="row"][data-key="${key(PENDING_OPEN)}"] [data-testid="cell"][data-col="labels"]`).click();
+  await expect(page.locator('[data-testid="cell-label-picker"] [data-testid="picker-item"][data-name="pending/human"]')).toHaveAttribute('data-checked', 'yes');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('cell-label-picker')).toHaveCount(0);
   await expect(page.locator(`[data-testid="row"][data-key="${key(NOTIFIED)}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'mention');
   await expect(page.getByTestId('group-add')).toHaveCount(0);
   await expect(page.getByTestId('list-line')).toContainText('按优先级分组');
@@ -892,6 +906,8 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   await expect(page.getByTestId('group-by-label')).toContainText('分组（全部和各仓库）');
   await expect(page.getByTestId('group-by')).toHaveValue('iteration');
   await expect.poll(() => page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-key')!).filter((k) => k.startsWith('flat:') || k.includes('priority:')))).toEqual([]);
+  // 「全部」 shows the pending label on the same item again
+  await expect(page.locator(`[data-testid="row"][data-key="${key(PENDING_OPEN)}"] [data-testid="cell"][data-col="labels"]`).first()).toContainText('pending/human');
   await page.getByTestId('group-by').selectOption('status');
   await page.getByTestId('slice-inbox').click();
   await expect(page.getByTestId('group-by')).toHaveValue('priority');

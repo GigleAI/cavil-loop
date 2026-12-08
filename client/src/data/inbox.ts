@@ -63,7 +63,8 @@ export interface Listed {
   why: 'pending' | string | null;
   /**
    * GitHub#841: in 收件箱 by the pending label — that label's name, as this item's repository names it. The table
-   * leaves it out of the row's labels cell: 待我处理's head already says it. Absent for every other row.
+   * leaves it out of the row's labels cell in every grouping of 收件箱 (GitHub#850): the row is listed because of it.
+   * Absent for every other row (a notified row, an issue brought along by its PR — even one carrying the label).
    */
   hideLabel?: string;
 }
