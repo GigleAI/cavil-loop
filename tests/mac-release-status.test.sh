@@ -285,12 +285,16 @@ if [ -n "$REAL_CARGO" ]; then
   crate_toml() {
     printf '[package]\nname = "cavil-loop-client"\nversion = "%s"\nedition = "2021"\n[[bin]]\nname = "cavil-loop-client"\npath = "src/main.rs"\n[lib]\nname = "cavil_loop_client_lib"\npath = "src/lib.rs"\ncrate-type = ["staticlib", "rlib"]\n[dependencies]\nother-dep = { path = "dep" }\n[workspace]\n' "$1" > "$CR/Cargo.toml"
   }
-  HOST="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+  # the host triple from the same cargo (an empty one would silently turn every path below into
+  # target//debug and every check into a plain "no")
+  HOST="$("$REAL_CARGO" -vV 2>/dev/null | sed -n 's/^host: //p')"
+  chk "取到本机的架构名（cargo -vV 的 host 行）" "$([ -n "$HOST" ] && echo yes || echo "no: $("$REAL_CARGO" -vV 2>&1 | tr '\n' ' ')")" yes
+  echo "    $("$REAL_CARGO" -V 2>&1), host ${HOST:-?}"
   # $1 = scenario: build both shapes into its checkout's target directory
   cbuild() {
     local t="$SANDBOX/$1/work/repo/client/src-tauri/target"
-    CARGO_TARGET_DIR="$t" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" &&
-      CARGO_TARGET_DIR="$t" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" --target "$HOST"
+    CARGO_TARGET_DIR="$t" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" 2>>"$SANDBOX/$1.cargo" &&
+      CARGO_TARGET_DIR="$t" "$REAL_CARGO" build -q --offline --manifest-path "$CR/Cargo.toml" --target "$HOST" 2>>"$SANDBOX/$1.cargo"
   }
   # the per-version units cargo made (directly in build / .fingerprint / deps of a target directory)
   units() { find "$SANDBOX/$1/work/repo/client/src-tauri/target" | grep -E "/(build|\.fingerprint|deps)/$2" | grep -Ev "/(build|\.fingerprint|deps)/[^/]+/" | sort; }
@@ -299,11 +303,14 @@ if [ -n "$REAL_CARGO" ]; then
   disk_mac() {
     mac "$1"
     G clone -q "$SANDBOX/$1/up" "$SANDBOX/$1/work/repo"
-    crate_toml 0.0.1; cbuild "$1" || echo "cargo build failed" >&2
+    local rc=0
+    crate_toml 0.0.1; cbuild "$1" || rc=$?
     units "$1" "$APP" > "$SANDBOX/$1.old"
     units "$1" "other-dep-|other_dep-|libother_dep-" > "$SANDBOX/$1.dep"
     cat "$SANDBOX/$1.old" "$SANDBOX/$1.dep" | while read -r u; do touch -d '5 days ago' "$u"; done
-    crate_toml 0.0.2; cbuild "$1" || echo "cargo build failed" >&2
+    crate_toml 0.0.2; cbuild "$1" || rc=$?
+    chk "$1：两个版本、两种目录形状都构建成功" "$rc" 0
+    [ "$rc" = 0 ] || sed 's/^/      cargo: /' "$SANDBOX/$1.cargo" | tail -20
     units "$1" "$APP" | comm -13 "$SANDBOX/$1.old" - > "$SANDBOX/$1.new"
   }
   gone() { local n=0 u; while read -r u; do [ -e "$u" ] || n=$((n + 1)); done < "$SANDBOX/$1.$2"; echo "$n"; }
@@ -316,6 +323,12 @@ if [ -n "$REAL_CARGO" ]; then
   chmod +x "$SANDBOX/prune/home/.cargo/bin/df"
   rc=0; E='FAKE_JOB=' run prune "$NEW" round >/dev/null 2>&1 || rc=$?
   chk "这一轮跑完" "$rc" 0
+  if [ "$(lines prune old)" -lt 8 ]; then
+    # what cargo did make, so a different layout shows up in the log rather than as a bare "no"
+    echo "    旧版本单元只找到 $(lines prune old) 个；目标目录里带 cavil / other 的条目："
+    find "$SANDBOX/prune/work/repo/client/src-tauri/target" -maxdepth 6 \( -name '*cavil*' -o -name '*other*dep*' \) | sed "s|$SANDBOX/prune/work/repo/client/src-tauri/||; s/^/      /" | head -40
+  fi
+  chk "旧版本的单元确实有一批（不少于 8 个）" "$([ "$(lines prune old)" -ge 8 ] && echo yes || echo no)" yes
   chk "过期的本应用单元全清掉了" "$(gone prune old)" "$(lines prune old)"
   chk "新版本的单元一个不少" "$(gone prune new)" 0
   chk "别的依赖的单元（同样过期）一个不少" "$(gone prune dep)" 0
