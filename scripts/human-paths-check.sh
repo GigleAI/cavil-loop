@@ -19,7 +19,7 @@
 # 只当给它的就是这份改动。不给 --git 就不认这条例外（照常比清单）。
 # --nul-paths：从文件读路径，按 NUL 分隔（例如 `git diff --name-only -z` 的输出），每个一项、和单个路径一样判，排在
 # 命令行上给的路径后面输出。名字里有换行或制表符的路径只能这样给（命令行上的路径不收这两种字符）；这种路径在输出里
-# 写成带引号的 JSON 字符串。清单文件先整个读完、确认是合法 UTF-8，才交给判定；不是能读的普通文件、读出错、不是 UTF-8、
+# 写成带引号的 JSON 字符串。清单文件只读一次（整份拷进临时目录），拷贝确认是合法 UTF-8 后才交给判定；不是能读的普通文件、读出错、不是 UTF-8、
 # 里面有写法不对的路径，都退出 2、不输出任何逐路径结论。
 #
 # 每一项输出一行（制表符分隔；改名的那一项写成「旧路径 -> 新路径」）：
@@ -79,10 +79,16 @@ case "$ex" in on|off) ;; *) usage ;; esac
 NUL_JQ='split("\u0000") | map(select(. != "")) | map(sub("^\\./"; ""))
     | if any(.[]; . == "" or startswith("/") or (split("/") | any(.[]; . == "" or . == "." or . == "..")))
       then error("bad") else map({filename: ., status: "modified"}) | .[] | tojson end'
+tmpd=$(mktemp -d) || exit 2
+trap 'rm -rf "$tmpd"' EXIT
+i=0
 for nf in ${nul_lists[@]+"${nul_lists[@]}"}; do
     if [ ! -f "$nf" ] || [ ! -r "$nf" ]; then echo "--nul-paths 要给一个能读的路径清单文件：${nf}" >&2; exit 2; fi
-    if ! iconv -f UTF-8 -t UTF-8 "$nf" >/dev/null 2>&1; then echo "读不了路径清单文件，或里面不是合法的 UTF-8：${nf}" >&2; exit 2; fi
-    if ! out=$(jq -Rsr "$NUL_JQ" "$nf" 2>/dev/null); then
+    # 只读原文件一次：整份拷出来，编码检查和路径判定都只用这份拷贝（原文件之后被替换也不会混进来）
+    i=$((i + 1)); cp="$tmpd/nul.$i"
+    if ! cat -- "$nf" > "$cp" 2>/dev/null; then echo "读不了路径清单文件：${nf}" >&2; exit 2; fi
+    if ! iconv -f UTF-8 -t UTF-8 "$cp" >/dev/null 2>&1; then echo "路径清单文件里不是合法的 UTF-8：${nf}" >&2; exit 2; fi
+    if ! out=$(jq -Rsr "$NUL_JQ" "$cp" 2>/dev/null); then
         echo "路径清单文件读不了，或里面有写法不对的路径（要仓库内相对路径，不能有 . / .. 段或空段）：${nf}" >&2; exit 2
     fi
     while IFS= read -r line; do [ -n "$line" ] && recs+=("$line"); done <<< "$out"
@@ -91,9 +97,6 @@ done
 
 # shellcheck source=_human_paths.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_human_paths.sh"
-
-tmpd=$(mktemp -d) || exit 2
-trap 'rm -rf "$tmpd"' EXIT
 
 # 变更历史归档：候选（单个路径、文件名 history.md）交给 history_exempt；提交名先解析成完整编号
 hist='[]'

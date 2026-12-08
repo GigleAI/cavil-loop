@@ -111,6 +111,11 @@ AUTOPILOT_PATHS_JQ='
           and (if $st == "renamed" or $st == "copied"
                then ((.previous_filename | type) == "string" and .previous_filename != "")
                else true end);
+    # files_ok：GitHub 改动文件列表（按页的数组）形状对：每页都是数组、每项都是带非空文件名的对象、旧路径有就是字符串。
+    # 合并检查的每一步（认归档候选、核对归档、没配清单的 .github/ 筛选、配了清单的命中计算）都先过它，坏页绝不跳过
+    def files_ok: type == "array" and all(.[]; type == "array")
+        and all(.[][]; type == "object" and (.filename | type) == "string" and .filename != ""
+                        and ((.previous_filename // "") | type) == "string");
     def rules($spec; $def):
         ([$spec | splits("[,\\s]+") | select(. != "")]
          | map(if . == "default" then ($def | splits("\\s+") | select(. != "")) else . end)

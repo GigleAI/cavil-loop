@@ -6792,17 +6792,20 @@ autopilot_files_verdict() {   # <PR> <PR JSON>
     fi
     AP_PATHS_FILES="$files"
     # 一共三步，每一步都分清「成功」和「失败」，失败一律是 unknown（不合并、不交人、照读不到计数）：
+    #   ⓪ 文件列表形状（files_ok：每页都是数组、每项都是带文件名的对象）不对 → unknown；之后每一步都用这份核过的列表，
+    #     坏页、坏项绝不跳过
     #   ① 候选识别（autopilot_history_check）跑不成 → unknown
     #   ② 归档核对：核对不了只是不放行（照旧受控），不会让结果更松
     #   ③ 碰到的文件：一次算出排序去重的名单，跑失败或结果不是字符串数组 → unknown；成功且为空才算没碰
     # 放行清单经文件交给 jq（文件名长度没有上限，不走命令行参数）。没有候选时放行清单是 []，读得出的文件列表
     # 算出的结论和以前同一个表达式完全一样；以前「jq 跑失败 = 没碰」那条退路不再有
+    printf '%s' "$files" | jq -e "$AUTOPILOT_PATHS_JQ"'files_ok' >/dev/null 2>&1 || return 0
     autopilot_history_check "$1" "$2" "$files" github
     [ "$AP_HIST_CHECK" = ok ] || return 0
     local det
     if ! det=$(printf '%s' "$files" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") "$AUTOPILOT_PATHS_JQ"'
-            [ .[][]? | select((type == "object" and rec_history($h[0])) | not)
-              | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) \
+            [ .[][] | select(rec_history($h[0]) | not)
+              | .filename, (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) \
        || ! printf '%s' "$det" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
         return 0
     fi
@@ -6826,7 +6829,8 @@ autopilot_history_check() {   # <PR> <PR JSON> <文件列表（页的数组）> 
     cands=$(printf '%s' "$files" | jq -c --arg scope "$scope" --arg spec "${AUTOPILOT_HUMAN_PATHS:-}" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
         "$AUTOPILOT_PATHS_JQ"'
         (if $scope == "list" then (rules($spec; $def) | map(.re // empty)) else ["^\\.github/"] end) as $res
-        | [ .[]? | arrays | .[] | select(history_cand) | select(rec_exempt($ex) | not) | select((rec_hits($res) | length) > 0) | .filename ] | unique' 2>/dev/null) \
+        | if files_ok | not then error("shape") else . end
+        | [ .[][] | select(history_cand) | select(rec_exempt($ex) | not) | select((rec_hits($res) | length) > 0) | .filename ] | unique' 2>/dev/null) \
        && printf '%s' "$cands" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1 \
        || { AP_HIST_CHECK=fail; AP_HIST_BASIS=unread; return 0; }
     [ "$cands" != '[]' ] || return 0
@@ -6834,9 +6838,7 @@ autopilot_history_check() {   # <PR> <PR JSON> <文件列表（页的数组）> 
     # 列表读全：形状对、条数等于自报数（没配清单的路径原本不核对条数，这里只为放行而核对）
     n=$(printf '%s' "$pj" | jq -r '.changed_files | if type == "number" and . >= 0 and . == floor then . else "" end' 2>/dev/null) || n=""
     [ -n "$n" ] || return 0
-    printf '%s' "$files" | jq -e --argjson n "$n" 'type == "array" and all(.[]; type == "array")
-        and all(.[][]; type == "object" and (.filename | type) == "string" and .filename != "" and ((.previous_filename // "") | type) == "string")
-        and ([.[][]] | length) == $n' >/dev/null 2>&1 || return 0
+    printf '%s' "$files" | jq -e --argjson n "$n" "$AUTOPILOT_PATHS_JQ"'files_ok and ([.[][]] | length) == $n' >/dev/null 2>&1 || return 0
     autopilot_grant_fetch "$pr" "$AP_BASE" "$AP_HEAD" "$AP_BASE_SHA" || { log "  托管：PR #$pr 拉不到提交，变更历史归档这轮不放行"; return 0; }
     d=$(mktemp -d 2>/dev/null) || return 0
     printf '%s' "$cands" | jq -j '.[] | . + "\u0000"' > "$d/c" \
@@ -6895,10 +6897,7 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
         --argjson pj "$(printf '%s' "$pj" | jq -c '{changed_files}')" "$AUTOPILOT_PATHS_JQ"'
         ($pj.changed_files) as $n
         | if ($n | type) != "number" or $n < 0 or $n != ($n | floor) then "unread\tPR 详情里没有可用的改动文件数"
-          elif (type != "array") or (all(.[]; type == "array") | not)
-               or (all(.[][]; type == "object" and (.filename | type) == "string" and .filename != ""
-                               and ((.previous_filename // "") | type) == "string") | not)
-          then "unread\t文件列表的形状不对"
+          elif files_ok | not then "unread\t文件列表的形状不对"
           elif ([.[][]] | length) != $n then "unread\t列表有 \([.[][]] | length) 个文件，PR 自报 \($n) 个"
           elif $ex == "on" and any(.[][]; (.filename | is_test) and (test_rec_ok | not))
           then "unread\t测试文件的改动记录不完整（改动类型不认识，或改名缺旧路径）"

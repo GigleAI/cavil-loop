@@ -508,6 +508,23 @@ for mode in off list; do
     chk "$mode 没有归档候选：恢复后 → 交人，受控文件是那个工作流" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/workflows/ci.yml)"
 done
 
+# 文件列表有一页是空值 / 形状不对（第 4 轮复审问题 1）：不能跳过坏页、只看剩下的页
+badpage() {   # <模式 off|list> <坏页 JSON>
+    if [ "$1" = list ]; then fresh "$ON"; else fresh; fi
+    put .github/AGENTS.md "规则 v2"; edit_hm
+    printf '[[{"filename":"docs/x.md","status":"modified"}],%s]' "$2" > "$GD/raw_pulls_8_files"
+    tick
+    chk "$1 有一页是 $2：不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+    rm -f "$GD/raw_pulls_8_files"; tick
+    chk "$1 有一页是 $2：恢复后 → 交人，受控文件只有 AGENTS.md" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/AGENTS.md)"
+}
+badpage off null
+badpage off '{"oops":1}'
+badpage list null
+fresh; put README.md "hi 2"; pr_to "$(commit 只改说明)"
+tick
+chk "off 完整列表、没碰需人过目的文件 → 照常合并（正向对照）" "$(merged)/$(n_handovers)" "true/0"
+
 # ─────────────────────────────────────────────────────────────────────────
 section "【8】目录名里有换行：按完整路径比，合规归档照常放行；验算命令用 --nul-paths 给出同样结论"
 for mode in off list; do
@@ -531,6 +548,18 @@ for bad in "$W/nul-bad" "$W/nul-notutf8" /proc/self/mem; do
     out=$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on .github/ordinary.md --nul-paths "$bad" 2>/dev/null); rc=$?
     chk "--nul-paths 清单 $(basename "$bad")（写法不对 / 不是 UTF-8 / 读的时候出错）→ 退出 2、不输出任何逐路径结论" "$rc/$out" "2/"
 done
+# 读的过程中清单文件被换掉（第 4 轮复审问题 4）：iconv 包装在跑完真 iconv 之后把原文件换成另一版。
+# 命令只读原文件一次，判定只用那一次读到的内容
+mkdir -p "$W/swapbin"; REAL_ICONV=$(command -v iconv)
+printf '#!/usr/bin/env bash\n"%s" "$@"; rc=$?\n[ -n "${SWAP_SRC:-}" ] && cp "$SWAP_TO" "$SWAP_SRC"\nexit $rc\n' "$REAL_ICONV" > "$W/swapbin/iconv"
+chmod +x "$W/swapbin/iconv"
+printf '.github/a.md\0docs/b.md' > "$W/swap-good"; printf '\377\0' > "$W/swap-bad"
+cp "$W/swap-good" "$W/swap-list"
+out=$(SWAP_SRC="$W/swap-list" SWAP_TO="$W/swap-bad" PATH="$W/swapbin:$PATH" timeout 10 bash "$CHECK" --spec '' --exempt-tests on --nul-paths "$W/swap-list" 2>/dev/null | cut -f1,2 | tr '\t\n' ':,')
+chk "--nul-paths 读完后原文件被换成坏版本 → 只按读到的那一版判（不出现替换字符）" "$out/$(cmp -s "$W/swap-list" "$W/swap-bad" && echo swapped)" "拦:.github/a.md,不拦:docs/b.md,/swapped"
+cp "$W/swap-bad" "$W/swap-list"
+out=$(SWAP_SRC="$W/swap-list" SWAP_TO="$W/swap-good" PATH="$W/swapbin:$PATH" timeout 10 bash "$CHECK" --spec '' --exempt-tests on --nul-paths "$W/swap-list" 2>/dev/null); rc=$?
+chk "--nul-paths 读到的是坏版本、之后被换成好版本 → 仍退出 2、不输出结论" "$rc/$out/$(cmp -s "$W/swap-list" "$W/swap-good" && echo swapped)" "2//swapped"
 for pre in "" .github/ordinary.md; do
     out=$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on $pre --nul-paths "$W/nuldir" 2>/dev/null); rc=$?
     chk "--nul-paths 给了目录${pre:+（前面还有路径 $pre）} → 立刻退出 2、不输出逐路径结论" "$rc/$out" "2/"
