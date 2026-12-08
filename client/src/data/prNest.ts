@@ -181,8 +181,10 @@ export function orderUnits<U>(units: U[], time: (u: U) => string, sort: TableSet
  * follows an issue (`follow`, GitHub#275) goes under that issue whenever it is
  * in the list — the list it was put in for that very reason.
  */
-export function listHosts(items: Item[], follow?: Map<string, string>): Map<string, string> {
-  const hosts = prHosts(items);
+export function listHosts(items: Item[], follow?: Map<string, string>, strict = false): Map<string, string> {
+  // GitHub#840 `strict`: `follow` is the one reading for the whole list — a PR goes under the issue it names and
+  // under no other; with that issue in another group it stays on its own (never re-matched inside this list)
+  const hosts = strict ? new Map<string, string>() : prHosts(items);
   if (!follow) return hosts;
   const here = new Set(items.map((i) => i.key));
   for (const it of items) {
@@ -196,8 +198,8 @@ export function listHosts(items: Item[], follow?: Map<string, string>): Map<stri
  * One list (already in the view's order) with every PR moved right under the
  * issue it is linked to.
  */
-export function nestPrs<T>(entries: T[], itemOf: (t: T) => Item, sort: TableSettings['sort'] | undefined, follow?: Map<string, string>): Nested<T>[] {
-  const hosts = listHosts(entries.map(itemOf), follow);
+export function nestPrs<T>(entries: T[], itemOf: (t: T) => Item, sort: TableSettings['sort'] | undefined, follow?: Map<string, string>, strict = false): Nested<T>[] {
+  const hosts = listHosts(entries.map(itemOf), follow, strict);
   if (hosts.size === 0) return entries.map((entry) => ({ entry, under: null }));
   const guests = new Map<string, T[]>();
   for (const e of entries) {

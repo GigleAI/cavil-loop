@@ -1,6 +1,6 @@
 import { stateTone } from '../shared/stateTone';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { GroupBy, Item, ProjectMeta, TableColumn, ViewSettings } from '../shared/types';
+import type { GroupBy, InboxGroupBy, Item, ProjectMeta, TableColumn, ViewSettings } from '../shared/types';
 import type { RepoAssignees, RepoOptions, WriteAction } from '../shared/actions';
 import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH } from '../shared/viewSettings';
 import { boardMode, buildTable, columnSlot, foldRuns, foldTally, isOwnGroup, moveColumn, tableDropPlan, type Group, type Row, type Table } from '../data/table';
@@ -45,9 +45,23 @@ export function columnLabel(c: TableColumn): string {
   }[c];
 }
 
+/** GitHub#840: the name of a grouping, as the view settings list it */
+export function groupLabel(g: InboxGroupBy): string {
+  return { parts: t('待我处理 / GitHub 通知'), iteration: t('迭代'), status: t('状态'), milestone: t('里程碑'), priority: t('优先级'), repo: t('仓库'), none: t('不分组') }[g];
+}
+
 /** a group's title: the client's own name ("全部", the group without a value) in the window's language, GitHub's value as is */
 function GroupTitle({ g }: { g: Group }) {
-  return isOwnGroup(g) ? <>{tKey(g.title)}</> : <Verbatim from="github">{g.title}</Verbatim>;
+  const dark = useDarkMode();
+  if (isOwnGroup(g)) return <>{tKey(g.title)}</>;
+  // GitHub#840: a priority label's group shows the label as a row shows it
+  if (g.color !== undefined)
+    return (
+      <span className="label" data-testid="group-label" style={labelStyle(g.color, dark)}>
+        <Verbatim from="github">{g.title}</Verbatim>
+      </span>
+    );
+  return <Verbatim from="github">{g.title}</Verbatim>;
 }
 
 function updatedText(iso: string, now: number): string {
@@ -227,7 +241,7 @@ function whyText(why: string): string {
 }
 
 /** GitHub#752: the line above a flat list — what it holds, in what order, what it leaves out; 「最近完成」's days are picked here */
-function ListLine({ kind, lists, count }: { kind: SpecialSlice; lists: TableLists; count: number }) {
+function ListLine({ kind, lists, count, by }: { kind: SpecialSlice; lists: TableLists; count: number; /** GitHub#840: the list's grouping */ by: InboxGroupBy }) {
   const [custom, setCustom] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
   // GitHub#800: on a phone 收件箱's line is one line, cut short; a tap shows it whole (最近完成's has its own controls)
@@ -261,7 +275,7 @@ function ListLine({ kind, lists, count }: { kind: SpecialSlice; lists: TableList
           <span>
             {t('收件箱 · 待我处理 {n} 条', { n: lists.inbox })}
             {lists.inboxNotified > 0 && t('、GitHub 通知 {n} 条', { n: lists.inboxNotified })}
-            {t('，各按更新时间从新到旧')}
+            {by === 'parts' ? t('，各按更新时间从新到旧') : by === 'none' ? t('，待我处理的在前，再按更新时间从新到旧') : t('，按{by}分组，组内待我处理的在前，再按更新时间从新到旧', { by: groupLabel(by) })}
           </span>
           {lists.inboxStale && (
             <span className="list-note" data-testid="inbox-stale">
@@ -685,13 +699,15 @@ export function TableView({
   const repoDrag = useRepoDrag(table.slices?.map((s) => s.value) ?? []);
   // GitHub#752: one of the flat lists is shown — no groups, and the repository is always a column (items of every repository mix)
   const flat = table.flat ?? null;
-  const grouping: GroupBy = flat ? 'none' : tb.groupBy;
+  // GitHub#840: each flat list has a grouping of its own; 收件箱's 'parts' is its two titled groups (drawn as before)
+  const listBy = flat === 'inbox' ? tb.lists.inbox : flat === 'done' ? tb.lists.done : null;
+  const grouping: GroupBy = flat ? (listBy === 'parts' || listBy === null ? 'none' : listBy) : tb.groupBy;
   const saved = tb.columns.filter((c) => c !== 'title');
   const cols: TableColumn[] = flat && !saved.includes('repo') ? [...saved, 'repo'] : saved;
   // GitHub#765: a flat list numbers its rows in a first cell of its own — only shown, never a column of the view settings
   const span = cols.length + 1 + (flat ? 1 : 0);
   // GitHub#768: 收件箱's two groups have heads of their own, folded apart from any grouping's groups
-  const heads = grouping !== 'none' || flat === 'inbox';
+  const heads = grouping !== 'none' || listBy === 'parts';
   const foldBy: GroupBy = flat ? 'none' : tb.groupBy;
   const folded = new Set(folds[foldBy] ?? []);
   const toggle = (k: string) => void Promise.resolve(api().setTableFold(foldBy, k, !folded.has(k))).catch(() => undefined);
@@ -1137,7 +1153,8 @@ export function TableView({
           </tr>
         ))}
       {!folded.has(g.key) && g.rows.length === 0 && g.preset.by === 'repo' && blankLine(g.preset.repo, Boolean(g.unread), false, inRepo ? REPO_ROW_BASE : ROW_BASE)}
-      {grouping !== 'none' && onNewInGroup && !folded.has(g.key) && g.rows.length > 0 && (
+      {/* GitHub#840: no "+" in a flat list's groups, nor in a priority group (a new issue is not given its labels) */}
+      {grouping !== 'none' && grouping !== 'priority' && !flat && onNewInGroup && !folded.has(g.key) && g.rows.length > 0 && (
         <tr className="group-add">
           <td colSpan={span}>
             <button className="link" data-testid="group-add" disabled={!canCreate} title={createTitle} onClick={() => onNewInGroup(g)}>
@@ -1249,7 +1266,7 @@ export function TableView({
         </nav>
       )}
       <div className="table-scroll">
-        {flat && lists && <ListLine kind={flat} lists={lists} count={table.itemCount} />}
+        {flat && lists && <ListLine kind={flat} lists={lists} count={table.itemCount} by={listBy ?? 'none'} />}
         <table className={`items${sized ? ' sized' : ''}`} style={sized ? { width: ['title' as TableColumn, ...cols].reduce((n, c) => n + widthOf(c, shown), flat ? ROW_NO_WIDTH : 0) } : undefined}>
           {sized && (
             <colgroup>

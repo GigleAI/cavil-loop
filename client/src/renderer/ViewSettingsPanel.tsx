@@ -1,10 +1,10 @@
-import type { GroupBy, SortField, ViewSettings } from '../shared/types';
-import { GROUP_BYS, SORT_FIELDS, TABLE_COLUMNS } from '../shared/viewSettings';
-import { columnLabel } from './TableView';
+import type { GroupBy, InboxGroupBy, SortField, ViewSettings } from '../shared/types';
+import { GROUP_BYS, INBOX_GROUP_BYS, SORT_FIELDS, TABLE_COLUMNS } from '../shared/viewSettings';
+import { specialSlice } from '../data/inbox';
+import { columnLabel, groupLabel } from './TableView';
 import { api } from './api';
 import { t } from '../shared/i18n';
 
-const groupLabel = (g: GroupBy): string => ({ iteration: t('迭代'), status: t('状态'), milestone: t('里程碑'), repo: t('仓库'), none: t('不分组') })[g];
 const sortLabel = (f: SortField): string =>
   ({
     manual: t('Project 里的顺序'),
@@ -25,13 +25,29 @@ const sortLabel = (f: SortField): string =>
 export function ViewSettingsPanel({ view }: { view: ViewSettings }) {
   const tb = view.table;
   const table = view.layout === 'table';
+  const list = specialSlice(tb.slice);
   return (
     <div className="view-panel" data-testid="view-panel">
       {table && (
-      <label>
-        {t('分组：')}
-        <select data-testid="group-by" value={tb.groupBy} onChange={(e) => api().setView({ table: { groupBy: e.target.value as GroupBy } })}>
-          {GROUP_BYS.map((g) => (
+      // GitHub#840: the grouping of what the table's left column has picked — 收件箱, 最近完成, or 「全部」 and the
+      // repositories (one setting) — each kept apart, the label saying whose it is
+      <label data-testid="group-by-label" data-list={list ?? 'all'}>
+        {list === 'inbox' ? t('分组（收件箱）：') : list === 'done' ? t('分组（最近完成）：') : t('分组（全部和各仓库）：')}
+        <select
+          data-testid="group-by"
+          value={list === 'inbox' ? tb.lists.inbox : list === 'done' ? tb.lists.done : tb.groupBy}
+          onChange={(e) =>
+            api().setView({
+              table:
+                list === 'inbox'
+                  ? { lists: { ...tb.lists, inbox: e.target.value as InboxGroupBy } }
+                  : list === 'done'
+                    ? { lists: { ...tb.lists, done: e.target.value as GroupBy } }
+                    : { groupBy: e.target.value as GroupBy },
+            })
+          }
+        >
+          {(list === 'inbox' ? INBOX_GROUP_BYS : GROUP_BYS).map((g) => (
             <option key={g} value={g}>
               {groupLabel(g)}
             </option>

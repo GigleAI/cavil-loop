@@ -12,7 +12,7 @@
 // parent links count (`validParents`) is one rule, used for the walk and for
 // the indenting alike.
 
-import type { ColumnMode, GroupBy, Item, Iteration, ProjectMeta, SourceConfig, SourceTimes, TableColumn, TableSettings } from '../shared/types';
+import type { ColumnMode, GroupBy, InboxGroupBy, Item, Iteration, ProjectMeta, SourceConfig, SourceTimes, TableColumn, TableSettings } from '../shared/types';
 import type { GroupPreset } from '../shared/actions';
 import { isCurrentIteration } from '../shared/filter';
 import { COL_NO_ITERATION, COL_NO_MILESTONE, COL_NO_STATUS, dragScope, dropPlan, iterationColumnKey, type DropPlan } from './board';
@@ -71,6 +71,8 @@ export interface Group {
   unread?: true;
   /** GitHub#768: 收件箱's GitHub 通知 group — its head shows no count (notifications are not counted) */
   countless?: true;
+  /** GitHub#840: a priority label's group — the label's colour, so the head shows the label as it looks on a row */
+  color?: string;
 }
 
 export interface Slice {
@@ -140,6 +142,8 @@ interface Seed {
   /** smaller first */
   order: string;
   preset: GroupPreset;
+  /** GitHub#840: a priority label's colour (the first one seen) */
+  color?: string;
   items: Item[];
 }
 
@@ -159,8 +163,62 @@ const NONE_TITLE: Record<Exclude<GroupBy, 'none'>, string> = {
   iteration: zhKey('无迭代'),
   status: zhKey('无状态'),
   milestone: zhKey('无里程碑'),
+  priority: zhKey('无优先级'),
   repo: zhKey('无仓库'),
 };
+
+/**
+ * GitHub#840: what counts as an item's priority — its labels whose name starts with `priority/` (any case), the way
+ * this repository and its neighbours label them (`priority/p0` …). Each such label is a group of its own, the same name
+ * in any repository (any case) being one group; an item with two of them is in both groups.
+ */
+export const PRIORITY_PREFIX = 'priority/';
+
+export function priorityLabels(item: Item): Item['labels'] {
+  return item.labels.filter((l) => l.name.toLowerCase().startsWith(PRIORITY_PREFIX));
+}
+
+/**
+ * Two names in "natural" order: runs of digits compare by their number (any length: `p2` < `p10`,
+ * `p999999999999` < `p1000000000000`), the rest as text (lower-cased); equal so far, the plain text decides.
+ */
+export function naturalCompare(a: string, b: string): number {
+  const pa = a.toLowerCase().split(/(\d+)/);
+  const pb = b.toLowerCase().split(/(\d+)/);
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    const x = pa[i];
+    const y = pb[i];
+    if (x === y) continue;
+    // split() puts the digit runs at the odd places
+    if (i % 2 === 1) {
+      const nx = x.replace(/^0+/, '');
+      const ny = y.replace(/^0+/, '');
+      if (nx.length !== ny.length) return nx.length - ny.length;
+      if (nx !== ny) return nx < ny ? -1 : 1;
+      continue;
+    }
+    return x < y ? -1 : 1;
+  }
+  if (pa.length !== pb.length) return pa.length - pb.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * GitHub#840: the one order of a grouping's groups, for 「全部」 and the two flat lists alike — grouped by repository,
+ * the saved repository order (GitHub#304); otherwise each group's own `order`, a priority label's name in natural order
+ * (`naturalCompare`), then the key.
+ */
+function seedOrder(by: GroupBy, compareRepo: (a: string, b: string) => number): (a: Seed, b: Seed) => number {
+  if (by === 'repo') return (a, b) => compareRepo(a.title, b.title);
+  return (a, b) => {
+    if (a.order !== b.order) return a.order < b.order ? -1 : 1;
+    if (a.preset.by === 'priority' && b.preset.by === 'priority') {
+      const n = naturalCompare(a.title, b.title);
+      if (n !== 0) return n;
+    }
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  };
+}
 
 /** Sorts after every value's order (they all start with '1' or '2'). */
 const NONE_LAST = '9';
@@ -172,7 +230,21 @@ function groupsOf(item: Item, by: GroupBy, projects: Map<string, ProjectMeta>, t
     return s.key;
   };
   // the group without a value goes after every group with one, as on the web Project's table (GitHub#231)
-  const none = () => seed({ key: GROUP_NONE_KEY, title: NONE_TITLE[by as Exclude<GroupBy, 'none'>], subtitle: null, current: false, empty: true, order: NONE_LAST, preset: { by: 'none', field: by as Exclude<GroupBy, 'none' | 'repo'> } });
+  const none = () =>
+    seed({
+      key: GROUP_NONE_KEY,
+      title: NONE_TITLE[by as Exclude<GroupBy, 'none'>],
+      subtitle: null,
+      current: false,
+      empty: true,
+      order: NONE_LAST,
+      preset: by === 'iteration' || by === 'status' || by === 'milestone' ? { by: 'none', field: by } : { by: 'none' },
+    });
+  if (by === 'priority') {
+    const labels = priorityLabels(item);
+    if (!labels.length) return [none()];
+    return [...new Set(labels.map((l) => seed({ key: `priority:${l.name.toLowerCase()}`, title: l.name, subtitle: null, current: false, empty: false, order: '1', preset: { by: 'priority', label: l.name }, color: l.color })))];
+  }
   if (by === 'repo')
     return [seed({ key: `repo:${item.repo.toLowerCase()}`, title: item.repo, subtitle: null, current: false, empty: false, order: `1${item.repo.toLowerCase()}`, preset: { by: 'repo', repo: item.repo } })];
   if (by === 'milestone') {
@@ -242,15 +314,17 @@ function arrange(
   parents: Map<string, string>,
   pulled: ReadonlySet<string>,
   carried: ReadonlySet<string>,
+  /** GitHub#840: rows grouped by their own value — a PR only under the issue `follow` names (`listHosts`' strict) */
+  strict = false,
 ): Row[] {
   const sorted = [...items].sort(sort);
   const row = (item: Item, depth: number, under: string | null): Row => ({ id: `${item.key}@${groupKey}`, item, depth, under, pulled: pulled.has(item.key), carried: carried.has(item.key), projectKeys: [], projectTitles: [] });
   if (!hierarchy) {
     if (!prs) return sorted.map((item) => row(item, 0, null));
-    return nestPrs(sorted, (it) => it, sortSetting, follow).map(({ entry, under }) => row(entry, under ? 1 : 0, under));
+    return nestPrs(sorted, (it) => it, sortSetting, follow, strict).map(({ entry, under }) => row(entry, under ? 1 : 0, under));
   }
   const here = new Map(sorted.map((it) => [it.key, it]));
-  const hosts = prs ? listHosts(sorted, follow) : new Map<string, string>();
+  const hosts = prs ? listHosts(sorted, follow, strict) : new Map<string, string>();
   // a parent link that counts (`validParents`: never a cycle), whose parent is in this group
   const parentOf = (it: Item): string | null => {
     const p = parents.get(it.key);
@@ -424,7 +498,8 @@ export function buildTable(
     }
   }
 
-  if (special) return flatTable(special.kind, special.rows, slices, items.length, prsUnderIssues ? all : null);
+  if (special)
+    return flatTable(special.kind, special.rows, slices, items.length, prsUnderIssues ? all : null, special.kind === 'inbox' ? settings.lists.inbox : settings.lists.done, new Map(projects.map((p) => [p.key, p])), today, compareRepo);
   const sort = itemSorter(settings.sort, projects, [...all]);
   const parents = validParents(all);
   let pull: Pull | null = null;
@@ -460,11 +535,29 @@ export function buildTable(
   /** what is laid out: the picked items plus the carried issues placed by their own value */
   const placed = ownCarried.length ? [...picked, ...ownCarried] : picked;
   const pickedByKey = new Map(placed.map((it) => [it.key, it]));
+  // GitHub#840: grouped by priority every row goes by its own labels — a PR is under the issue `follow` names (the
+  // one reading for the whole table, never re-matched inside a group) only when both land in the same group, as in
+  // 收件箱; so a priority/p0 PR is found under p0 whatever its issue carries. An issue brought along only for its PRs
+  // shows once, at the first place shown holding one of them: the first repository section (the sections' own order)
+  // holding one of its PRs, and there the first group holding one (`groupItems`)
+  const ownValue = settings.groupBy === 'priority';
+  const firstFollower = new Map<string, Item>();
+  if (ownValue) {
+    const own = new Set(ownCarried.map((it) => it.key));
+    for (const it of picked) {
+      const h = follow.get(it.key);
+      if (h === undefined || !own.has(h)) continue;
+      const cur = firstFollower.get(h);
+      if (!cur || compareRepo(it.repo, cur.repo) < 0) firstFollower.set(h, it);
+    }
+  }
   /** whose value decides where an item goes: its own, or the issue it follows (that issue's matched anchor, GitHub#622) */
-  const placedBy = (it: Item) => {
-    const host = follow.get(it.key);
-    return pickedByKey.get(host === undefined ? '' : (carried?.anchor.get(host) ?? host)) ?? it;
-  };
+  const placedBy = ownValue
+    ? (it: Item) => firstFollower.get(it.key) ?? it
+    : (it: Item) => {
+        const host = follow.get(it.key);
+        return pickedByKey.get(host === undefined ? '' : (carried?.anchor.get(host) ?? host)) ?? it;
+      };
   const group = (list: Item[], prefix: string, section: string | null) => groupItems(list, prefix, section, settings, byKey, today, sort, prsUnderIssues, follow, placedBy, compareRepo, parents, pull, carriedKeys);
   /** distinct items shown as pulled rows in these groups */
   const pulledIn = (gs: Group[]) => new Set(gs.flatMap((g) => g.rows.filter((r) => r.pulled).map((r) => r.item.key))).size;
@@ -522,31 +615,64 @@ const repoKey = (repo: string) => `repo:${repo.toLowerCase()}`;
  * GitHub#752: one of the two flat lists as a table, the list's order kept. 最近完成 is one group, every row at the
  * top level; 收件箱 is two titled groups (GitHub#768): 待我处理, then GitHub 通知 (no count on its head), an empty
  * one left out. GitHub#773: with `all` given (PRs under issues on), 收件箱's PRs go under their issues (`inboxNest`).
+ *
+ * GitHub#840: each list has a grouping of its own (`by`). 'parts' (收件箱) / 'none' (最近完成) are the above; 'none'
+ * for 收件箱 is one group. Any other grouping puts every listed row in the group(s) of its OWN value — the table's
+ * `groupsOf`, the groups in the table's order — and 收件箱 then nests exactly as with its two parts, the groups taking
+ * the parts' place (`nestParts`): a PR goes under its issue only within one group, an issue brought along for its PRs
+ * goes once, to the first group holding one of them, and is never placed by its own value.
  */
-function flatTable(kind: SpecialSlice, list: readonly Listed[], slices: Slice[] | null, matchCount: number, all: readonly Item[] | null): Table {
-  const group = (key: string, title: string, rows: readonly FlatRow[]): Group => ({
+function flatTable(
+  kind: SpecialSlice,
+  list: readonly Listed[],
+  slices: Slice[] | null,
+  matchCount: number,
+  all: readonly Item[] | null,
+  by: InboxGroupBy,
+  projects: Map<string, ProjectMeta>,
+  today: string,
+  compareRepo: (a: string, b: string) => number,
+): Table {
+  const group = (key: string, title: string, rows: readonly FlatRow[], preset: GroupPreset = { by: 'none' }): Group => ({
     key,
     title,
     subtitle: null,
     current: false,
     empty: false,
-    preset: { by: 'none' },
+    preset,
     column: null,
     section: null,
     rows: rows.map((f) => {
       const r: Row = { id: `${f.item.key}@${key}`, item: f.item, depth: f.under === null ? 0 : 1, pulled: false, carried: f.carried, under: f.under, projectKeys: [], projectTitles: [] };
       if (f.why !== null && f.why !== 'pending') r.why = f.why;
-      if (f.hideLabel !== undefined) r.hideLabel = f.hideLabel;
+      // GitHub#841 / #840: only 待我处理 itself says every row there waits on the human; grouped any other way the
+      // label is the one sign of it on the row, so it stays
+      if (f.hideLabel !== undefined && kind === 'inbox' && by === 'parts') r.hideLabel = f.hideLabel;
       return r;
     }),
   });
+  const plain = (ls: readonly Listed[]): FlatRow[] => ls.map((l) => ({ ...l, carried: false, under: null }));
   let groups: Group[];
-  if (kind === 'inbox') {
+  if (kind === 'inbox' && by === 'parts') {
     const parts = inboxNest(inboxParts(list), all);
     groups = [];
     if (parts.pending.length) groups.push(group('flat:inbox:pending', zhKey('待我处理'), parts.pending));
     if (parts.notified.length) groups.push({ ...group('flat:inbox:notified', zhKey('GitHub 通知'), parts.notified), countless: true });
-  } else groups = [group('flat:done', zhKey('最近完成'), list.map((l) => ({ ...l, carried: false, under: null })))];
+  } else if (by === 'none' || by === 'parts') {
+    groups = kind === 'inbox' ? [group('flat:inbox:all', zhKey('收件箱'), nestParts([list], all)[0])] : [group('flat:done', zhKey('最近完成'), plain(list))];
+  } else {
+    const seeds = new Map<string, Seed>();
+    const where = list.map((l) => groupsOf(l.item, by, projects, today, seeds));
+    const ordered = [...seeds.values()].sort(seedOrder(by, compareRepo));
+    const at = new Map(ordered.map((sd, i) => [sd.key, i]));
+    const parts: Listed[][] = ordered.map(() => []);
+    list.forEach((l, i) => where[i].forEach((k) => parts[at.get(k)!].push(l)));
+    const laid = kind === 'inbox' ? nestParts(parts, all) : parts.map(plain);
+    groups = ordered.map((sd, i) => {
+      const g = { ...group(`flat:${kind}:${sd.key}`, sd.title, laid[i], sd.preset), subtitle: sd.subtitle, current: sd.current, empty: sd.empty };
+      return sd.color === undefined ? g : { ...g, color: sd.color };
+    });
+  }
   const carriedCount = new Set(groups.flatMap((g) => g.rows.filter((r) => r.carried).map((r) => r.item.key))).size;
   return { groups, repos: null, slices, slice: kind === 'inbox' ? SLICE_INBOX : SLICE_DONE, itemCount: list.length, matchCount, pulledCount: 0, carriedCount, flat: kind };
 }
@@ -579,10 +705,32 @@ export interface FlatRow {
  * `all` null (PRs under issues off): the parts as they are, every row at the top level.
  */
 export function inboxNest(parts: { pending: readonly Listed[]; notified: readonly Listed[] }, all: readonly Item[] | null): { pending: FlatRow[]; notified: FlatRow[] } {
+  const [pending, notified] = nestParts([parts.pending, parts.notified], all);
+  return { pending, notified };
+}
+
+/**
+ * GitHub#773 / #840: 收件箱's rows laid out in `parts` (in order: its two parts, or the groups of a grouping) with every
+ * PR under its issue, by the rules above with "part" for "the other part". A listed item may be in more than one part
+ * (an item in two groups); it heads a row in each. Within a part the blocks go: those holding a 待我处理 row first
+ * (with the two parts every block of a part is alike, so this changes nothing there), then by the latest update of
+ * their listed rows, newest first; in a block the issue comes first, its PRs under it. `all` null: no nesting.
+ */
+export function nestParts(parts: readonly (readonly Listed[])[], all: readonly Item[] | null): FlatRow[][] {
   const plain = (ls: readonly Listed[]): FlatRow[] => ls.map((l) => ({ ...l, carried: false, under: null }));
-  if (all === null) return { pending: plain(parts.pending), notified: plain(parts.notified) };
-  const listed = [...parts.pending, ...parts.notified];
+  const listed: Listed[] = [];
+  const seen = new Set<string>();
+  for (const ls of parts) for (const l of ls) if (!seen.has(l.item.key)) (seen.add(l.item.key), listed.push(l));
   const rank = new Map(listed.map((l, i) => [l.item.key, i]));
+  const tier = (u: readonly FlatRow[]) => (u.some((r) => !r.carried && r.why === 'pending') ? 0 : 1);
+  const time = (u: readonly FlatRow[]) => u.filter((r) => !r.carried).reduce((m, r) => (r.item.updatedAt > m ? r.item.updatedAt : m), '');
+  const first = (u: readonly FlatRow[]) => Math.min(...u.filter((r) => !r.carried).map((r) => rank.get(r.item.key)!));
+  const arrangeUnits = (units: FlatRow[][]): FlatRow[] =>
+    units
+      .map((u) => ({ u, p: tier(u), t: time(u), f: first(u) }))
+      .sort((a, b) => (a.p !== b.p ? a.p - b.p : a.t !== b.t ? (a.t > b.t ? -1 : 1) : a.f - b.f))
+      .flatMap((x) => x.u);
+  if (all === null) return parts.map((ls) => arrangeUnits(plain(ls).map((r) => [r])));
   // the listed items in 收件箱's order; anything else (an issue that may be brought along) after them, newest first
   const order = (a: Item, b: Item) => {
     const ra = rank.get(a.key) ?? Infinity;
@@ -594,20 +742,21 @@ export function inboxNest(parts: { pending: readonly Listed[]; notified: readonl
   const carry = carryIssues({ shown: items, matched: new Set(items.map((it) => it.key)), all, order, canHost: () => true, repo: null });
   // the one reading of 收件箱: every listed PR -> the issue it is shown with — a listed issue (the app's own rule,
   // `prFollow`, over the whole list in its order) or, failing that, the issue brought along (`carryIssues`). Each
-  // part nests strictly by this map: a PR whose issue sits in the other part stays on its own, never re-hosted
+  // part nests strictly by this map: a PR whose issue sits in another part stays on its own, never re-hosted
   const host = new Map(prFollow([...items].sort(order), () => true));
   for (const [pr, issue] of carry.hosts) host.set(pr, issue);
   const byKey = new Map(all.map((it) => [it.key, it]));
-  const inPending = new Set(parts.pending.map((l) => l.item.key));
-  /** carried issue -> the part it goes to: that of its first PR in 收件箱's order */
-  const home = new Map<string, 'pending' | 'notified'>();
-  for (const it of items) {
-    const h = carry.hosts.get(it.key);
-    if (h !== undefined && !home.has(h)) home.set(h, inPending.has(it.key) ? 'pending' : 'notified');
-  }
-  const part = (name: 'pending' | 'notified', ls: readonly Listed[]): FlatRow[] => {
+  /** carried issue -> the part it goes to: the first part (in order) holding one of its PRs */
+  const home = new Map<string, number>();
+  parts.forEach((ls, i) => {
+    for (const l of ls) {
+      const h = carry.hosts.get(l.item.key);
+      if (h !== undefined && !home.has(h)) home.set(h, i);
+    }
+  });
+  return parts.map((ls, i) => {
     const here = new Set(ls.map((l) => l.item.key));
-    const brought = [...home].filter(([, p]) => p === name).map(([k]) => byKey.get(k)).filter((it): it is Item => it !== undefined);
+    const brought = [...home].filter(([, p]) => p === i).map(([k]) => byKey.get(k)).filter((it): it is Item => it !== undefined);
     const heads = new Set([...here, ...brought.map((it) => it.key)]);
     /** this part's PR -> its issue, when that issue heads a row in this very part */
     const under = new Map<string, string>();
@@ -624,18 +773,11 @@ export function inboxNest(parts: { pending: readonly Listed[]; notified: readonl
       head,
       ...[...(guests.get(head.item.key) ?? [])].sort((a, b) => PR_ORDER(a.item, b.item)).map((l) => ({ ...l, carried: false, under: head.item.key })),
     ];
-    const units = [
+    return arrangeUnits([
       ...ls.filter((l) => !under.has(l.item.key)).map((l) => unit({ ...l, carried: false, under: null })),
       ...brought.map((it) => unit({ item: it, why: null, carried: true, under: null })),
-    ];
-    const time = (u: FlatRow[]) => u.filter((r) => !r.carried).reduce((m, r) => (r.item.updatedAt > m ? r.item.updatedAt : m), '');
-    const first = (u: FlatRow[]) => Math.min(...u.filter((r) => !r.carried).map((r) => rank.get(r.item.key)!));
-    return units
-      .map((u) => ({ u, t: time(u), f: first(u) }))
-      .sort((a, b) => (a.t !== b.t ? (a.t > b.t ? -1 : 1) : a.f - b.f))
-      .flatMap((x) => x.u);
-  };
-  return { pending: part('pending', parts.pending), notified: part('notified', parts.notified) };
+    ]);
+  });
 }
 
 /** Group `items` by the table's grouping and arrange each group; `prefix` keeps group keys apart across repositories. */
@@ -657,7 +799,7 @@ function groupItems(
 ): Group[] {
   const lay = (list: Item[], key: string) => {
     const w = withPulled(list, pull);
-    return arrange(w.items, key, settings.sort, sort, settings.hierarchy, prs, follow, parents, w.pulled, carried);
+    return arrange(w.items, key, settings.sort, sort, settings.hierarchy, prs, follow, parents, w.pulled, carried, settings.groupBy === 'priority');
   };
   if (settings.groupBy === 'none') {
     const key = `${prefix}all`;
@@ -668,15 +810,30 @@ function groupItems(
   const scoped = (rows: Row[], column: string | null): Row[] =>
     !mode || !column ? rows : rows.map((r) => ({ ...r, ...dragScope(r.item, column, mode, byKey, placedBy(r.item) !== r.item) }));
   const seeds = new Map<string, Seed>();
-  for (const it of items) for (const g of groupsOf(placedBy(it), settings.groupBy, byKey, today, seeds)) seeds.get(g)!.items.push(it);
+  if (settings.groupBy === 'priority') {
+    // GitHub#840: every row by its own value; an issue brought along only for its PRs (`carried` and placed here)
+    // into the first group holding one of them, by its own value only when none of them is in this list
+    const at = new Map<string, string[]>();
+    const brought: Item[] = [];
+    for (const it of items) {
+      if (carried.has(it.key)) brought.push(it);
+      else at.set(it.key, groupsOf(it, settings.groupBy, byKey, today, seeds));
+    }
+    const order = seedOrder(settings.groupBy, compareRepo);
+    for (const c of brought) {
+      const theirs = [...new Set(items.filter((it) => follow.get(it.key) === c.key).flatMap((it) => at.get(it.key) ?? []))].map((k) => seeds.get(k)!);
+      at.set(c.key, theirs.length ? [theirs.sort(order)[0].key] : groupsOf(c, settings.groupBy, byKey, today, seeds));
+    }
+    for (const it of items) for (const g of at.get(it.key)!) seeds.get(g)!.items.push(it);
+  } else for (const it of items) for (const g of groupsOf(placedBy(it), settings.groupBy, byKey, today, seeds)) seeds.get(g)!.items.push(it);
   return [...seeds.values()]
     .filter((s) => s.items.length > 0)
-    // grouped by repository: the saved repository order (GitHub#304); every other grouping by its own order
-    .sort(settings.groupBy === 'repo' ? (a, b) => compareRepo(a.title, b.title) : (a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.key < b.key ? -1 : 1))
+    .sort(seedOrder(settings.groupBy, compareRepo))
     .map((s) => {
       const key = `${prefix}${s.key}`;
       const column = groupColumn(settings.groupBy, s.key);
-      return { key, title: s.title, subtitle: s.subtitle, current: s.current, empty: s.empty, preset: s.preset, column, section, rows: scoped(lay(s.items, key), column) };
+      const g: Group = { key, title: s.title, subtitle: s.subtitle, current: s.current, empty: s.empty, preset: s.preset, column, section, rows: scoped(lay(s.items, key), column) };
+      return s.color === undefined ? g : { ...g, color: s.color };
     });
 }
 

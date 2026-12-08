@@ -525,7 +525,7 @@ describe('sync and cache', () => {
   it('invalid view changes are refused whole; settings saved by an older build are read with defaults', async () => {
     const { c } = await loggedIn();
     const before = c.getState().view;
-    c.setView({ table: { groupBy: 'priority' as any } });
+    c.setView({ table: { groupBy: 'size' as any } });
     c.setView({ layout: 'roadmap' as any });
     c.setView({ table: { columns: [] } });
     expect(c.getState().view).toEqual(before);
@@ -564,7 +564,7 @@ describe('sync and cache', () => {
     first.c.setTableFold('status', 'status:Todo', true);
     first.c.setTableFold('status', 'status:Done', true);
     first.c.setTableFold('status', 'status:Todo', false);
-    first.c.setTableFold('priority', 'x', true); // unknown grouping: ignored
+    first.c.setTableFold('size' as any, 'x', true); // unknown grouping: ignored
     first.c.setAutopilotConfirm(false);
     first.c.setAutopilotConfirm('no' as any); // not a boolean: ignored
     const kept = { iteration: ['none'], status: ['status:Done'] };
