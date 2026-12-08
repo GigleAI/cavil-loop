@@ -102,7 +102,7 @@ export function fadedTitle(r: { pulled: boolean; carried: boolean }, inbox = fal
   return lines.length ? lines.join('\n') : undefined;
 }
 
-/** `hideLabel`: a label the labels cell leaves out (GitHub#841: 收件箱's 待我处理 already says it); the editor still lists it */
+/** `hideLabel`: a label the labels cell leaves out (GitHub#841 / #850: the 收件箱 row is listed because of it); the editor still lists it */
 function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item: Item; all: Item[]; now: number; dark: boolean; hideLabel?: string }) {
   switch (col) {
     case 'assignees':

@@ -294,23 +294,75 @@ describe('GitHub#840: 收件箱 grouped by priority — every row by its own val
   });
 });
 
-describe('GitHub#840 × GitHub#841: the pending label left out of the labels cell only in 待我处理 itself', () => {
-  it('two parts: 待我处理\'s rows leave it out; grouped by priority / not grouped, every row keeps it (no group says it then)', () => {
-    const a = item(R, 1, { author: ME, labels: [lab('priority/p0'), HUMAN], updatedAt: at(20) });
-    const n = item(R, 2, { author: ME, labels: [lab('priority/p0')], updatedAt: at(21) });
-    const hide = (t: ReturnType<typeof buildTable>) => t.groups.flatMap((g) => g.rows.map((r) => [g.key, r.item.number, r.hideLabel ?? null]));
-    expect(hide(inbox([a, n], [th(n.key)], 'parts'))).toEqual([
-      ['flat:inbox:pending', 1, 'pending/human'],
-      ['flat:inbox:notified', 2, null],
+describe('GitHub#850: the pending label left out of its row\'s labels cell in every grouping of 收件箱 (GitHub#841 was only 待我处理)', () => {
+  // 「只看我的」 on (author or assignee me), so someone else's issue is only brought along for its PR
+  const MINE = { ...DEFAULT_MINE_FILTER, on: true };
+  const inboxMine = (all: Item[], threads: InboxThread[], by: TableSettings['lists']['inbox'], name: (repo: string) => string = human) =>
+    buildTable(all, [], T({ slice: SLICE_INBOX, lists: { ...DEFAULT_LISTS, inbox: by } }), TODAY, true, [], all, [], false, { kind: 'inbox', rows: inboxList(all, threads, MINE, ME, name) });
+  /** each group: [key, [number, depth, under number | null, carried, why, hideLabel]] */
+  const hidden = (t: ReturnType<typeof buildTable>) =>
+    t.groups.map((g) => [g.key, g.rows.map((r) => [r.item.number, r.depth, r.under === null ? null : Number(r.under.split('#')[1]), r.carried, r.why ?? null, r.hideLabel ?? null])]);
+
+  // all in priority/p0:
+  //   #1  mine, pending                                   → listed for the label
+  //   #3  mine, notified; #10 my pending PR linked to it  → a pending PR under a notified issue
+  //   #4  alice's issue carrying the pending label, not assigned to me; #11 my notified PR linked to it → #4 only brought along
+  //   #2  mine, notified
+  const P0 = lab('priority/p0');
+  const one = item(R, 1, { author: ME, labels: [P0, HUMAN], updatedAt: at(10) });
+  const pr10 = item(R, 10, { kind: 'pr', author: ME, labels: [P0, HUMAN], updatedAt: at(12) });
+  const three = item(R, 3, { author: ME, labels: [P0], linkedPrs: linked([pr10]), updatedAt: at(11) });
+  const pr11 = item(R, 11, { kind: 'pr', author: ME, labels: [P0], updatedAt: at(21) });
+  const four = item(R, 4, { author: 'alice', labels: [P0, HUMAN], linkedPrs: linked([pr11]), updatedAt: at(27) });
+  const two = item(R, 2, { author: ME, labels: [P0], updatedAt: at(20) });
+  const all = [one, pr10, three, pr11, four, two];
+  const threads = [th(three.key, 'mention'), th(pr11.key, 'review_requested'), th(two.key, 'mention')];
+
+  it('grouped by priority: the pending rows (an issue, a PR under a notified issue) leave it out; the notified rows and the brought-along issue carrying it keep it, with their reason / tag; pending blocks first', () => {
+    expect(hidden(inboxMine(all, threads, 'priority'))).toEqual([
+      [
+        'flat:inbox:priority:priority/p0',
+        [
+          // blocks holding a pending row first, newest first: #3's (its PR #10, 12th) then #1 (10th)
+          [3, 0, null, false, 'mention', null],
+          [10, 1, 3, false, null, 'pending/human'],
+          [1, 0, null, false, null, 'pending/human'],
+          // then the notified-only blocks: #4 brought along for #11 (21st; #4's own 27th does not count), then #2 (20th)
+          [4, 0, null, true, null, null],
+          [11, 1, 4, false, 'review_requested', null],
+          [2, 0, null, false, 'mention', null],
+        ],
+      ],
     ]);
-    expect(hide(inbox([a, n], [th(n.key)], 'priority'))).toEqual([
-      ['flat:inbox:priority:priority/p0', 1, null],
-      ['flat:inbox:priority:priority/p0', 2, null],
-    ]);
-    expect(hide(inbox([a, n], [th(n.key)], 'none'))).toEqual([
-      ['flat:inbox:all', 1, null],
-      ['flat:inbox:all', 2, null],
-    ]);
+    // the brought-along issue does carry the label, and is not listed itself (not mine)
+    expect(four.labels.map((l) => l.name)).toContain('pending/human');
+  });
+
+  it('every grouping of 收件箱 marks exactly the rows listed for the label: #1 and #10, nothing else', () => {
+    for (const by of ['parts', 'none', 'priority', 'repo', 'iteration', 'status', 'milestone'] as const) {
+      const t = inboxMine(all, threads, by);
+      const marked = t.groups.flatMap((g) => g.rows.filter((r) => r.hideLabel !== undefined).map((r) => [r.item.number, r.hideLabel]));
+      expect(marked.sort((x, y) => Number(x[0]) - Number(y[0])), by).toEqual([
+        [1, 'pending/human'],
+        [10, 'pending/human'],
+      ]);
+      // and the brought-along #4 is there, unmarked, wherever #11 sits under it
+      expect(t.groups.flatMap((g) => g.rows).filter((r) => r.item.number === 4).map((r) => [r.carried, r.hideLabel ?? null]), by).toEqual([[true, null]]);
+    }
+  });
+
+  it('a renamed pending label: the label as the item carries it is left out, grouped by priority too', () => {
+    const x = item(S, 5, { author: ME, labels: [lab('priority/p1'), lab('Needs-Me')], updatedAt: at(20) });
+    const t = inboxMine([x], [], 'priority', (repo) => (repo === S ? 'needs-me ' : 'pending/human'));
+    expect(hidden(t)).toEqual([['flat:inbox:priority:priority/p1', [[5, 0, null, false, null, 'needs-me ']]]]);
+  });
+
+  it('最近完成, grouped any way, marks nothing', () => {
+    const d = item(R, 9, { author: ME, kind: 'pr', state: 'merged', labels: [P0, HUMAN], updatedAt: '2026-11-27T00:00:00Z' });
+    for (const by of ['none', 'priority'] as const) {
+      const t = buildTable([d], [], T({ slice: SLICE_DONE, lists: { ...DEFAULT_LISTS, done: by } }), TODAY, true, [], [d], [], false, { kind: 'done', rows: doneList([d], 7, NOW, MINE, ME).rows });
+      expect(t.groups.flatMap((g) => g.rows.map((r) => [r.item.number, r.hideLabel ?? null])), by).toEqual([[9, null]]);
+    }
   });
 });
 

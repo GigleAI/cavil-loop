@@ -44,7 +44,7 @@ export interface Row {
   projectTitles: string[];
   /** GitHub#752, 「收件箱」: a row there because of a GitHub notification — its reason; absent otherwise */
   why?: string;
-  /** GitHub#841, 「收件箱」's 待我处理: the pending label its labels cell leaves out (`Listed.hideLabel`); absent otherwise */
+  /** GitHub#841 / #850, 「收件箱」 (any grouping): the pending label its labels cell leaves out (`Listed.hideLabel`); absent otherwise */
   hideLabel?: string;
 }
 
@@ -645,9 +645,9 @@ function flatTable(
     rows: rows.map((f) => {
       const r: Row = { id: `${f.item.key}@${key}`, item: f.item, depth: f.under === null ? 0 : 1, pulled: false, carried: f.carried, under: f.under, projectKeys: [], projectTitles: [] };
       if (f.why !== null && f.why !== 'pending') r.why = f.why;
-      // GitHub#841 / #840: only 待我处理 itself says every row there waits on the human; grouped any other way the
-      // label is the one sign of it on the row, so it stays
-      if (f.hideLabel !== undefined && kind === 'inbox' && by === 'parts') r.hideLabel = f.hideLabel;
+      // GitHub#841 / #850: a row listed for the pending label leaves that label out of its cell in every grouping of
+      // 收件箱 — the row is there because of it, and a notified row has its reason, a brought-along issue its tag
+      if (f.hideLabel !== undefined) r.hideLabel = f.hideLabel;
       return r;
     }),
   });
