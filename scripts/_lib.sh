@@ -5455,11 +5455,31 @@ pr_conflict_reread_fail() {   # <state_file> <pr> <cap> <pr_conflict_reread 的�
     return 1
 }
 
+# 决定交回、评论已发、标签没改完，之后又判成不冲突（主干动了、改投了干净的分支）：不再交回。
+# daemon 摘过 pending/human 的（ph_removed）先把它加回去，加之前同样现读核对（PR 挂着忙碌标签 =
+# 人已另作安排，不动、不记）。返回 0 = 可以记成干净；1 = 本轮没做成，留着记录下轮再来。
+pr_conflict_restore_human() {   # <state_file> <pr> <head> <base> <same|fork> <cap>
+    local st_removed rc=0
+    st_removed=$(jq -r --arg p "$2" '.pr_conflict[$p].ph_removed // ""' "$1")
+    if [ "$st_removed" = "$3" ]; then
+        pr_conflict_reread "$2" "$3" "$4" "$5" removed || rc=$?
+        pr_conflict_reread_fail "$1" "$2" "$6" "$rc" || return 1
+        if [ -z "$PRC_HAS_HUMAN" ]; then
+            run_gh "放回 $LABEL_PENDING_HUMAN (PR #$2 已不冲突)" \
+                gh_write api -X POST "repos/$REPO/issues/$2/labels" -f "labels[]=$LABEL_PENDING_HUMAN" || return 1
+            PR_CONFLICT_ACTED=1
+        fi
+        log "PR #$2: 决定交回之后已不冲突（目标 $4），不再交回，$LABEL_PENDING_HUMAN 已放回"
+    fi
+    pr_conflict_state_set "$1" "$2" 'del(.flip_pending, .flip_key, .ph_removed)'
+    return 0
+}
+
 # 每轮调一次。返回 0；真动了 GitHub（发评论 / 翻标签）时把 PR_CONFLICT_ACTED 置 1。
 pending_human_conflict_tick() {
     local state_file="$1" pages rows bases tips
     local num head base fork tip key st_key st_done st_acted pr_json verdict
-    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip existing mode rc st_wait st_removed removed
+    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_removed removed
     PR_CONFLICT_ACTED=0
     [ "${PENDING_HUMAN_CONFLICT_CHECK:-true}" = "true" ] || return 0
     # 默认 0 = 不自动交回，要 agent 解冲突由维护者改标签（GitHub#837）。不交回时这一段对 GitHub
@@ -5534,16 +5554,25 @@ pending_human_conflict_tick() {
             continue
         fi
 
-        # 这个提交已经决定交回、评论已发（只差改标签）：不再重判，直接去补
+        # 这个提交已经决定交回、评论已发（只差改标签）：决定所依据的那一对（目标分支名 + 它的
+        # 提交 + PR 提交）没变就不再重判，直接去补；变了（主干又动了、改投了别的分支）先按新的一对重判
         st_flip=$(jq -r --arg p "$num" '.pr_conflict[$p].flip_pending // ""' "$state_file")
-        if [ "$st_flip" = "$head" ]; then verdict=conflict
+        st_flip_key=$(jq -r --arg p "$num" '.pr_conflict[$p].flip_key // ""' "$state_file")
+        if [ "$st_flip" = "$head" ] && [ "$st_flip_key" = "$base $key" ]; then verdict=conflict
         else verdict=$(pr_conflict_verdict "$num" "$base" "$tip" "$head"); fi
         case "$verdict" in
             clean)
+                if [ "$st_flip" = "$head" ]; then
+                    # 决定交回之后它不冲突了（例如改投了干净的分支）：不再交回。pending/human 可能
+                    # 已被 daemon 摘掉，先放回去（同样先现读核对，挂着忙碌标签就尊重人的安排不动），
+                    # 放回成功才记干净；没成功留着记录，下轮再来
+                    pr_conflict_restore_human "$state_file" "$num" "$head" "$base" "$fork" "$cap" || continue
+                fi
                 pr_conflict_state_set "$state_file" "$num" '.done = "clean"'
                 log_debug "PR #$num: 与 $base 无冲突（${tip:0:7} + ${head:0:7}）"
                 continue ;;
-            conflict) ;;
+            conflict)
+                [ "$st_flip" = "$head" ] && pr_conflict_state_set "$state_file" "$num" ".flip_key = \"$base $key\"" ;;
             *) pr_conflict_bump_tries "$state_file" "$num" "$cap" "判不出能否与 $base 合并"; continue ;;
         esac
 
@@ -5617,7 +5646,7 @@ pending_human_conflict_tick() {
                 continue    # 下轮重来；评论没发出去之前不改标签
             fi
             PR_CONFLICT_ACTED=1
-            pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\""
+            pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\" | .flip_key = \"$base $key\""
             # 发评论和改标签之间也会有人动它（例如维护者刚把它改成等复审）：改标签前再核对一次
             rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" "$removed" || rc=$?
             if [ "$rc" != 0 ]; then
@@ -5626,17 +5655,31 @@ pending_human_conflict_tick() {
             fi
         fi
 
-        # 改标签：先摘 pending/human，成功后记下「是 daemon 摘的」（下轮它不在也认得这个 PR、
-        # 核对时不当成被人改了），再加派工标签。任一步失败都留着「标签待补」，下轮核对后从断点接着做。
+        # 改标签分两步写，每一步之前都现读核对（pr_conflict_reread），任一步停下都能从断点接着做：
+        #   ① 摘 pending/human。发请求之前先记下「daemon 要摘它」（ph_removed）：请求失败、响应丢了、
+        #      进程在这之后被杀，下一轮这个 PR 没有 pending/human 也仍是候选，核对时不当成被人改了。
+        #      请求报错时再现读一次：pending/human 确实还在 = 没摘成，撤掉这条记录；读不到就留着（结果未知）。
+        #   ② 再现读核对一次（摘完之后人可能立刻改了标签，例如加上等复审），通过才加派工标签。
         # 现读时挂着 pending/human 就摘（包括 daemon 摘过、又被人加回来的），免得最后两个标签同时在。
         ret_label=$(pr_conflict_return_label "$(pr_to_issue_num "$num" "$PRC_HEAD_REF" "$PRC_BODY")" "$state_file")
         if [ -n "$PRC_HAS_HUMAN" ]; then
+            pr_conflict_state_set "$state_file" "$num" ".ph_removed = \"$head\""
             if ! run_gh "摘掉 $LABEL_PENDING_HUMAN (PR #$num 与 $base 冲突)" \
                 gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$(printf '%s' "$LABEL_PENDING_HUMAN" | jq -sRr @uri)"; then
+                rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" removed || rc=$?
+                if [ "$rc" = 0 ] && [ -n "$PRC_HAS_HUMAN" ]; then
+                    pr_conflict_state_set "$state_file" "$num" 'del(.ph_removed)'
+                fi
+                log "PR #$num: 摘 $LABEL_PENDING_HUMAN 的请求报错（现读结果 ${rc}$( [ "$rc" = 0 ] && [ -z "$PRC_HAS_HUMAN" ] && echo "，标签其实已经摘掉" )），下轮核对后接着做"
                 continue
             fi
             PR_CONFLICT_ACTED=1
-            pr_conflict_state_set "$state_file" "$num" ".ph_removed = \"$head\""
+            rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" removed || rc=$?
+            if [ "$rc" != 0 ]; then
+                log "PR #$num: 已摘 ${LABEL_PENDING_HUMAN}，但加派工标签前核对没过（结果 ${rc}），不加，下轮再核对"
+                pr_conflict_reread_fail "$state_file" "$num" "$cap" "$rc" || true
+                continue
+            fi
         fi
         if ! run_gh "加上 $ret_label (PR #$num 与 $base 冲突)" \
             gh_write api -X POST "repos/$REPO/issues/$num/labels" -f "labels[]=$ret_label"; then
@@ -5644,7 +5687,7 @@ pending_human_conflict_tick() {
         fi
         PR_CONFLICT_ACTED=1
         log "PR #$num 与 $base 冲突（最近 ${days} 天内有更新）→ 交回 worker：$LABEL_PENDING_HUMAN → $ret_label"
-        pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | .miss = 0 | .wait = 0 | del(.flip_pending, .ph_removed)"
+        pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | .miss = 0 | .wait = 0 | del(.flip_pending, .flip_key, .ph_removed)"
     done
     return 0
 }
