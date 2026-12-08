@@ -34,6 +34,10 @@
 # legitimate limits. The verdict title's ✅ / ❌ is a separate rule and stays mandatory. The hard-rule
 # self-check table in `issue-comment` / `pr-comment` goes in a fold, including the "no hard rules"
 # sentence.
+# Test evidence is a summary (GitHub#859): command, commit, exit code, summary line, failing cases only when red;
+# never the whole log, never a separate log comment or attachment. One sentence, in item 7 of the four copies and
+# in the generic review template's layout paragraph; the round-log instructions no longer use a test log as the
+# attachment example (group 9).
 #
 set -uo pipefail
 # shellcheck source=lib/report.sh
@@ -101,6 +105,9 @@ HR_FOLD='这张表是自审证据，整张放进折叠块'
 DIAGRAM_HEAD='**流程复杂就配图**'
 # GitHub#678：描述问题用白话、先讲具体例子（四份第 13 条 + 通用复审模板评论版式那一段之后）
 PLAIN_HEAD='**描述问题用白话，先讲一个具体例子**'
+# GitHub#859：测试证据只写摘要，不贴整份日志、不单独发日志评论 / 附件（四份第 7 条 + 通用复审模板评论版式那一段；
+# 往返记录说明的附件不再拿测试日志举例）
+SUMMARY_HEAD='**测试证据只写摘要**'
 # 带 / 的短语在 sed 里要转义，grep 前还原
 unesc() { sed 's#\\/#/#g' <<<"$1"; }
 PLAN_HEAD='**方案评论版式（外面只放要人看的，其余折叠）**'
@@ -263,6 +270,32 @@ check_prompts() {
         elif [ -n "$ref_plain" ] && [ "$t" != "$ref_plain" ]; then echo "review（无项目增量）: 「描述问题用白话」和 worker 不一致"; fi
         grep -A1 -F -- "$REVIEW_HEAD" "$f" | tail -1 | grep -qF -- "$PLAIN_HEAD" \
             || echo "review（无项目增量）: 「描述问题用白话」没紧跟第 3 步评论版式那一段"
+    fi
+
+    # 9. GitHub#859：测试证据只写摘要——四份成品第 7 条里、没有项目增量的复审模板评论版式那一段里，
+    #    都是同一句；它说清摘要写什么、不贴整份日志、不单独发成评论或附件；往返记录说明不再拿测试日志当附件例子
+    local ref_sum="" s
+    for name in "${ALL[@]}" review-bare; do
+        f="$TMP/composed-$name.md"; [ -s "$f" ] || continue
+        s=$(grep -o -- "$(sed 's/[][\.*^$/]/\\&/g' <<<"$SUMMARY_HEAD")[^。]*。" "$f" | sort -u)
+        if [ -z "$s" ]; then echo "$name: 没有「测试证据只写摘要」"; continue; fi
+        [ "$(wc -l <<<"$s")" -eq 1 ] || { echo "$name: 「测试证据只写摘要」有不同写法"; continue; }
+        for w in '在哪个提交上跑' '退出码' '汇总行' '只摘失败的用例名和报错' '不贴整份日志' '不把日志单独发成评论或附件' '完整日志留在本机'; do
+            grep -qF -- "$w" <<<"$s" || echo "$name: 「测试证据只写摘要」缺「$w」"
+        done
+        if [ -z "$ref_sum" ]; then ref_sum="$s"; elif [ "$s" != "$ref_sum" ]; then echo "$name: 「测试证据只写摘要」和 ${ALL[0]} 不一致"; fi
+        if [ "$name" = review-bare ]; then
+            texts "$REVIEW_HEAD" "$f" | grep -qF -- "$SUMMARY_HEAD" || echo "review（无项目增量）: 「测试证据只写摘要」不在第 3 步评论版式那一段"
+        else
+            grep -F -- "7. $FOLD_HEAD" "$f" | grep -qF -- "$SUMMARY_HEAD" || echo "$name: 「测试证据只写摘要」不在第 7 条里"
+        fi
+    done
+    s=$(round_log_prompt_section issue-comment 2>/dev/null)
+    if [ -z "$s" ]; then echo "往返记录说明：拼不出"
+    else
+        grep -qF '完整测试日志' <<<"$s" && echo "往返记录说明：还拿完整测试日志当附件例子"
+        grep -qF '测试和命令的输出不算这类原文' <<<"$s" || echo "往返记录说明：没写测试输出不发附件"
+        grep -qF '「测试证据只写摘要」' <<<"$s" || echo "往返记录说明：没指向「测试证据只写摘要」"
     fi
 }
 
