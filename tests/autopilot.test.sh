@@ -426,7 +426,7 @@ Closes #7" "$H1" "pending/merge,autopilot"
     chk "有冲突 → 交回 worker" "$(merged 8)/$(has_label 8 pending/agent)" "0/yes"
     fresh; happy; mkpr 8 feature/issue-7 "Refs #7" "$H1" "pending/merge,autopilot" example/ap true dirty
     tick
-    chk "只有合并状态说冲突（dirty）→ 也交回 worker" "$(merged 8)/$(has_label 8 pending/agent)" "0/yes"
+    chk "可合并为真、状态却是 dirty（两个信号矛盾）→ 判不了：不合并、不写（GitHub#846）" "$(merged 8)/$(writes)" "0/0"
     fresh; happy; mkpr 8 feature/issue-7 "Refs #7" "$H1" "pending/merge,autopilot" example/ap null unknown
     tick
     chk "GitHub 还在算能否合并 → 等，不写" "$(merged 8)/$(writes)" "0/0"

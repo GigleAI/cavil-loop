@@ -6371,9 +6371,11 @@ autopilot_review_evidence() {   # <PR> <提交> <派复审时间> [已读的评�
 # 提交上的自动检查（check runs + 老式 commit status）。
 # AUTOPILOT_CHECKS = pass / none（一个检查都没有）/ pending / fail / error（读不到），
 # AUTOPILOT_CHECKS_DETAIL = 没过 / 没跑完的检查名
+# AUTOPILOT_CHECKS_FAILKEY = 没过的检查的身份（GitHub#846）：检查运行按运行编号、提交状态按状态编号 + 名称，排好序的
+#   一行 JSON。显示名可以重名（两个工作流都叫 test），交回 worker 的写前核对比的是它，不是 DETAIL
 autopilot_checks() {   # <提交>
     local sha="$1" runs st out
-    AUTOPILOT_CHECKS=error; AUTOPILOT_CHECKS_DETAIL=""
+    AUTOPILOT_CHECKS=error; AUTOPILOT_CHECKS_DETAIL=""; AUTOPILOT_CHECKS_FAILKEY=""
     runs=$(mktemp); st=$(mktemp)
     if ! gh api --paginate --slurp "repos/$REPO/commits/$sha/check-runs" > "$runs" 2>/dev/null \
        || ! gh api "repos/$REPO/commits/$sha/status" > "$st" 2>/dev/null; then
@@ -6387,7 +6389,12 @@ autopilot_checks() {   # <提交>
                    | .name ]
            + [ $ss[] | select(.state == "failure" or .state == "error") | .context ]) as $bad
         | ([ $cr[] | select(.status != "completed") | .name ] + [ $ss[] | select(.state == "pending") | .context ]) as $wait
-        | if ($bad | length) > 0 then "fail\t\($bad | join(", "))"
+        | ([ $cr[] | select(.status == "completed"
+                            and ((.conclusion // "") as $c | ["success", "neutral", "skipped"] | index($c) | not))
+                   | {t: "run", id} ]
+           + [ $ss[] | select(.state == "failure" or .state == "error") | {t: "status", id, c: .context} ]
+           | sort_by(.t, .id) | tojson) as $badkey
+        | if ($bad | length) > 0 then "fail\t\($badkey)\t\($bad | join(", "))"
           elif ($wait | length) > 0 then "pending\t\($wait | join(", "))"
           elif (($cr | length) + ($ss | length)) == 0 then "none\t"
           else "pass\t" end' 2>/dev/null) || out=""
@@ -6395,6 +6402,10 @@ autopilot_checks() {   # <提交>
     [ -n "$out" ] || return 0
     AUTOPILOT_CHECKS="${out%%$'\t'*}"
     AUTOPILOT_CHECKS_DETAIL="${out#*$'\t'}"
+    if [ "$AUTOPILOT_CHECKS" = fail ]; then
+        AUTOPILOT_CHECKS_FAILKEY="${AUTOPILOT_CHECKS_DETAIL%%$'\t'*}"
+        AUTOPILOT_CHECKS_DETAIL="${AUTOPILOT_CHECKS_DETAIL#*$'\t'}"
+    fi
 }
 
 autopilot_daemon_sig() { printf '<sub>cavil-loop daemon @ %s 自动留言</sub>' "$(hostname -s 2>/dev/null || hostname)"; }
@@ -6686,20 +6697,43 @@ autopilot_halt_dequeue() {   # <PR>
     log "托管：PR #$pr 上挂着 ${LABEL_PENDING_HUMAN}（已被叫停）→ 不合并，摘掉 $LABEL_PENDING_MERGE"
 }
 
+# 这次交回 worker 依据的全部内容（GitHub#846）：许可判定刚算出的结论、原因全文、条目、提交、分支、来源仓库、目标分支、
+# 父 issue、本机复审记录、失败检查的身份。交回的两次写入之前各重判一次，这一行必须一字不差
+autopilot_worker_basis() {
+    jq -cn --arg v "$AP_V" --arg why "$AP_REASON" --arg n "$AP_N" --arg kind "$AP_KIND" --arg wn "$AP_WN" \
+        --arg head "$AP_HEAD" --arg base "$AP_BASE" --arg ref "$AP_REF" --arg repo "$AP_HEAD_REPO" --arg parent "$AP_PARENT" \
+        --arg rh "$AP_RH" --arg rb "$AP_RB" --arg rat "$AP_RAT" --arg fails "$AP_CHECKS_FAILKEY" \
+        '{v: $v, why: $why, n: $n, kind: $kind, wn: $wn, head: $head, base: $base, ref: $ref, repo: $repo,
+          parent: $parent, rh: $rh, rb: $rb, rat: $rat, fails: $fails}' 2>/dev/null
+}
+
 # 交回 worker 修（检查没过、冲突）。打回次数单独计，上限沿用复审轮数上限 REVIEW_MAX_ROUNDS。
+# 调用时 AP_* 是触发这次交回的那次许可判定的结果。发说明前、改标签前各把许可判定原样重跑一次，依据
+# （autopilot_worker_basis）和触发时一字不差才写；变了或读不全就停下、不记打回次数，下轮按现状重判（GitHub#846）。
+# 说明发出之后、标签改成之前中断的处理不在这里（GitHub#847）
 autopilot_to_worker() {   # <state_file> <PR> <issue 编号> <原因>
-    local sf="$1" pr="$2" issue_n="$3" reason="$4" bounces cap label body
+    local sf="$1" pr="$2" issue_n="$3" reason="$4" bounces cap label body basis
+    basis=$(autopilot_worker_basis)
     bounces=$(autopilot_state_get "$sf" '.prs[$p].bounces // 0' --arg p "$pr"); bounces="${bounces:-0}"
     cap="${REVIEW_MAX_ROUNDS:-6}"
     if [ "$bounces" -ge "$cap" ] 2>/dev/null; then
         autopilot_to_human "$sf" "$pr" bounce-cap worker "合并前检查已经打回 worker $bounces 次（上限 ${cap}），这次仍没过：$reason"
         return 0
     fi
+    if [ -z "$basis" ]; then log "托管：PR #$pr 拼不出交回依据，本轮不写"; return 0; fi
+    autopilot_permit "$sf" "$pr"
+    if [ "$(autopilot_worker_basis)" != "$basis" ]; then
+        log "托管：PR #$pr 交回 worker 之前重判有变化（${AP_V}${AP_REASON:+：$AP_REASON}），本轮不写"; return 0
+    fi
     label=$(pr_conflict_return_label "$issue_n" "$sf")
     body="$(printf '## ❌ 托管：合并前检查没过，已交回 worker\n\n**原因**：%s\n\n**给 worker**：修好后照常推送，并把 PR 交回复审（`%s`）；复审通过后 daemon 会重新检查再合并。这是第 %s 次打回，上限 %s 次。\n\n%s' \
         "$reason" "$LABEL_PENDING_REVIEW" "$((bounces + 1))" "$cap" "$(autopilot_daemon_sig)")"
     run_gh "托管打回评论 (PR #$pr)" gh_write api -X POST "repos/$REPO/issues/$pr/comments" -f "body=$body" || return 0
     AUTOPILOT_ACTED=1
+    autopilot_permit "$sf" "$pr"
+    if [ "$(autopilot_worker_basis)" != "$basis" ]; then
+        log "托管：PR #$pr 交回说明发出后重判有变化（${AP_V}${AP_REASON:+：$AP_REASON}），本轮不改标签"; return 0
+    fi
     run_gh "label 翻转 (托管 PR #$pr → $label)" \
         gh_label_flip "$pr" --add "$label" --remove "$LABEL_PENDING_MERGE" || return 0
     autopilot_state_set "$sf" '.prs[$p] = ((.prs[$p] // {}) | .bounces = ((.bounces // 0) + 1) | del(.unknown, .checks_pending_since))' \
@@ -7129,11 +7163,25 @@ autopilot_lessons_pick() {   # <提交>
     return 0
 }
 
-# 与目标分支冲突没有：GitHub 两个信号任一说冲突就算冲突（mergeable=false 或 mergeable_state=dirty），
-# mergeable=null 是还在算。输出 ok / conflict / computing
+# 与目标分支冲突没有（GitHub#846）。只认 GitHub 文档列出的状态词组合，每个（可合并字段，状态词）组合只落在一种结论：
+#   conflict   可合并为 false（状态词任意）；或可合并为空值、状态 dirty
+#   computing  可合并为空值，状态是 dirty 以外的已知词（含 unknown：GitHub 正在算）
+#   ok         可合并为 true，状态是 clean / unstable / blocked / behind / has_hooks / draft
+#   unknown    其余一切：true + dirty（两个信号矛盾）、true + unknown、空字符串、没见过的词、缺字段、类型不对
+# 只有 ok 能走到合并；unknown 按「判不了」计数，连续到上限交人
 autopilot_conflict_verdict() {   # <PR JSON>
-    printf '%s' "$1" | jq -r 'if .mergeable == false or .mergeable_state == "dirty" then "conflict"
-                              elif .mergeable == null then "computing" else "ok" end' 2>/dev/null || echo computing
+    printf '%s' "$1" | jq -r '
+        ["clean", "dirty", "unstable", "blocked", "behind", "has_hooks", "draft", "unknown"] as $known
+        | (.mergeable) as $m | (.mergeable_state) as $s
+        | if type != "object" or (has("mergeable") | not) then "unknown"
+          elif $m == true and $s == "dirty" then "unknown"
+          elif $m == false then "conflict"
+          elif ($m | type) != "boolean" and $m != null then "unknown"
+          elif $m == null and $s == "dirty" then "conflict"
+          elif $m == null and ($s | type) == "string" and ($known | index($s)) != null then "computing"
+          elif $m == true and ($s | type) == "string"
+               and (["clean", "unstable", "blocked", "behind", "has_hooks", "draft"] | index($s)) != null then "ok"
+          else "unknown" end' 2>/dev/null || echo unknown
 }
 
 # ── 合并许可：一个纯判断函数，两次调用（GitHub#114 复审第 2 轮）──
@@ -7165,7 +7213,7 @@ autopilot_permit() {   # <state_file> <PR 编号>
     AP_RH=""; AP_RB=""; AP_RAT=""; AP_CHECKS=""; AP_CHECKS_DETAIL=""; AP_BODY=""; AP_TITLE=""
     AP_STOP=""; AP_STOP_KEY=""; AP_PARENT=""
     AP_COMMENTS=""; AP_GRANT=""; AP_GRANT_WHY=""; AP_GRANT_ID=""; AP_GRANT_URL=""; AP_GRANT_WHO=""; AP_GRANT_CODE=""
-    AP_OFFER_FILES=""; AP_BASE_SHA=""; AP_PATHS_FILES=""
+    AP_OFFER_FILES=""; AP_BASE_SHA=""; AP_PATHS_FILES=""; AP_CHECKS_FAILKEY=""; AP_HEAD_REPO=""
     if ! pj=$(gh api "repos/$REPO/pulls/$pr" 2>/dev/null) || [ -z "$pj" ]; then
         AP_REASON="读不到 PR #$pr"; return 0
     fi
@@ -7222,6 +7270,7 @@ autopilot_permit() {   # <state_file> <PR 编号>
     AP_HEAD=$(printf '%s' "$pj" | jq -r '.head.sha // ""')
     AP_BASE=$(printf '%s' "$pj" | jq -r '.base.ref // ""')
     AP_REF=$(printf '%s' "$pj" | jq -r '.head.ref // ""')
+    AP_HEAD_REPO=$(printf '%s' "$pj" | jq -r '.head.repo.full_name // ""')
     AP_BASE_SHA=$(printf '%s' "$pj" | jq -r '.base.sha // ""')
     if [ -z "$AP_HEAD" ] || [ -z "$AP_BASE" ] || [ -z "$AP_REF" ]; then
         AP_REASON="PR #$pr 的提交 / 目标分支 / 分支名读不全"; return 0
@@ -7300,18 +7349,26 @@ autopilot_permit() {   # <state_file> <PR 编号>
         1) AP_V=human; AP_STOP=no-evidence; AP_REASON="复审的通过评论里找不到提交 \`${AP_HEAD:0:7}\` 的有效测试重跑记录（要求失败 0、通过至少 1；记录被删掉或改成有失败也算没有）。没有它 daemon 不合并。"; return 0 ;;
         *) AP_REASON="读不到 PR #$pr 的评论"; return 0 ;;
     esac
+    # GitHub 明确说冲突，就不等检查跑完（GitHub#846）：worker 解冲突必然推新提交，旧提交的检查结果作废。
+    # 冲突判定用的是开头读到的同一份 PR 数据，没冲突时这里不多一次请求；还在算 / 判不了时下面照旧先看检查
+    local cv; cv=$(autopilot_conflict_verdict "$pj")
+    if [ "$cv" = conflict ]; then
+        AP_V=worker
+        AP_REASON="与目标分支 \`$AP_BASE\` 有冲突。只把 \`$AP_BASE\` 合进来、解冲突，不顺手改别的；解完跑冲突文件相关的测试，再交回复审——复审这一轮只看解冲突的部分"
+        return 0
+    fi
     autopilot_checks "$AP_HEAD"
-    AP_CHECKS="$AUTOPILOT_CHECKS"; AP_CHECKS_DETAIL="$AUTOPILOT_CHECKS_DETAIL"
+    AP_CHECKS="$AUTOPILOT_CHECKS"; AP_CHECKS_DETAIL="$AUTOPILOT_CHECKS_DETAIL"; AP_CHECKS_FAILKEY="$AUTOPILOT_CHECKS_FAILKEY"
     case "$AP_CHECKS" in
         pass|none) ;;
         fail) AP_V=worker; AP_REASON="自动检查没过：$AP_CHECKS_DETAIL"; return 0 ;;
         pending) AP_V=wait_checks; AP_REASON="$AP_CHECKS_DETAIL"; return 0 ;;
         *) AP_REASON="读不到提交 ${AP_HEAD:0:7} 的自动检查结果"; return 0 ;;
     esac
-    case "$(autopilot_conflict_verdict "$pj")" in
+    case "$cv" in
         ok) ;;
-        conflict) AP_V=worker; AP_REASON="与目标分支 \`$AP_BASE\` 有冲突，先把 \`$AP_BASE\` 合进来解决冲突"; return 0 ;;
-        *) AP_V=computing; return 0 ;;
+        computing) AP_V=computing; return 0 ;;
+        *) AP_REASON="GitHub 给出的「能不能合并」结果认不出（可合并：$(printf '%s' "$pj" | jq -c '.mergeable' 2>/dev/null)，状态：$(printf '%s' "$pj" | jq -c '.mergeable_state' 2>/dev/null)）"; return 0 ;;
     esac
     AP_V=ok
 }

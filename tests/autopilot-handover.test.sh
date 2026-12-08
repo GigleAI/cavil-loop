@@ -631,7 +631,9 @@ same_run() {   # <scripts 根> <场景>
     echo "── 评论"; jq -S '[.[] | .[] | .body]' "$GD/comments.json"
 }
 if ! compat_skip "没有交人的轮次与改动前" "$SANDBOX/old" "$REPO_DIR" scripts; then
-    for sc in merge wait-checks to-worker conflict to-review unknown in-review off-none; do
+    # 交回 worker 的两个场景（to-worker、conflict）不在这里比：GitHub#846 有意改了它们（冲突不等检查、交回前两次重判），
+    # 新行为由 tests/autopilot-conflict.test.sh 断言；场景定义留着给到达性用
+    for sc in merge wait-checks to-review unknown in-review off-none; do
         old=$(same_run "$SANDBOX/old" "$sc"); new=$(same_run "$REPO_DIR" "$sc")
         chk "场景 $sc → 和改动前逐字节一样" "$([ -n "$new" ] && [ "$old" = "$new" ] && echo same || echo differ)" same
         [ "$old" = "$new" ] || [ -z "${KEEP_SANDBOX:-}" ] || { printf '%s\n' "$old" > "$SANDBOX/same-$sc.old"; printf '%s\n' "$new" > "$SANDBOX/same-$sc.new"; }
