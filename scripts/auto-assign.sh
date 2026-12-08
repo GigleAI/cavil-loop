@@ -83,7 +83,8 @@
 #   键 = N + L + E；摘了再挂 = 新的 E = 新的一次等人。
 #
 # ── 要处理的人 H ──
-#   点名标签 → 被点名的账号（users/<名字> 读到类型 User；名字不像账号、404、不是 User → 这次不加人）。
+#   点名标签 → 被点名的账号（users/<名字> 读到类型 User；名字不像账号、404、认识但不是 User → 这次不加人；
+#   读失败或回答读不懂（缺字段、不认识的类型）→ 判不了，不记，下一轮再读）。
 #   普通标签：条目上还挂着任何点名标签 → 暂缓（不是最终结果，条目一变就重判：点名撤下后按下面找人）。
 #   否则在本条目事件里找最近一次「加上派工标签（含 fable / 追加的 / <派工标签>/<后缀>）或托管标签」的
 #   真人（User，不是 loop 写入 / 轮询账号，不是外部需求机器人）；没有 → 往上一层每层照找（ah_up：PR → 对应 issue，
@@ -140,11 +141,15 @@ AA_SLOW_EVERY=10
 # 读进来的每一样东西的校验（字段表见文件头；L36：缺、空、不认识 ≠ 否）
 AA_TIME='(type == "string" and ((fromdateiso8601?) != null))'
 AA_NONEMPTY='(type == "string" and length > 0)'
+# 一个账号（对象：login + type）读得懂吗：非空账号名、GitHub 认识的账号类型。三处账号输入都用它（L3）：
+# 条目作者（AA_ISSUE_OK）、交接事件的操作人（AH_ACTOR_OK）、点名标签查到的账号（ah_named_user）。
+# 读不懂 = 判不了、下一轮再看，不当成「不是真人」记成最终结果（L36）。是 User 才算个人账号
+AA_ACCOUNT_OK="((.login | $AA_NONEMPTY) and (.type == \"User\" or .type == \"Bot\" or .type == \"Organization\" or .type == \"Mannequin\"))"
 AA_LIST_OK="type == \"array\" and all(.[]; (.number | type) == \"number\" and .number > 0 and .number == (.number | floor)
     and (.created_at | $AA_TIME))"
 AA_ISSUE_OK="(.number == \$n) and (.state == \"open\" or .state == \"closed\")
     and (.user.login | $AA_NONEMPTY)
-    and (.user.type == \"User\" or .user.type == \"Bot\" or .user.type == \"Organization\" or .user.type == \"Mannequin\")
+    and (.user | (type == \"object\") and $AA_ACCOUNT_OK)
     and (.assignees | type) == \"array\" and all(.assignees[]; .login | $AA_NONEMPTY)
     and (.created_at | $AA_TIME)
     and has(\"body\") and ((.body | type) == \"string\" or .body == null)
@@ -420,8 +425,7 @@ AH_LIST_OK="type == \"array\" and all(.[]; (.number | type) == \"number\" and .n
 AH_REPO_LABELS_OK="type == \"array\" and all(.[]; (.name | $AA_NONEMPTY))"
 # 操作人：字段必须在；值为 null = 账号已删（明确不是能交接的人）；是对象就必须有非空账号名和认识的账号类型。
 # 字段缺失、空账号名、不认识的类型 = 判不了（不当成「没人交接」去退回提出者，L36）
-AH_ACTOR_OK="(has(\"actor\") and (.actor == null or ((.actor | type) == \"object\" and (.actor.login | $AA_NONEMPTY)
-    and (.actor.type == \"User\" or .actor.type == \"Bot\" or .actor.type == \"Organization\" or .actor.type == \"Mannequin\"))))"
+AH_ACTOR_OK="(has(\"actor\") and (.actor == null or (.actor | (type == \"object\") and $AA_ACCOUNT_OK)))"
 AH_EVENTS_OK="type == \"array\" and all(.[]; (.id | type) == \"number\" and (.event | type) == \"string\" and $AH_ACTOR_OK
     and (if .event == \"labeled\" or .event == \"unlabeled\" then (.label.name | $AA_NONEMPTY)
          elif .event == \"assigned\" or .event == \"unassigned\" then (.assignee.login | $AA_NONEMPTY)
@@ -473,18 +477,19 @@ ah_handoff_in() {   # <事件数组 JSON>
 }
 
 # 点名标签里的账号：0 = 真人账号（stdout 账号名），1 = 判不了，2 = 不是账号 / 不是真人
+#   名字不像账号名、明确 404、读得懂但不是个人账号（Bot / Organization / Mannequin）→ 2（这次等人不加人，最终）；
+#   读失败、回答读不懂（缺字段、空账号名、不认识的类型）→ 1（判不了，不记，下一轮再读）
 ah_named_user() {   # <名字>
     local name="$1" err="$WORK/uerr" out
     [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || return 2
-    if out=$(gh api "users/$name" 2>"$err") && printf '%s' "$out" | jq -e '(.login | type) == "string" and (.login | length) > 0 and (.type | type) == "string"' >/dev/null 2>&1; then
-        out=$(printf '%s' "$out" | jq -c '{login, type}')
-    elif grep -qE 'HTTP 404' "$err" 2>/dev/null; then
-        out='{"type":"none"}'
-    else
-        return 1
+    if out=$(gh api "users/$name" 2>"$err"); then
+        printf '%s' "$out" | jq -e "type == \"object\" and $AA_ACCOUNT_OK" >/dev/null 2>&1 || return 1
+        [ "$(printf '%s' "$out" | jq -r .type)" = User ] || return 2
+        printf '%s' "$out" | jq -r .login
+        return 0
     fi
-    [ "$(printf '%s' "$out" | jq -r .type)" = User ] || return 2
-    printf '%s' "$out" | jq -r .login
+    grep -qE 'HTTP 404' "$err" 2>/dev/null && return 2
+    return 1
 }
 
 # 往上一层，找「交给 agent 的人」时用（不看作者：人开的 PR 也顺着关联找，GitHub#839 代码复审第 1 轮问题 1）：

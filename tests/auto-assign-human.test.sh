@@ -526,6 +526,29 @@ tick
 chk "同仓 PR 分支名指向 #3、正文指向 #4：新建段按分支名找到 #3 的提出者" "$(assignees 5)" carol
 chk "同样的 PR 在等人段：也按分支名，加 #3 上交给 agent 的人" "$(assignees 6)" luosky
 
+echo "── 13. 代码复审第 3 轮：三处账号输入用同一条规则，读不懂的不记成最终结果 ──"
+named_case() {   # <说明> <账号类型 JSON> <期望>
+    new_env; base_waiting
+    world --argjson t "$2" '.users.sam = $t'
+    item 2 issue frank; lab_on 2 pending/human/sam
+    tick
+    chk "$1" "$(writes)/$(assignees 2)/$(rec 2 pending/human/sam)" "$3"
+}
+named_case "点名账号类型不认识：判不了，0 个请求、不记" '"Alien"' '0//null'
+world '.users.sam = "User"'
+tick
+chk "同一次等人、标签没摘挂：账号恢复成个人账号后发 1 个" "$(writes)/$(assignees 2)" "1/sam"
+named_case "点名账号回答里没有类型：判不了，0 个请求、不记" 'null' '0//null'
+named_case "点名的是机器人账号（认识但不是个人账号）：这次等人不加人，记下" '"Bot"' '0//"not_account"'
+named_case "点名的是个人账号：加上" '"User"' '1/sam/"assigned"'
+new_env; base_waiting
+item 2 issue alice '.utype = "Alien"'; lab_on 2 pending/human
+tick
+chk "没人交接、提出者账号类型不认识：判不了，0 个请求、不记" "$(writes)/$(assignees 2)/$(rec 2)" "0//null"
+set_item 2 '.utype = "User"'
+tick
+chk "提出者账号恢复后（同一次等人）发 1 个" "$(writes)/$(assignees 2)" "1/alice"
+
 fi
 
 report_counts "$pass" "$fail"

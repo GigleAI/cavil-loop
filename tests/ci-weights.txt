@@ -12,7 +12,7 @@
 # auto-assign-human (GitHub#839) likewise.
 agent-trust-paths 69
 auto-assign-human:1/2 65
-auto-assign-human:2/2 100
+auto-assign-human:2/2 110
 autopilot-handover:1/3 106
 autopilot-handover:2/3 136
 autopilot-handover:3/3 177

@@ -17,7 +17,7 @@
                                                         条目的事件（等人段读，GitHub#839）；指派成功时自动追加 assigned 事件，
     "no_assign_events": bool,                           …除非这个为真（模拟事件记录晚到）
     "next_event": n,                                    下一个事件编号
-    "users": {"<login>": "User"|"Bot"|...},             `users/<名字>` 的回答；没列出的 404
+    "users": {"<login>": "User"|"Bot"|...|null},        `users/<名字>` 的回答（null = 不带 type 字段）；没列出的 404
     "repo_labels": [...]?,                              仓库标签列表；不给 = 所有条目标签的并集
     "faults": [{"path": "<不带查询串的路径>", "method": "GET"?, "times": n?, "apply": bool?}],   命中 = HTTP 502，
                                                         times 省略 = 一直；apply = 写入照做、回话丢了（先改世界再回 502）；
@@ -189,7 +189,7 @@ if m and m_ == "GET":
     t = {k.lower(): (k, v) for k, v in W.get("users", {}).items()}.get(m.group(1).lower())
     if t is None:
         http_fail(404, "Not Found")
-    emit({"login": t[0], "type": t[1]})
+    emit({"login": t[0]} if t[1] is None else {"login": t[0], "type": t[1]})   # null = 回答里没有 type 字段
 
 if m_ == "GET" and bare == f"repos/{REPO}/issues":
     live = [n for n, x in ITEMS.items()]
