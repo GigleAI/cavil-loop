@@ -549,6 +549,34 @@ set_item 2 '.utype = "User"'
 tick
 chk "提出者账号恢复后（同一次等人）发 1 个" "$(writes)/$(assignees 2)" "1/alice"
 
+echo "── 14. 代码复审第 4 轮：往上找的每一层也过同一张字段表，上游变了也算依据变了 ──"
+SUBMARK() { printf '%s' "body\\n\\n<!-- agent-split-from: #$1 -->"; }
+PARENT_URL() { printf 'https://api.github.com/repos/acme/widget/issues/%s' "$1"; }
+mk_sub() {   # 父 #2（carol，luosky 交给 agent），拆出的子 #3 等人
+    item 2 issue carol "${1:-.}"; hand 2 luosky
+    item 3 issue loop-bot ".parent = \"$(PARENT_URL 2)\" | .body = \"$(SUBMARK 2)\""; lab_on 3 pending/human
+}
+new_env; base_waiting; mk_sub '.utype = "Alien"'
+tick
+chk "父 issue 作者账号类型不认识：判不了，0 个请求、不记" "$(writes)/$(rec 3)/$(hs '.pending["3"]')" "0/null/1"
+set_item 2 '.utype = "User"'
+tick
+chk "父 issue 恢复后（同一次等人）发 1 个，加父 issue 上交接的人" "$(writes)/$(assignees 3)" "1/luosky"
+new_env; base_waiting
+item 3 issue carol; hand 3 luosky
+item 4 pr frank '.head_ref = "patch-4" | .body = "Closes #3"'; lab_on 4 pending/human
+world '.hooks = [{path: "repos/acme/widget/issues/3", nth: 2, jq: ".items[\"3\"].user = \"carol2\""}]'
+tick
+chk "两次判定之间关联 issue 的作者改名（交接人没变）：0 个请求、不记" "$(writes)/$(rec 4)" "0/null"
+tick
+chk "下一轮按新情况发 1 个" "$(writes)/$(assignees 4)" "1/luosky"
+new_env; base_waiting; mk_sub
+world '.hooks = [{path: "repos/acme/widget/issues/2", nth: 2, jq: ".items[\"2\"].state = \"closed\""}]'
+tick
+chk "两次判定之间父 issue 被关闭（交接人没变）：0 个请求、不记" "$(writes)/$(rec 3)" "0/null"
+tick
+chk "下一轮按新情况发 1 个" "$(writes)/$(assignees 3)" "1/luosky"
+
 fi
 
 report_counts "$pass" "$fail"

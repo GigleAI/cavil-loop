@@ -107,7 +107,8 @@
 # ── 写前整条重判（L41）──
 #   发请求前把整条判定做两次：条目编号、类型、开关、全部标签、完整 assignee 名单、每个等人标签的 E、
 #   H 与 E 之后和 H 有关的指派事件、PR 详情（开关、合并、来源仓库、分支、最新提交、目标分支——不管谁开的）、
-#   往上每一层的依据和「交给 agent」的事件与操作人。两次逐字相同才发；不同或读不到 → 不写不记，下一轮重判。
+#   往上每一层的身份和状态（作者账号、开关、是否 PR、父 issue）以及「交给 agent」的事件编号、操作人账号和类型。
+#   往上的每一层同样过 AA_ISSUE_OK。两次逐字相同才发；不同或读不到 → 不写不记，下一轮重判。
 #
 # ── 读不到 ≠ 没有（L36）──
 #   仓库标签列表、任何一个条目列表任何一页读失败 → 本轮整段不动。事件、详情、点名账号、链上任何一层读不到 →
@@ -466,14 +467,14 @@ ah_events_of() {   # <仓库> <编号> → stdout 事件数组（按编号排好
     printf '%s' "$ev" | jq -c 'sort_by(.id)'
 }
 
-# 一组事件里，最近一次「把条目交给 agent」的真人（stdout「事件编号 账号」，没有 = 空）
+# 一组事件里，最近一次「把条目交给 agent」的真人（stdout「事件编号 账号 账号类型」，没有 = 空；三样都进判定依据）
 ah_handoff_in() {   # <事件数组 JSON>
     printf '%s' "$1" | jq -r --argjson labs "$AH_HANDOFF" --arg agent "$LABEL_PENDING_AGENT_DEFAULT" \
         --arg me "$ME_LC" --arg poll "$POLL_LC" --arg bot "$BOT_LC" '
         [.[] | select(.event == "labeled" and .actor != null and .actor.type == "User")
              | select((.label.name as $l | $labs | index($l)) != null or (.label.name | startswith($agent + "/")))
              | select((.actor.login | ascii_downcase) as $a | $a != $me and $a != $poll and ($bot == "" or $a != $bot))]
-        | last | if . == null then "" else "\(.id) \(.actor.login)" end'
+        | last | if . == null then "" else "\(.id) \(.actor.login) \(.actor.type)" end'
 }
 
 # 点名标签里的账号：0 = 真人账号（stdout 账号名），1 = 判不了，2 = 不是账号 / 不是真人
@@ -512,7 +513,9 @@ ah_up() {   # <仓库> <编号> <条目 JSON> <PR 详情 JSON（不是 PR = 空�
     fi
     split_parent_check "$num" "$ij" || prc=$?
     case "$prc" in
-        0) AH_UP="$SPLIT_PARENT_REPO $SPLIT_PARENT_NUM"; AH_UP_JSON="$SPLIT_PARENT_JSON" ;;
+        0)  # 父 issue 也过同一张条目字段表（作者账号、状态……），读不懂 = 判不了（代码复审第 4 轮问题 9）
+            printf '%s' "$SPLIT_PARENT_JSON" | jq -e --argjson n "$SPLIT_PARENT_NUM" "$AA_ISSUE_OK" >/dev/null 2>&1 || return 1
+            AH_UP="$SPLIT_PARENT_REPO $SPLIT_PARENT_NUM"; AH_UP_JSON="$SPLIT_PARENT_JSON" ;;
         2) return 1 ;;
     esac
     return 0
@@ -568,12 +571,14 @@ ah_judge() {   # <编号>
                     cur_repo="${AH_UP% *}"; cur_num="${AH_UP#* }"; cur_ij="$AH_UP_JSON"; cur_pj=""
                     lev=$(ah_events_of "$cur_repo" "$cur_num") || { gen_res=unknown; break; }
                     hand=$(ah_handoff_in "$lev")
-                    gen_doc+=" up$depth=$cur_repo#$cur_num:$hand"
+                    # 每一层的身份和状态都进判定依据：两次之间上游改了作者、关了、换了父 → 不写（代码复审第 4 轮问题 10）
+                    gen_doc+=" up$depth=$cur_repo#$cur_num:$(printf '%s' "$cur_ij" | jq -c '{state, author: .user.login, atype: .user.type,
+                        pr: (.pull_request != null), parent: .parent_issue_url}'):$hand"
                 done
                 if [ "$gen_res" = unknown ]; then
                     :
                 elif [ -n "$hand" ]; then
-                    gen_res=found; gen_who="${hand#* }"
+                    gen_res=found; gen_who=$(printf '%s' "$hand" | awk '{ print $2 }')
                 else
                     # 整条链都没人交给过 agent → 提出者（和新建段同一个判定）
                     AA_RES=unknown; AA_WHO=""; AA_DOC=""; AA_MODE=human
