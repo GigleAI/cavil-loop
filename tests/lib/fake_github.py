@@ -858,6 +858,29 @@ if method == "PATCH" and len(parts) == 3 and parts[0] == "issues" and parts[1] =
         fail("HTTP 502: injected: comment was edited but the response was lost")
     emit({"id": hit[1]["id"], "html_url": "https://github.com/%s/issues/%s#issuecomment-%s" % (REPO, hit[0], hit[1]["id"])})
 
+# 整组替换标签（PUT issues/<n>/labels，等人 PR 冲突交回 worker 时用，GitHub#857）：F_put_labels 让它失败，
+# Flost_put_labels 生效了却报失败。去掉的记 unlabeled、加上的记 labeled，和逐个增删留下的事件一样。
+if method == "PUT" and len(parts) == 3 and parts[0] == "issues" and parts[2] == "labels":
+    if os.path.exists(p("F_put_labels")):
+        fail("HTTP 500: injected label replace failure")
+    old = labels.get(parts[1], [])
+    new = []
+    for l in labels_add:
+        if l not in new:
+            new.append(l)
+    for l in old:
+        if l not in new:
+            append_event(parts[1], "unlabeled", l)
+    for l in new:
+        if l not in old:
+            append_event(parts[1], "labeled", l)
+    labels[parts[1]] = new
+    save("labels.json", labels)
+    touch(parts[1])
+    if os.path.exists(p("Flost_put_labels")):
+        fail("HTTP 502: injected: labels were replaced but the response was lost")
+    emit([{"name": l} for l in new])
+
 if method == "POST" and len(parts) == 3 and parts[0] == "issues" and parts[2] == "labels":
     if os.path.exists(p("F_post_labels")):
         fail("HTTP 500: injected label failure")

@@ -5394,14 +5394,13 @@ pr_conflict_bump_tries() {   # <state_file> <pr> <cap> <原因>
 # 开着、未合并、PR 提交、目标分支、同仓库 / 外部仓库、仍挂 pending/human、没有忙碌标签。
 # 标签列表的每一项都要有名称——缺名称的那一项可能正是忙碌标签，不能当它不存在。
 # 外部仓库被删后 head.repo 为 null，也按「读不全」处理：来源说不清，就不能下结论。
-# 第 5 个参数为 removed：pending/human 是 daemon 自己刚摘的（改标签做了一半），这时它不在也算通过。
-# 调用方需要的 PR 信息（更新时间、分支名、正文）都从这一次读取里拿，核对之后到写入之前不再读 GitHub。
+# 调用方需要的 PR 信息（更新时间、分支名、正文、标签）都从这一次读取里拿，核对之后到写入之前不再读 GitHub。
 #   返回 0 = 通过（PRC_UPDATED = updated_at 原文，可能为空，由调用方判；PRC_HEAD_REF / PRC_BODY = 分支名 / 正文；
-#              PRC_HAS_HUMAN = 1 表示现在挂着 pending/human）
+#              PRC_LABELS = 现在的标签名，一行一个）
 #        1 = 整次读失败   2 = 读不全（字段缺 / 类型不对）   3 = 读到了但对不上
-pr_conflict_reread() {   # <pr> <head> <base> <same|fork> [removed]
-    local num="$1" head="$2" base="$3" fork="$4" removed="${5:-}" pr_json labels_csv
-    PRC_UPDATED=""; PRC_HEAD_REF=""; PRC_BODY=""; PRC_HAS_HUMAN=""
+pr_conflict_reread() {   # <pr> <head> <base> <same|fork>
+    local num="$1" head="$2" base="$3" fork="$4" pr_json labels_csv
+    PRC_UPDATED=""; PRC_HEAD_REF=""; PRC_BODY=""; PRC_LABELS=""
     if ! pr_json=$(gh api "repos/$REPO/pulls/$num" 2>/dev/null) || [ -z "$pr_json" ]; then
         return 1
     fi
@@ -5415,13 +5414,14 @@ pr_conflict_reread() {   # <pr> <head> <base> <same|fork> [removed]
         and ((if (.head.repo.full_name | ascii_downcase) == ($R | ascii_downcase) then "same" else "fork" end) == $f)'         >/dev/null 2>&1 || return 3
     labels_csv=$(printf '%s' "$pr_json" | jq -r '[.labels[].name] | join(",")' 2>/dev/null) || return 2
     case ",$labels_csv," in
-        *",$LABEL_PENDING_HUMAN,"*) PRC_HAS_HUMAN=1 ;;
-        *) [ "$removed" = removed ] || return 3 ;;
+        *",$LABEL_PENDING_HUMAN,"*) ;;
+        *) return 3 ;;
     esac
     pr_conflict_labels_busy "$labels_csv" && return 3
     PRC_UPDATED=$(printf '%s' "$pr_json" | jq -r '.updated_at // "" | if type == "string" then . else "" end' 2>/dev/null) || PRC_UPDATED=""
     PRC_HEAD_REF=$(printf '%s' "$pr_json" | jq -r '.head.ref // "" | if type == "string" then . else "" end' 2>/dev/null) || PRC_HEAD_REF=""
     PRC_BODY=$(printf '%s' "$pr_json" | jq -r '.body // "" | if type == "string" then . else "" end' 2>/dev/null) || PRC_BODY=""
+    PRC_LABELS=$(printf '%s' "$pr_json" | jq -r '.labels[].name' 2>/dev/null) || return 2
     return 0
 }
 
@@ -5455,31 +5455,11 @@ pr_conflict_reread_fail() {   # <state_file> <pr> <cap> <pr_conflict_reread 的�
     return 1
 }
 
-# 决定交回、评论已发、标签没改完，之后又判成不冲突（主干动了、改投了干净的分支）：不再交回。
-# daemon 摘过 pending/human 的（ph_removed）先把它加回去，加之前同样现读核对（PR 挂着忙碌标签 =
-# 人已另作安排，不动、不记）。返回 0 = 可以记成干净；1 = 本轮没做成，留着记录下轮再来。
-pr_conflict_restore_human() {   # <state_file> <pr> <head> <base> <same|fork> <cap>
-    local st_removed rc=0
-    st_removed=$(jq -r --arg p "$2" '.pr_conflict[$p].ph_removed // ""' "$1")
-    if [ "$st_removed" = "$3" ]; then
-        pr_conflict_reread "$2" "$3" "$4" "$5" removed || rc=$?
-        pr_conflict_reread_fail "$1" "$2" "$6" "$rc" || return 1
-        if [ -z "$PRC_HAS_HUMAN" ]; then
-            run_gh "放回 $LABEL_PENDING_HUMAN (PR #$2 已不冲突)" \
-                gh_write api -X POST "repos/$REPO/issues/$2/labels" -f "labels[]=$LABEL_PENDING_HUMAN" || return 1
-            PR_CONFLICT_ACTED=1
-        fi
-        log "PR #$2: 决定交回之后已不冲突（目标 $4），不再交回，$LABEL_PENDING_HUMAN 已放回"
-    fi
-    pr_conflict_state_set "$1" "$2" 'del(.flip_pending, .flip_key, .ph_removed)'
-    return 0
-}
-
 # 每轮调一次。返回 0；真动了 GitHub（发评论 / 翻标签）时把 PR_CONFLICT_ACTED 置 1。
 pending_human_conflict_tick() {
     local state_file="$1" pages rows bases tips
     local num head base fork tip key st_key st_done st_acted pr_json verdict
-    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_removed removed
+    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait L
     PR_CONFLICT_ACTED=0
     [ "${PENDING_HUMAN_CONFLICT_CHECK:-true}" = "true" ] || return 0
     # 默认 0 = 不自动交回，要 agent 解冲突由维护者改标签（GitHub#837）。不交回时这一段对 GitHub
@@ -5501,9 +5481,8 @@ pending_human_conflict_tick() {
             "$state_file" > "$tmp" 2>/dev/null; then mv "$tmp" "$state_file"; else rm -f "$tmp"; fi
     fi
 
-    # 挂着 pending/human 的，加上 daemon 自己刚摘掉它、还没把派工标签打上的（下面按本机记录筛）
-    rows=$(printf '%s' "$pages" | jq -r --arg R "$REPO" '
-        .[][]
+    rows=$(printf '%s' "$pages" | jq -r --arg H "$LABEL_PENDING_HUMAN" --arg R "$REPO" '
+        .[][] | select(any(.labels[]?; .name == $H))
         | [ (.number|tostring), (.head.sha // ""), (.base.ref // ""),
             (if ((.head.repo.full_name // "") | ascii_downcase) == ($R | ascii_downcase) then "same" else "fork" end),
             ([.labels[]?.name] | join(",")) ] | @tsv') || return 0
@@ -5516,10 +5495,6 @@ pending_human_conflict_tick() {
         [ -n "$num" ] && [ -n "$head" ] && [ -n "$base" ] || continue
         # 卡住检测停住的条目（GitHub#339）：不检查冲突、不留言。功能关着时恒为否。
         if stuck_frozen "$num"; then stuck_skip_note "等人 PR 的冲突检查" "$num"; continue; fi
-        case ",$labels_csv," in
-            *",$LABEL_PENDING_HUMAN,"*) ;;
-            *) [ "$(jq -r --arg p "$num" '.pr_conflict[$p].ph_removed // ""' "$state_file")" = "$head" ] || continue ;;
-        esac
         pr_conflict_labels_busy "$labels_csv" && continue
         st_acted=$(jq -r --arg p "$num" '.pr_conflict[$p].acted_head // ""' "$state_file")
         [ "$st_acted" = "$head" ] && continue
@@ -5562,13 +5537,9 @@ pending_human_conflict_tick() {
         else verdict=$(pr_conflict_verdict "$num" "$base" "$tip" "$head"); fi
         case "$verdict" in
             clean)
-                if [ "$st_flip" = "$head" ]; then
-                    # 决定交回之后它不冲突了（例如改投了干净的分支）：不再交回。pending/human 可能
-                    # 已被 daemon 摘掉，先放回去（同样先现读核对，挂着忙碌标签就尊重人的安排不动），
-                    # 放回成功才记干净；没成功留着记录，下轮再来
-                    pr_conflict_restore_human "$state_file" "$num" "$head" "$base" "$fork" "$cap" || continue
-                fi
-                pr_conflict_state_set "$state_file" "$num" '.done = "clean"'
+                # 决定交回之后它不冲突了（例如改投了干净的分支）：不再交回。标签是一次换完的，
+                # pending/human 一直在，丢掉待补记录即可
+                pr_conflict_state_set "$state_file" "$num" '.done = "clean" | del(.flip_pending, .flip_key)'
                 log_debug "PR #$num: 与 $base 无冲突（${tip:0:7} + ${head:0:7}）"
                 continue ;;
             conflict)
@@ -5590,8 +5561,6 @@ pending_human_conflict_tick() {
             log "  ⚠️ 读取 PR #$num 的评论失败，本轮不处理它的冲突"
             continue
         fi
-        st_removed=$(jq -r --arg p "$num" '.pr_conflict[$p].ph_removed // ""' "$state_file")
-        [ "$st_removed" = "$head" ] && removed=removed || removed=""
         if [ "$st_flip" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
             mode=flip       # 交回评论已发、标签还没改成：只补改标签，不看更新时间
         elif printf '%s' "$existing" | grep -qF "$marker_worker" \
@@ -5603,7 +5572,10 @@ pending_human_conflict_tick() {
             mode=decide
         fi
 
-        rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" "$removed" || rc=$?
+        rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" || rc=$?
+        # 补改标签这一步读不到 PR：评论已经说了「接着改标签」，不能因为读失败的次数到了上限就再也
+        # 不补——同读不全一样慢速重试、永不放弃（PR 这期间一直挂着 pending/human，不会掉出等人队列）
+        [ "$mode" = flip ] && [ "$rc" = 1 ] && rc=2
         pr_conflict_reread_fail "$state_file" "$num" "$cap" "$rc" || continue
         # 这一轮需要的读取都读全了：之前连续读不全的计数作废，之后再读不全从头数。
         # 第一次决定时还要用更新时间，等它也读出来再清（见下）。
@@ -5638,56 +5610,44 @@ pending_human_conflict_tick() {
             # 派工标签只用刚核对过的那次现读（分支名 + 正文）定，不再读 GitHub
             ret_label=$(pr_conflict_return_label "$(pr_to_issue_num "$num" "$PRC_HEAD_REF" "$PRC_BODY")" "$state_file")
             host="$(hostname -s 2>/dev/null || hostname)"
-            body="$(printf '⚠️ **与 `%s` 有冲突，交回 worker 去解决**\n\n这个 PR 在等人审（`%s`）期间，`%s` 进了新提交，GitHub 显示它现在与 `%s` 冲突、不能直接合并。它最近 %s 天内有更新，所以 daemon 接着把标签从 `%s` 改成 `%s`：worker 会把 `%s` 合进本分支、解决冲突、跑测试并推送，完成后照常交回。标签没改成（例如这期间有人改了它的标签）就不交回。\n\n不想让 worker 动它：在下一轮派工（约 1 分钟）之前把 `%s` 换回 `%s`。\n\n**给 worker**：把 `%s` 合进本分支并解决冲突（按指令里「交出 PR 前：先查和主干有没有冲突」那一节处理），本轮不做别的改动。\n\n<sub>cavil-loop daemon @ %s 自动留言</sub>\n%s' \
+            body="$(printf '⚠️ **与 `%s` 有冲突，交回 worker 去解决**\n\n这个 PR 在等人审（`%s`）期间，`%s` 进了新提交，GitHub 显示它现在与 `%s` 冲突、不能直接合并。它最近 %s 天内有更新，所以 daemon 接着把标签从 `%s` 换成 `%s`：worker 会把 `%s` 合进本分支、解决冲突、跑测试并推送，完成后照常交回。标签没换成（例如这期间有人改了它的标签）就不交回。\n\n不想让 worker 动它：在下一轮派工（约 1 分钟）之前把 `%s` 换回 `%s`。\n\n**给 worker**：把 `%s` 合进本分支并解决冲突（按指令里「交出 PR 前：先查和主干有没有冲突」那一节处理），本轮不做别的改动。\n\n<sub>cavil-loop daemon @ %s 自动留言</sub>\n%s' \
                 "$base" "$LABEL_PENDING_HUMAN" "$base" "$base" "$days" "$LABEL_PENDING_HUMAN" "$ret_label" "$base" \
                 "$ret_label" "$LABEL_PENDING_HUMAN" "$base" "$host" "$marker_worker")"
+            # 先记下「已决定交回、标签待换」再发评论：记不下来就不发——发了评论却没有本机记录，
+            # 下一轮会把这条评论当成「处理过」，标签就永远不换了
+            if ! pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\" | .flip_key = \"$base $key\""; then
+                log "  ⚠️ PR #$num: 本机记录写不进去，不发交回评论，下轮再来"
+                continue
+            fi
             if ! run_gh "冲突交回评论 (PR #$num)" \
                 gh_write api -X POST "repos/$REPO/issues/$num/comments" -f "body=$body"; then
-                continue    # 下轮重来；评论没发出去之前不改标签
+                continue    # 下轮重来：评论里没有标记，照「第一次决定」重走；评论没发出去之前不换标签
             fi
             PR_CONFLICT_ACTED=1
-            pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\" | .flip_key = \"$base $key\""
-            # 发评论和改标签之间也会有人动它（例如维护者刚把它改成等复审）：改标签前再核对一次
-            rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" "$removed" || rc=$?
+            # 发评论和换标签之间也会有人动它（例如维护者刚把它改成等复审）：换标签前再核对一次
+            rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" || rc=$?
             if [ "$rc" != 0 ]; then
-                log "PR #$num: 交回评论已发，但改标签前核对没过（结果 ${rc}），标签不动，下轮再核对后补改"
+                log "PR #$num: 交回评论已发，但换标签前核对没过（结果 ${rc}），标签不动，下轮再核对后补换"
                 continue
             fi
         fi
 
-        # 改标签分两步写，每一步之前都现读核对（pr_conflict_reread），任一步停下都能从断点接着做：
-        #   ① 摘 pending/human。发请求之前先记下「daemon 要摘它」（ph_removed）：请求失败、响应丢了、
-        #      进程在这之后被杀，下一轮这个 PR 没有 pending/human 也仍是候选，核对时不当成被人改了。
-        #      请求报错时再现读一次：pending/human 确实还在 = 没摘成，撤掉这条记录；读不到就留着（结果未知）。
-        #   ② 再现读核对一次（摘完之后人可能立刻改了标签，例如加上等复审），通过才加派工标签。
-        # 现读时挂着 pending/human 就摘（包括 daemon 摘过、又被人加回来的），免得最后两个标签同时在。
+        # 换标签：一次请求整组替换（PUT），把刚核对过的那份标签去掉 pending/human、加上派工标签。
+        # 没有「摘了一个、另一个还没加」的中间状态：请求没生效 = 仍挂着 pending/human，下轮核对后补；
+        # 生效了（哪怕响应丢了）= 已挂派工标签，下轮它是忙碌的，不会再被拿出来。核对到这一请求之间
+        # 有人加的标签会被这次整组替换盖掉——窗口只有一次请求的时间，比两步写留下的空档小得多。
         ret_label=$(pr_conflict_return_label "$(pr_to_issue_num "$num" "$PRC_HEAD_REF" "$PRC_BODY")" "$state_file")
-        if [ -n "$PRC_HAS_HUMAN" ]; then
-            pr_conflict_state_set "$state_file" "$num" ".ph_removed = \"$head\""
-            if ! run_gh "摘掉 $LABEL_PENDING_HUMAN (PR #$num 与 $base 冲突)" \
-                gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$(printf '%s' "$LABEL_PENDING_HUMAN" | jq -sRr @uri)"; then
-                rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" removed || rc=$?
-                if [ "$rc" = 0 ] && [ -n "$PRC_HAS_HUMAN" ]; then
-                    pr_conflict_state_set "$state_file" "$num" 'del(.ph_removed)'
-                fi
-                log "PR #$num: 摘 $LABEL_PENDING_HUMAN 的请求报错（现读结果 ${rc}$( [ "$rc" = 0 ] && [ -z "$PRC_HAS_HUMAN" ] && echo "，标签其实已经摘掉" )），下轮核对后接着做"
-                continue
-            fi
-            PR_CONFLICT_ACTED=1
-            rc=0; pr_conflict_reread "$num" "$head" "$base" "$fork" removed || rc=$?
-            if [ "$rc" != 0 ]; then
-                log "PR #$num: 已摘 ${LABEL_PENDING_HUMAN}，但加派工标签前核对没过（结果 ${rc}），不加，下轮再核对"
-                pr_conflict_reread_fail "$state_file" "$num" "$cap" "$rc" || true
-                continue
-            fi
-        fi
-        if ! run_gh "加上 $ret_label (PR #$num 与 $base 冲突)" \
-            gh_write api -X POST "repos/$REPO/issues/$num/labels" -f "labels[]=$ret_label"; then
-            continue    # 下轮核对后只补加派工标签
+        local -a label_args=()
+        while IFS= read -r L; do
+            [ -n "$L" ] && label_args+=(-f "labels[]=$L")
+        done < <({ printf '%s\n' "$PRC_LABELS" | { grep -vxF -- "$LABEL_PENDING_HUMAN" || true; }; printf '%s\n' "$ret_label"; } | awk 'NF && !seen[$0]++')
+        if ! run_gh "换标签 (PR #$num 与 $base 冲突：$LABEL_PENDING_HUMAN → $ret_label)" \
+            gh_write api -X PUT "repos/$REPO/issues/$num/labels" "${label_args[@]}"; then
+            continue    # 下轮核对后只补换标签
         fi
         PR_CONFLICT_ACTED=1
         log "PR #$num 与 $base 冲突（最近 ${days} 天内有更新）→ 交回 worker：$LABEL_PENDING_HUMAN → $ret_label"
-        pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | .miss = 0 | .wait = 0 | del(.flip_pending, .flip_key, .ph_removed)"
+        pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | .miss = 0 | .wait = 0 | del(.flip_pending, .flip_key)"
     done
     return 0
 }
