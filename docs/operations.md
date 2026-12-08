@@ -880,15 +880,19 @@ the first match:
 | 5 | fetch failed, or the reviewed commit is not available | `full baseline-missing` |
 | 6 | the reviewed commit is not an ancestor of the current one (rebase / force push) | `full history-rewritten` |
 | 7 | the fork point with the base cannot be computed | `full read-failed` |
-| 8 | merging "reviewed commit + fork point" conflicts (also when the PR resolved a conflict with the base this round) | `full merge-conflict` |
+| 8 | merging "reviewed commit + fork point" conflicts, and not every conflict is a plain text content conflict (rename / delete / binary conflicts, the conflict hunks cannot be read, or a conflicted file's resolution cannot be seen in the diff — e.g. text diffs are turned off for it) | `full merge-conflict` |
 | 9 | that merge fails otherwise | `full read-failed` |
 | 10 | comparing the merged tree with the current commit fails | `full read-failed` |
 | 11 | no difference (only synced with the base, or no new commit) | `scope 0` |
-| 12 | a difference | `scope <files>` + the diff |
+| 12 | a difference, or that merge has only plain text content conflicts (the PR resolved a conflict with the base this round) | `scope <files>` + the diff; with conflicts the file count includes every conflicted file, and before the diff each conflicted file is listed with its conflict hunks and any conflict markers left in the current commit |
 
 The merged tree is `git merge-tree --write-tree <reviewed commit> <fork point>`: what the reviewer
 saw last round plus whatever the base brought in since, so a plain merge of `main` into the branch
-is not counted as part of the fix.
+is not counted as part of the fix. When that merge conflicts and every conflict is a plain text
+content conflict, git still writes a tree with conflict markers; comparing it with the current
+commit gives exactly "conflict as it was → how it was resolved", so the reviewer checks only the
+resolved spots instead of the whole PR again. A worker that commits the markers unchanged would make
+that diff empty, so conflicted files are listed from git's own conflict list, not from the diff.
 
 For a design proposal: round 1, an unreadable comment list or no baseline → full; this round's
 proposal is in the round log (`round-log`: the log keeps only the latest full version, so there is
@@ -1197,12 +1201,14 @@ post-merge cleanup / `Done` / retrospective take over:
 | The reviewer's verdict comment (write account, after dispatch) carries the record for that commit with `failed=0`, `passed>0` | `pending/human` |
 | No change under `.github/` — or, with `AUTOPILOT_HUMAN_PATHS` set, no change to any listed file, see below | `pending/human` |
 | Every check run / commit status on that commit passed (none at all = rely on the record above) | failing → back to the worker; still running after `AUTOPILOT_CHECKS_TIMEOUT_HOURS` (6) → `pending/human` |
-| GitHub says mergeable (no conflict) | back to the worker |
+| GitHub says mergeable (no conflict): only "mergeable = true with state clean / unstable / blocked / behind / has_hooks / draft" counts. When GitHub clearly says there is a conflict (mergeable = false; or mergeable empty with state dirty) the PR goes back **without waiting for the checks in the row above**; still computing (mergeable empty, state another known word) waits for the next round; any other combination ("mergeable = true" with "state dirty", where the two signals disagree; empty; an unknown word) counts as unreadable: no early hand-back and no merge | back to the worker, the note telling it to merge only the base in and resolve the conflict, nothing else |
 | Right before merging, the **same permit function runs again from fresh reads** — every row above, including the reviewer's test record (a comment can be edited or deleted) and the checks (red, re-running, or newly appeared); both runs must say "merge" for the same issue / commit / target | skip this round, record nothing |
 
 </details>
 
 <details><summary>When something cannot be read, and how a hand-over is written</summary>
+
+**Sending a PR back to the worker is checked first too**: before the note and again before the label change the same permit runs again, and the verdict, reason, commit, branch, target branch, review record and failing checks (recognised by each check run's own id, not just its name) must all match what triggered it; if anything changed or cannot be read, that step and the rest are not written and no bounce is counted — the next round decides from what is there.
 
 **Can't read something** (events, permissions, checks, files, comments): nothing is written this round; after
 `AUTOPILOT_UNKNOWN_MAX` (10) rounds in a row it goes to a human. "Can't read" is never treated as "authorized", "passed"

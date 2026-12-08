@@ -495,8 +495,42 @@ set_pr 2 "$P2"; review_comments 2 "$(code_mark "$P2")"
 g checkout -q main; sed -i 's/^line 3$/line 3 main/' "$SEED/b.txt"; g commit -qam "main: b3"; g push -q origin HEAD:main
 g checkout -q pr2; g merge -q --no-edit main >/dev/null 2>&1
 sed -i -e '/^<<<<<<<\|^=======\|^>>>>>>>/d' -e '/^line 3 main$/d' "$SEED/b.txt"; g commit -qam "resolve" >/dev/null 2>&1
-set_pr 2 pr2
-check "代码 8：PR 手工解决了与主干的冲突 → full merge-conflict" "$(run_scope pr 2 --round 3)" "rc=0 full merge-conflict"
+set_pr 2 pr2; R2=$(g rev-parse pr2)
+check "代码 8：PR 手工解决了与主干的内容冲突 → scope，冲突文件算进去" "$(run_scope pr 2 --round 3)" "rc=0 scope 1"
+if grep -q '^===== 与主干冲突的文件：b.txt =====$' "$TMP/scope-out" && grep -q '^ *[0-9]*| <<<<<<< ' "$TMP/scope-out" \
+   && grep -q '^ *[0-9]*| line 3 main$' "$TMP/scope-out" && grep -q '^本轮提交里残留的冲突标记：无$' "$TMP/scope-out" \
+   && grep -q '^-line 3 main$' "$TMP/scope-out" && ! grep -q '^[-+]line 2 pr' "$TMP/scope-out"; then
+    ok "代码 8：列出冲突原样（两边各一行）和「残留标记：无」，差异是解法本身，上轮审过的改动不在里面"
+else bad "代码 8：冲突段不对" "$(cat "$TMP/scope-out")"; fi
+# 同一处冲突，解冲突时还顺手改了别的文件：那个文件也在范围里
+sed -i 's/^line 7$/line 7 extra/' "$SEED/a.txt"; g commit -qam "extra" >/dev/null; set_pr 2 pr2
+check "代码 8：解冲突时还改了别的文件 → scope 2" "$(run_scope pr 2 --round 3)" "rc=0 scope 2"
+grep -q '^+line 7 extra$' "$TMP/scope-out" && ok "代码 8：别的改动也在差异里" || bad "代码 8：别的改动不见了" "$(cat "$TMP/scope-out")"
+# worker 把冲突标记原样提交：和带标记的合成结果一样，普通差异为空——冲突文件照样列出、残留标记逐行列出，不是空范围
+g checkout -q -b pr2-markers "$R2"; g reset -q --hard "$R2~1"; g merge -q --no-edit main >/dev/null 2>&1
+MT=$(g merge-tree --write-tree "$P2" "$(g rev-parse main)" | head -1); g show "$MT:b.txt" > "$SEED/b.txt"; g commit -qam "keep markers" >/dev/null 2>&1
+set_pr 2 pr2-markers
+check "代码 8：冲突标记原样提交 → 仍是 scope 1（不会报成空范围）" "$(run_scope pr 2 --round 3)" "rc=0 scope 1"
+if grep -q '^普通差异里没有这个文件' "$TMP/scope-out" && grep -q '^本轮提交里残留的冲突标记：$' "$TMP/scope-out" \
+   && [ "$(grep -c '^ *[0-9]*| \(<<<<<<<\|=======\|>>>>>>>\)' "$TMP/scope-out")" -ge 6 ]; then
+    ok "代码 8：残留的三行冲突标记逐行列出（冲突原样三行 + 残留三行）"
+else bad "代码 8：残留标记没列出" "$(cat "$TMP/scope-out")"; fi
+# 改名 / 删除冲突：带标记的树里没有能读的冲突原样 → 照旧全量
+g checkout -q -b pr3 main; sed -i 's/^line 4$/line 4 pr3/' "$SEED/b.txt"; g commit -qam "pr3: b4"; P3=$(g rev-parse HEAD)
+set_pr 3 "$P3"; review_comments 3 "$(code_mark "$P3")"
+g checkout -q main; g rm -q b.txt; g commit -qm "main: drop b"; g push -q origin HEAD:main
+g checkout -q pr3; g merge -q --no-edit main >/dev/null 2>&1; g rm -q b.txt >/dev/null 2>&1; g commit -qm "resolve: drop" >/dev/null 2>&1
+set_pr 3 pr3
+check "代码 8：修改 / 删除冲突 → full merge-conflict" "$(run_scope pr 3 --round 3)" "rc=0 full merge-conflict"
+# 内容冲突，但仓库对这个文件关了文本差异（-diff）：解法在差异里只剩「二进制文件有差异」，看不到 → 照旧全量
+g checkout -q main; lines 5 > "$SEED/c.txt"; printf 'c.txt -diff\n' > "$SEED/.gitattributes"; g add -A; g commit -qm "c + attrs"; g push -q origin HEAD:main
+g checkout -q -b pr4 main; sed -i 's/^line 2$/line 2 pr4/' "$SEED/c.txt"; g commit -qam "pr4: c2"; P4=$(g rev-parse HEAD)
+set_pr 4 "$P4"; review_comments 4 "$(code_mark "$P4")"
+g checkout -q main; sed -i 's/^line 2$/line 2 main/' "$SEED/c.txt"; g commit -qam "main: c2"; g push -q origin HEAD:main
+g checkout -q pr4; g merge -q --no-edit main >/dev/null 2>&1; lines 5 | sed 's/^line 2$/line 2 resolved/' > "$SEED/c.txt"; g commit -qam "resolve c" >/dev/null 2>&1
+set_pr 4 pr4
+check "代码 8：冲突文件的解法在差异里看不到（关了文本差异）→ full merge-conflict" "$(run_scope pr 4 --round 3)" "rc=0 full merge-conflict"
+rm -f "$SEED/.gitattributes"; g checkout -q main; g rm -q .gitattributes; g commit -qm "drop attrs"; g push -q origin HEAD:main
 
 # 基线由复审从受保护读取的输出里交进来（--baseline-mark）：命令一条评论都不读——评论接口设成必失败也照样算出范围
 g checkout -q pr1

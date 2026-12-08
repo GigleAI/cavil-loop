@@ -21,7 +21,8 @@
 #   full <原因>     全量复审。原因：first-round / read-failed / no-baseline / base-changed /
 #                   baseline-missing / history-rewritten / merge-conflict / deleted / edited / same-comment / not-own /
 #                   not-this-issue / round-log（方案评论是往返记录：上一版已被替换，方案每轮全量）
-#   scope <N>       复核轮；N = 修复范围里改动的文件数（方案为 1 或 0），其后是差异全文
+#   scope <N>       复核轮；N = 修复范围里改动的文件数（方案为 1 或 0），其后是差异全文。合成时只有普通文本的
+#                   内容冲突时（GitHub#846），N 还算上每个冲突文件，差异之前先逐个列出冲突文件（冲突原样、残留冲突标记）
 # 方案模式在第一行之后还有 current sha256=<指纹> 一行和本轮方案全文（两者出自同一次读取；本轮那条评论
 # 读不到、不是派工账号发的、不在本条 issue 下时都没有）；scope 时再接上一版到这一版的差异
 # 基线只从结论评论的第一、二行取：第一行是轮次标记，第二行是基线标记；别处出现的标记一律不认
@@ -59,7 +60,9 @@
 # --expect <current>`, which refuses when the comment changed during the review; fingerprints go
 # through `cfg_sha256` in `scripts/_sha256.sh` (shared with `_lib.sh`); a plain merge of the base is
 # subtracted by merging the reviewed commit with the current fork point (`git merge-tree
-# --write-tree`), a conflict there is `full merge-conflict`. The round marker's format does not change
+# --write-tree`); when every conflict there is a plain text content conflict the conflicted tree is
+# compared instead and each conflicted file is listed with its conflict hunks and any conflict markers
+# left in the current commit (GitHub#846), any other conflict is `full merge-conflict`. The round marker's format does not change
 # (the weekly report reads it); the baseline marker is the line after it. Tests that diff composed
 # prompts against the merge-base scripts (feature-off comparisons) pass the new side through
 # `strip_review_converge` from `tests/lib/review-converge.sh` first, which drops exactly these two
@@ -239,14 +242,93 @@ fork=$(git merge-base "$head" "refs/remotes/origin/$base" 2>/dev/null) || full r
 [[ "$fork" =~ ^[0-9a-f]{40}$ ]] || full read-failed
 
 # ⑧⑨ 上轮的 PR 内容 + 本轮已同步的主干，合成一棵树（只算、不动工作区）
-rc=0; tree=$(git merge-tree --write-tree "$prev" "$fork" 2>/dev/null) || rc=$?
-case "$rc" in 0) ;; 1) full merge-conflict ;; *) full read-failed ;; esac
-tree="${tree%%$'\n'*}"
+# 合成时冲突（GitHub#846）：只要冲突全是普通文本文件的内容冲突，git 照样写出一棵带冲突标记的树——拿它和本轮提交比，
+# 差异就是「冲突原样 → worker 的解法」加这一轮别的改动。冲突文件不靠差异出现（worker 把冲突标记原样提交时差异为空），
+# 而是按 git 报出的冲突清单逐个列出：冲突原样（带行号）、本轮文件里残留的冲突标记。改名 / 删除 / 二进制冲突、
+# 分不清种类、取不出冲突原样、冲突文件的解法在差异里看不到（差异把它当二进制）→ 照旧全量
+rc=0; git merge-tree --write-tree -z --name-only "$prev" "$fork" > "$TMP/mt" 2>/dev/null || rc=$?
+case "$rc" in 0|1) ;; *) full read-failed ;; esac
+tree=$(head -c 40 "$TMP/mt")
 [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || full read-failed
 
 # ⑩⑪⑫ 合成的树与本轮提交比：差异就是这次修复本身
 git diff --no-color --name-only "$tree" "$head" > "$TMP/names" 2>/dev/null || full read-failed
 git diff --no-color "$tree" "$head" > "$TMP/diff" 2>/dev/null || full read-failed
-n=$(grep -c . "$TMP/names" || true)
-echo "scope $n"
+if [ "$rc" = 0 ]; then
+    n=$(grep -c . "$TMP/names" || true)
+    echo "scope $n"
+    cat "$TMP/diff"
+    exit 0
+fi
+git diff --no-color -z --name-only "$tree" "$head" > "$TMP/names0" 2>/dev/null || full read-failed
+crc=0
+python3 - "$TMP/mt" "$TMP/names0" "$head" > "$TMP/conflicts" 2>/dev/null <<'PY' || crc=$?
+import re, subprocess, sys
+mt, names0, head = sys.argv[1], sys.argv[2], sys.argv[3]
+FULL = 3
+parts = open(mt, "rb").read().split(b"\0")
+tree = parts[0].decode()
+i = 1; conflicted = []
+while i < len(parts) and parts[i] != b"":
+    conflicted.append(parts[i]); i += 1
+i += 1
+types = {}   # 路径 → 这条路径上出现过的冲突种类
+while i < len(parts) and parts[i] != b"":
+    try: cnt = int(parts[i])
+    except ValueError: sys.exit(FULL)
+    paths = parts[i + 1:i + 1 + cnt]; kind = parts[i + 1 + cnt]; i += cnt + 3
+    if kind.startswith(b"CONFLICT"):
+        if kind != b"CONFLICT (contents)" or cnt != 1: sys.exit(FULL)
+        types.setdefault(paths[0], set()).add(kind)
+if not conflicted or set(conflicted) != set(types): sys.exit(FULL)
+
+def blob(rev, path):
+    out = subprocess.run(["git", "ls-tree", "-z", rev, "--", path], capture_output=True)
+    if out.returncode != 0: sys.exit(1)
+    ent = [e for e in out.stdout.split(b"\0") if e]
+    if not ent: return None
+    meta, _, name = ent[0].partition(b"\t")
+    if name != path or meta.split()[1] != b"blob": sys.exit(FULL)
+    got = subprocess.run(["git", "cat-file", "blob", meta.split()[2]], capture_output=True)
+    if got.returncode != 0: sys.exit(1)
+    if b"\0" in got.stdout: sys.exit(FULL)
+    return got.stdout.decode("utf-8", "replace").split("\n")
+
+MARK = re.compile(r"^(<{7}( |$)|={7}$|>{7}( |$))")
+changed = {n for n in open(names0, "rb").read().split(b"\0") if n}
+out = []
+for path in sorted(conflicted):
+    name = path.decode("utf-8", "replace")
+    merged = blob(tree, path)
+    if merged is None: sys.exit(FULL)
+    hunks, inside = [], False
+    for no, line in enumerate(merged, 1):
+        if line.startswith("<<<<<<< "): inside = True
+        if inside: hunks.append("%6d| %s" % (no, line))
+        if inside and line.startswith(">>>>>>> "): inside = False
+    if not hunks: sys.exit(FULL)
+    out.append("===== 与主干冲突的文件：%s =====" % name)
+    out.append("冲突原样（上轮审过的版本与主干合成后的冲突段，行号是合成结果里的）：")
+    out += hunks
+    final = blob(head, path)
+    if path in changed:
+        # 解法要在下面的差异里看得到：差异把这个文件当二进制（例如 .gitattributes 关了文本差异）就看不到 → 全量
+        ns = subprocess.run(["git", "diff", "--no-color", "--numstat", "-z", tree, head, "--", path], capture_output=True)
+        if ns.returncode != 0: sys.exit(1)
+        if not ns.stdout or ns.stdout.startswith(b"-\t-\t"): sys.exit(FULL)
+    if final is None:
+        out.append("本轮提交里这个文件已删除。")
+    else:
+        if path not in changed:
+            out.append("普通差异里没有这个文件：本轮提交的内容和带冲突标记的合成结果完全一样。")
+        left = ["%6d| %s" % (no, l) for no, l in enumerate(final, 1) if MARK.match(l)]
+        out.append("本轮提交里残留的冲突标记：" + ("无" if not left else ""))
+        out += left
+    out.append("（worker 的解法见下面差异里这个文件的一段）")
+print(len(changed | set(conflicted)))
+print("\n".join(out))
+PY
+case "$crc" in 0) ;; 3) full merge-conflict ;; *) full read-failed ;; esac
+echo "scope $(head -1 "$TMP/conflicts")"
+tail -n +2 "$TMP/conflicts"
 cat "$TMP/diff"
