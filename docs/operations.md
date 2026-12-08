@@ -1400,7 +1400,9 @@ AUTOPILOT_HUMAN_PATHS="default /setup.sh /scripts/check-commit.sh"
 - **The file list must be read whole**: the number of files GitHub reports on the PR (`changed_files`) has to equal the
   number of entries read. Missing pages (the endpoint returns at most 3000 files per PR), a missing count, a malformed
   answer or a failed request all count as "can't read": no merge and nothing written this round, a human after
-  `AUTOPILOT_UNKNOWN_MAX` rounds. "Can't read" is never "no hit".
+  `AUTOPILOT_UNKNOWN_MAX` rounds. "Can't read" is never "no hit". A renamed or copied file whose old path is missing or
+  malformed is "can't read" too, unless its new path is already on the list (then it is handed over as usual). With no
+  list set, the `.github/` check treats a malformed page or such a rename the same way.
 - **Judged again before the hand-off**: after a hit (or an unreadable entry) the whole merge permit runs again from
   fresh reads; the verdict, the files hit and the PR's head / target branch / branch / bound issue must be the same,
   otherwise nothing is written this round. The hand-off itself is the same code every other autopilot hand-over uses:

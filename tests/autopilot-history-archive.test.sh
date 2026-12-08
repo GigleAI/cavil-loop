@@ -521,6 +521,27 @@ badpage() {   # <模式 off|list> <坏页 JSON>
 badpage off null
 badpage off '{"oops":1}'
 badpage list null
+# 改名 / 复制记录的旧路径读不全（第 5 轮复审问题 1）：把 .github/ 下的文件挪出去，GitHub 记录只给了新路径
+badprev() {   # <模式> <说明> <jq：改坏那条改名记录>
+    if [ "$1" = list ]; then fresh "$ON"; else fresh; fi
+    g mv .github/workflows/ci.yml ci.yml; pr_to "$(commit 挪出工作流)"
+    good=$(jq -c '.["8"]' "$GD/files.json")
+    chk "$1 $2：真实差异确实是一条带旧路径的改名" "$(printf '%s' "$good" | jq -r '.[0] | "\(.status) \(.previous_filename)"')" "renamed .github/workflows/ci.yml"
+    files "$(printf '%s' "$good" | jq -c "map($3)")"
+    tick
+    chk "$1 $2：不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+    files "$good"; tick
+    chk "$1 $2：恢复完整记录后 → 交人，受控文件是旧路径" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/workflows/ci.yml)"
+}
+badprev off "旧路径缺失" 'del(.previous_filename)'
+badprev off "旧路径是 false" '.previous_filename = false'
+badprev off "旧路径是空串" '.previous_filename = ""'
+badprev list "旧路径缺失" 'del(.previous_filename)'
+# 新路径本身就受控：缺旧路径也照常直接交人（结论不会因为缺旧路径变松，也不多等一轮）
+fresh; g mv README.md .github/readme.md; pr_to "$(commit 挪进 .github)"
+files "$(jq -c '.["8"] | map(del(.previous_filename))' "$GD/files.json")"
+tick
+chk "off 新路径在 .github/ 下、缺旧路径 → 照常交人、读不到计数 0" "$(handed)/$(unknown_n)" "yes/no/false/0"
 fresh; put README.md "hi 2"; pr_to "$(commit 只改说明)"
 tick
 chk "off 完整列表、没碰需人过目的文件 → 照常合并（正向对照）" "$(merged)/$(n_handovers)" "true/0"
