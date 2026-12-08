@@ -6782,8 +6782,8 @@ autopilot_unknown() {   # <state_file> <PR> <原因> [触发时的许可结论�
 
 # 改动有没有碰仓库自动化（.github/）：AP_FILES_V = ok / touches / unknown；touches 时 AP_PATHS_DETAIL 是碰到的文件
 # （JSON 数组，排序去重），AP_PATHS_FILES 是文件列表原样（授权说明用，GitHub#837）。在调用方自己的 shell 里调。
-# .github/ 下核对通过的变更历史归档（GitHub#849，autopilot_history_check）不算碰到；列表里没有被修改的
-# .github/**/history.md 时，读法和结论与以前一字不差
+# .github/ 下核对通过的变更历史归档（GitHub#849，autopilot_history_check）不算碰到；列表里有被修改的
+# .github/**/history.md 时，筛选读不出就是 unknown；没有时，读法和结论与以前一字不差
 autopilot_files_verdict() {   # <PR> <PR JSON>
     local files
     AP_FILES_V=unknown; AP_PATHS_DETAIL=""; AP_PATHS_FILES=""
@@ -6792,9 +6792,10 @@ autopilot_files_verdict() {   # <PR> <PR JSON>
     fi
     AP_PATHS_FILES="$files"
     autopilot_history_check "$1" "$2" "$files" github
-    if [ "$AP_HIST_OK" != '[]' ]; then
-        # 一次算出碰到的文件：跑失败、结果不是字符串数组 → 判不了（unknown），绝不当成「没碰」。
-        # 放行清单经文件交给 jq（文件名长度没有上限，不走命令行参数）
+    # 有归档候选（AP_HIST_BASIS 非空）就走这一支，不管核对通过了没有：一次算出碰到的文件，跑失败、结果不是字符串
+    # 数组 → 判不了（unknown），绝不当成「没碰」。没有候选时一个字不改地走下面原来的判断（和改动前逐字节一样）。
+    # 放行清单经文件交给 jq（文件名长度没有上限，不走命令行参数）
+    if [ -n "$AP_HIST_BASIS" ]; then
         local det
         if ! det=$(printf '%s' "$files" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") "$AUTOPILOT_PATHS_JQ"'
                 [ .[][] | select(rec_history($h[0]) | not) | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) \

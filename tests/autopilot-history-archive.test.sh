@@ -468,6 +468,23 @@ for mode in off list; do
     chk "$mode 混合：恢复后 → 交人，受控文件只有 AGENTS.md" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/AGENTS.md)"
 done
 
+# 归档核对不了（提交拉不到）时同样走这一支：后面的筛选再失败，也不能当成没碰（第 2 轮复审问题 1）
+for mode in off list; do
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    put .github/AGENTS.md "规则 v2"; edit_hm; : > "$GD/F_git_fetch"; : > "$GD/F_jq_hist"
+    tick
+    chk "$mode 混合、拉不到提交：筛选失败 → 不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(n_handovers)/$(unknown_n)" "false/0/0/1"
+    rm -f "$GD/F_jq_hist"; tick
+    chk "$mode 混合、拉不到提交：筛选恢复 → 交人，两个文件都受控" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/AGENTS.md),$(enc "$HM")"
+
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    edit_hm; : > "$GD/F_git_fetch"; : > "$GD/F_jq_hist"
+    tick
+    chk "$mode 只改归档、拉不到提交：筛选失败 → 不合并、零写入" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+    rm -f "$GD/F_jq_hist"; rm -f "$GD/F_git_fetch"; tick
+    chk "$mode 只改归档：两样都恢复 → 发出合并请求" "$(merged)" true
+done
+
 # ─────────────────────────────────────────────────────────────────────────
 section "【8】目录名里有换行：按完整路径比，合规归档照常放行；验算命令用 --nul-paths 给出同样结论"
 for mode in off list; do
@@ -482,6 +499,13 @@ for mode in off list; do
     chmod +x "$W/seed/$NLD/history.md"; h=$(commit 换行目录改权限); pr_to "$h"
     tick
     chk "$mode：同一路径改了权限 → 照旧交人，受控文件按完整名字记" "$(handed)/$(handed_files)" "yes/no/false/$(enc "$NLD/history.md")"
+done
+mkdir -p "$W/nuldir"; printf '.github/a.md\0docs/b.md' > "$W/nul-ok"
+chk "--nul-paths 正常清单（最后一项不带结尾 NUL）→ 逐项结论" \
+    "$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on --nul-paths "$W/nul-ok" | cut -f1,2 | tr '\t\n' ':,')" "拦:.github/a.md,不拦:docs/b.md,"
+for pre in "" .github/ordinary.md; do
+    out=$(timeout 10 bash "$CHECK" --spec '' --exempt-tests on $pre --nul-paths "$W/nuldir" 2>/dev/null); rc=$?
+    chk "--nul-paths 给了目录${pre:+（前面还有路径 $pre）} → 立刻退出 2、不输出逐路径结论" "$rc/$out" "2/"
 done
 chk "命令行直接给带换行的路径 → 用法错误、提示用 --nul-paths" \
     "$(bash "$CHECK" --spec '' --exempt-tests on "$NLD/history.md" 2>&1 >/dev/null | grep -c -- '--nul-paths')" 1

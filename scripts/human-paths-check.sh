@@ -65,13 +65,24 @@ while [ $# -gt 0 ]; do
             recs+=("$(jq -cn --arg f "$new" --arg o "$old" '{filename: $f, previous_filename: $o, status: "renamed"}')"); shift 3 ;;
         --lessons) [ $# -ge 2 ] || usage; lessons=$(norm_path "$2") || exit 2; shift 2 ;;
         --nul-paths)
-            [ $# -ge 2 ] && [ -r "$2" ] || usage
-            while IFS= read -r -d '' p || [ -n "$p" ]; do
-                [ -n "$p" ] || continue
-                p=$(norm_path "$p" ctl && printf x) || exit 2; p="${p%x}"; p="${p%$'\n'}"
-                recs+=("$(printf '%s' "$p" | jq -cRs '{filename: ., status: "modified"}')")
-            done < "$2"
-            shift 2 ;;
+            [ $# -ge 2 ] || usage
+            # 只收能读的普通文件（目录、读不了的一律退出 2）；读的时候出错也退出 2，不沿用上一次读到的路径
+            if [ ! -f "$2" ] || [ ! -r "$2" ]; then echo "--nul-paths 要给一个能读的路径清单文件：${2}" >&2; exit 2; fi
+            nf="$2"; shift 2
+            while :; do
+                p=""; rrc=0
+                IFS= read -r -d '' p || rrc=$?
+                if [ "$rrc" != 0 ]; then
+                    # 文件末尾：最后一项可能没有结尾的 NUL；>1 = 读出错
+                    [ "$rrc" = 1 ] || { echo "读不了路径清单文件：${nf}" >&2; exit 2; }
+                    [ -n "$p" ] || break
+                fi
+                if [ -n "$p" ]; then
+                    p=$(norm_path "$p" ctl && printf x) || exit 2; p="${p%x}"; p="${p%$'\n'}"
+                    recs+=("$(printf '%s' "$p" | jq -cRs '{filename: ., status: "modified"}')")
+                fi
+                [ "$rrc" = 0 ] || break
+            done < "$nf" ;;
         --git) [ $# -ge 4 ] || usage; gdir="$2"; ghead="$3"; gbase="$4"; shift 4
                [ -n "$gdir" ] && [ -n "$ghead" ] && [ -n "$gbase" ] || usage ;;
         --) shift; while [ $# -gt 0 ]; do p=$(norm_path "$1") || exit 2; recs+=("$(jq -cn --arg f "$p" '{filename: $f, status: "modified"}')"); shift; done ;;
