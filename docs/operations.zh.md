@@ -1083,7 +1083,7 @@ daemon 合并（`PUT /pulls/N/merge`，带复审时的提交号，方式 `AUTOPI
 
 有一类文件，改动本身不是「运行代码」，但会让代码在之后以维护者身份运行：CI 工作流、git hooks、agent 配置、安装 / 构建 /
 环境配置文件。配了 `AUTOPILOT_HUMAN_PATHS` 之后，托管 PR 只要碰到清单里的文件就不合并，翻 `pending/human` 交人，说明里列出
-命中的文件。留空或不写（默认）：只拦 `.github/`，别的都不变。
+命中的文件。留空或不写（默认）：只拦 `.github/`（变更历史归档除外，见下），别的都不变。
 
 开启：在项目配置里加一行，下一轮轮询生效。关闭：删掉这一行（或写成 `""`）；已经交给人的 PR 仍在人手上。
 
@@ -1191,6 +1191,24 @@ AUTOPILOT_HUMAN_PATHS="default /setup.sh /scripts/check-commit.sh"
 
 </details>
 
+<details><summary>与 AGENTS.md 同目录的变更历史归档不算</summary>
+
+有的项目在 `AGENTS.md` 旁边放一份 `history.md`：`AGENTS.md` 的变更历史超出上限时，最旧的条目原样挪进去。这份文件只是旧记录的
+存档，不会以维护者身份运行，也不进任何提示词。托管 PR **只改了它的内容**时，它不拿去比——不和清单比，没配清单时也不算碰了
+`.github/`（`.github/history.md` 也一样）。只改它的 PR 照常合并；和别的命中文件混在一起时说明里只点名别的文件，「授权自动合并」
+一段也只列它们。不需要任何设置。
+
+- 文件名正好是 `history.md`（区分大小写），而且 PR 最新提交上同目录有普通文件 `AGENTS.md`。
+- 只认改内容：新建、删除、改名、改成可执行、换成链接等改了权限或类型的，照旧拦。这一点 daemon 从本机仓库里 PR 的提交读，
+  不看 GitHub 的文件列表。
+- 核对要读全：PR 的改动文件列表条数和 PR 自报的一样、文件名和本机差异完全一致，PR 的提交也拉得到本机。任何一项读不到，
+  这个文件照旧拦，不会因为读不到就放行。之前因为它交过人的 PR，之后某一轮核对得了就照常合并。
+- `AGENTS.md` 本身和 `.github/` 下的其他文件照旧拦。
+- 限制：只看文件，不看 `AGENTS.md` 写了什么。项目的 `AGENTS.md` 要 agent 去读同目录的 `history.md` 时，它的内容改动不经人看
+  就会影响之后的 agent。
+
+</details>
+
 <details><summary>钩子把检查交给清单外的文件</summary>
 
 常见写法是钩子只做一层壳——`.githooks/pre-commit` 里只有 `exec scripts/check-commit.sh`——真正的检查在钩子目录以外的脚本里。
@@ -1216,7 +1234,9 @@ bash ~/.agents/skills/cavil-loop/scripts/human-paths-check.sh \
 `--spec` 是打算写进配置的值；`AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS` 不写、写成空或 `"on"` 时 `--exempt-tests` 传 `on`，否则传
 `off`。改名 / 复制的文件作为一项传 `--renamed <旧路径> <新路径>`：合并检查对一条改名记录是新旧路径一起判的（两边都算测试文件
 才豁免），拆成两个路径分别验算可能得出不一样的结论。在用的复盘经验文件用 `--lessons <路径>` 告诉它（命令不读 GitHub，
-不会自己去找）；只改它的那一项输出「不拦」，原因是「在用的复盘经验文件」。开发模式下用 checkout 里的 `scripts/human-paths-check.sh`。
+不会自己去找）；只改它的那一项输出「不拦」，原因是「在用的复盘经验文件」。变更历史归档加 `--git <本机仓库> <PR 最新提交> <目标分支提交>`
+（两个提交都要已拉进这个仓库）：daemon 会放行的 `history.md` 那一项输出「不拦」，原因是「变更历史归档」；命令只当给它的路径
+就是 PR 的全部改动，和 GitHub 核对那一半由 daemon 自己做。开发模式下用 checkout 里的 `scripts/human-paths-check.sh`。
 
 配了清单的项目，托管复审会多一步（只在配了清单时出现，否则复审提示词不变）：顺着清单里的钩子和钩子配置（以及它们调用的
 `package.json` scripts、`Makefile` 目标）找到它们运行的仓库内文件，目标分支和 PR 两边都看；PR 改到调用链上 daemon 不会拦的

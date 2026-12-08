@@ -6558,13 +6558,14 @@ autopilot_label_delete() {   # <编号> <标签>
 }
 
 # 交人原因重判：合并许可原样再判一遍，结论、原因代号、命中内容和身份都要和触发时（HO_*）一样。
-# 「读不到到上限」那种只要求仍是读不到（读不到的位置可以不同；提交 / 分支由指纹比）
+# 「读不到到上限」那种只要求仍是读不到（读不到的位置可以不同；提交 / 分支由指纹比）。
+# 变更历史归档的判定依据（AP_HIST_BASIS：放行了哪些、目标分支提交、分叉点，GitHub#849）不管哪种原因、带不带授权段都比
 autopilot_handover_rejudge() {   # <state_file> <PR> [mine：PR 上那枚 pending/human 是 daemon 本次已确认加上的]
     local AP_HANDOVER_MINE="${3:-}"
     autopilot_permit "$1" "$2"
     [ "$AP_V" = "$HO_WANT" ] && [ "$AP_STOP" = "$HO_STOP" ] && [ "$AP_STOP_KEY" = "$HO_SKEY" ] \
         && [ "$AP_N" = "$HO_N" ] && [ "$AP_KIND" = "$HO_KIND" ] && [ "$AP_PARENT" = "$HO_PARENT" ] \
-        && [ "$AP_OFFER_FILES" = "${HO_OFFER_FILES:-}" ] || return 1
+        && [ "$AP_OFFER_FILES" = "${HO_OFFER_FILES:-}" ] && [ "$AP_HIST_BASIS" = "${HO_HIST_BASIS:-}" ] || return 1
     [ "$HO_WANT" = unknown ] && return 0
     [ "$AP_HEAD" = "$HO_HEAD" ] && [ "$AP_BASE" = "$HO_BASE" ] && [ "$AP_REF" = "$HO_REF" ]
 }
@@ -6579,7 +6580,7 @@ autopilot_to_human() {   # <state_file> <PR> <原因代号> <期望的许可结�
     local sf="$1" pr="$2" why="$3" reason="$5" next="${6:-}" fp0 fp1 q head me cmts marker body
     local HO_WANT="$4" HO_STOP="$AP_STOP" HO_SKEY="$AP_STOP_KEY" HO_N="$AP_N" HO_KIND="$AP_KIND" HO_PARENT="$AP_PARENT"
     local HO_HEAD="$AP_HEAD" HO_BASE="$AP_BASE" HO_REF="$AP_REF" HO_OFFER_FILES="$AP_OFFER_FILES"
-    local HO_BASE_SHA="$AP_BASE_SHA" HO_PATHS_FILES="$AP_PATHS_FILES" lasth="" offer="" AP_OFFER_A0=""
+    local HO_BASE_SHA="$AP_BASE_SHA" HO_PATHS_FILES="$AP_PATHS_FILES" HO_HIST_BASIS="$AP_HIST_BASIS" lasth="" offer="" AP_OFFER_A0=""
     [ -n "$next" ] || next="要继续托管：处理好之后把 PR 的标签改成 \`${LABEL_PENDING_REVIEW}\`（重新复审，通过后 daemon 再检查、合并）。不托管了：自己审、自己合并。"
     # ① 基准
     if ! autopilot_fingerprint "$pr" "$HO_N" "$HO_PARENT"; then
@@ -6744,20 +6745,68 @@ autopilot_unknown() {   # <state_file> <PR> <原因> [触发时的许可结论�
 }
 
 # 改动有没有碰仓库自动化（.github/）：AP_FILES_V = ok / touches / unknown；touches 时 AP_PATHS_DETAIL 是碰到的文件
-# （JSON 数组，排序去重），AP_PATHS_FILES 是文件列表原样（授权说明用，GitHub#837）。在调用方自己的 shell 里调
-autopilot_files_verdict() {   # <PR>
+# （JSON 数组，排序去重），AP_PATHS_FILES 是文件列表原样（授权说明用，GitHub#837）。在调用方自己的 shell 里调。
+# .github/ 下核对通过的变更历史归档（GitHub#849，autopilot_history_check）不算碰到；列表里没有被修改的
+# .github/**/history.md 时，读法和结论与以前一字不差
+autopilot_files_verdict() {   # <PR> <PR JSON>
     local files
     AP_FILES_V=unknown; AP_PATHS_DETAIL=""; AP_PATHS_FILES=""
     if ! files=$(gh api --paginate --slurp "repos/$REPO/pulls/$1/files" 2>/dev/null) || [ -z "$files" ]; then
         return 0
     fi
     AP_PATHS_FILES="$files"
+    autopilot_history_check "$1" "$2" "$files" github
+    if [ "$AP_HIST_OK" != '[]' ]; then
+        if printf '%s' "$files" | jq -e --argjson h "$AP_HIST_OK" "$AUTOPILOT_PATHS_JQ"'
+                [ .[][]? | select(rec_history($h) | not) | (.filename // ""), (.previous_filename // empty) ] | any(startswith(".github/"))' >/dev/null 2>&1; then
+            AP_FILES_V=touches
+            AP_PATHS_DETAIL=$(printf '%s' "$files" | jq -c --argjson h "$AP_HIST_OK" "$AUTOPILOT_PATHS_JQ"'
+                [ .[][]? | select(rec_history($h) | not) | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) || AP_PATHS_DETAIL='[]'
+        else
+            AP_FILES_V=ok
+        fi
+        return 0
+    fi
     if printf '%s' "$files" | jq -e '[ .[][]? | (.filename // ""), (.previous_filename // empty) ] | any(startswith(".github/"))' >/dev/null 2>&1; then
         AP_FILES_V=touches
         AP_PATHS_DETAIL=$(printf '%s' "$files" | jq -c '[ .[][]? | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) || AP_PATHS_DETAIL='[]'
     else
         AP_FILES_V=ok
     fi
+}
+
+# 变更历史归档（GitHub#849）：改动列表里「只改内容的 history.md」交给 history_exempt（_human_paths.sh）核对。
+# <范围> github = 只看 .github/ 下的（没配清单时只拦 .github/）；list = 命中清单的。结果放调用方的 shell：
+#   AP_HIST_OK     核对通过、不拿去比的路径（JSON 数组；没有候选或核对不了都是 []）
+#   AP_HIST_BASIS  判定依据（放行了哪些、目标分支提交、分叉点）：合并前复判、交人前重判都比它。没有候选时为空，
+#                  这时一个请求、一次 git 都不多
+# 放行要全部成立：列表形状对、条数等于 PR 自报的 changed_files、提交拉得到、本机差异的路径集合等于列表的
+# 路径集合（新旧路径都算）、本机差异里这个文件 :100644 100644 … M、同目录有普通文件 AGENTS.md。读不到一律不放行
+autopilot_history_check() {   # <PR> <PR JSON> <文件列表（页的数组）> <github|list>
+    local pr="$1" pj="$2" files="$3" scope="$4" cands n d ex=off
+    AP_HIST_OK='[]'; AP_HIST_BASIS=""
+    [ "$AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS" = on ] && ex=on
+    cands=$(printf '%s' "$files" | jq -c --arg scope "$scope" --arg spec "${AUTOPILOT_HUMAN_PATHS:-}" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
+        "$AUTOPILOT_PATHS_JQ"'
+        (if $scope == "list" then (rules($spec; $def) | map(.re // empty)) else ["^\\.github/"] end) as $res
+        | [ .[]? | arrays | .[] | select(history_cand) | select(rec_exempt($ex) | not) | select((rec_hits($res) | length) > 0) | .filename ] | unique' 2>/dev/null) || cands='[]'
+    [ -n "$cands" ] && [ "$cands" != '[]' ] || return 0
+    AP_HIST_BASIS="[] $AP_BASE_SHA -"
+    # 列表读全：形状对、条数等于自报数（没配清单的路径原本不核对条数，这里只为放行而核对）
+    n=$(printf '%s' "$pj" | jq -r '.changed_files | if type == "number" and . >= 0 and . == floor then . else "" end' 2>/dev/null) || n=""
+    [ -n "$n" ] || return 0
+    printf '%s' "$files" | jq -e --argjson n "$n" 'type == "array" and all(.[]; type == "array")
+        and all(.[][]; type == "object" and (.filename | type) == "string" and .filename != "" and ((.previous_filename // "") | type) == "string")
+        and ([.[][]] | length) == $n' >/dev/null 2>&1 || return 0
+    autopilot_grant_fetch "$pr" "$AP_BASE" "$AP_HEAD" "$AP_BASE_SHA" || { log "  托管：PR #$pr 拉不到提交，变更历史归档这轮不放行"; return 0; }
+    d=$(mktemp -d 2>/dev/null) || return 0
+    printf '%s' "$cands" | jq -j '.[] | . + "\u0000"' > "$d/c" \
+        && printf '%s' "$files" | jq -j '[.[][] | .filename, (.previous_filename // empty) | select(. != "")] | unique | .[] | . + "\u0000"' > "$d/l" \
+        || { rm -rf "$d"; return 0; }
+    history_exempt "$PROJECT_ROOT" "$AP_HEAD" "$AP_BASE_SHA" "$d/c" "$d/l"
+    rm -rf "$d"
+    AP_HIST_OK="$HX_OK"
+    AP_HIST_BASIS="$HX_OK $AP_BASE_SHA ${HX_MB:--}"
 }
 # 改动有没有碰「合并前必须人过目」的文件（GitHub#337，只在 AUTOPILOT_HUMAN_PATHS 非空时调用）。
 # 结果放全局变量（在调用方自己的 shell 里调，不放进 $( )）：
@@ -6778,6 +6827,7 @@ autopilot_files_verdict() {   # <PR>
 # 旧路径（test_rec_ok）；做不到就是 unread（读不全），绝不当成「没有旧路径」放行。
 # 在用的复盘经验文件（GitHub#811）：改动类型正好是 modified、路径是 autopilot_lessons_pick 在 PR 最新提交上选中的
 # 那一份时，这条记录不拿去比清单（rec_lessons）。只在改动里有某个候选位置被「修改」时才去读候选状态，别的 PR 不多发请求。
+# 变更历史归档（GitHub#849）：autopilot_history_check 核对通过的 history.md 不拿去比清单（rec_history）。
 autopilot_paths_verdict() {   # <PR> <PR JSON>
     local pr="$1" pj="$2" files out ex=off lessons="" cands
     AP_PATHS_V=unread; AP_PATHS_DETAIL=""; AP_PATHS_FILES=""
@@ -6800,7 +6850,9 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
         autopilot_lessons_pick "$(printf '%s' "$pj" | jq -r '.head.sha // ""')"
         lessons="$AP_LESSONS"
     fi
+    autopilot_history_check "$pr" "$pj" "$files" list
     out=$(printf '%s' "$files" | jq -r --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" --arg lessons "$lessons" \
+        --argjson hist "$AP_HIST_OK" \
         --argjson pj "$(printf '%s' "$pj" | jq -c '{changed_files}')" "$AUTOPILOT_PATHS_JQ"'
         ($pj.changed_files) as $n
         | if ($n | type) != "number" or $n < 0 or $n != ($n | floor) then "unread\tPR 详情里没有可用的改动文件数"
@@ -6812,7 +6864,7 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
           elif $ex == "on" and any(.[][]; (.filename | is_test) and (test_rec_ok | not))
           then "unread\t测试文件的改动记录不完整（改动类型不认识，或改名缺旧路径）"
           else (rules($spec; $def) | map(.re)) as $res
-            | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons)) | not) | rec_hits($res)[] ] | unique) as $hits
+            | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons) or rec_history($hist)) | not) | rec_hits($res)[] ] | unique) as $hits
             | if ($hits | length) > 0 then "hit\t\($hits | tojson)" else "ok\t" end
           end' 2>/dev/null) || out=""
     case "$out" in
@@ -6849,10 +6901,14 @@ autopilot_grant_steps() {   # <编号>：交人说明里的三步操作原文（
         "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_REVIEW" "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_HUMAN"
 }
 
-# 这些文件里有没有现在仍受控的（按现在的配置：配了清单走清单和测试文件开关，没配只认 .github/）。0 = 有
+# 这些文件里有没有现在仍受控的（按现在的配置：配了清单走清单和测试文件开关，没配只认 .github/）。0 = 有。
+# 本轮核对通过的变更历史归档（AP_HIST_OK，GitHub#849）不算：之前因它交过人，现在核对得了就不再要授权
 autopilot_paths_controlled() {   # <文件 JSON 数组>
     local ex=off
     [ "$AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS" = on ] && ex=on
+    if [ "${AP_HIST_OK:-[]}" != '[]' ]; then
+        set -- "$(printf '%s' "$1" | jq -c --argjson h "$AP_HIST_OK" '. - $h' 2>/dev/null || printf '%s' "$1")"
+    fi
     if [ -n "$AUTOPILOT_HUMAN_PATHS" ]; then
         printf '%s' "$1" | jq -e --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
             "$AUTOPILOT_PATHS_JQ"'
@@ -7165,7 +7221,7 @@ autopilot_permit() {   # <state_file> <PR 编号>
     AP_RH=""; AP_RB=""; AP_RAT=""; AP_CHECKS=""; AP_CHECKS_DETAIL=""; AP_BODY=""; AP_TITLE=""
     AP_STOP=""; AP_STOP_KEY=""; AP_PARENT=""
     AP_COMMENTS=""; AP_GRANT=""; AP_GRANT_WHY=""; AP_GRANT_ID=""; AP_GRANT_URL=""; AP_GRANT_WHO=""; AP_GRANT_CODE=""
-    AP_OFFER_FILES=""; AP_BASE_SHA=""; AP_PATHS_FILES=""
+    AP_OFFER_FILES=""; AP_BASE_SHA=""; AP_PATHS_FILES=""; AP_HIST_OK='[]'; AP_HIST_BASIS=""
     if ! pj=$(gh api "repos/$REPO/pulls/$pr" 2>/dev/null) || [ -z "$pj" ]; then
         AP_REASON="读不到 PR #$pr"; return 0
     fi
@@ -7254,7 +7310,7 @@ autopilot_permit() {   # <state_file> <PR 编号>
             *) AP_REASON="读不全 PR #$pr 的改动文件列表（${AP_PATHS_DETAIL}）"; return 0 ;;
         esac
     else
-    autopilot_files_verdict "$pr"
+    autopilot_files_verdict "$pr" "$pj"
     case "$AP_FILES_V" in
         ok) ;;
         touches)
@@ -7352,7 +7408,7 @@ autopilot_merge_one() {   # <state_file> <PR 编号>
     esac
     autopilot_state_set "$sf" '.prs[$p] = ((.prs[$p] // {}) | del(.checks_pending_since))' --arg p "$pr" || true
     n="$AP_N"; kind="$AP_KIND"; head="$AP_HEAD"; base="$AP_BASE"; ref="$AP_REF"; checks="$AP_CHECKS"
-    local gid="$AP_GRANT_ID"
+    local gid="$AP_GRANT_ID" hbasis="$AP_HIST_BASIS"
 
     # ── 合并前最后一刻：同一个许可函数原样再判一遍（全部输入现读）──
     # 结果不是 ok、或身份（issue / 提交 / 目标分支 / 分支名）和刚才不一样：本轮不合、不记任何状态，
@@ -7360,7 +7416,8 @@ autopilot_merge_one() {   # <state_file> <PR 编号>
     # 下轮按现状重判。原本没有检查、现在冒出来的，检查结果从 none 变了，也算变化。
     autopilot_permit "$sf" "$pr"
     if [ "$AP_V" != ok ] || [ "$AP_N" != "$n" ] || [ "$AP_HEAD" != "$head" ] || [ "$AP_BASE" != "$base" ] \
-       || [ "$AP_REF" != "$ref" ] || [ "$AP_GRANT_ID" != "$gid" ] || { [ "$checks" = none ] && [ "$AP_CHECKS" != none ]; }; then
+       || [ "$AP_REF" != "$ref" ] || [ "$AP_GRANT_ID" != "$gid" ] || [ "$AP_HIST_BASIS" != "$hbasis" ] \
+       || { [ "$checks" = none ] && [ "$AP_CHECKS" != none ]; }; then
         log "托管：PR #$pr 判定之后有变化（重判结果 $AP_V${AP_REASON:+：$AP_REASON}），本轮不合并"
         return 0
     fi

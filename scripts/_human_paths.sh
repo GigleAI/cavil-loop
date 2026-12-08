@@ -4,7 +4,7 @@
 # 两处 source 这一份，规则只写在这里：
 #   - _lib.sh：托管合并检查（autopilot_paths_verdict）
 #   - human-paths-check.sh：给复审 / 维护者用的只读验算命令——「照这个配置，daemon 拦不拦这些路径」
-# 只定义变量，不读配置、不做任何 I/O。
+# source 时只定义变量和函数，不读配置、不做任何 I/O；history_exempt 被调用时只读本机 git（GitHub#849）。
 # `default` 这个词展开成的内置清单：之后会以维护者身份运行代码的文件（CI、git hooks、agent 配置、
 # 项目级提示词覆盖、打开目录就可能执行任务的编辑器 / 容器配置、安装 / 构建 / 环境配置）
 
@@ -19,7 +19,10 @@
 # scripts — GitHub calls byte for byte on the three where nothing is handed over, and state, labels
 # and the visible comment text on the two that hand the PR over (the hand-over's own calls changed in
 # GitHub#382) — so **every new behaviour hangs on the value being non-empty**, never add one outside
-# that branch. With a value: the list is matched and read-completeness is checked in one jq program;
+# that branch. The one exception is the change-history archive (GitHub#849, end of this comment): it
+# also applies to the `.github/` path, and only does anything (reads the PR's commits into the local
+# clone) when the file list has a modified `history.md` under `.github/`; without one the `.github/`
+# path reads and decides exactly as before. With a value: the list is matched and read-completeness is checked in one jq program;
 # an entry that cannot be read is a hand-off naming it, never skipped; a file list that is not
 # provably whole (count ≠ the PR's `changed_files`, missing count, malformed, failed) is "can't read",
 # never "no hit". The two new hand-offs (`AP_STOP` = `paths` / `paths-config`) go through
@@ -59,7 +62,19 @@
 # (`project_prompt_rels`) with the same "first non-empty" rule. Added, removed, renamed or copied lessons files,
 # candidates that are not the one picked and every other prompt file are matched as before; a candidate whose
 # state cannot be read means no file is picked (matched as before, never let through). The check command takes the
-# picked path as `--lessons <path>`
+# picked path as `--lessons <path>`. The change-history archive is not matched either (GitHub#849):
+# `history_exempt` below decides which `history.md` records are a plain content edit of an archive next
+# to an `AGENTS.md`, from local git only — name exactly `history.md`, GitHub record `modified` with no old
+# path, the GitHub file list complete (count = `changed_files`, checked by the daemon) and its path set
+# (new and old paths) equal to the local `git diff --raw --no-renames <merge-base> <head>`, that local
+# diff saying `:100644 100644 … M` for the file, and a regular `AGENTS.md` in the same directory on the
+# head commit. Anything unreadable = not exempt. `rec_history` skips the verified records; the daemon
+# (`autopilot_history_check` in `_lib.sh`, for both the list and the `.github/` path) records the
+# exempted files, the base commit and the merge-base as `AP_HIST_BASIS`, compared before the merge and
+# before every hand-over write, and takes this round's verified files out of "controlled earlier"
+# (`autopilot_paths_controlled`). The check command takes `--git <clone> <head> <base>` and calls the
+# same function (without the GitHub half: it trusts the paths it is given). Tests:
+# `tests/autopilot-history-archive.test.sh`
 #
 AUTOPILOT_HUMAN_PATHS_DEFAULT="/.github/ .husky/ .githooks/ /.pre-commit-config.yaml /lefthook.yml .claude/ .codex/ .agents/ .mcp.json .devcontainer/ .vscode/ package.json Makefile .envrc"
 
@@ -111,11 +126,70 @@ AUTOPILOT_PATHS_JQ='
     #                  选中的那一份（空串 = 没有选中的），改动类型必须正好是 modified、没有旧路径——新建、删除、改名、
     #                  复制都会改变派工读哪一份，照常拿去比清单
     def rec_lessons($l): $l != "" and .status == "modified" and .filename == $l and ((.previous_filename // "") == "");
+    #   rec_history    这条是「只改了变更历史归档的内容」（GitHub#849）：$h 是 history_exempt 核对通过的路径（JSON 数组），
+    #                  改动类型必须正好是 modified、没有旧路径
+    #   history_cand   要交给 history_exempt 核对的记录：文件名正好是 history.md、改动类型正好是 modified、没有旧路径
+    def rec_history($h): .status == "modified" and ((.previous_filename // "") == "") and (.filename as $f | $h | index($f)) != null;
+    def history_cand: type == "object" and .status == "modified" and ((.previous_filename // "") == "")
+        and (.filename | type) == "string" and (.filename | split("/") | last) == "history.md";
     # 验算命令的结论：hit（拦）/ miss（不在清单里）/ exempt-hit（豁免掉了，关豁免就会拦）/ exempt-miss（豁免掉了，关了也不拦）/
-    # lessons（在用的复盘经验文件，不比清单）
-    def rec_verdict($res; $ex; $l):
+    # lessons（在用的复盘经验文件，不比清单）/ history（核对通过的变更历史归档，不比清单）
+    def rec_verdict($res; $ex; $l; $h):
         (rec_hits($res) | length > 0) as $m
         | if rec_exempt($ex) then (if $m then "exempt-hit" else "exempt-miss" end)
           elif rec_lessons($l) then "lessons"
+          elif rec_history($h) then "history"
           elif $m then "hit" else "miss" end;
 '
+
+# 变更历史归档核对（GitHub#849）：哪些候选路径是「与 AGENTS.md 同目录的 history.md，只改了内容」。只读本机 git，
+# 提交必须已在本机（daemon 先用 autopilot_grant_fetch 拉下来；验算命令由调用的人给本机仓库）。
+#   <候选文件>      NUL 分隔的候选路径（history_cand 选出的）
+#   <路径集合文件>  NUL 分隔的 GitHub 改动列表全部路径（新旧路径都算）；给了就要求和本机差异的路径集合完全相同，
+#                   空串 = 不比（验算命令：它只知道调用的人给的路径）
+# 结果在调用方的 shell 里：HX_OK = 核对通过的路径（JSON 数组，排序去重）；HX_MB = 用到的分叉点（算不出为空）。
+# 读不到、对不上一律不放行：HX_OK 为 []
+history_exempt() {   # <本机仓库目录> <PR 最新提交 H> <目标分支提交 B> <候选文件> [<路径集合文件>]
+    local dir="$1" h="$2" b="$3" cf="$4" lf="${5:-}" d meta path c dn ag rec ok='[]'
+    HX_OK='[]'; HX_MB=""
+    [[ "$h" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [[ "$b" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 0
+    git -C "$dir" cat-file -e "$h^{commit}" 2>/dev/null && git -C "$dir" cat-file -e "$b^{commit}" 2>/dev/null || return 0
+    HX_MB=$(git -C "$dir" merge-base "$h" "$b" 2>/dev/null) || HX_MB=""
+    [[ "$HX_MB" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { HX_MB=""; return 0; }
+    d=$(mktemp -d 2>/dev/null) || return 0
+    # 合并进去的就是 H 相对分叉点的这份改动；不认改名（一删一增），每条记录「元数据 NUL 路径 NUL」
+    if ! git -C "$dir" diff --raw -z --no-renames --no-abbrev --no-ext-diff --ignore-submodules=none "$HX_MB" "$h" > "$d/raw" 2>/dev/null; then
+        rm -rf "$d"; return 0
+    fi
+    : > "$d/paths"; : > "$d/plain"
+    {
+        while IFS= read -r -d '' meta; do
+            IFS= read -r -d '' path || { : > "$d/broken"; break; }
+            case "$meta" in :*) ;; *) : > "$d/broken"; break ;; esac
+            printf '%s\0' "$path" >> "$d/paths"
+            # 两端都是不可执行的普通文件、只改内容
+            [[ "$meta" =~ ^:100644\ 100644\ [0-9a-f]+\ [0-9a-f]+\ M$ ]] && printf '%s\0' "$path" >> "$d/plain"
+        done
+    } < "$d/raw"
+    if [ -e "$d/broken" ]; then rm -rf "$d"; return 0; fi
+    if [ -n "$lf" ]; then
+        LC_ALL=C sort -z -u "$d/paths" > "$d/a" 2>/dev/null && LC_ALL=C sort -z -u "$lf" > "$d/b" 2>/dev/null \
+            && cmp -s "$d/a" "$d/b" || { rm -rf "$d"; return 0; }
+    fi
+    while IFS= read -r -d '' c; do
+        [ "${c##*/}" = history.md ] || continue
+        case "$c" in *$'\n'*) continue ;; esac   # grep 的固定串里换行会拆成几个模式：这种名字不认
+        # 本机差异里这个路径是「只改内容的普通文件」（--no-renames 下同一路径只有一条）
+        LC_ALL=C grep -qzxF -- "$c" "$d/plain" 2>/dev/null || continue
+        case "$c" in */*) dn="${c%/*}/" ;; *) dn="" ;; esac
+        ag="${dn}AGENTS.md"
+        git -C "$dir" --literal-pathspecs ls-tree -z "$h" -- "$ag" > "$d/ls" 2>/dev/null || continue
+        rec=""; IFS= read -r -d '' rec < "$d/ls" || continue
+        # 「<模式> <类型> <对象>\t<路径>」：路径完全相同、普通文件（可执行与否都算）
+        [ "${rec#*$'\t'}" = "$ag" ] || continue
+        case "${rec%%$'\t'*}" in "100644 blob "*|"100755 blob "*) ;; *) continue ;; esac
+        ok=$(jq -cn --argjson o "$ok" --arg f "$c" '$o + [$f] | unique') || { rm -rf "$d"; return 0; }
+    done < "$cf"
+    rm -rf "$d"
+    HX_OK="$ok"
+}
