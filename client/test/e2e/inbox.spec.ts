@@ -840,13 +840,15 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   // the issue is in the window, not listed itself (mine, open, not pending, no notification)
   expect(all.find((i) => i.key === key(pair.issue))).toBeTruthy();
   expect(listed.some((i) => i.key === key(pair.issue))).toBe(false);
-  // every listed item in the group of each of its priority labels, 无优先级 for none; groups p0, p2, then 无优先级
+  // every listed item in the group of each of its priority labels, 无优先级 for none; groups p0, 无优先级, then p2
+  // (GitHub#851: 无优先级 sits right before priority/p2)
   const want = new Map<string, string[]>();
   for (const i of listed) for (const p of prio(i).length ? prio(i).map((p) => `flat:inbox:priority:${p}`) : ['flat:inbox:none']) want.set(p, [...(want.get(p) ?? []), i.key].sort());
   expect(want.get('flat:inbox:priority:priority/p0')).toEqual([key(PENDING_OPEN), key(NOTIFIED), key(pair.pr)].sort());
   expect(want.get('flat:inbox:priority:priority/p2')).toEqual([key(PENDING_CLOSED)]);
   expect(want.get('flat:inbox:none')).toEqual([key(NOTIFIED_2)]);
-  const groupOrder = [...want.keys()].sort((a, b) => (a === 'flat:inbox:none' ? 1 : b === 'flat:inbox:none' ? -1 : a < b ? -1 : 1));
+  const groupOrder = ['flat:inbox:priority:priority/p0', 'flat:inbox:none', 'flat:inbox:priority:priority/p2'];
+  expect([...want.keys()].sort()).toEqual([...groupOrder].sort());
   const listedIn = (k: string) => page.$$eval(`[data-testid="group"][data-key="${k}"] [data-testid="row"]:not([data-carried])`, (rs) => rs.map((r) => r.getAttribute('data-key')!));
 
   // ---- 收件箱: the grouping says whose it is and starts as its two parts ----

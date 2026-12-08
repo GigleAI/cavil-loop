@@ -205,19 +205,37 @@ export function naturalCompare(a: string, b: string): number {
 
 /**
  * GitHub#840: the one order of a grouping's groups, for 「全部」 and the two flat lists alike — grouped by repository,
- * the saved repository order (GitHub#304); otherwise each group's own `order`, a priority label's name in natural order
- * (`naturalCompare`), then the key.
+ * the saved repository order (GitHub#304); grouped by priority, `priorityOrder`; otherwise each group's own `order`,
+ * then the key.
  */
 function seedOrder(by: GroupBy, compareRepo: (a: string, b: string) => number): (a: Seed, b: Seed) => number {
   if (by === 'repo') return (a, b) => compareRepo(a.title, b.title);
+  if (by === 'priority') return priorityOrder;
   return (a, b) => {
     if (a.order !== b.order) return a.order < b.order ? -1 : 1;
-    if (a.preset.by === 'priority' && b.preset.by === 'priority') {
-      const n = naturalCompare(a.title, b.title);
-      if (n !== 0) return n;
-    }
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
   };
+}
+
+/**
+ * GitHub#851: where 无优先级 goes among the priority groups — right before `priority/p2`, the default tier (this
+ * repository's labels: p1 "before the unlabelled", p2 "= no label"), so p0, p1, 无优先级, p2, p10 …
+ */
+const NONE_AT = 'priority/p2';
+
+/**
+ * GitHub#840 / #851: the order of the priority groups. Each group sorts by a name in natural order (`naturalCompare`):
+ * a label's lower-cased (the groups already merge any case, the title keeping the first spelling seen, so
+ * `Priority/P2` sorts as `priority/p2`), 无优先级 by `NONE_AT`. On a tie 无优先级 comes first; two labels the same
+ * lower-cased go by their own spelling, then the key. One name per group, so this is a total order.
+ */
+function priorityOrder(a: Seed, b: Seed): number {
+  const name = (s: Seed) => (s.preset.by === 'priority' ? s.title.toLowerCase() : NONE_AT);
+  const n = naturalCompare(name(a), name(b));
+  if (n !== 0) return n;
+  const label = (s: Seed) => (s.preset.by === 'priority' ? 1 : 0);
+  if (label(a) !== label(b)) return label(a) - label(b);
+  return naturalCompare(a.title, b.title) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 /** Sorts after every value's order (they all start with '1' or '2'). */
@@ -229,7 +247,8 @@ function groupsOf(item: Item, by: GroupBy, projects: Map<string, ProjectMeta>, t
     if (!seeds.has(s.key)) seeds.set(s.key, { ...s, items: [] });
     return s.key;
   };
-  // the group without a value goes after every group with one, as on the web Project's table (GitHub#231)
+  // the group without a value goes after every group with one, as on the web Project's table (GitHub#231) — except
+  // by priority, where it sits before priority/p2 (`priorityOrder`, GitHub#851)
   const none = () =>
     seed({
       key: GROUP_NONE_KEY,

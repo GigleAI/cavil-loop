@@ -37,7 +37,7 @@ const shape = (table: ReturnType<typeof buildTable>) =>
   ]);
 
 describe('GitHub#840: which labels are a priority, and the groups they make', () => {
-  it('labels named priority/… (any case) only; the same name in two repositories is one group; p2 before p10; 无优先级 last; two labels = two groups', () => {
+  it('labels named priority/… (any case) only; the same name in two repositories is one group; p2 before p10; 无优先级 right before p2 (GitHub#851); two labels = two groups', () => {
     const a = item(R, 1, { labels: [lab('priority/p10'), lab('bug')] });
     const b = item(S, 2, { labels: [lab('Priority/P2', 'b60205')] });
     const c = item(R, 3, { labels: [lab('priority/p2', 'aaaaaa')] });
@@ -48,14 +48,14 @@ describe('GitHub#840: which labels are a priority, and the groups they make', ()
     const t = buildTable([a, b, c, d, e], [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY);
     expect(t.groups.map((g) => [g.key, g.title, g.rows.map((r) => r.item.number)])).toEqual([
       ['priority:priority/p0', 'priority/p0', [5]],
+      ['none', '无优先级', [4]],
       ['priority:priority/p2', 'Priority/P2', [2, 3, 5]],
       ['priority:priority/p10', 'priority/p10', [1]],
-      ['none', '无优先级', [4]],
     ]);
     // the head shows the label in the colour first seen; the group without one is the client's own
-    expect(t.groups[1].color).toBe('b60205');
-    expect(t.groups[3].color).toBeUndefined();
-    expect(t.groups[3].preset).toEqual({ by: 'none' });
+    expect(t.groups[2].color).toBe('b60205');
+    expect(t.groups[1].color).toBeUndefined();
+    expect(t.groups[1].preset).toEqual({ by: 'none' });
     expect(t.groups[0].preset).toEqual({ by: 'priority', label: 'priority/p0' });
     // never a drop target (a drag would have to write labels)
     expect(t.groups.every((g) => g.column === null)).toBe(true);
@@ -193,8 +193,8 @@ describe('GitHub#840 (PR #844 review round 1, problems 2 and 3): one order of th
     const its = names.map((n, k) => item(R, k + 1, { author: ME, labels: [lab(n), HUMAN], state: 'closed', stateReason: 'completed', updatedAt: at(22 + k) }));
     const none = item(R, 99, { author: ME, labels: [HUMAN], state: 'closed', stateReason: 'completed', updatedAt: at(27) });
     const all = [...its, none];
-    // text by text (h before p), the numbers by size, 无优先级 last
-    const want = ['priority/high', 'priority/p2', 'priority/P02x', 'priority/p10', 'priority/p999999999999', 'priority/p1000000000000', '无优先级'];
+    // text by text (h before p), the numbers by size, 无优先级 right before priority/p2 (GitHub#851)
+    const want = ['priority/high', '无优先级', 'priority/p2', 'priority/P02x', 'priority/p10', 'priority/p999999999999', 'priority/p1000000000000'];
     const titles = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => g.title);
     expect(titles(buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY, true, [], all))).toEqual(want);
     expect(titles(inbox(all, [], 'priority'))).toEqual(want);
@@ -346,5 +346,55 @@ describe('GitHub#840: the saved groupings', () => {
     expect(normalizeView({ ...DEFAULT_VIEW, table: { ...DEFAULT_TABLE, lists: { inbox: 'repo', done: 'parts' } } }).table.lists).toEqual({ inbox: 'repo', done: 'none' });
     expect(isValidView({ ...DEFAULT_VIEW, table: { ...DEFAULT_TABLE, lists: { inbox: 'parts', done: 'parts' } } })).toBe(false);
     expect(isValidView({ ...DEFAULT_VIEW, table: { ...DEFAULT_TABLE, lists: { inbox: 'priority', done: 'priority' } } })).toBe(true);
+  });
+});
+
+// GitHub#851: grouped by priority, 无优先级 sits between priority/p1 and priority/p2 (p2 being the tier of no label),
+// any case; the same order in 「全部」 (with and without the repository layer), 收件箱 and 最近完成.
+describe('GitHub#851: 无优先级 between priority/p1 and priority/p2', () => {
+  const names = ['priority/p10', 'Priority/P2', 'priority/zz', 'priority/p1', 'priority/p0', 'priority/high'];
+  const its = names.map((n, k) => item(R, k + 1, { author: ME, labels: [lab(n), HUMAN], state: 'closed', stateReason: 'completed', updatedAt: at(22 + k) }));
+  const none = item(R, 99, { author: ME, labels: [HUMAN], state: 'closed', stateReason: 'completed', updatedAt: at(27) });
+  const all = [...its, none];
+  // names before priority/p2 (any case) first, then 无优先级, then priority/p2 (its first spelling here is upper case) and after
+  const want = ['priority/high', 'priority/p0', 'priority/p1', '无优先级', 'Priority/P2', 'priority/p10', 'priority/zz'];
+  const titles = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => g.title);
+
+  it('「全部」, 收件箱 and 最近完成 give one order; an upper-case P2 still after 无优先级', () => {
+    expect(titles(buildTable(all, [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY, true, [], all))).toEqual(want);
+    expect(titles(inbox(all, [], 'priority'))).toEqual(want);
+    const done = doneList(all, 7, NOW, DEFAULT_MINE_FILTER, ME);
+    expect(done.rows).toHaveLength(all.length);
+    expect(titles(buildTable(all, [], T({ slice: SLICE_DONE, lists: { ...DEFAULT_LISTS, done: 'priority' } }), TODAY, true, [], all, [], false, { kind: 'done', rows: done.rows }))).toEqual(want);
+  });
+
+  it('with the repository layer: the same order inside each repository section', () => {
+    const s = [item(S, 1, { labels: [lab('priority/P2')] }), item(S, 2, {}), item(S, 3, { labels: [lab('PRIORITY/P1')] })];
+    const t = buildTable([...all, ...s], [], T({ groupBy: 'priority', sliceByRepo: true, slice: null }), TODAY);
+    expect(t.repos?.map((r) => [r.title, r.groups.map((g) => g.title)])).toEqual([
+      [R, want],
+      [S, ['PRIORITY/P1', '无优先级', 'priority/P2']],
+    ]);
+  });
+
+  it('no label at priority/p2 or after it: 无优先级 last, as before', () => {
+    const t = buildTable([its[3], its[4], its[5], none], [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY);
+    expect(titles(t)).toEqual(['priority/high', 'priority/p0', 'priority/p1', '无优先级']);
+    // and only 无优先级 when nothing has a priority
+    expect(titles(buildTable([none], [], T({ groupBy: 'priority', sliceByRepo: false }), TODAY))).toEqual(['无优先级']);
+  });
+
+  it('an issue brought along for its PRs goes into the first group in the new order: 无优先级 before p2', () => {
+    const pNone = item(R, 10, { kind: 'pr', author: ME, labels: [HUMAN], updatedAt: at(20) });
+    const pP2 = item(R, 11, { kind: 'pr', author: ME, labels: [lab('priority/p2'), HUMAN], updatedAt: at(26) });
+    const i = item(R, 1, { author: 'x', linkedPrs: linked([pNone, pP2]) });
+    const every = [i, pNone, pP2];
+    const where = (t: ReturnType<typeof buildTable>) => t.groups.map((g) => [g.key.replace(/^flat:inbox:/, ''), g.rows.map((r) => [r.item.number, r.under === null ? null : Number(r.under.split('#')[1]), r.carried])]);
+    const table = buildTable([pNone, pP2], [], T({ groupBy: 'priority', sliceByRepo: false, sort: { field: 'updated', dir: 'desc' } }), TODAY, true, [], every, [], true);
+    expect(where(table)).toEqual(where(inbox(every, [], 'priority')));
+    expect(where(table)).toEqual([
+      ['none', [[1, null, true], [10, 1, false]]],
+      ['priority:priority/p2', [[11, null, false]]],
+    ]);
   });
 });
