@@ -5,6 +5,7 @@
 # 用法：
 #   bash human-paths-check.sh --spec '<AUTOPILOT_HUMAN_PATHS 的值>' --exempt-tests on|off [<仓库内相对路径>...] \
 #       [--renamed <旧路径> <新路径>]... [--lessons <在用的复盘经验文件>] [--git <本机仓库目录> <PR 最新提交> <目标分支提交>]
+#       [--nul-paths <文件>]
 #
 # 每一项按一条改动记录判，和合并检查对 GitHub 改动文件列表里的一项判法相同（_human_paths.sh 的 rec_verdict）：
 # 单个路径 = 修改（新增、删除也一样）；改名 / 复制的文件用 --renamed 把新旧路径一起交进来——测试文件豁免看的是
@@ -16,6 +17,8 @@
 # 普通文件、只改了内容，最新提交上同目录有普通文件 AGENTS.md → 不比清单。提交要已在这个仓库里（先 git fetch）。
 # 本命令不读 GitHub：daemon 另外要求 GitHub 的改动文件列表读全、和本机差异的文件名单完全一致，这一半本命令不核对，
 # 只当给它的就是这份改动。不给 --git 就不认这条例外（照常比清单）。
+# --nul-paths：从文件读路径，按 NUL 分隔（例如 `git diff --name-only -z` 的输出），每个一项、和单个路径一样判。名字里有
+# 换行或制表符的路径只能这样给（命令行上的路径不收这两种字符）；这种路径在输出里写成带引号的 JSON 字符串。
 #
 # 每一项输出一行（制表符分隔；改名的那一项写成「旧路径 -> 新路径」）：
 #   拦<TAB><路径>                      命中清单，只改它的托管 PR 会交人
@@ -35,13 +38,15 @@ usage() {
     exit 2
 }
 
-# 一个路径的写法检查，通过就打印规整后的路径
-norm_path() {   # <路径>
+# 一个路径的写法检查，通过就打印规整后的路径。第二个参数 ctl = 允许换行和制表符（--nul-paths 读进来的）
+norm_path() {   # <路径> [ctl]
     local p="${1#./}"
     case "$p" in
         ""|/*) echo "路径要写成仓库内的相对路径：「${p}」" >&2; return 1 ;;
-        *$'\n'*|*$'\t'*) echo "路径里不能有换行或制表符" >&2; return 1 ;;
     esac
+    if [ "${2:-}" != ctl ]; then
+        case "$p" in *$'\n'*|*$'\t'*) echo "路径里不能有换行或制表符（这种路径用 --nul-paths 给）" >&2; return 1 ;; esac
+    fi
     case "/$p/" in
         */../*|*/./*|*//*) echo "路径里不能有 . / .. 段或空段：「${p}」" >&2; return 1 ;;
     esac
@@ -59,6 +64,14 @@ while [ $# -gt 0 ]; do
             old=$(norm_path "$2") || exit 2; new=$(norm_path "$3") || exit 2
             recs+=("$(jq -cn --arg f "$new" --arg o "$old" '{filename: $f, previous_filename: $o, status: "renamed"}')"); shift 3 ;;
         --lessons) [ $# -ge 2 ] || usage; lessons=$(norm_path "$2") || exit 2; shift 2 ;;
+        --nul-paths)
+            [ $# -ge 2 ] && [ -r "$2" ] || usage
+            while IFS= read -r -d '' p || [ -n "$p" ]; do
+                [ -n "$p" ] || continue
+                p=$(norm_path "$p" ctl && printf x) || exit 2; p="${p%x}"; p="${p%$'\n'}"
+                recs+=("$(printf '%s' "$p" | jq -cRs '{filename: ., status: "modified"}')")
+            done < "$2"
+            shift 2 ;;
         --git) [ $# -ge 4 ] || usage; gdir="$2"; ghead="$3"; gbase="$4"; shift 4
                [ -n "$gdir" ] && [ -n "$ghead" ] && [ -n "$gbase" ] || usage ;;
         --) shift; while [ $# -gt 0 ]; do p=$(norm_path "$1") || exit 2; recs+=("$(jq -cn --arg f "$p" '{filename: $f, status: "modified"}')"); shift; done ;;
@@ -73,26 +86,30 @@ case "$ex" in on|off) ;; *) usage ;; esac
 # shellcheck source=_human_paths.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_human_paths.sh"
 
+tmpd=$(mktemp -d) || exit 2
+trap 'rm -rf "$tmpd"' EXIT
+
 # 变更历史归档：候选（单个路径、文件名 history.md）交给 history_exempt；提交名先解析成完整编号
 hist='[]'
 if [ -n "$gdir" ]; then
     git -C "$gdir" rev-parse --git-dir >/dev/null 2>&1 || { echo "--git 给的不是 git 仓库：${gdir}" >&2; exit 2; }
     h=$(git -C "$gdir" rev-parse --verify -q "$ghead^{commit}" 2>/dev/null) || { echo "仓库里找不到提交：${ghead}（先 git fetch）" >&2; exit 2; }
     b=$(git -C "$gdir" rev-parse --verify -q "$gbase^{commit}" 2>/dev/null) || { echo "仓库里找不到提交：${gbase}（先 git fetch）" >&2; exit 2; }
-    tmpd=$(mktemp -d) || exit 2
-    trap 'rm -rf "$tmpd"' EXIT
     printf '%s\n' "${recs[@]}" | jq -j "$AUTOPILOT_PATHS_JQ"'select(history_cand) | .filename + "\u0000"' > "$tmpd/c" || { echo "验算失败（jq）" >&2; exit 2; }
     history_exempt "$gdir" "$h" "$b" "$tmpd/c" ""
     hist="$HX_OK"
 fi
+histf="$tmpd/hist"
+printf '%s' "$hist" > "$histf"
 
-if ! out=$(printf '%s\n' "${recs[@]}" | jq -nr --arg spec "$spec" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" --arg lessons "$lessons" --argjson hist "$hist" \
+if ! out=$(printf '%s\n' "${recs[@]}" | jq -nr --arg spec "$spec" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" --arg lessons "$lessons" --slurpfile hist "$histf" \
         "$AUTOPILOT_PATHS_JQ"'
+        def shown: if test("[\n\t]") then tojson else . end;
         [inputs] as $rs0 | rules($spec; $def) as $rs
         | ($rs | map(select(.bad))) as $bad
         | if ($bad | length) > 0 then "bad\t\($bad[0].raw)（\($bad[0].bad)）"
           else ($rs | map(.re)) as $res
-            | $rs0[] | "\(rec_verdict($res; $ex; $lessons; $hist))\t\(if .previous_filename then "\(.previous_filename) -> \(.filename)" else .filename end)"
+            | $rs0[] | "\(rec_verdict($res; $ex; $lessons; $hist[0]))\t\(if .previous_filename then "\(.previous_filename | shown) -> \(.filename | shown)" else (.filename | shown) end)"
           end' 2>&1); then
     echo "验算失败（jq）：$out" >&2
     exit 2

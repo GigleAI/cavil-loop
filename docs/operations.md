@@ -1453,8 +1453,8 @@ other listed files only the others are named. No setting is needed.
 <details><summary>A change-history archive next to AGENTS.md does not count</summary>
 
 Some projects keep a `history.md` next to an `AGENTS.md`: when the change history in `AGENTS.md` grows past its limit, the
-oldest entries are moved there unchanged. The archive is only old records; it does not run as the maintainer and is not
-part of any prompt. When an autopilot PR **only changes the content** of such a file, it is not matched — not against the
+oldest entries are moved there unchanged. The archive is only old records and does not run as the maintainer; it reaches
+an agent only if the project's `AGENTS.md` tells agents to read it (see the limit below). When an autopilot PR **only changes the content** of such a file, it is not matched — not against the
 list, and not against `.github/` when no list is set (`.github/history.md` included). A PR that only changes it is merged
 as usual; in a PR that mixes it with other matched files only the others are named, and the "授权自动合并" section lists
 only them. No setting is needed.
@@ -1466,11 +1466,14 @@ only them. No setting is needed.
   local clone, not from GitHub's file list.
 - The check needs the PR's whole file list (as many entries as the PR reports) and the same file names as the local diff,
   and the PR's commits fetched into the local clone. If any of that cannot be read, the file is matched as before —
-  never let through because it could not be read. A PR handed over earlier because of the archive is merged once a later
-  round can check it.
+  never let through because it could not be read.
+- A PR already handed to a human because of the archive (its commits could not be fetched, say) stays with the human
+  until a maintainer puts it back in the queue as the hand-over note says. From then on a round that can check the
+  archive no longer counts it; any other controlled file in the same PR still needs the maintainer's review or an
+  "授权自动合并" reply, exactly as before.
 - `AGENTS.md` itself and every other file under `.github/` are matched as before.
-- The limit: only the file is looked at, not what `AGENTS.md` says. If a project's `AGENTS.md` tells agents to read the
-  `history.md` next to it, changes to its content reach later agents without a human reading them.
+- The limit: only the file is looked at, not what `AGENTS.md` says. A project's `AGENTS.md` may tell agents to read the
+  `history.md` next to it; then changes to its content reach later agents without a human reading them.
 
 </details>
 
@@ -1506,7 +1509,8 @@ empty or `"on"`, otherwise `off`. A renamed or copied file is one item, `--renam
 judges both paths of one rename together (exempt only when both are test files), so checking them as two separate paths
 can give a different answer. Name the lessons file in use with `--lessons <path>` (the command reads no GitHub and does not
 look for it); an item that only changes it prints `不拦` with the reason 「在用的复盘经验文件」 (the lessons file in use). For a
-change-history archive add `--git <clone> <PR head commit> <target branch commit>` (both commits fetched into that clone):
+change-history archive add `--git <clone> <PR head commit> <target branch commit>` (both commits fetched into that clone; a path containing a newline or tab can only be given NUL-separated in a file, with
+`--nul-paths <file>`, and is printed as a quoted JSON string):
 a `history.md` item the daemon would let through prints `不拦` with the reason 「变更历史归档」; the command trusts that the
 paths it is given are the PR's whole change, which the daemon checks against GitHub on its own. On a development checkout
 use `scripts/human-paths-check.sh` in it.

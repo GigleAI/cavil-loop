@@ -63,6 +63,17 @@ exec "$REAL_GIT" "\$@"
 SH
 chmod +x "$SANDBOX/bin/git"
 
+# 筛选失败注入：F_jq_hist 在时，排除归档的那一次 jq（没配清单的 .github/ 筛选、配了清单的命中计算）失败退出
+REAL_JQ=$(command -v jq)
+cat > "$SANDBOX/bin/jq" <<SH
+#!/usr/bin/env bash
+if [ -n "\${FAKE_GH_DIR:-}" ] && [ -e "\$FAKE_GH_DIR/F_jq_hist" ]; then
+    for a in "\$@"; do case "\$a" in *'rec_history(\$h[0]) | not'*|*'rec_history(\$hist[0])'*) echo "jq: injected" >&2; exit 5 ;; esac; done
+fi
+exec "$REAL_JQ" "\$@"
+SH
+chmod +x "$SANDBOX/bin/jq"
+
 pass=0; fail=0
 chk() {
     if [ "$2" = "$3" ]; then echo "  ✅ $1"; pass=$((pass+1))
@@ -77,6 +88,7 @@ SCRIPTS="$REPO_DIR/scripts"
 CHECK="$SCRIPTS/human-paths-check.sh"
 W="$SANDBOX/run"
 HM=.github/history.md
+NLD=$'.github/we\nird'
 ON='AUTOPILOT_HUMAN_PATHS="default"'
 
 g() { git -C "$W/seed" "$@"; }
@@ -121,6 +133,7 @@ fresh() {   # [额外配置行…]：main 上有各种 AGENTS.md / history.md；
     put .github/sub/history.md "sub"$'\n'                    # sub 下没有 AGENTS.md
     put .github/History.md "大写"$'\n'
     put .agents/AGENTS.md "a 规则"; put .agents/history.md "a 旧"$'\n'
+    put "$NLD/AGENTS.md" "换行目录规则"; put "$NLD/history.md" "nl 旧"$'\n'   # 目录名里有换行
     M0=$(commit init); push_main "$M0"
     g checkout -qb pr
     git clone -q "$W/origin.git" "$W/project" 2>/dev/null
@@ -436,6 +449,42 @@ done
 chk "不给 --git：history.md 照常比清单（拦）" "$(bash "$CHECK" --spec '' --exempt-tests on "$HM" | cut -f1)" "拦"
 chk "--git 给的提交不在仓库里 → 用法错误（退出码 2）" "$(bash "$CHECK" --spec '' --exempt-tests on "$HM" --git "$W/seed" 0000000000000000000000000000000000000000 "$M0" >/dev/null 2>&1; echo $?)" 2
 
+
+# ─────────────────────────────────────────────────────────────────────────
+section "【7】排除归档的那一步筛选失败 → 判不了：不合并、不交人、不记空的受控范围；恢复后照常"
+for mode in off list; do
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    edit_hm; : > "$GD/F_jq_hist"
+    tick
+    chk "$mode 只改归档：筛选失败 → 不发合并请求、零写入、读不到计数 1" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+    rm -f "$GD/F_jq_hist"; tick
+    chk "$mode 只改归档：恢复后 → 发出合并请求" "$(merged)" true
+
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    put .github/AGENTS.md "规则 v2"; edit_hm; : > "$GD/F_jq_hist"
+    tick
+    chk "$mode 混合：筛选失败 → 不合并、零写入（没有空受控范围的交人说明）" "$(merged)/$(writes)/$(n_handovers)" "false/0/0"
+    rm -f "$GD/F_jq_hist"; tick
+    chk "$mode 混合：恢复后 → 交人，受控文件只有 AGENTS.md" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/AGENTS.md)"
+done
+
+# ─────────────────────────────────────────────────────────────────────────
+section "【8】目录名里有换行：按完整路径比，合规归档照常放行；验算命令用 --nul-paths 给出同样结论"
+for mode in off list; do
+    if [ "$mode" = list ]; then fresh "$ON"; spec="default"; else fresh; spec=""; fi
+    put "$NLD/history.md" "nl 旧"$'\n'"nl 新"$'\n'; h=$(commit 换行目录挪一条); pr_to "$h"
+    printf '%s\0' "$NLD/history.md" > "$W/nul"
+    cmd=$(bash "$CHECK" --spec "$spec" --exempt-tests on --nul-paths "$W/nul" --git "$W/seed" "$h" "$M0" 2>/dev/null)
+    tick
+    chk "$mode：换行目录里的 history.md 只改内容 → 发出合并请求、没有交人" "$(merged)/$(n_handovers)" "true/0"
+    chk "$mode：验算命令同样不拦，路径写成 JSON 字符串" "$cmd" "$(printf '不拦\t%s\t变更历史归档（不比清单）' '".github/we\nird/history.md"')"
+    if [ "$mode" = list ]; then fresh "$ON"; else fresh; fi
+    chmod +x "$W/seed/$NLD/history.md"; h=$(commit 换行目录改权限); pr_to "$h"
+    tick
+    chk "$mode：同一路径改了权限 → 照旧交人，受控文件按完整名字记" "$(handed)/$(handed_files)" "yes/no/false/$(enc "$NLD/history.md")"
+done
+chk "命令行直接给带换行的路径 → 用法错误、提示用 --nul-paths" \
+    "$(bash "$CHECK" --spec '' --exempt-tests on "$NLD/history.md" 2>&1 >/dev/null | grep -c -- '--nul-paths')" 1
 fi
 
 report_counts "$pass" "$fail"

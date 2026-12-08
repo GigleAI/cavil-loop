@@ -148,9 +148,9 @@ AUTOPILOT_PATHS_JQ='
 #   <路径集合文件>  NUL 分隔的 GitHub 改动列表全部路径（新旧路径都算）；给了就要求和本机差异的路径集合完全相同，
 #                   空串 = 不比（验算命令：它只知道调用的人给的路径）
 # 结果在调用方的 shell 里：HX_OK = 核对通过的路径（JSON 数组，排序去重）；HX_MB = 用到的分叉点（算不出为空）。
-# 读不到、对不上一律不放行：HX_OK 为 []
+# 读不到、对不上一律不放行：HX_OK 为 []。路径一律按 NUL 分隔、逐字节整串比较：名字里有换行、制表符也是一个路径
 history_exempt() {   # <本机仓库目录> <PR 最新提交 H> <目标分支提交 B> <候选文件> [<路径集合文件>]
-    local dir="$1" h="$2" b="$3" cf="$4" lf="${5:-}" d meta path c dn ag rec ok='[]'
+    local dir="$1" h="$2" b="$3" cf="$4" lf="${5:-}" d meta path c dn ag rec ok
     HX_OK='[]'; HX_MB=""
     [[ "$h" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [[ "$b" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 0
     git -C "$dir" cat-file -e "$h^{commit}" 2>/dev/null && git -C "$dir" cat-file -e "$b^{commit}" 2>/dev/null || return 0
@@ -161,7 +161,7 @@ history_exempt() {   # <本机仓库目录> <PR 最新提交 H> <目标分支提
     if ! git -C "$dir" diff --raw -z --no-renames --no-abbrev --no-ext-diff --ignore-submodules=none "$HX_MB" "$h" > "$d/raw" 2>/dev/null; then
         rm -rf "$d"; return 0
     fi
-    : > "$d/paths"; : > "$d/plain"
+    : > "$d/paths"; : > "$d/plain"; : > "$d/ok"
     {
         while IFS= read -r -d '' meta; do
             IFS= read -r -d '' path || { : > "$d/broken"; break; }
@@ -178,9 +178,8 @@ history_exempt() {   # <本机仓库目录> <PR 最新提交 H> <目标分支提
     fi
     while IFS= read -r -d '' c; do
         [ "${c##*/}" = history.md ] || continue
-        case "$c" in *$'\n'*) continue ;; esac   # grep 的固定串里换行会拆成几个模式：这种名字不认
-        # 本机差异里这个路径是「只改内容的普通文件」（--no-renames 下同一路径只有一条）
-        LC_ALL=C grep -qzxF -- "$c" "$d/plain" 2>/dev/null || continue
+        # 本机差异里这个路径是「只改内容的普通文件」（--no-renames 下同一路径只有一条）；整串比较，不经 grep 的模式
+        hx_in_nul "$c" "$d/plain" || continue
         case "$c" in */*) dn="${c%/*}/" ;; *) dn="" ;; esac
         ag="${dn}AGENTS.md"
         git -C "$dir" --literal-pathspecs ls-tree -z "$h" -- "$ag" > "$d/ls" 2>/dev/null || continue
@@ -188,8 +187,17 @@ history_exempt() {   # <本机仓库目录> <PR 最新提交 H> <目标分支提
         # 「<模式> <类型> <对象>\t<路径>」：路径完全相同、普通文件（可执行与否都算）
         [ "${rec#*$'\t'}" = "$ag" ] || continue
         case "${rec%%$'\t'*}" in "100644 blob "*|"100755 blob "*) ;; *) continue ;; esac
-        ok=$(jq -cn --argjson o "$ok" --arg f "$c" '$o + [$f] | unique') || { rm -rf "$d"; return 0; }
+        # 每个路径单独从标准输入转成 JSON 字符串（不经命令行参数），最后合成一个数组
+        printf '%s' "$c" | jq -Rs . >> "$d/ok" 2>/dev/null || { rm -rf "$d"; return 0; }
     done < "$cf"
+    ok=$(jq -cs 'unique' "$d/ok" 2>/dev/null) || ok=""
     rm -rf "$d"
+    printf '%s' "$ok" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1 || return 0
     HX_OK="$ok"
+}
+# NUL 分隔的文件里有没有和 <路径> 逐字节相同的一项。0 = 有
+hx_in_nul() {   # <路径> <文件>
+    local x
+    while IFS= read -r -d '' x; do [ "$x" = "$1" ] && return 0; done < "$2"
+    return 1
 }

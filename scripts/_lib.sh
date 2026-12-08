@@ -6757,14 +6757,15 @@ autopilot_files_verdict() {   # <PR> <PR JSON>
     AP_PATHS_FILES="$files"
     autopilot_history_check "$1" "$2" "$files" github
     if [ "$AP_HIST_OK" != '[]' ]; then
-        if printf '%s' "$files" | jq -e --argjson h "$AP_HIST_OK" "$AUTOPILOT_PATHS_JQ"'
-                [ .[][]? | select(rec_history($h) | not) | (.filename // ""), (.previous_filename // empty) ] | any(startswith(".github/"))' >/dev/null 2>&1; then
-            AP_FILES_V=touches
-            AP_PATHS_DETAIL=$(printf '%s' "$files" | jq -c --argjson h "$AP_HIST_OK" "$AUTOPILOT_PATHS_JQ"'
-                [ .[][]? | select(rec_history($h) | not) | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) || AP_PATHS_DETAIL='[]'
-        else
-            AP_FILES_V=ok
+        # 一次算出碰到的文件：跑失败、结果不是字符串数组 → 判不了（unknown），绝不当成「没碰」。
+        # 放行清单经文件交给 jq（文件名长度没有上限，不走命令行参数）
+        local det
+        if ! det=$(printf '%s' "$files" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") "$AUTOPILOT_PATHS_JQ"'
+                [ .[][] | select(rec_history($h[0]) | not) | (.filename // ""), (.previous_filename // empty) | select(startswith(".github/")) ] | unique' 2>/dev/null) \
+           || ! printf '%s' "$det" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
+            AP_FILES_V=unknown; AP_PATHS_DETAIL=""; return 0
         fi
+        if [ "$det" = '[]' ]; then AP_FILES_V=ok; else AP_FILES_V=touches; AP_PATHS_DETAIL="$det"; fi
         return 0
     fi
     if printf '%s' "$files" | jq -e '[ .[][]? | (.filename // ""), (.previous_filename // empty) ] | any(startswith(".github/"))' >/dev/null 2>&1; then
@@ -6852,7 +6853,7 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
     fi
     autopilot_history_check "$pr" "$pj" "$files" list
     out=$(printf '%s' "$files" | jq -r --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" --arg lessons "$lessons" \
-        --argjson hist "$AP_HIST_OK" \
+        --slurpfile hist <(printf '%s' "$AP_HIST_OK") \
         --argjson pj "$(printf '%s' "$pj" | jq -c '{changed_files}')" "$AUTOPILOT_PATHS_JQ"'
         ($pj.changed_files) as $n
         | if ($n | type) != "number" or $n < 0 or $n != ($n | floor) then "unread\tPR 详情里没有可用的改动文件数"
@@ -6864,7 +6865,7 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
           elif $ex == "on" and any(.[][]; (.filename | is_test) and (test_rec_ok | not))
           then "unread\t测试文件的改动记录不完整（改动类型不认识，或改名缺旧路径）"
           else (rules($spec; $def) | map(.re)) as $res
-            | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons) or rec_history($hist)) | not) | rec_hits($res)[] ] | unique) as $hits
+            | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons) or rec_history($hist[0])) | not) | rec_hits($res)[] ] | unique) as $hits
             | if ($hits | length) > 0 then "hit\t\($hits | tojson)" else "ok\t" end
           end' 2>/dev/null) || out=""
     case "$out" in
@@ -6907,7 +6908,8 @@ autopilot_paths_controlled() {   # <文件 JSON 数组>
     local ex=off
     [ "$AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS" = on ] && ex=on
     if [ "${AP_HIST_OK:-[]}" != '[]' ]; then
-        set -- "$(printf '%s' "$1" | jq -c --argjson h "$AP_HIST_OK" '. - $h' 2>/dev/null || printf '%s' "$1")"
+        # 算不出来就按原样（全部仍算受控）
+        set -- "$(printf '%s' "$1" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") '. - $h[0]' 2>/dev/null || printf '%s' "$1")"
     fi
     if [ -n "$AUTOPILOT_HUMAN_PATHS" ]; then
         printf '%s' "$1" | jq -e --arg spec "$AUTOPILOT_HUMAN_PATHS" --arg def "$AUTOPILOT_HUMAN_PATHS_DEFAULT" --arg ex "$ex" \
