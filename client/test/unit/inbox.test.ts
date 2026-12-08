@@ -226,6 +226,51 @@ describe('the flat table', () => {
     expect(table.groups.flatMap((g) => g.rows.map((r) => r.item.number)).sort()).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it('GitHub#841: a 待我处理 row carries the pending label to leave out, as its own repository names it; a notified row, an issue brought along by its PR and a 最近完成 row carry none', () => {
+    // o/s calls it "Needs-Me" (configured as "needs-me ", other case and a space): the label on the item, not the configured spelling
+    const name = (repo: string) => (repo === S ? 'needs-me ' : 'pending/human');
+    const r1 = pending(1, { author: ME, updatedAt: '2026-11-20T00:00:00Z' });
+    const s2 = item(S, 2, { author: ME, labels: [label('Needs-Me'), label('bug')], updatedAt: '2026-11-21T00:00:00Z' });
+    // someone else's issue carrying the label: out of 「只看我的」, brought along under my pending PR
+    const theirs = pending(3, { author: 'alice', updatedAt: '2026-11-19T00:00:00Z' });
+    const pr = pending(4, { author: ME, kind: 'pr', refIssues: [theirs.key], updatedAt: '2026-11-22T00:00:00Z' });
+    // notified, and carrying o/s's label under R's spelling — still not a pending row of R
+    const n5 = item(R, 5, { author: ME, labels: [label('Needs-Me')], updatedAt: '2026-11-23T00:00:00Z' });
+    const all = [r1, s2, theirs, pr, n5];
+    const rows = inboxList(all, [th(n5.key, 'mention')], pick(), ME, name);
+    expect(rows.map((r) => [r.item.number, r.why, r.hideLabel])).toEqual([
+      [5, 'mention', undefined],
+      [4, 'pending', 'pending/human'],
+      [2, 'pending', 'needs-me '],
+      [1, 'pending', 'pending/human'],
+    ]);
+    const table = buildTable(all, [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', true, [], all, [], true, { kind: 'inbox', rows });
+    expect(table.groups.map((g) => [g.key, g.rows.map((r) => [r.item.number, r.carried, r.hideLabel])])).toEqual([
+      [
+        'flat:inbox:pending',
+        [
+          [3, true, undefined],
+          [4, false, 'pending/human'],
+          [2, false, 'needs-me '],
+          [1, false, 'pending/human'],
+        ],
+      ],
+      ['flat:inbox:notified', [[5, false, undefined]]],
+    ]);
+    // the brought-along issue did carry the label: it is shown, not left out
+    expect(theirs.labels.map((l) => l.name)).toEqual(['pending/human']);
+    // PRs under issues off: the same labels to leave out, row by row
+    const off = buildTable(all, [], { ...settings, slice: SLICE_INBOX }, '2026-11-28', false, [], all, [], true, { kind: 'inbox', rows });
+    expect(off.groups[0].rows.map((r) => [r.item.number, r.hideLabel])).toEqual([
+      [4, 'pending/human'],
+      [2, 'needs-me '],
+      [1, 'pending/human'],
+    ]);
+    const d = pending(9, { author: ME, kind: 'pr', state: 'merged', updatedAt: daysAgo(1) });
+    const done = buildTable([d], [], { ...settings, slice: SLICE_DONE }, '2026-11-28', true, [], [d], [], true, { kind: 'done', rows: doneList([d], 7, NOW, pick(), ME).rows });
+    expect(done.groups[0].rows.map((r) => [r.item.number, r.hideLabel])).toEqual([[9, undefined]]);
+  });
+
   it('GitHub#768: only notifications — the number is 0 and only the GitHub 通知 group shows; nothing — no group at all; 最近完成 stays one group', () => {
     const n1 = item(R, 4, { author: ME });
     const rows = inboxList([n1], [th(n1.key)], pick(), ME, human);

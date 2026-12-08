@@ -294,6 +294,26 @@ describe('GitHub#840: 收件箱 grouped by priority — every row by its own val
   });
 });
 
+describe('GitHub#840 × GitHub#841: the pending label left out of the labels cell only in 待我处理 itself', () => {
+  it('two parts: 待我处理\'s rows leave it out; grouped by priority / not grouped, every row keeps it (no group says it then)', () => {
+    const a = item(R, 1, { author: ME, labels: [lab('priority/p0'), HUMAN], updatedAt: at(20) });
+    const n = item(R, 2, { author: ME, labels: [lab('priority/p0')], updatedAt: at(21) });
+    const hide = (t: ReturnType<typeof buildTable>) => t.groups.flatMap((g) => g.rows.map((r) => [g.key, r.item.number, r.hideLabel ?? null]));
+    expect(hide(inbox([a, n], [th(n.key)], 'parts'))).toEqual([
+      ['flat:inbox:pending', 1, 'pending/human'],
+      ['flat:inbox:notified', 2, null],
+    ]);
+    expect(hide(inbox([a, n], [th(n.key)], 'priority'))).toEqual([
+      ['flat:inbox:priority:priority/p0', 1, null],
+      ['flat:inbox:priority:priority/p0', 2, null],
+    ]);
+    expect(hide(inbox([a, n], [th(n.key)], 'none'))).toEqual([
+      ['flat:inbox:all', 1, null],
+      ['flat:inbox:all', 2, null],
+    ]);
+  });
+});
+
 describe('GitHub#840: 最近完成 grouped', () => {
   it('rows by their own value in the list\'s order (newest first); not grouped = the one group as before', () => {
     const a = item(R, 1, { author: ME, state: 'closed', stateReason: 'completed', labels: [lab('priority/p1')], updatedAt: '2026-11-27T00:00:00Z' });

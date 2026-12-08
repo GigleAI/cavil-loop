@@ -83,11 +83,11 @@ WORKER_PASS_ENV="GH_TOKEN"
 AUTO_CLEANUP_ON_MERGE=true
 
 # PRs waiting at pending/human that start conflicting with their base.
-# Checked only when the base or the PR head moved. Updated within N days → one
-# comment + back to pending/agent for the worker to resolve; older / forks →
-# one reminder comment, label unchanged. 0 = remind only, never auto-fix.
+# Checked only when the base or the PR head moved. 0 (default) = one reminder
+# comment, label unchanged; relabel pending/agent to have it resolved. N > 0 →
+# updated within N days: one comment + back to pending/agent automatically.
 PENDING_HUMAN_CONFLICT_CHECK=true
-PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2
+PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0
 
 # Project-level cleanup hook (release ports, tear down tunnels, push metrics)
 CLEANUP_HOOK=".agents/skills/cavil-loop/cleanup-hook.sh"
@@ -1213,6 +1213,61 @@ listed file is not merged: it goes to `pending/human` with a note naming the fil
 
 To turn it on, add one line to the project's config; it takes effect on the next poll. To turn it off, delete the line
 (or set it to `""`); PRs already handed to a human stay with the human.
+
+**When an autopilot PR is handed over for this reason, a maintainer can authorize it to merge on its own after the
+conflict is resolved / the review passes**: the hand-over note carries an "授权自动合并" (authorize automatic merge)
+section listing the controlled changes, the commit, the target branch and a 6-character note code. After looking at the
+changes, the maintainer follows its three steps; the merge check then requires the controlled changes to be exactly the
+ones authorized and the target branch to be unchanged, and every other gate (the reviewer's test record, checks, no
+conflict, outside accounts) applies as usual. The reply itself changes no label; work starts only when the maintainer
+changes the label. To merge by hand, ignore the section.
+
+<details><summary>Authorize automatic merge: the three steps verbatim, when a reply counts, when it lapses</summary>
+
+The three steps exactly as the note writes them (the note is in Chinese; `<编号>` is the code in that note):
+
+<!-- autopilot-grant:steps:begin -->
+①等 PR 的标签里有 `pending/human`、而且 `pending/merge` 已经不在（两样都看到才算交人做完），**看到之后至少再等 1 秒**；②再回复 `授权自动合并 <编号>`；③回复之后改标签，只用这两个明确的目标：有冲突改成 `pending/agent`，没冲突改成 `pending/merge`（都同时摘掉 `pending/human`）。只有当 PR 上已经挂着 `pending/review`、`pending/agent` 这类能让它重新排队的标签时，才可以只摘 `pending/human`；否则只摘 `pending/human` 不会让 PR 进入任何队列，daemon 看不到它。如果之后 daemon 又发来新的交人说明（例如回复得太早、改动变了），之前的回复就不算了，**一律以最新一份交人说明里的编号为准**，按这三步重来。
+<!-- autopilot-grant:steps:end -->
+
+In English: (1) wait until the PR carries `pending/human` and `pending/merge` is gone (both seen = the hand-over is
+done), then wait at least one more second; (2) reply `授权自动合并 <code>`; (3) after replying, change the label to one of
+two explicit targets: `pending/agent` if there is a conflict, `pending/merge` if not (removing `pending/human` either way).
+Removing only `pending/human` is enough only when the PR already carries a label that re-queues it, such as
+`pending/review` or `pending/agent`; otherwise the PR enters no queue and the daemon never sees it. If the daemon later
+posts a new hand-over note (the reply came too early, the changes moved on), earlier replies no longer count: always use
+the code of the latest note and repeat the three steps.
+
+- **The sentence**: the whole comment is `授权自动合并 <code>` or `同意当前改动，解冲突后自动合并 <code>`; blank lines around
+  it, a trailing full stop and spaces around the code do not count, and it starts at column 0 (an indented line is a code
+  example). A vague reply, a missing or wrong code does not count.
+- **Only such replies count**: written by a human with write access to the repository (not the loop's own account, not
+  the external requester bot, not a bot account), never edited.
+- **Order is GitHub's timestamps only**: the reply and the "re-queue" (adding a dispatch label, `pending/review`,
+  `pending/merge`, or removing `pending/human`) must both be later than the second the hand-over finished (`pending/human`
+  added, `pending/merge` removed); the same second does not count — reply or relabel once more.
+- **A code belongs to that one hand-over**: once the daemon hands the PR over again (for any reason), the old code no
+  longer counts; use the latest note's code.
+- **Only the listed changes**: the files in the note are the limit. Before merging, the daemon replays the authorized
+  changes onto where the PR is now and compares each file (present or not, mode, content) with the PR's current commit.
+  The base inserting lines elsewhere in the same file is still the same change; moving the change, one line more or
+  less, one more controlled file, the list growing later so other changes become controlled, or a new target branch do
+  not match: no merge, a new hand-over with a new code.
+- **A PR that no longer touches them but was handed over for them**: when a PR is handed over because it touched
+  controlled files, the daemon records those files in that hand-over note — whether or not a coded authorization
+  section could be generated that time (it cannot when the commits cannot be fetched). From then on, even when the
+  changes no longer touch those files, the PR needs a valid authorization as long as they are still controlled
+  **under the current list**; after a hand-over without the section, the next hand-over posts one with a code. When a
+  maintainer removes or narrows the list so the files are no longer controlled, the earlier hand-over no longer
+  counts and the PR merges like any autopilot PR. A PR handed over before this feature was enabled has no such
+  record and merges like any autopilot PR once the controlled changes are gone.
+- **Cannot read** (comments, permissions, label events, commits): no merge, no write this round; hand-over only after
+  the unreadable cap.
+- **Relation to the list**: "controlled changes" are exactly the files this list matches (`.github/` without a list). A
+  new migration file, for example, is caught only when the migrations directory is listed; otherwise a migration added
+  while resolving a conflict does not invalidate the authorization.
+
+</details>
 
 <details><summary>Example lines</summary>
 

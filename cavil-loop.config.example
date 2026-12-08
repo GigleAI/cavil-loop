@@ -914,14 +914,16 @@ AUTO_CLEANUP_ON_MERGE=true
 # changed does it test-merge that one PR locally (git merge-tree in the main
 # checkout's object store; no ref or working-tree change). Clean PRs cost no API
 # call. A conflict is handled once per PR head commit:
-#   updated within PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS days, same repo
+#   AUTOFIX_DAYS=0 (the default, also when the line is missing; GitHub#837)
+#       → one reminder comment, label unchanged; to have the worker resolve it,
+#         a maintainer changes pending/human to pending/agent
+#   AUTOFIX_DAYS=N > 0, updated within N days, same repo
 #       → one comment + pending/human → pending/agent; the worker merges the base
 #         in, resolves, pushes and hands back as usual
 #   older, or from a fork → one reminder comment, label unchanged
-# AUTOFIX_DAYS=0 = remind only, never hand back automatically.
 # CHECK=false turns the whole check off.
 PENDING_HUMAN_CONFLICT_CHECK=true
-PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2
+PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0
 # How many ticks to retry when the check itself fails (fetch error, PR ref not
 # there yet) before giving up on that base/head pair.
 PENDING_HUMAN_CONFLICT_MAX_TRIES=10

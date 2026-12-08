@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCavilProjectPages, startFakeGitHub } from '../fake-github/server';
 import { launchApp, closeEngine, type AppEnv } from './bridge';
 import { unfoldSettings } from './unfold';
+import { NARROW_BELOW } from '../../src/shared/layout';
 import type { Item } from '../../src/shared/types';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -633,6 +634,163 @@ test('GitHub#813: ⌘1 / ⌘2 / ⌘3 (Ctrl+1 / 2 / 3 elsewhere) go to 收件箱 
   await close();
 });
 
+test('GitHub#841: 「收件箱」\'s 待我处理 leaves the pending label out of its rows\' labels cell — not of an issue brought along, not of a notified row, not in 全部; the cell still opens its editor with the label ticked; the narrow layout too', async () => {
+  const pairs = prsWithIssues();
+  expect(pairs).toHaveLength(2);
+  const contentsOf = (data: any) => data.flatMap((pg: any) => pg.items.nodes).map((n: any) => n.content).filter((c: any) => c?.number != null);
+  // a notified issue of ME that has labels of its own and is in no pair
+  const noted: number = contentsOf(loadCavilProjectPages()).find(
+    (c: any) => c.__typename === 'Issue' && c.state === 'OPEN' && isMineRaw(c) && (c.labels?.nodes ?? []).length > 0 && !pairs.some((p) => p.issue === c.number || p.pr === c.number),
+  )?.number;
+  expect(typeof noted).toBe('number');
+  const data = loadCavilProjectPages();
+  const HUMAN = { name: 'pending/human', color: 'd93f0b' };
+  let changed = 0;
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    const c = v.content;
+    if (c && typeof c === 'object' && c.labels && c.number != null) {
+      // both PRs wait for a human: listed in 待我处理, each bringing its issue along
+      if (c.__typename === 'PullRequest' && pairs.some((p) => p.pr === c.number)) {
+        c.labels = { ...c.labels, nodes: [...c.labels.nodes, HUMAN] };
+        changed++;
+      }
+      // the first pair's issue waits for a human too, but is someone else's: not listed, only brought along by its PR
+      if (c.__typename === 'Issue' && c.number === pairs[0].issue) {
+        c.labels = { ...c.labels, nodes: [...c.labels.nodes, HUMAN] };
+        c.author = { ...(c.author ?? {}), login: 'someone-else' };
+        if (c.assignees) c.assignees = { ...c.assignees, nodes: [] };
+        changed++;
+      }
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  expect(changed).toBeGreaterThanOrEqual(3);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+  env.fake.state.inbox.pollSecs = 1;
+  env.fake.state.inbox.threads = [];
+  notify(noted, '9101', 'mention');
+
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  app.desktop.push({ kind: 'active' });
+  await expect.poll(async () => (app.desktop.push({ kind: 'tick' }), env.fake.log.filter((e) => e.operation === 'notifications' && e.status === 200).length), { timeout: 15_000 }).toBeGreaterThan(0);
+  const all = await items(page);
+  const key = (n: number) => `${lc(REPO)}#${n}`;
+  const byKey = (k: string) => all.find((i) => i.key === k)!;
+  const prKeys = pairs.map((p) => key(p.pr));
+  const carriedPending = key(pairs[0].issue);
+  // the window holds what was set up: the PRs and the brought-along issue carry the label; that issue is not ME's
+  for (const k of [...prKeys, carriedPending]) expect(human(byKey(k))).toBe(true);
+  expect(mine(byKey(carriedPending))).toBe(false);
+  expect(human(byKey(key(noted)))).toBe(false);
+
+  const labelsOf = (k: string, scope = '') => page.$$eval(`${scope} [data-testid="row"][data-key="${k}"] [data-testid="cell"][data-col="labels"] .label`, (ls) => ls.map((l) => l.textContent));
+  const want = (k: string, drop: boolean) => byKey(k).labels.map((l) => l.name).filter((n) => !drop || n !== 'pending/human');
+  const pendingGroup = '[data-testid="group"][data-key="flat:inbox:pending"]';
+
+  await page.getByTestId('slice-inbox').click();
+  await expect.poll(() => groupKeys(page, 'flat:inbox:pending')).toEqual(expect.arrayContaining([...prKeys, carriedPending]));
+  await expect.poll(() => groupKeys(page, 'flat:inbox:notified')).toEqual([key(noted)]);
+  // 待我处理's listed rows: every label but the pending one — and they did have other labels to show
+  for (const k of prKeys) {
+    await expect.poll(() => labelsOf(k, pendingGroup)).toEqual(want(k, true));
+    expect(want(k, false)).toContain('pending/human');
+  }
+  // the issue brought along by its PR is not there for the label: it shows it
+  await expect(page.locator(`${pendingGroup} [data-testid="row"][data-key="${carriedPending}"]`)).toHaveAttribute('data-carried', '');
+  expect(await labelsOf(carriedPending, pendingGroup)).toEqual(want(carriedPending, false));
+  expect(await labelsOf(carriedPending, pendingGroup)).toContain('pending/human');
+  // a notified row: all its labels, as before
+  expect(await labelsOf(key(noted))).toEqual(want(key(noted), false));
+  expect((await labelsOf(key(noted))).length).toBeGreaterThan(0);
+  await shot(page, '841-inbox-no-pending-label');
+
+  // the cell still opens the label editor, the pending label ticked there
+  await page.locator(`${pendingGroup} [data-testid="row"][data-key="${prKeys[0]}"] [data-testid="cell"][data-col="labels"]`).click();
+  await expect(page.locator('[data-testid="cell-label-picker"] [data-testid="picker-item"][data-name="pending/human"]')).toHaveAttribute('data-checked', 'yes');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('cell-label-picker')).toHaveCount(0);
+
+  // the narrow layout: the same rows, the same labels left out
+  await page.setViewportSize({ width: NARROW_BELOW - 1, height: 800 });
+  await expect.poll(() => page.getByTestId('app-root').getAttribute('data-layout')).toBe('narrow');
+  for (const k of prKeys) await expect.poll(() => labelsOf(k, pendingGroup)).toEqual(want(k, true));
+  expect(await labelsOf(carriedPending, pendingGroup)).toContain('pending/human');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // 全部: the ordinary table shows the label on the same items
+  await page.getByTestId('slice-inbox').click();
+  await expect(page.getByTestId('slice-inbox')).not.toHaveClass(/on/);
+  for (const k of prKeys) await expect.poll(() => labelsOf(k)).toEqual(want(k, false));
+  await app.close();
+});
+
+test('GitHub#841: a repository that names its pending label itself — 待我处理 leaves that name out whatever its case, an item with only it shows an empty cell that still opens the editor with it ticked; 全部 shows it', async () => {
+  // two open issues of ME: one carries only "Needs-Me", one "Needs-Me" and "bug"; the repository's pending
+  // label is set to "needs-me" (another case), so 待我处理 lists both and must leave "Needs-Me" out — never "pending/human"
+  const CUSTOM = { name: 'Needs-Me', color: '5319e7' };
+  const BUG = { name: 'bug', color: 'd73a4a' };
+  const [ONLY, MORE]: number[] = openMine.slice(0, 2).map((c: any) => c.number);
+  expect([ONLY, MORE].every((n) => typeof n === 'number')).toBe(true);
+  const data = loadCavilProjectPages();
+  let changed = 0;
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    const c = v.content;
+    if (c && typeof c === 'object' && c.__typename === 'Issue' && c.labels && (c.number === ONLY || c.number === MORE)) {
+      c.labels = { ...c.labels, nodes: c.number === ONLY ? [CUSTOM] : [CUSTOM, BUG] };
+      changed++;
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  expect(changed).toBeGreaterThanOrEqual(2);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+  env.fake.state.inbox.pollSecs = 1;
+  env.fake.state.inbox.threads = [];
+
+  let app = await launchApp(env);
+  await ready(app.page);
+  // the repository's own pending label (a per-repository rename), read when the app starts
+  await app.backend.call('setSetting', { key: 'repoLabels', value: { [lc(REPO)]: { hand: { human: 'needs-me' } } } });
+  await app.close();
+  app = await launchApp(env);
+  const page = app.page;
+  await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.repoLabels)) ?? null, { timeout: 15_000 }).toEqual({ [lc(REPO)]: { hand: { human: 'needs-me' } } });
+  await expect.poll(async () => (await items(page)).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => (window as any).cavil.setView({ layout: 'table' }));
+  const key = (n: number) => `${lc(REPO)}#${n}`;
+  const pendingGroup = '[data-testid="group"][data-key="flat:inbox:pending"]';
+  const cell = (k: string, scope = '') => page.locator(`${scope} [data-testid="row"][data-key="${k}"] [data-testid="cell"][data-col="labels"]`);
+  const labelsOf = (k: string, scope = '') => cell(k, scope).locator('.label').allTextContents();
+
+  await page.getByTestId('slice-inbox').click();
+  // listed under the repository's own name (the default "pending/human" is on neither)
+  await expect.poll(() => groupKeys(page, 'flat:inbox:pending'), { timeout: 15_000 }).toEqual(expect.arrayContaining([key(ONLY), key(MORE)]));
+  await expect.poll(() => labelsOf(key(MORE), pendingGroup)).toEqual(['bug']);
+  await expect.poll(() => labelsOf(key(ONLY), pendingGroup)).toEqual([]);
+  await shot(page, '841-inbox-custom-label');
+  // the empty cell still opens the label editor, the hidden label ticked there
+  await cell(key(ONLY), pendingGroup).click();
+  await expect(page.locator('[data-testid="cell-label-picker"] [data-testid="picker-item"][data-name="Needs-Me"]')).toHaveAttribute('data-checked', 'yes');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('cell-label-picker')).toHaveCount(0);
+
+  // 全部: the same items show it again
+  await page.getByTestId('slice-inbox').click();
+  await expect(page.getByTestId('slice-inbox')).not.toHaveClass(/on/);
+  await expect.poll(() => labelsOf(key(MORE))).toEqual(['Needs-Me', 'bug']);
+  await expect.poll(() => labelsOf(key(ONLY))).toEqual(['Needs-Me']);
+  await app.close();
+});
+
 // GitHub#840: 收件箱, 最近完成 and 「全部」 (with the repositories) each keep a grouping of their own; 收件箱 grouped by
 // priority (the labels named `priority/…`). Here: one pending issue and one notified issue get `priority/p0`, the other
 // pending one `priority/p2`, a second notified issue none (any priority label they had is taken off first); the expected groups are worked out from
@@ -720,6 +878,8 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   await expect(page.locator(`[data-testid="row"][data-key="${key(pair.pr)}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'review_requested');
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="group-label"]')).toHaveText('priority/p0');
   await expect(page.locator('[data-testid="group"][data-key="flat:inbox:none"] [data-testid="group-head"] b')).toHaveText('无优先级');
+  // GitHub#841 merged in: regrouped, no group says a row waits on the human — its label stays in the labels cell
+  await expect(page.locator(`[data-testid="group"][data-key="flat:inbox:priority:priority/p0"] [data-testid="row"][data-key="${key(PENDING_OPEN)}"] [data-testid="cell"][data-col="labels"]`)).toContainText('pending/human');
   await expect(page.locator(`[data-testid="row"][data-key="${key(NOTIFIED)}"] [data-testid="inbox-why"]`)).toHaveAttribute('data-why', 'mention');
   await expect(page.getByTestId('group-add')).toHaveCount(0);
   await expect(page.getByTestId('list-line')).toContainText('按优先级分组');
