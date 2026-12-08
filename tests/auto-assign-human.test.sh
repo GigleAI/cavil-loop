@@ -497,9 +497,34 @@ unassign 2 luosky; lab_off 2 pending/human; lab_on 2 pending/human
 set_item 2 ".updated_at = \"$U\""    # 同一秒里摘了又挂：列表上的更新时间和上次一样
 tick
 chk "更新时间没变、上次核对不满 10 分钟：这一轮不读它（文档写明的时延）" "$(reread 2)/$(writes)" "没读/0"
-jq '.items["2"].checked_at -= 700' "$W/state/auto-assign-human.json" > "$W/s.tmp" && mv "$W/s.tmp" "$W/state/auto-assign-human.json"
+# 直接写一个 700 秒前的核对时间（不用减法：旧版记录里没有这个字段，对拍时也得是合法的输入）
+jq --argjson t "$(( $(date +%s) - 700 ))" '.items["2"].checked_at = $t' "$W/state/auto-assign-human.json" > "$W/s.tmp" && mv "$W/s.tmp" "$W/state/auto-assign-human.json"
 tick
 chk "满 10 分钟后重读：认出新的一次等人，发 1 个" "$(reread 2)/$(writes)/$(assignees 2)" "读了/1/luosky"
+
+echo "── 12. 代码复审第 2 轮：交接事件操作人的四种形状、两段共用同一个 PR 关联判断 ──"
+actor_case() {   # <说明> <操作人 JSON> <期望>
+    new_env; base_waiting
+    item 2 issue alice; ev 2 "{event: \"labeled\", label: {name: \"pending/agent\"}, actor: $2}"; lab_on 2 pending/human
+    tick
+    chk "$1" "$(writes)/$(assignees 2)/$(rec 2)" "$3"
+}
+new_env; base_waiting
+item 2 issue alice; ev 2 '{event: "labeled", label: {name: "pending/agent"}}'; lab_on 2 pending/human
+tick
+chk "操作人字段整个缺失：判不了，0 个请求、不记（不退回提出者）" "$(writes)/$(assignees 2)/$(rec 2)" "0//null"
+actor_case "账号类型不认识：判不了，0 个请求、不记" '{login: "luosky", type: "Alien"}' '0//null'
+actor_case "操作人为 null（账号已删）：不算交接人，退回提出者" 'null' '1/alice/"assigned"'
+actor_case "正常的维护者账号：加上交接的维护者" '{login: "luosky", type: "User"}' '1/luosky/"assigned"'
+new_env AUTO_ASSIGN_REQUESTER=true; base_waiting
+tick
+item 3 issue carol; hand 3 luosky
+item 4 issue dave; hand 4 mona
+item 5 pr loop-bot '.head_ref = "feature/issue-3" | .body = "Closes #4"'
+item 6 pr frank '.head_ref = "feature/issue-3" | .body = "Closes #4"'; lab_on 6 pending/human
+tick
+chk "同仓 PR 分支名指向 #3、正文指向 #4：新建段按分支名找到 #3 的提出者" "$(assignees 5)" carol
+chk "同样的 PR 在等人段：也按分支名，加 #3 上交给 agent 的人" "$(assignees 6)" luosky
 
 fi
 

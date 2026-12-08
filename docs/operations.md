@@ -711,8 +711,9 @@ logged, and nothing is sent. Deleting it makes every waiting item be decided aga
 already assigned, or assigned / unassigned after the label was added, gets nothing; otherwise one more request can go
 out for the same wait. To stop it altogether, turn the switch off; from the next poll it sends nothing and assignees
 already added stay. Requests: per poll one label list and one list per waiting label; an item is read again when it
-changed, and at least every 10 minutes (GitHub's update time counts whole seconds, so a label taken off and put back
-within one second shows up only then).
+changed, or once 10 minutes have passed since it was last checked — at the next full poll after that, so later still
+when polls are slow or backing off. GitHub's update time counts whole seconds, so a label taken off and put back within
+one second is seen only then.
 
 </details>
 

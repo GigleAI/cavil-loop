@@ -88,7 +88,8 @@
 #   否则在本条目事件里找最近一次「加上派工标签（含 fable / 追加的 / <派工标签>/<后缀>）或托管标签」的
 #   真人（User，不是 loop 写入 / 轮询账号，不是外部需求机器人）；没有 → 往上一层每层照找（ah_up：PR → 对应 issue，
 #   不管 PR 是谁开的；拆出的子 issue → 父 issue；最多 AA_MAX_DEPTH 层）；整条链都没有 → 提出者（aa_resolve）；也没有 → 不加。
-#   事件的操作人在就必须有非空账号名和类型（缺 = 判不了）；操作人为 null（账号已删）= 不是能交接的人。
+#   事件的操作人字段必须在：null（账号已删）= 不是能交接的人；对象就必须有非空账号名和认识的类型（User / Bot /
+#   Organization / Mannequin）；字段缺失、空账号名、不认识的类型 = 判不了。PR 的关联 issue 两段共用 aa_pr_link。
 #
 # ── 每一次等人最多发一次指派请求（本机记录完好时）──
 #   H 已在 assignee 里 → 不发（记 present）；E 之后事件里已有对 H 的指派 / 取消指派 → 不发（touched）。
@@ -111,7 +112,8 @@
 #   仓库标签列表、任何一个条目列表任何一页读失败 → 本轮整段不动。事件、详情、点名账号、链上任何一层读不到 →
 #   这一条不写不记、判不了次数加一（同上面的降频，不放弃）。只有标签和条目列表全部完整读到时，才删掉已不再
 #   等人的记录。列表里更新时间没变、记录里这些标签都有了、上次核对不满 AH_RECHECK_SECS（600 秒）→ 不读它（省请求）。
-#   更新时间只精确到秒，同一秒里摘了又挂看不出来，所以最晚 600 秒后一定重读一次。更新时间只决定读不读，不决定人选。
+#   更新时间只精确到秒，同一秒里摘了又挂看不出来，所以满 600 秒后的下一次完整检查一定重读（不是「最长 600 秒」：
+#   完整检查本身的间隔、降频重试都会再往后推）。更新时间只决定读不读，不决定人选。
 #   记录：$STATE_DIR/auto-assign-human.json
 #     {"items": {"<N>": {"updated_at": …, "checked_at": <秒>, "labels": {"<L>": {"event": E, "who": H, "state": …}}}}, "pending": {"<N>": 轮数}}
 #   读不懂 → 本轮跳过、不覆盖。
@@ -191,6 +193,18 @@ aa_get() {   # <仓库> <路径>
 
 age_of() { jq -rn --arg t "$1" '($t | fromdateiso8601) as $c | (now | floor) - $c' 2>/dev/null || echo 0; }
 
+# PR 对应的 issue 编号（两段共用这一个，L3）：来源分支在本仓库时先看分支名（branch_to_issue_num），找不到
+# 或来源是 fork 时再看正文的 Closes / Fixes / Resolves / Refs（pr_body_linked_issue）；都没有 = 空。
+# 不用派工第三步「当成 PR 自己的编号」的兜底。新建段对 fork 来的 PR 直接不找（它自己先判掉），等人段按正文找。
+aa_pr_link() {   # <仓库> <PR 详情 JSON>
+    local linked=""
+    if [ "$(printf '%s' "$2" | jq -r '.head.repo.full_name // "" | ascii_downcase')" = "$(requester_bot_lc "$1")" ]; then
+        linked="$(branch_to_issue_num "$(printf '%s' "$2" | jq -r '.head.ref')")"
+    fi
+    [ -n "$linked" ] || linked=$(printf '%s' "$2" | jq -r '.body // ""' | pr_body_linked_issue)
+    printf '%s' "$linked"
+}
+
 # 条目当前挂着的等人标签（排好序的 JSON 数组）；标签字段缺失或认不出 → 失败（判不了）
 aa_waiting_labels_of() {   # <条目 JSON>
     printf '%s' "$1" | jq -ce --arg h "$LABEL_PENDING_HUMAN" "$AA_WAIT_DEF"'
@@ -201,7 +215,7 @@ aa_waiting_labels_of() {   # <条目 JSON>
 # aa_resolve <仓库> <编号> <层数>：层数 0 = 要指派的条目本身。
 # AA_MODE = new（新建段，默认）| human（等人段找不到交接人时退回提出者：第 0 层不因已关闭 / 已有人停下）。
 aa_resolve() {
-    local repo="$1" num="$2" depth="$3" ij rc=0 author atype isPR state created pj linked ref sha hrepo base body \
+    local repo="$1" num="$2" depth="$3" ij rc=0 author atype isPR state created pj linked ref sha hrepo base \
           url prc=0
     if [ "$depth" -gt "$AA_MAX_DEPTH" ]; then AA_RES=none; AA_DOC+=$'\n'"depth>$AA_MAX_DEPTH"; return; fi
     ij=$(aa_get "$repo" "issues/$num") || rc=$?
@@ -246,9 +260,7 @@ aa_resolve() {
         fi
         ref=$(printf '%s' "$pj" | jq -r '.head.ref'); sha=$(printf '%s' "$pj" | jq -r '.head.sha')
         hrepo=$(printf '%s' "$pj" | jq -r '.head.repo.full_name // ""'); base=$(printf '%s' "$pj" | jq -r '.base.ref')
-        body=$(printf '%s' "$pj" | jq -r '.body // ""')
-        linked="$(branch_to_issue_num "$ref")"
-        [ -n "$linked" ] || linked=$(printf '%s' "$body" | pr_body_linked_issue)
+        linked=$(aa_pr_link "$repo" "$pj")
         AA_DOC+=" head=$sha ref=$ref from=$hrepo base=$base linked=$linked"
         if [ "$(requester_bot_lc "$hrepo")" != "$(requester_bot_lc "$REPO")" ]; then AA_RES=none; return; fi
         if [ -z "$linked" ] || [ "$linked" = "$num" ]; then
@@ -406,8 +418,10 @@ AH_STATE_OK='type == "object" and (.items | type) == "object" and (.pending | ty
 AH_LIST_OK="type == \"array\" and all(.[]; (.number | type) == \"number\" and .number > 0 and .number == (.number | floor)
     and (.updated_at | $AA_TIME))"
 AH_REPO_LABELS_OK="type == \"array\" and all(.[]; (.name | $AA_NONEMPTY))"
-# 操作人：null = 账号已删（明确不是能交接的人）；在就必须有非空的账号名和账号类型，缺一样 = 判不了
-AH_ACTOR_OK="(.actor == null or ((.actor | type) == \"object\" and (.actor.login | $AA_NONEMPTY) and (.actor.type | $AA_NONEMPTY)))"
+# 操作人：字段必须在；值为 null = 账号已删（明确不是能交接的人）；是对象就必须有非空账号名和认识的账号类型。
+# 字段缺失、空账号名、不认识的类型 = 判不了（不当成「没人交接」去退回提出者，L36）
+AH_ACTOR_OK="(has(\"actor\") and (.actor == null or ((.actor | type) == \"object\" and (.actor.login | $AA_NONEMPTY)
+    and (.actor.type == \"User\" or .actor.type == \"Bot\" or .actor.type == \"Organization\" or .actor.type == \"Mannequin\"))))"
 AH_EVENTS_OK="type == \"array\" and all(.[]; (.id | type) == \"number\" and (.event | type) == \"string\" and $AH_ACTOR_OK
     and (if .event == \"labeled\" or .event == \"unlabeled\" then (.label.name | $AA_NONEMPTY)
          elif .event == \"assigned\" or .event == \"unassigned\" then (.assignee.login | $AA_NONEMPTY)
@@ -481,10 +495,7 @@ ah_up() {   # <仓库> <编号> <条目 JSON> <PR 详情 JSON（不是 PR = 空�
     local repo="$1" num="$2" ij="$3" pj="$4" linked="" rc=0 lj prc=0
     AH_UP=""; AH_UP_JSON=""
     if [ -n "$pj" ]; then
-        if [ "$(printf '%s' "$pj" | jq -r '.head.repo.full_name // "" | ascii_downcase')" = "$(requester_bot_lc "$repo")" ]; then
-            linked="$(branch_to_issue_num "$(printf '%s' "$pj" | jq -r '.head.ref')")"
-        fi
-        [ -n "$linked" ] || linked=$(printf '%s' "$pj" | jq -r '.body // ""' | pr_body_linked_issue)
+        linked=$(aa_pr_link "$repo" "$pj")
         { [ -n "$linked" ] && [ "$linked" != "$num" ]; } || return 0
         lj=$(aa_get "$repo" "issues/$linked") || rc=$?
         [ "$rc" != 2 ] || return 0
