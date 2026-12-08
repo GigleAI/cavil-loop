@@ -880,7 +880,7 @@ the first match:
 | 5 | fetch failed, or the reviewed commit is not available | `full baseline-missing` |
 | 6 | the reviewed commit is not an ancestor of the current one (rebase / force push) | `full history-rewritten` |
 | 7 | the fork point with the base cannot be computed | `full read-failed` |
-| 8 | merging "reviewed commit + fork point" conflicts, and not every conflict is a plain text content conflict (rename / delete / binary conflicts, or the conflict hunks cannot be read) | `full merge-conflict` |
+| 8 | merging "reviewed commit + fork point" conflicts, and not every conflict is a plain text content conflict (rename / delete / binary conflicts, the conflict hunks cannot be read, or a conflicted file's resolution cannot be seen in the diff — e.g. text diffs are turned off for it) | `full merge-conflict` |
 | 9 | that merge fails otherwise | `full read-failed` |
 | 10 | comparing the merged tree with the current commit fails | `full read-failed` |
 | 11 | no difference (only synced with the base, or no new commit) | `scope 0` |
@@ -1201,7 +1201,7 @@ post-merge cleanup / `Done` / retrospective take over:
 | The reviewer's verdict comment (write account, after dispatch) carries the record for that commit with `failed=0`, `passed>0` | `pending/human` |
 | No change under `.github/` — or, with `AUTOPILOT_HUMAN_PATHS` set, no change to any listed file, see below | `pending/human` |
 | Every check run / commit status on that commit passed (none at all = rely on the record above) | failing → back to the worker; still running after `AUTOPILOT_CHECKS_TIMEOUT_HOURS` (6) → `pending/human` |
-| GitHub says mergeable (no conflict): only "mergeable = true with state clean / unstable / blocked / behind / has_hooks / draft" counts. When GitHub clearly says there is a conflict (mergeable = false, or state dirty) the PR goes back **without waiting for the checks in the row above**; still computing (mergeable empty, state another known word) waits for the next round; any other combination (the two signals disagree, empty, an unknown word) counts as unreadable | back to the worker, the note telling it to merge only the base in and resolve the conflict, nothing else |
+| GitHub says mergeable (no conflict): only "mergeable = true with state clean / unstable / blocked / behind / has_hooks / draft" counts. When GitHub clearly says there is a conflict (mergeable = false; or mergeable empty with state dirty) the PR goes back **without waiting for the checks in the row above**; still computing (mergeable empty, state another known word) waits for the next round; any other combination ("mergeable = true" with "state dirty", where the two signals disagree; empty; an unknown word) counts as unreadable: no early hand-back and no merge | back to the worker, the note telling it to merge only the base in and resolve the conflict, nothing else |
 | Right before merging, the **same permit function runs again from fresh reads** — every row above, including the reviewer's test record (a comment can be edited or deleted) and the checks (red, re-running, or newly appeared); both runs must say "merge" for the same issue / commit / target | skip this round, record nothing |
 
 </details>

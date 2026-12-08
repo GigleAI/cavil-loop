@@ -245,7 +245,7 @@ fork=$(git merge-base "$head" "refs/remotes/origin/$base" 2>/dev/null) || full r
 # 合成时冲突（GitHub#846）：只要冲突全是普通文本文件的内容冲突，git 照样写出一棵带冲突标记的树——拿它和本轮提交比，
 # 差异就是「冲突原样 → worker 的解法」加这一轮别的改动。冲突文件不靠差异出现（worker 把冲突标记原样提交时差异为空），
 # 而是按 git 报出的冲突清单逐个列出：冲突原样（带行号）、本轮文件里残留的冲突标记。改名 / 删除 / 二进制冲突、
-# 分不清种类、取不出冲突原样 → 照旧全量
+# 分不清种类、取不出冲突原样、冲突文件的解法在差异里看不到（差异把它当二进制）→ 照旧全量
 rc=0; git merge-tree --write-tree -z --name-only "$prev" "$fork" > "$TMP/mt" 2>/dev/null || rc=$?
 case "$rc" in 0|1) ;; *) full read-failed ;; esac
 tree=$(head -c 40 "$TMP/mt")
@@ -311,6 +311,11 @@ for path in sorted(conflicted):
     out.append("冲突原样（上轮审过的版本与主干合成后的冲突段，行号是合成结果里的）：")
     out += hunks
     final = blob(head, path)
+    if path in changed:
+        # 解法要在下面的差异里看得到：差异把这个文件当二进制（例如 .gitattributes 关了文本差异）就看不到 → 全量
+        ns = subprocess.run(["git", "diff", "--no-color", "--numstat", "-z", tree, head, "--", path], capture_output=True)
+        if ns.returncode != 0: sys.exit(1)
+        if not ns.stdout or ns.stdout.startswith(b"-\t-\t"): sys.exit(FULL)
     if final is None:
         out.append("本轮提交里这个文件已删除。")
     else:

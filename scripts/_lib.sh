@@ -6384,17 +6384,17 @@ autopilot_checks() {   # <提交>
     out=$(jq -rn --slurpfile r "$runs" --slurpfile s "$st" '
         ([ $r[0][]?.check_runs[]? ]) as $cr
         | ($s[0].statuses // []) as $ss
+        # 没过的检查只筛这一次（GitHub#846）：给 worker 看的名字和写前核对用的身份都从这同一组记录派生。
+        # 身份缺编号或名字、类型不对 → 读不全（error），不拿缺了的身份去比
         | ([ $cr[] | select(.status == "completed"
                             and ((.conclusion // "") as $c | ["success", "neutral", "skipped"] | index($c) | not))
-                   | .name ]
-           + [ $ss[] | select(.state == "failure" or .state == "error") | .context ]) as $bad
+                   | {t: "run", id, name} ]
+           + [ $ss[] | select(.state == "failure" or .state == "error") | {t: "status", id, name: .context} ]) as $bad
         | ([ $cr[] | select(.status != "completed") | .name ] + [ $ss[] | select(.state == "pending") | .context ]) as $wait
-        | ([ $cr[] | select(.status == "completed"
-                            and ((.conclusion // "") as $c | ["success", "neutral", "skipped"] | index($c) | not))
-                   | {t: "run", id} ]
-           + [ $ss[] | select(.state == "failure" or .state == "error") | {t: "status", id, c: .context} ]
-           | sort_by(.t, .id) | tojson) as $badkey
-        | if ($bad | length) > 0 then "fail\t\($badkey)\t\($bad | join(", "))"
+        | if ($bad | length) > 0 then
+            (if all($bad[]; (.id | type) == "number" and (.name | type) == "string") then
+               "fail\t\($bad | map({t, id} + (if .t == "status" then {c: .name} else {} end)) | sort_by(.t, .id) | tojson)\t\($bad | map(.name) | join(", "))"
+             else "error\t" end)
           elif ($wait | length) > 0 then "pending\t\($wait | join(", "))"
           elif (($cr | length) + ($ss | length)) == 0 then "none\t"
           else "pass\t" end' 2>/dev/null) || out=""

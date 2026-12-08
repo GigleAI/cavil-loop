@@ -223,7 +223,7 @@ Refs #7" "$H1" "pending/merge,autopilot"
     chk "已跳过的任务不挡合并" "$(merged 8)" 1
     chk "说明写检查全部通过" "$(comments_with 7 '自动检查全部通过')" 1
     fresh; happy
-    jset checks.json '.[$h] = {check_runs:[{name:"client tests (Linux)", status:"completed", conclusion:"failure"}, {name:"dmg (arm64)", status:"completed", conclusion:"skipped"}, {name:"dmg (x64)", status:"completed", conclusion:"skipped"}]}' --arg h "$H1"
+    jset checks.json '.[$h] = {check_runs:[{id:72, name:"client tests (Linux)", status:"completed", conclusion:"failure"}, {name:"dmg (arm64)", status:"completed", conclusion:"skipped"}, {name:"dmg (x64)", status:"completed", conclusion:"skipped"}]}' --arg h "$H1"
     tick
     chk "已跳过的旁边有失败 → 不合并" "$(merged 8)" 0
     chk "  → 交回 worker，点名失败的那个" "$(has_label 8 pending/agent)/$(comments_with 8 '自动检查没过：client tests (Linux)')" "yes/1"
@@ -405,7 +405,7 @@ Closes #7" "$H1" "pending/merge,autopilot"
     chk "没有复审记录 → 重新交复审" "$(merged 8)/$(has_label 8 pending/review)" "0/yes"
 
     fresh; happy
-    jset checks.json '.[$h] = {check_runs:[{name:"unit", status:"completed", conclusion:"failure"}]}' --arg h "$H1"
+    jset checks.json '.[$h] = {check_runs:[{id:71, name:"unit", status:"completed", conclusion:"failure"}]}' --arg h "$H1"
     tick
     chk "检查没过 → 不合并" "$(merged 8)" 0
     chk "  → 交回 worker（pending/agent）" "$(has_label 8 pending/agent)/$(has_label 8 pending/merge)" "yes/no"
@@ -457,12 +457,12 @@ Closes #7" "$H1" "pending/merge,autopilot"
     chk "GitHub 拒绝合并（仓库规则）→ 交人" "$(has_label 8 pending/human)" yes
     fresh; happy
     jq '.autopilot.prs["8"].bounces = 5' "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
-    jset checks.json '.[$h] = {check_runs:[{name:"unit", status:"completed", conclusion:"failure"}]}' --arg h "$H1"
+    jset checks.json '.[$h] = {check_runs:[{id:71, name:"unit", status:"completed", conclusion:"failure"}]}' --arg h "$H1"
     tick
     chk "打回 5 次（没到默认上限 6）再没过 → 仍交回 worker" "$(has_label 8 pending/human)/$(has_label 8 pending/agent)" "no/yes"
     fresh; happy
     jq '.autopilot.prs["8"].bounces = 6' "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
-    jset checks.json '.[$h] = {check_runs:[{name:"unit", status:"completed", conclusion:"failure"}]}' --arg h "$H1"
+    jset checks.json '.[$h] = {check_runs:[{id:71, name:"unit", status:"completed", conclusion:"failure"}]}' --arg h "$H1"
     tick
     chk "打回次数已到上限（默认 6）再没过 → 交人而不是再打回" "$(has_label 8 pending/human)/$(has_label 8 pending/agent)" "yes/no"
 

@@ -522,6 +522,15 @@ g checkout -q main; g rm -q b.txt; g commit -qm "main: drop b"; g push -q origin
 g checkout -q pr3; g merge -q --no-edit main >/dev/null 2>&1; g rm -q b.txt >/dev/null 2>&1; g commit -qm "resolve: drop" >/dev/null 2>&1
 set_pr 3 pr3
 check "代码 8：修改 / 删除冲突 → full merge-conflict" "$(run_scope pr 3 --round 3)" "rc=0 full merge-conflict"
+# 内容冲突，但仓库对这个文件关了文本差异（-diff）：解法在差异里只剩「二进制文件有差异」，看不到 → 照旧全量
+g checkout -q main; lines 5 > "$SEED/c.txt"; printf 'c.txt -diff\n' > "$SEED/.gitattributes"; g add -A; g commit -qm "c + attrs"; g push -q origin HEAD:main
+g checkout -q -b pr4 main; sed -i 's/^line 2$/line 2 pr4/' "$SEED/c.txt"; g commit -qam "pr4: c2"; P4=$(g rev-parse HEAD)
+set_pr 4 "$P4"; review_comments 4 "$(code_mark "$P4")"
+g checkout -q main; sed -i 's/^line 2$/line 2 main/' "$SEED/c.txt"; g commit -qam "main: c2"; g push -q origin HEAD:main
+g checkout -q pr4; g merge -q --no-edit main >/dev/null 2>&1; lines 5 | sed 's/^line 2$/line 2 resolved/' > "$SEED/c.txt"; g commit -qam "resolve c" >/dev/null 2>&1
+set_pr 4 pr4
+check "代码 8：冲突文件的解法在差异里看不到（关了文本差异）→ full merge-conflict" "$(run_scope pr 4 --round 3)" "rc=0 full merge-conflict"
+rm -f "$SEED/.gitattributes"; g checkout -q main; g rm -q .gitattributes; g commit -qm "drop attrs"; g push -q origin HEAD:main
 
 # 基线由复审从受保护读取的输出里交进来（--baseline-mark）：命令一条评论都不读——评论接口设成必失败也照样算出范围
 g checkout -q pr1

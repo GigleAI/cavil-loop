@@ -759,7 +759,7 @@ actor 与 `gh api user` 的账号，不需要揣摩评论文字的意图。轮�
 | 5 | 拉取失败，或上轮审过的提交取不到 | `full baseline-missing` |
 | 6 | 上轮审过的提交不是本轮提交的祖先（变基 / 强推） | `full history-rewritten` |
 | 7 | 与目标分支的分叉点算不出 | `full read-failed` |
-| 8 | 「上轮审过的提交 + 分叉点」合成时冲突，而且不全是普通文本文件的内容冲突（改名 / 删除 / 二进制冲突，或冲突原样取不出来） | `full merge-conflict` |
+| 8 | 「上轮审过的提交 + 分叉点」合成时冲突，而且不全是普通文本文件的内容冲突（改名 / 删除 / 二进制冲突、冲突原样取不出来，或冲突文件的解法在差异里看不到——例如仓库对它关了文本差异） | `full merge-conflict` |
 | 9 | 合成出别的错 | `full read-failed` |
 | 10 | 合成的树与本轮提交比较失败 | `full read-failed` |
 | 11 | 没有差异（只同步了主干，或没有新提交） | `scope 0` |
@@ -1008,7 +1008,7 @@ daemon 合并（`PUT /pulls/N/merge`，带复审时的提交号，方式 `AUTOPI
 | 复审的结论评论（写入账号、派复审之后发的）里有这个提交的测试记录，`failed=0`、`passed>0` | `pending/human` |
 | 没改 `.github/`——配了 `AUTOPILOT_HUMAN_PATHS` 时是没改清单里的任何文件，见下 | `pending/human` |
 | 这个提交上的检查（check run / commit status）全部通过（一个都没有 = 只靠上一条记录） | 没过 → 交回 worker；超过 `AUTOPILOT_CHECKS_TIMEOUT_HOURS`（6）还没跑完 → `pending/human` |
-| GitHub 判定可合并（无冲突）：只认「可合并 = 是，状态是 clean / unstable / blocked / behind / has_hooks / draft」。GitHub 明确说有冲突（可合并 = 否，或状态 dirty）时**不等上一行的检查跑完**就交回；还在算（可合并为空、状态是其余已知词）就下轮再看；其余组合（两个信号矛盾、空的、没见过的词）算读不到 | 交回 worker，说明里写明只把目标分支合进来、解冲突，不顺手改别的 |
+| GitHub 判定可合并（无冲突）：只认「可合并 = 是，状态是 clean / unstable / blocked / behind / has_hooks / draft」。GitHub 明确说有冲突（可合并 = 否；或可合并为空、状态 dirty）时**不等上一行的检查跑完**就交回；还在算（可合并为空、状态是其余已知词）就下轮再看；其余组合（「可合并 = 是」却「状态 dirty」这种两个信号矛盾的、空的、没见过的词）算读不到：不提前交回，也不合并 | 交回 worker，说明里写明只把目标分支合进来、解冲突，不顺手改别的 |
 | 合并前最后一刻，**同一个许可判断用现读的数据原样再跑一遍**——上面每一行都在内，包括复审的测试记录（评论可以被编辑、删除）和自动检查（变红、重跑中、原本没有又冒出来）；两次都判「可以合」、且是同一个 issue / 提交 / 目标分支才合 | 本轮不合、不记任何状态 |
 
 </details>

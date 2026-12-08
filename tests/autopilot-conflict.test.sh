@@ -248,6 +248,22 @@ chk "  → 写前重判确实读了检查" "$(check_reads)" 2
 rm -f "$GD"/hook_*; tick
 chk "  → 下一轮按新的失败项正常交回 1 次" "$(comments_with '自动检查没过：test')/$(labels_of 8)/$(bounced)" "1/autopilot,pending/agent/1"
 
+# 失败检查的身份读不全（缺编号）：不交回、不写、计一次判不了；身份完整时正常交回作对照（上面第一例）
+fresh; happy; fails_with 101; jset checks.json '.[$h].check_runs |= map(del(.id))' --arg h "$H1"; tick
+chk "失败的检查运行缺编号 → 读不全：不发说明、不改标签、不计打回，判不了 +1" "$(writes)/$(bounced)/$(st unknown)/$(labels_of 8)" "0/0/1/autopilot,pending/merge"
+chk "  → 确实读了检查结果" "$(check_reads)" 1
+fresh; happy; jset checks.json '.[$h] = {statuses:[{context:"ci/x", state:"failure"}]}' --arg h "$H1"; tick
+chk "提交状态失败但缺编号 → 同样读不全、不写" "$(writes)/$(st unknown)" "0/1"
+# 提交状态（老式 commit status）：同名的两个状态互换失败，按状态编号认出来
+fresh; happy; jset checks.json '.[$h] = {statuses:[{id:301, context:"ci/test", state:"failure"}, {id:302, context:"ci/test", state:"success"}]}' --arg h "$H1"
+printf 'jq %q %q > %q.t && mv %q.t %q\n' \
+    '.["'"$H1"'"].statuses |= map(.state = (if .id == 302 then "failure" else "success" end))' \
+    "$GD/checks.json" "$GD/checks.json" "$GD/checks.json" "$GD/checks.json" > "$GD/hook_commits_${H1}_status_2"
+tick
+chk "同名的两个提交状态互换失败（发说明前）→ 不发说明、不改标签、次数不变" "$(writes)/$(bounced)" "0/0"
+rm -f "$GD"/hook_*; tick
+chk "  → 下一轮按新的失败状态正常交回，说明里写的是这个状态的名字" "$(comments_with '自动检查没过：ci/test')/$(labels_of 8)/$(bounced)" "1/autopilot,pending/agent/1"
+
 # 首判编译失败，发说明前编译转绿、单元测试失败（同一提交、结论仍是检查没过）
 fresh; happy; jset checks.json '.[$h] = {check_runs:[{id:201, name:"build", status:"completed", conclusion:"failure"}, {id:202, name:"unit", status:"completed", conclusion:"success"}]}' --arg h "$H1"
 printf 'jq %q %q > %q.t && mv %q.t %q\n' \
