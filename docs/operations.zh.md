@@ -81,9 +81,9 @@ WORKER_PASS_ENV="GH_TOKEN"
 # Merge 后 daemon 自动 cleanup（worktree + tmux）
 AUTO_CLEANUP_ON_MERGE=true
 
-# 等你审（pending/human）的 PR 和目标分支冲突了。只在目标分支或 PR
-# 自己有新提交时才查。0（默认）= 只发一条提醒、标签不动，要 worker 解就把标签改成
-# pending/agent；设 N > 0 → N 天内有更新的发一条评论 + 自动改回 pending/agent。
+# 等你审（pending/human）的 PR 和目标分支冲突了。0（默认）= 不查、不发评论
+# （GitHub 在 PR 页面上自己显示冲突），要 worker 解就把标签改成 pending/agent；
+# 设 N > 0 → 目标分支或 PR 有新提交时才查，N 天内有更新的发一条评论 + 自动改回 pending/agent。
 PENDING_HUMAN_CONFLICT_CHECK=true
 PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0
 

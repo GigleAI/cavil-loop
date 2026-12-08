@@ -128,7 +128,7 @@ pending/agent ──► daemon dispatch ──► label: doing/agent  ← GitHub
 
 </details>
 
-PR 和目标分支有冲突时绝不交出去：worker 每次交出前都先试合并；PR 停在 `pending/human` 等你时，目标分支一动 daemon 就重查一次（默认开；`PENDING_HUMAN_CONFLICT_CHECK=false` 关掉 daemon 这一段）。
+PR 和目标分支有冲突时绝不交出去：worker 每次交出前都先试合并；PR 停在 `pending/human` 等你时，daemon 可以在目标分支一动时把最近有更新的交回 worker 去解。这项重查默认关（`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`）：GitHub 自己在 PR 页面上就显示冲突，所以 daemon 既不查也不发评论；写上天数就打开。
 
 <details><summary>细节：worker 交出 PR 前的冲突检查</summary>
 
@@ -138,19 +138,25 @@ worker 每次要把 PR 翻成 `pending/review` / `pending/human`——首次开 
 
 <details><summary>细节：daemon 对等你审的 PR 的重查</summary>
 
-PR 挂着 `pending/human`（且没有 `doing/agent` / 任何触发 label——复审轮次用尽、等你拍板的不碰）期间，每轮比较它目标分支的最新提交（`git ls-remote`，不占 GitHub 接口额度）和 PR 自己的最新提交，跟上次判定时那一对比。只有这一对变了才判这一个 PR，在本机判：把目标分支和 `refs/pull/N/head` 拉进主 checkout 的对象库（`--no-write-fetch-head --refmap=`，任何引用都不动——连 `origin/<分支>` 也不动——工作区也不碰），跑跟 worker 交出 PR 前同一种 `git merge-tree --write-tree` 试合并。干净的 PR 一次 GitHub 接口都不调；冲突的在 daemon 写之前现读一次 `GET /pulls/N`（拿最新标签和更新时间）。大约是「每个 PR × 目标分支每动一次」一次，绝不是每轮一次。同一个 PR 提交上的冲突只处理一次：
+PR 挂着 `pending/human`（且没有 `doing/agent` / 任何触发 label——复审轮次用尽、等你拍板的不碰）期间，每轮比较它目标分支的最新提交（`git ls-remote`，不占 GitHub 接口额度）和 PR 自己的最新提交，跟上次判定时那一对比。只有这一对变了才判这一个 PR，在本机判：把目标分支和 `refs/pull/N/head` 拉进主 checkout 的对象库（`--no-write-fetch-head --refmap=`，任何引用都不动——连 `origin/<分支>` 也不动——工作区也不碰），跑跟 worker 交出 PR 前同一种 `git merge-tree --write-tree` 试合并。干净的 PR 一次 GitHub 接口都不调；冲突的在 daemon 每次写 GitHub 之前现读一次 `GET /pulls/N`（拿最新状态和标签）。大约是「每个 PR × 目标分支每动一次」一次，绝不是每轮一次。同一个 PR 提交上的冲突只处理一次：
 
 | PR | daemon 怎么做 |
 |---|---|
-| 默认（`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`），或来自外部仓库 | 只发一条提醒评论，标签不动；要它解就自己改标 `pending/agent` |
+| 默认（`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`） | 什么都不做：不查、不发评论、标签不动。GitHub 在 PR 页面上显示冲突；要它解就自己改标 `pending/agent` |
 | `PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS` 设成 N > 0、N 天内有更新、同仓库 | 发一条评论，然后把 `pending/human` 改成 `pending/agent`（这条活上次是用 fable / 追加触发 label 派出去的就沿用那个）；worker 合入目标分支、解冲突，照常交回 |
-| 设了 N > 0 但超过 N 天没动 | 只发一条提醒评论，标签不动 |
+| 设了 N > 0 但超过 N 天没动，或来自外部仓库 | 不发评论、标签不动，只在本机记下这个提交已处理 |
 
 故意**不用** GitHub 自己的 `mergeable` 字段：它是懒算的、会过期。在一个真实 PR 上实测：`mergeable: true / clean` 是拿三版之前的 `main` 试合并出来的，隔 80 秒再问 4 次都不重算；别的 PR 则一直是 `null / unknown`。
 
-「判不了」绝不算「没冲突」：拉取失败、对象不在、`merge-tree` 报错都下轮再判，同一对最多判 `PENDING_HUMAN_CONFLICT_MAX_TRIES`（默认 10）次。取不到目标分支提交的那一轮什么都不查。真要写之前，daemon 现读一次这个 PR，要求判定时用到的每一项身份都还成立——仍开着且没合并、目标分支没换、PR 提交没变、同仓库 / 外部仓库没变、仍挂 `pending/human` 且没有忙碌标签；缺字段也算对不上（关掉的 PR 照样留着标签，标签代替不了「开着」）。对不上就什么都不写、不记为已处理，下轮按现状重新判。
+「判不了」绝不算「没冲突」：拉取失败、对象不在、`merge-tree` 报错都下轮再判，同一对最多判 `PENDING_HUMAN_CONFLICT_MAX_TRIES`（默认 10）次。取不到目标分支提交的那一轮什么都不查。真要写之前，daemon 现读一次这个 PR，要求判定时用到的每一项身份都还成立——仍开着且没合并、目标分支没换、PR 提交没变、同仓库 / 外部仓库没变、仍挂 `pending/human` 且没有忙碌标签；缺字段也算对不上（关掉的 PR 照样留着标签，标签代替不了「开着」）。对不上就什么都不写、不记为已处理，下轮按现状重新判。发完评论、改标签之前还会再现读一次：维护者恰好在这中间改了标签（例如改成 `pending/review`）就不覆盖，标签先不改，等 PR 回到只挂 `pending/human` 的那一轮再补上。
 
-每条评论带一个隐藏标记，写着 PR 提交和评论种类（`mode=worker` / `mode=remind`）；PR 上已有这个提交的标记 = 已处理过（本机状态丢了，或另一台机器先处理了），既不重复，也不会从「只提醒」升级成自动解——提醒评论本身会刷新 PR 的更新时间，所以两种必须分开标。每个 PR 的进度记在 `state.json` 的 `pr_conflict`。
+<details><summary>细节：GitHub 返回的信息不全时</summary>
+
+现读结果不全——状态、是否已合并、PR 提交、目标分支、来源仓库（外部仓库被删后它为空，也算）、标签列表缺失或类型不对，某个标签没有名称，或者要看更新时间时它缺失 / 解析不了——不算结论：不写、不记为已处理；接下来 `PENDING_HUMAN_CONFLICT_MAX_TRIES` 轮每轮重读，之后每隔这么多轮重读一次，永不放弃，GitHub 一返回完整信息就照常交回。评论已发、只差改标签的，补改时不看更新时间。
+
+</details>
+
+交回评论带一个隐藏标记，写着 PR 提交（`mode=worker`）；PR 上已有这个提交的标记 = 已处理过（本机状态丢了，或另一台机器先处理了），不重复。旧版本发过的提醒评论带 `mode=remind`，同样算已处理，不会被升级成自动解。每个 PR 的进度记在 `state.json` 的 `pr_conflict`。
 
 </details>
 

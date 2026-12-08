@@ -128,7 +128,7 @@ The first review round after the last human action lists every problem it can fi
 
 </details>
 
-A PR is never handed on while it conflicts with its base: the worker test-merges before every hand-off, and while a PR waits at `pending/human` the daemon re-checks it whenever its base moves (on by default; `PENDING_HUMAN_CONFLICT_CHECK=false` turns the daemon's re-check off).
+A PR is never handed on while it conflicts with its base: the worker test-merges before every hand-off, and while a PR waits at `pending/human` the daemon can hand a recently updated one back to the worker when its base moves. That re-check is off by default (`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`): GitHub already shows the conflict on the PR page, so the daemon neither checks nor comments; set the number of days to turn it on.
 
 <details><summary>Details: the worker's conflict check before a hand-off</summary>
 
@@ -138,19 +138,25 @@ Every time a worker is about to flip a PR to `pending/review` / `pending/human` 
 
 <details><summary>Details: the daemon's re-check of a PR waiting for you</summary>
 
-While a PR sits at `pending/human` (and carries no `doing/agent` / trigger label — a review-capped PR waiting on your call is left alone), every tick compares the latest commit of its base branch (`git ls-remote`, which costs no GitHub API quota) and the PR's own head commit with the pair it last judged. Only when that pair changed does it judge that one PR, locally: fetch the base and `refs/pull/N/head` into the main checkout's object store (`--no-write-fetch-head --refmap=`, so no ref — not even `origin/<base>` — moves and the working tree is untouched) and run the same `git merge-tree --write-tree` test as the worker's hand-off check. A clean PR costs no GitHub API call at all; a conflicting one costs one `GET /pulls/N` (fresh labels and update time) right before the daemon writes. That is about once per PR per base move, never per tick. A conflict is handled once per PR head commit:
+While a PR sits at `pending/human` (and carries no `doing/agent` / trigger label — a review-capped PR waiting on your call is left alone), every tick compares the latest commit of its base branch (`git ls-remote`, which costs no GitHub API quota) and the PR's own head commit with the pair it last judged. Only when that pair changed does it judge that one PR, locally: fetch the base and `refs/pull/N/head` into the main checkout's object store (`--no-write-fetch-head --refmap=`, so no ref — not even `origin/<base>` — moves and the working tree is untouched) and run the same `git merge-tree --write-tree` test as the worker's hand-off check. A clean PR costs no GitHub API call at all; a conflicting one costs a `GET /pulls/N` (fresh state and labels) before each write to GitHub. That is about once per PR per base move, never per tick. A conflict is handled once per PR head commit:
 
 | PR | What the daemon does |
 |---|---|
-| default (`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`), or from a fork | one reminder comment, label unchanged; relabel `pending/agent` yourself to have it fixed |
+| default (`PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0`) | nothing: no check, no comment, label unchanged. GitHub shows the conflict on the PR page; relabel `pending/agent` yourself to have it fixed |
 | `PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS` set to N > 0, updated within N days, same repository | one comment, then label `pending/human` → `pending/agent` (or the fable / extra trigger label it was last dispatched with); the worker merges the base in and hands back as usual |
-| N > 0 but older than N days | one reminder comment, label unchanged |
+| N > 0 but older than N days, or from a fork | no comment, label unchanged; the commit is only recorded locally as handled |
 
 GitHub's own `mergeable` field is deliberately not used. It is computed lazily and goes stale: measured on a real PR, `mergeable: true / clean` came from a test merge against a `main` three commits old, and asking four more times over 80 seconds did not recompute it; other PRs sat at `null / unknown`.
 
-"Can't tell" never counts as "no conflict": a failed fetch, a missing object or a `merge-tree` error is retried next tick, at most `PENDING_HUMAN_CONFLICT_MAX_TRIES` (default 10) times per pair. If the base commit cannot be read, the tick checks nothing. Right before writing, the daemon re-reads the PR and requires every identity it acted on to still hold — open and not merged, same base branch, same head commit, same same-repo/fork status, still `pending/human` with no busy label; a missing field counts as a mismatch (a closed PR keeps its labels, so labels alone cannot stand in for "open"). On any mismatch it writes nothing, does not mark the commit handled, and judges the PR afresh next tick.
+"Can't tell" never counts as "no conflict": a failed fetch, a missing object or a `merge-tree` error is retried next tick, at most `PENDING_HUMAN_CONFLICT_MAX_TRIES` (default 10) times per pair. If the base commit cannot be read, the tick checks nothing. Right before writing, the daemon re-reads the PR and requires every identity it acted on to still hold — open and not merged, same base branch, same head commit, same same-repo/fork status, still `pending/human` with no busy label; a missing field counts as a mismatch (a closed PR keeps its labels, so labels alone cannot stand in for "open"). On any mismatch it writes nothing, does not mark the commit handled, and judges the PR afresh next tick. It re-reads again between the comment and the label change, so a maintainer who relabels the PR in that gap (for example to `pending/review`) is not overridden: the label waits, and is added on a later tick only once the PR is back at `pending/human` alone.
 
-Each comment carries a hidden marker with the head commit and its kind (`mode=worker` / `mode=remind`); a marker already on the PR means the commit was handled (state lost, or another machine got there first), so it is neither repeated nor escalated from a reminder into an auto-fix — the reminder comment itself bumps the PR's "updated" time, which is why the two kinds need separate markers. Per-PR progress lives in `state.json` `pr_conflict`.
+<details><summary>Details: an incomplete answer from GitHub</summary>
+
+A re-read that comes back incomplete — a missing or wrongly typed state, merged flag, head commit, base branch, source repository (also when a deleted fork leaves it empty), label list, a label without a name, or an unreadable update time when the age decides — is not a verdict. Nothing is written or marked handled; the PR is re-read on each of the next `PENDING_HUMAN_CONFLICT_MAX_TRIES` ticks, then once every that many ticks, and never given up on, so it is handed back as soon as GitHub answers in full. A comment already posted whose label change is still pending is completed without looking at the update time.
+
+</details>
+
+The comment carries a hidden marker with the head commit (`mode=worker`); a marker already on the PR means the commit was handled (state lost, or another machine got there first), so it is not repeated. Reminder comments posted by older versions carry `mode=remind` and still count as handled, so they are never escalated into an auto-fix. Per-PR progress lives in `state.json` `pr_conflict`.
 
 </details>
 

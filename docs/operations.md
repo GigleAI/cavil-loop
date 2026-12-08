@@ -83,9 +83,10 @@ WORKER_PASS_ENV="GH_TOKEN"
 AUTO_CLEANUP_ON_MERGE=true
 
 # PRs waiting at pending/human that start conflicting with their base.
-# Checked only when the base or the PR head moved. 0 (default) = one reminder
-# comment, label unchanged; relabel pending/agent to have it resolved. N > 0 →
-# updated within N days: one comment + back to pending/agent automatically.
+# 0 (default) = not checked, nothing posted (GitHub shows the conflict on the
+# PR page); relabel pending/agent to have it resolved. N > 0 → checked when the
+# base or the PR head moved; updated within N days: one comment + back to
+# pending/agent automatically.
 PENDING_HUMAN_CONFLICT_CHECK=true
 PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0
 
