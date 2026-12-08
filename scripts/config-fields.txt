@@ -93,6 +93,7 @@ ENABLE_ROUND_LOG | 评论 | bool:true:false | true;empty=false | edit | agent �
 AUTO_ASSIGN_REQUESTER | 评论 | bool:true:false | false | edit | 新建的 issue / PR 自动指派提出者 | 还没有 assignee 的新条目指派给提出需求的人：agent 开的 PR 指派它关闭的 issue 的提出者，拆出的子 issue 指派父 issue 的提出者；已有 assignee 的不动，人删掉的不会被加回来 | | more
 CONCURRENT_WORK_MAX_BYTES | 评论 | int:2000:20000 | 6000 | edit | 进行中条目清单最多多少字节 | 上一项开着时，那份清单最多占这么多字节，超出只列前几条并写明还剩几条；只管清单，不管整份提示词 | | more
 PENDING_HUMAN_CONFLICT_CHECK | 等人期间 | bool:true:false | true | edit | 等人的 PR 和主干冲突时提醒 | 关 = 不检查 | | main
+AUTO_ASSIGN_PENDING_HUMAN | 等人期间 | bool:true:false | false | edit | 等人时把要处理的人加进 assignee | 条目挂上等人标签时加人：点名标签加被点名的人，否则加最近一次交给 agent 的人，找不到加提出者；只加不摘，每次等人只加一次，人删掉的不会被加回来 | | main
 PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS | 等人期间 | int:0:30 | 0 | edit | 冲突的 PR 几天内自动交回 agent 解 | PR 最近这么多天内更新过才自动交回；0 = 只提醒，要解冲突由人改标签 | | more
 PENDING_HUMAN_CONFLICT_MAX_TRIES | 等人期间 | int:1:9223372036854775807 | 10 | edit | 冲突检查判不出时最多重试几轮 | 拉不下来、读不到 PR 等判不出的情况连续这么多轮，这一版就先不查了（目标分支或 PR 再动才重来） | | more
 BLOCKED_RECHECK_SECS | 等人期间 | int:60:86400 | 300 | edit | 等前置时每隔多少秒检查一次 | 条目挂着等前置标签时，隔多久看一次前置完成没有 | | more
