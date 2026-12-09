@@ -463,9 +463,10 @@ EOF
 
 # 新路径是测试文件、改动记录却不完整：不能证明旧路径也是测试文件 → 读不全，本轮不合并、不写，计一次读不到
 # （PR #549 复审第 1 轮：缺旧路径的改名曾被当成「只有新路径」放行）
+# 记录按原样交出去（raw_）：假 GitHub 对 files.json 里没写 status 的记录会照真实 GitHub 补上
 while IFS='|' read -r fj what; do
     [ -n "$fj" ] || continue
-    fresh "$ON"; happy; files "$fj"; tick
+    fresh "$ON"; happy; printf '[%s]' "$fj" > "$GD/raw_pulls_8_files"; tick
     chk "改动记录不完整 · $what → 不合并、不写任何东西" "$(merged)/$(writes)" "0/0"
     chk "改动记录不完整 · $what → 计一次读不到、日志写明原因" \
         "$(unknown_n)/$(grep -cF -- '测试文件的改动记录不完整（改动类型不认识，或改名缺旧路径）' "$W/state/poll.log")" "1/1"
@@ -476,12 +477,14 @@ done <<'EOF'
 [{"filename":".agents/new.test.mjs"}]|缺改动类型
 [{"filename":".agents/new.test.mjs","status":"moved"}]|改动类型不认识
 EOF
-# 只卡测试文件那一条：非测试文件缺改动类型照旧按清单判（和以前一样交人），清单外的测试文件缺类型也拦下
-fresh "$ON"; happy; files '[{"filename":".agents/a.mjs"}]'; tick
-chk "非测试文件缺改动类型 → 照旧命中交人（不受这条检查影响）" "$(merged)/$(has_label pending/human)" "0/yes"
+# 非测试文件、关了豁免的测试文件也一样：记录说不清旧路径（缺改动类型又缺旧路径、改名缺旧路径）就算读不全，
+# 新路径命中清单也不直接交人——直接交人会生成只覆盖新路径的授权（PR #855 复审第 6 轮，维护者选 A：先重试）
+fresh "$ON"; happy; printf '[[{"filename":".agents/a.mjs"}]]' > "$GD/raw_pulls_8_files"; tick
+chk "非测试文件缺改动类型（也没有旧路径）→ 读不全：不合并、不写、计一次读不到" \
+    "$(merged)/$(writes)/$(unknown_n)/$(grep -cF -- '有改动记录说不清旧路径' "$W/state/poll.log")" "0/0/1/1"
 fresh "$ON" 'AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="off"'; happy; files '[{"filename":".agents/new.test.mjs","status":"renamed"}]'; tick
-chk "开关 off：缺旧路径的测试文件改名照以前的规则（命中新路径就交人），不算读不全" \
-    "$(merged)/$(has_label pending/human)/$(unknown_n)" "0/yes/0"
+chk "开关 off：缺旧路径的测试文件改名（新路径命中）→ 读不全，不直接交人" \
+    "$(merged)/$(has_label pending/human)/$(unknown_n)" "0/no/1"
 fresh "$ON"; happy; files '[{"filename":".agents/a.test.mjs","status":"renamed","previous_filename":".agents/b.test.mjs"},{"filename":"src/x.test.mjs","status":"modified"}]'; tick
 chk "到达性 · 记录完整的改名 + 清单外测试文件 → 照常合并" "$(merged)" 1
 
@@ -771,10 +774,15 @@ done <<CASES
 {"filename":"$LN","status":"renamed","previous_filename":".github/workflows/x.yml"}|.github/workflows/x.yml 改名成经验文件
 {"filename":"$LN","status":"copied","previous_filename":"$LO"}|复制成经验文件
 {"filename":"$LN","status":"changed"}|只改了文件属性（changed）
-{"filename":"$LN"}|改动记录缺 status
 $(m .agents/skills/cavil-loop/prompts/review.extra.md)|同目录的其他提示词
 $(m "sub/$LN")|子目录里的同名文件
 CASES
+# 缺 status（也没有旧路径）的记录要原样交出去（假 GitHub 对 files.json 会照真实 GitHub 补 status）：说不清是不是改名，
+# 读不全——不合并、不交人、计一次读不到（PR #855 复审第 6 轮，维护者选 A）
+fresh "$ON"; happy; files "[$(m "$LN")]"; printf '[[{"filename":"%s"}]]' "$LN" > "$GD/raw_pulls_8_files"
+jset trees.json '.[$h] = $c' --arg h "$H1" --argjson c "{\"$LN\": 120}"
+tick
+chk "改动记录缺 status → 读不全：不合并、不写、计一次读不到" "$(merged)/$(writes)/$(unknown_n)" "0/0/1"
 
 fresh "$ON"; happy; files "[$(m "$LN")]"; : > "$GD/F_graphql_lessons"
 jset trees.json '.[$h] = {($p): 120}' --arg h "$H1" --arg p "$LN"

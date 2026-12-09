@@ -1304,7 +1304,7 @@ Like `requester_bot_done_queue` it is not in the migration loop and only appears
 Some files do not run code by being changed, but make code run later as the maintainer: CI workflows, git hooks, agent
 configuration, install / build / environment files. With `AUTOPILOT_HUMAN_PATHS` set, an autopilot PR that touches a
 listed file is not merged: it goes to `pending/human` with a note naming the files. Empty or not set (the default): only
-`.github/` is refused, and nothing else changes.
+`.github/` is refused (except a change-history archive, below), and nothing else changes.
 
 To turn it on, add one line to the project's config; it takes effect on the next poll. To turn it off, delete the line
 (or set it to `""`); PRs already handed to a human stay with the human.
@@ -1401,7 +1401,11 @@ AUTOPILOT_HUMAN_PATHS="default /setup.sh /scripts/check-commit.sh"
 - **The file list must be read whole**: the number of files GitHub reports on the PR (`changed_files`) has to equal the
   number of entries read. Missing pages (the endpoint returns at most 3000 files per PR), a missing count, a malformed
   answer or a failed request all count as "can't read": no merge and nothing written this round, a human after
-  `AUTOPILOT_UNKNOWN_MAX` rounds. "Can't read" is never "no hit".
+  `AUTOPILOT_UNKNOWN_MAX` rounds. "Can't read" is never "no hit". An entry that does not say whether there is an old path
+  is "can't read" too — a renamed or copied file without its old path, an old path that is not a non-empty name, a change type
+  that is empty or not one GitHub uses, or an entry with neither a change type nor an old path — even when its new path is on the list: handing it over at once
+  would offer an "授权自动合并" for the new path only. After the repeated "can't read" rounds it goes to a human without
+  that section. With no list set, the `.github/` check treats a malformed page or such an entry the same way.
 - **Judged again before the hand-off**: after a hit (or an unreadable entry) the whole merge permit runs again from
   fresh reads; the verdict, the files hit and the PR's head / target branch / branch / bound issue must be the same,
   otherwise nothing is written this round. The hand-off itself is the same code every other autopilot hand-over uses:
@@ -1457,6 +1461,33 @@ other listed files only the others are named. No setting is needed.
 
 </details>
 
+<details><summary>A change-history archive next to AGENTS.md does not count</summary>
+
+Some projects keep a `history.md` next to an `AGENTS.md`: when the change history in `AGENTS.md` grows past its limit, the
+oldest entries are moved there unchanged. The archive is only old records and does not run as the maintainer; it reaches
+an agent only if the project's `AGENTS.md` tells agents to read it (see the limit below). When an autopilot PR **only changes the content** of such a file, it is not matched — not against the
+list, and not against `.github/` when no list is set (`.github/history.md` included). A PR that only changes it is merged
+as usual; in a PR that mixes it with other matched files only the others are named, and the "授权自动合并" section lists
+only them. No setting is needed.
+
+- The name is exactly `history.md` (case matters) and the same directory has a regular file `AGENTS.md` on the PR's head
+  commit.
+- Only a modification of the content counts: adding, removing or renaming it, making it executable, turning it into a link
+  or anything else that changes its mode or type is matched as before. The daemon reads this from the PR's commits in the
+  local clone, not from GitHub's file list.
+- The check needs the PR's whole file list (as many entries as the PR reports) and the same file names as the local diff,
+  and the PR's commits fetched into the local clone. If any of that cannot be read, the file is matched as before —
+  never let through because it could not be read.
+- A PR already handed to a human because of the archive (its commits could not be fetched, say) stays with the human
+  until a maintainer puts it back in the queue as the hand-over note says. From then on a round that can check the
+  archive no longer counts it; any other controlled file in the same PR still needs the maintainer's review or an
+  "授权自动合并" reply, exactly as before.
+- `AGENTS.md` itself and every other file under `.github/` are matched as before.
+- The limit: only the file is looked at, not what `AGENTS.md` says. A project's `AGENTS.md` may tell agents to read the
+  `history.md` next to it; then changes to its content reach later agents without a human reading them.
+
+</details>
+
 <details><summary>A hook that hands its work to a file outside the list</summary>
 
 A common shape is a hook that is only a shell — `.githooks/pre-commit` contains `exec scripts/check-commit.sh` — with the
@@ -1488,8 +1519,12 @@ bash ~/.agents/skills/cavil-loop/scripts/human-paths-check.sh \
 empty or `"on"`, otherwise `off`. A renamed or copied file is one item, `--renamed <old path> <new path>`: the merge check
 judges both paths of one rename together (exempt only when both are test files), so checking them as two separate paths
 can give a different answer. Name the lessons file in use with `--lessons <path>` (the command reads no GitHub and does not
-look for it); an item that only changes it prints `不拦` with the reason 「在用的复盘经验文件」 (the lessons file in use). On a
-development checkout use `scripts/human-paths-check.sh` in it.
+look for it); an item that only changes it prints `不拦` with the reason 「在用的复盘经验文件」 (the lessons file in use). For a
+change-history archive add `--git <clone> <PR head commit> <target branch commit>` (both commits fetched into that clone; a path containing a newline or tab can only be given NUL-separated in a file, with
+`--nul-paths <file>`, and is printed as a quoted JSON string):
+a `history.md` item the daemon would let through prints `不拦` with the reason 「变更历史归档」; the command trusts that the
+paths it is given are the PR's whole change, which the daemon checks against GitHub on its own. On a development checkout
+use `scripts/human-paths-check.sh` in it.
 
 The autopilot reviewer of a project with the list set gets an extra step for this (only then; otherwise its prompt is
 unchanged): it follows the hooks and hook configs on the list (and the `package.json` scripts / `Makefile` targets they
