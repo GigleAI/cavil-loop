@@ -591,6 +591,23 @@ CONF
     chk "#53 另发一条写着 hot 的交回评论、取消记录清掉" \
         "$(posted 53)/$(base_marker 53 "$H53" hot)/$(last_comment_says 53 '把 `hot` 合进本分支')/$(st 53 cancelled)" "1/1/1/"
 
+    [ "$QUIET" = 1 ] || echo "【26】来回改投：main 上交回没成 → 改投 hot 交回又没成 → 改投回 main 才成：最新一条评论必须写 main"
+    local H58; H58=$(mkpr 58); main_touch 58
+    g push -q -f "$W/origin.git" "main:refs/heads/hot" 2>/dev/null
+    set_pulls "$(snap 58 "$H58" main "$PH")"; prj 58 "$H58" "$(iso_ago 60)" "$PH"
+    touch "$GD/F_labels_58"; tick
+    chk "#58 第一轮：写着 main 的评论、标签没换成" "$(base_marker 58 "$H58" main)/$(st 58 acted_head)/$(st 58 flip_pending)" "1//$H58"
+    set_pulls "$(snap 58 "$H58" hot "$PH")"; prj 58 "$H58" "$(iso_ago 60)" "$PH" hot
+    tick
+    chk "#58 第二轮改投 hot：另发写着 hot 的评论、标签仍没换成" "$(posted 58)/$(base_marker 58 "$H58" hot)/$(st 58 flip_pending)/$(st 58 acted_head)" "1/1/$H58/"
+    rm -f "$GD/F_labels_58"
+    set_pulls "$(snap 58 "$H58" main "$PH")"; prj 58 "$H58" "$(iso_ago 60)" "$PH"
+    tick
+    chk "#58 第三轮切回 main：最近一条写的是 hot，另发写着 main 的评论再换标签" \
+        "$(posted 58)/$(base_marker 58 "$H58" main)/$(last_comment_says 58 "base=main -->")/$(flipped 58 pending/agent)/$(st 58 acted_head)" "1/2/1/1/$H58"
+    tick
+    chk "#58 已交回：下一轮不再发评论、不再换标签" "$(posted 58)/$(labelw 58)" "0/0"
+
     [ "$QUIET" = 1 ] || echo "【13】主 checkout 不受影响：工作区、分支、引用都没动"
     chk "工作区干净" "$("$REAL_GIT" -C "$W/project" status --porcelain | wc -l)" 0
     chk "没写任何 PR 引用" "$("$REAL_GIT" -C "$W/project" for-each-ref | grep -c pull || true)" 0

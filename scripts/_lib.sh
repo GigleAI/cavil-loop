@@ -5457,7 +5457,7 @@ pr_conflict_reread_fail() {   # <state_file> <pr> <cap> <pr_conflict_reread 的�
 pending_human_conflict_tick() {
     local state_file="$1" pages rows bases tips
     local num head base fork tip key st_key st_done st_acted pr_json verdict
-    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_cancel marker_this
+    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_cancel marker_this latest_this
     PR_CONFLICT_ACTED=0
     [ "${PENDING_HUMAN_CONFLICT_CHECK:-true}" = "true" ] || return 0
     # 默认 0 = 不自动交回，要 agent 解冲突由维护者改标签（GitHub#837）。不交回时这一段对 GitHub
@@ -5569,13 +5569,17 @@ pending_human_conflict_tick() {
             continue
         fi
         st_cancel=$(jq -r --arg p "$num" '.pr_conflict[$p].cancelled // ""' "$state_file")
-        if [ "$st_flip" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_this"; then
+        # 这个提交「最近一条」交回评论是否写着当前目标分支：来回改投时会有好几条，只有最新那条是
+        # worker 会照着做的，更早一条写对了也不算（GitHub#858 复审）。标记独占评论最后一行，评论按时间排
+        latest_this=0
+        [ "$(printf '%s\n' "$existing" | grep -F "$marker_worker" | tail -1)" = "$marker_this" ] && latest_this=1
+        if [ "$st_flip" = "$head" ] && [ "$latest_this" = 1 ]; then
             mode=flip       # 写着当前目标分支的交回评论已发、标签还没改成：只补改标签，不看更新时间
         elif { [ "$st_flip" = "$head" ] || [ "$st_cancel" = "$head" ]; } \
              && printf '%s' "$existing" | grep -qF "$marker_worker"; then
             # 这个提交的交回评论是本机发的，但没交回成：后来取消了（当时不冲突了），或评论写的是别的
             # 目标分支（之后改投了）。评论不算「交回过」，重新判断；要交回时只有写着当前目标分支的
-            # 那条才沿用，否则另发一条。本机记录丢了时回到下面「处理过」那一支（不重复派工）
+            # 那条、而且是最近一条时才沿用，否则另发一条。本机记录丢了时回到下面「处理过」那一支（不重复派工）
             mode=decide
         elif printf '%s' "$existing" | grep -qF "$marker_worker" \
              || printf '%s' "$existing" | grep -qF "$marker_remind"; then
@@ -5633,8 +5637,8 @@ pending_human_conflict_tick() {
                 log "  ⚠️ PR #$num: 本机记录写不进去，不发交回评论，下轮再来"
                 continue
             fi
-            if printf '%s' "$existing" | grep -qF "$marker_this"; then
-                log "PR #$num: 写着 $base 的交回评论之前发过（当时没交回成），这次不再发第二条，直接改标签"
+            if [ "$latest_this" = 1 ]; then
+                log "PR #$num: 最近一条交回评论写的就是 ${base}，之前发过（当时没交回成），这次不再发第二条，直接改标签"
             elif ! run_gh "冲突交回评论 (PR #$num)" \
                 gh_write api -X POST "repos/$REPO/issues/$num/comments" -f "body=$body"; then
                 continue    # 下轮重来：评论里没有标记，照「第一次决定」重走；评论没发出去之前不换标签
