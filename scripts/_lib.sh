@@ -5457,7 +5457,7 @@ pr_conflict_reread_fail() {   # <state_file> <pr> <cap> <pr_conflict_reread 的�
 pending_human_conflict_tick() {
     local state_file="$1" pages rows bases tips
     local num head base fork tip key st_key st_done st_acted pr_json verdict
-    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_cancel
+    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_cancel marker_this
     PR_CONFLICT_ACTED=0
     [ "${PENDING_HUMAN_CONFLICT_CHECK:-true}" = "true" ] || return 0
     # 默认 0 = 不自动交回，要 agent 解冲突由维护者改标签（GitHub#837）。不交回时这一段对 GitHub
@@ -5557,7 +5557,11 @@ pending_human_conflict_tick() {
         #   → 发交回评论 → 再现读核对 → 改标签（先摘 pending/human、记下「是 daemon 摘的」，再加派工标签）
         # 两种标记分开：旧版「只提醒」的评论（mode=remind，GitHub#857 之前发的）本身刷新过 PR 的
         # 更新时间，状态丢了时若和交回标记共用，会被当成「交回评论已发、只差改标签」静默升级。
-        marker_worker="<!-- cavil-loop:pending-human-conflict head=$head mode=worker -->"
+        # 交回标记带上评论里写的目标分支：评论告诉 worker「把哪个分支合进来」，补改标签 / 沿用旧评论
+        # 只认写着当前目标分支的那条（GitHub#858 复审：改投到另一个冲突分支后不能沿用写着旧分支的评论）。
+        # 「处理过」只按提交认（marker_worker 是前缀，也认得旧版不带分支的标记）
+        marker_worker="<!-- cavil-loop:pending-human-conflict head=$head mode=worker"
+        marker_this="$marker_worker base=$base -->"
         marker_remind="<!-- cavil-loop:pending-human-conflict head=$head mode=remind -->"
         # 读不到评论 → 本轮不动，下轮再来
         if ! existing=$(gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' 2>/dev/null); then
@@ -5565,11 +5569,13 @@ pending_human_conflict_tick() {
             continue
         fi
         st_cancel=$(jq -r --arg p "$num" '.pr_conflict[$p].cancelled // ""' "$state_file")
-        if [ "$st_flip" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
-            mode=flip       # 交回评论已发、标签还没改成：只补改标签，不看更新时间
-        elif [ "$st_cancel" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
-            # 这个提交的交回评论发过、后来取消了（当时不冲突了）：评论不算「交回过」，重新判断；
-            # 要交回就不再发第二条评论，直接改标签。本机记录丢了时回到下面「处理过」那一支（不重复派工）
+        if [ "$st_flip" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_this"; then
+            mode=flip       # 写着当前目标分支的交回评论已发、标签还没改成：只补改标签，不看更新时间
+        elif { [ "$st_flip" = "$head" ] || [ "$st_cancel" = "$head" ]; } \
+             && printf '%s' "$existing" | grep -qF "$marker_worker"; then
+            # 这个提交的交回评论是本机发的，但没交回成：后来取消了（当时不冲突了），或评论写的是别的
+            # 目标分支（之后改投了）。评论不算「交回过」，重新判断；要交回时只有写着当前目标分支的
+            # 那条才沿用，否则另发一条。本机记录丢了时回到下面「处理过」那一支（不重复派工）
             mode=decide
         elif printf '%s' "$existing" | grep -qF "$marker_worker" \
              || printf '%s' "$existing" | grep -qF "$marker_remind"; then
@@ -5620,15 +5626,15 @@ pending_human_conflict_tick() {
             host="$(hostname -s 2>/dev/null || hostname)"
             body="$(printf '⚠️ **与 `%s` 有冲突，交回 worker 去解决**\n\n这个 PR 在等人审（`%s`）期间，`%s` 进了新提交，GitHub 显示它现在与 `%s` 冲突、不能直接合并。它最近 %s 天内有更新，所以 daemon 接着把标签从 `%s` 换成 `%s`：worker 会把 `%s` 合进本分支、解决冲突、跑测试并推送，完成后照常交回。标签没换成（例如这期间有人改了它的标签）就不交回。\n\n不想让 worker 动它：在下一轮派工（约 1 分钟）之前把 `%s` 换回 `%s`。\n\n**给 worker**：把 `%s` 合进本分支并解决冲突（按指令里「交出 PR 前：先查和主干有没有冲突」那一节处理），本轮不做别的改动。\n\n<sub>cavil-loop daemon @ %s 自动留言</sub>\n%s' \
                 "$base" "$LABEL_PENDING_HUMAN" "$base" "$base" "$days" "$LABEL_PENDING_HUMAN" "$ret_label" "$base" \
-                "$ret_label" "$LABEL_PENDING_HUMAN" "$base" "$host" "$marker_worker")"
+                "$ret_label" "$LABEL_PENDING_HUMAN" "$base" "$host" "$marker_this")"
             # 先记下「已决定交回、标签待换」再发评论：记不下来就不发——发了评论却没有本机记录，
             # 下一轮会把这条评论当成「处理过」，标签就永远不换了
             if ! pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\" | .flip_key = \"$base $key\" | del(.cancelled)"; then
                 log "  ⚠️ PR #$num: 本机记录写不进去，不发交回评论，下轮再来"
                 continue
             fi
-            if [ "$st_cancel" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
-                log "PR #$num: 这个提交的交回评论之前发过（当时取消了），这次不再发第二条，直接改标签"
+            if printf '%s' "$existing" | grep -qF "$marker_this"; then
+                log "PR #$num: 写着 $base 的交回评论之前发过（当时没交回成），这次不再发第二条，直接改标签"
             elif ! run_gh "冲突交回评论 (PR #$num)" \
                 gh_write api -X POST "repos/$REPO/issues/$num/comments" -f "body=$body"; then
                 continue    # 下轮重来：评论里没有标记，照「第一次决定」重走；评论没发出去之前不换标签

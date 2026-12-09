@@ -179,6 +179,8 @@ CONF
     n_calls() { grep -cE -- "$1" "$CALLS" 2>/dev/null || true; }
     judged() { n_calls "^git .*fetch.* refs/pull/$1/head\$"; }        # 这一轮判了它几次
     got_pull() { n_calls "^gh api repos/example/cf/pulls/$1\$"; }
+    base_marker() { jq -r '.[].body' "$GD/comments-$1.json" 2>/dev/null | grep -cF "pending-human-conflict head=$2 mode=worker base=$3 -->" || true; }
+    last_comment_says() { if jq -r '.[-1].body' "$GD/comments-$1.json" 2>/dev/null | grep -qF -- "$2"; then echo 1; else echo 0; fi; }
     posted() { n_calls "^gh api -X POST repos/example/cf/issues/$1/comments "; }
     flipped() { n_calls "^gh api -X POST repos/example/cf/issues/$1/labels -f labels\\[\\]=$2\$"; }
     labelw() { n_calls "^gh api -X (POST|DELETE) repos/example/cf/issues/$1/labels"; }
@@ -550,16 +552,23 @@ CONF
     pat2=""; for i in 1 2 3; do tick; pat2+="$(flipped 52 pending/agent)"; done
     chk "#52 恢复后到了重读那一轮补翻标签" "$pat2/$(st 52 acted_head)" "001/$H52"
 
-    [ "$QUIET" = 1 ] || echo "【25】决定交回、标签没翻成，之后改投了干净的分支 → 重判、不交回；再改投回冲突的分支 → 确实交回、不发第二条评论；主干动了仍冲突 / PR 推了新提交 → 照常重判"
-    local H53 H54 H55 H55b; H53=$(mkpr 53); H54=$(mkpr 54); H55=$(mkpr 55); main_touch 53 54 55
-    set_pulls "$(snap 53 "$H53" main "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55" main "$PH")"
-    prj 53 "$H53" "$(iso_ago 60)" "$PH"; prj 54 "$H54" "$(iso_ago 60)" "$PH"; prj 55 "$H55" "$(iso_ago 60)" "$PH"
+    [ "$QUIET" = 1 ] || echo "【25】决定交回、标签没翻成，之后改投了干净的分支 → 重判、不交回；再改投到另一个冲突的分支 → 确实交回、另发一条写着新分支的评论；改投回原来的冲突分支 → 沿用原评论、不发第二条；不经过干净直接改投另一个冲突分支 → 另发新评论；主干动了仍冲突 / PR 推了新提交 → 照常重判"
+    local H53 H54 H55 H55b H56 H57; H53=$(mkpr 53); H54=$(mkpr 54); H55=$(mkpr 55); H56=$(mkpr 56); H57=$(mkpr 57)
+    main_touch 53 54 55 56 57
+    g push -q "$W/origin.git" "main:refs/heads/hot" 2>/dev/null     # hot = 现在的主干：和这几个 PR 同样冲突
+    set_pulls "$(snap 53 "$H53" main "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55" main "$PH")" \
+        "$(snap 56 "$H56" main "$PH")" "$(snap 57 "$H57" main "$PH")"
+    local x; for x in 53 54 55 56 57; do prj "$x" "$(eval echo "\$H$x")" "$(iso_ago 60)" "$PH"; done
     touch "$GD/F_labels"; tick; rm -f "$GD/F_labels"
     chk "#53 #54 #55 交回评论已发、都留着「标签待换」" \
         "$(marker_count 53 "$H53" worker)$(marker_count 54 "$H54" worker)$(marker_count 55 "$H55" worker)/$(st 53 flip_pending)$(st 54 flip_pending)$(st 55 flip_pending)" "111/$H53$H54$H55"
+    chk "交回评论写着目标分支 main" "$(base_marker 53 "$H53" main)$(base_marker 56 "$H56" main)$(base_marker 57 "$H57" main)" "111"
     H55b=$(mkpr 55 pr-clean "$("$REAL_GIT" -C "$SEED" rev-parse main)")   # 作者合了主干、推了不冲突的新提交
-    set_pulls "$(snap 53 "$H53" release "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55b" main "$PH")"
+    # 同一轮：#56 不经过干净、直接改投另一个冲突的分支 hot；#57 改投干净的 release（取消）
+    set_pulls "$(snap 53 "$H53" release "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55b" main "$PH")" \
+        "$(snap 56 "$H56" hot "$PH")" "$(snap 57 "$H57" release "$PH")"
     prj 53 "$H53" "$(iso_ago 60)" "$PH" release; prj 54 "$H54" "$(iso_ago 60)" "$PH"; prj 55 "$H55b" "$(iso_ago 60)" "$PH"
+    prj 56 "$H56" "$(iso_ago 60)" "$PH" hot; prj 57 "$H57" "$(iso_ago 60)" "$PH" release
     main_touch 49     # 主干又进了一个不相干的提交：#54 的目标分支提交变了
     tick
     chk "#53 按新目标 release 重判过、不翻标签、记为干净、待换记录清掉" \
@@ -567,11 +576,20 @@ CONF
     chk "#54 主干动了：重判过、仍冲突、补翻标签、评论仍一条" "$(judged 54)/$(flipped 54 pending/agent)/$(marker_count 54 "$H54" worker)" "1/1/1"
     chk "#55 推了新提交：按新提交重判、干净、不翻标签" "$(judged 55)/$(labelw 55)/$(st 55 done)" "1/0/clean"
     chk "#53 记下「这个提交的交回已取消」" "$(st 53 cancelled)" "$H53"
-    # 第三轮：改投回有冲突的 main，PR 提交没变 → 不能把那条旧评论当成「交回过」，要重新判断并确实交回
-    set_pulls "$(snap 53 "$H53" main "$PH")"; prj 53 "$H53" "$(iso_ago 60)" "$PH"
+    chk "#56 直接改投 hot：写着 main 的评论不沿用，重判、另发一条写着 hot 的评论、翻标签交回" \
+        "$(judged 56)/$(posted 56)/$(base_marker 56 "$H56" hot)/$(flipped 56 pending/agent)/$(st 56 acted_head)" "1/1/1/1/$H56"
+    chk "#57 改投 release：取消" "$(st 57 done)/$(st 57 cancelled)/$(labelw 57)" "clean/$H57/0"
+    # 第三轮：改投到另一个有冲突的分支 hot，PR 提交没变 → 旧评论不算「交回过」，重新判断并确实交回；
+    # 旧评论写的是 main，worker 要拿到的是「合入 hot」
+    # #57 改投回 main：写着 main 的那条评论沿用，不发第二条
+    set_pulls "$(snap 53 "$H53" hot "$PH")" "$(snap 57 "$H57" main "$PH")"
+    prj 53 "$H53" "$(iso_ago 60)" "$PH" hot; prj 57 "$H57" "$(iso_ago 60)" "$PH"
     tick
-    chk "#53 改投回 main：重判过、仍冲突、确实翻标签交回" "$(judged 53)/$(flipped 53 pending/agent)/$(st 53 acted_head)" "1/1/$H53"
-    chk "#53 不再发第二条交回评论、取消记录清掉" "$(marker_count 53 "$H53" worker)/$(posted 53)/$(st 53 cancelled)" "1/0/"
+    chk "#57 改投回 main：沿用原评论、不发第二条、翻标签交回、取消记录清掉" \
+        "$(judged 57)/$(posted 57)/$(marker_count 57 "$H57" worker)/$(flipped 57 pending/agent)/$(st 57 cancelled)" "1/0/1/1/"
+    chk "#53 改投到 hot：重判过、仍冲突、确实翻标签交回" "$(judged 53)/$(flipped 53 pending/agent)/$(st 53 acted_head)" "1/1/$H53"
+    chk "#53 另发一条写着 hot 的交回评论、取消记录清掉" \
+        "$(posted 53)/$(base_marker 53 "$H53" hot)/$(last_comment_says 53 '把 `hot` 合进本分支')/$(st 53 cancelled)" "1/1/1/"
 
     [ "$QUIET" = 1 ] || echo "【13】主 checkout 不受影响：工作区、分支、引用都没动"
     chk "工作区干净" "$("$REAL_GIT" -C "$W/project" status --porcelain | wc -l)" 0
