@@ -83,9 +83,10 @@ WORKER_PASS_ENV="GH_TOKEN"
 AUTO_CLEANUP_ON_MERGE=true
 
 # PRs waiting at pending/human that start conflicting with their base.
-# Checked only when the base or the PR head moved. 0 (default) = one reminder
-# comment, label unchanged; relabel pending/agent to have it resolved. N > 0 →
-# updated within N days: one comment + back to pending/agent automatically.
+# 0 (default) = not checked, nothing posted (GitHub shows the conflict on the
+# PR page); relabel pending/agent to have it resolved. N > 0 → checked when the
+# base or the PR head moved; updated within N days: one comment + back to
+# pending/agent automatically.
 PENDING_HUMAN_CONFLICT_CHECK=true
 PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0
 
@@ -1889,10 +1890,12 @@ section has no record), how many deliveries and reviews it holds, and the last s
   (the merge check only accepts the test record in a comment created after the review was dispatched), daemon
   comments, waiting-on-prerequisite notes. A new comment by anyone in between ends the record; the next delivery
   starts a new one
-- **Long raw text goes in attachments**: text too long for a section (a full test log, a SQL script) is posted
-  first as a separate attachment comment through the same command (`attach`), then the section follows. Attachments
+- **Long raw text goes in attachments**: text that must be kept word for word and is too long for a section (a SQL
+  script really run on a production database) is posted first as a separate attachment comment through the same command (`attach`), then the section follows. Attachments
   from the loop's write account do not end the record and are not deliveries; the same text posted as a plain
   comment does end it
+- **Test output is never an attachment**: test evidence is the command, the commit it ran on, the exit code and the
+  summary line, plus the failing cases' names and errors when it failed; the full log stays on the machine
 - **Only the loop edits it**: the record is written and edited only by the loop's write account; no other comment
   is ever edited. Reply and tick boxes in the hand-off comments, not in the record. Editing a record is not
   protected against: a human edit can be overwritten by the next section

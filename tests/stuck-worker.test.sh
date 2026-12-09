@@ -1154,7 +1154,7 @@ tick 5
 chk "13d⑥ 对照 · 解除后：父 issue 收尾做了（记成已汇总、挂上 pending/human），子项出队" \
     "$rc/$(jq -r --arg n "$N" '.split_rollups[$n] // "none"' "$STATE")/$(labels_of "$N" | grep -c 'pending/human')/$(jq -r --arg s "$S" '.split_rollup_queue[$s] // "gone"' "$STATE")" "0/1/1/gone"
 # 13d⑦ 等人 PR 的冲突检查、托管的接手 / 标签同步 / 合并：停住时一条都不碰
-frozen_pr con7 'LOG_LEVEL=debug' 'PENDING_HUMAN_CONFLICT_CHECK=true' 'LABEL_AUTOPILOT="autopilot"' 'LABEL_PENDING_MERGE="pending/merge"'
+frozen_pr con7 'LOG_LEVEL=debug' 'PENDING_HUMAN_CONFLICT_CHECK=true' 'PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2' 'LABEL_AUTOPILOT="autopilot"' 'LABEL_PENDING_MERGE="pending/merge"'
 hlabel "$P" rm doing/agent; hlabel "$P" rm pending/review; hlabel "$P" add pending/merge; hlabel "$P" add autopilot; hlabel "$N" add autopilot
 w0=$(writes_on "$P"); : > "$CALLS.mark"; m0=$(cnt "pulls/$P/merge" "$CALLS")
 tick 5

@@ -7,7 +7,7 @@
 # 这一类只有跑真实轮询才对得上。这里跑**真实** agent-poll.sh（常驻假 GitHub + 假 tmux / 假 claude，真 git）：
 #   1. 配置里一项都不写：同时只派 1 条、派工失败记「第 1/3 次」、自愈记「第 1/3 次」、合并的 PR 被清理
 #   2. 用真实 project-config.sh set 把这四项写进同一份配置，再跑：派 2 条、「1/5」、「1/4」、不清理
-#   3. 等人审的 PR 和主干冲突（真冲突、真 merge-tree）：不写时刚更新的交回 agent、3 天没更新的只提醒
+#   3. 等人审的 PR 和主干冲突（真冲突、真 merge-tree）：不写天数时什么都不做（不查、不写），写上天数后刚更新的交回 agent
 #      （= 开、2 天）；改成 5 天后 3 天没更新的也交回；关掉后什么都不做
 #   4. 有新合并时刷新常驻正式站（GitHub#554）：不写 = 不刷新；用 project-config.sh 打开后，同样的合并触发刷新；
 #      编排文档写的两条边界（GitHub#615）：关掉合并后清理时不刷新；清理脚本报错时照样刷新，下一轮再扫到再刷新一次
@@ -154,14 +154,13 @@ poll() { env CODING_AGENT_CONFIG="$CONF" timeout 120 bash "$ROOT/scripts/agent-p
 sessions() { grep -c '^new-session ' "$W/tmux.log" 2>/dev/null || true; }
 logged() { grep -c -- "$1" "$W/state/poll.log" 2>/dev/null || true; }
 cleaned() { jq -r --argjson n "$M" '(.cleaned_prs // []) | index($n) != null' "$W/state/state.json" 2>/dev/null; }
-# 冲突检查这一轮对那个 PR 做了什么：worker = 留言并交回 agent；remind = 只留提醒；none = 什么都没做
+# 冲突检查这一轮对那个 PR 做了什么：worker = 留言并交回 agent；none = 什么都没做（不交回的不再发提醒，GitHub#857）
 conflict_outcome() {
     local marks human
     marks="$(jq -r --arg p "$P" '(.[$p] // [])[].body' "$GD/comments.json" 2>/dev/null | grep -o 'pending-human-conflict head=[0-9a-f]* mode=[a-z]*' | sed 's/.*mode=//' | sort -u | tr '\n' ' ')"
     human="$(jq -r --arg p "$P" '(.[$p] // []) | index("pending/human") != null' "$GD/labels.json")"
     case "$marks|$human" in
         "worker |false") echo worker ;;
-        "remind |true") echo remind ;;
         "|true") echo none ;;
         *) echo "意外：评论标记[$marks] 仍挂 pending/human=$human" ;;
     esac
@@ -205,13 +204,16 @@ scenarios "$(default_of MAX_CONCURRENT_WORKERS)" "$(default_of DISPATCH_MAX_RETR
 chk "登记表里这四项「不写时的值」是 1 / 3 / 3 / true" \
     "$(default_of MAX_CONCURRENT_WORKERS) $(default_of DISPATCH_MAX_RETRIES) $(default_of SELFHEAL_MAX_RETRIES) $(default_of AUTO_CLEANUP_ON_MERGE)" "1 3 3 true"
 
-# 冲突提醒：登记表说默认开、2 天内更新过的才自动交回——3 天没更新的那个只留提醒
+# 冲突检查：登记表说开关默认开、天数默认 0——天数为 0 时整段不查，刚更新的也不动（GitHub#857）
 chk "登记表里冲突提醒这两项「不写时的值」是 true / 0" "$(default_of PENDING_HUMAN_CONFLICT_CHECK) $(default_of PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS)" "true 0"
-conflict_scenarios remind remind   # 不写天数 = 0：只提醒（GitHub#837）
+conflict_scenarios none none   # 不写天数 = 0：不交回，也不发提醒（GitHub#837 / #857）
 # 判不出时的重试上限：登记表说不写 = 10 轮
 chk "登记表里冲突检查重试上限「不写时的值」是 10" "$(default_of PENDING_HUMAN_CONFLICT_MAX_TRIES)" "10"
+# 天数为 0 时整段不查（GitHub#857），重试上限无从谈起：只为这两条写上天数，测完删掉
+echo 'PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2' >> "$CONF"
 chk "不写重试上限：判不出第 9 轮还在试（这一轮确实判了一次、记了数）" "$(unknown_round 8)" "9 trying"
 chk "不写重试上限：第 10 轮放弃这一版" "$(unknown_round 9)" "10 gaveup"
+sed -i '/^PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2$/d' "$CONF"
 
 # 有新合并时刷新正式站：不写 = 关（这一轮确实清理了那个已合并的 PR，说明合并确实被看到了）
 world two-pending; poll

@@ -7,7 +7,7 @@
 #   bash round-log.sh --config <项目配置> attach <编号> --body <文件> [--basis <提交> --base <目标分支>] [--source <仓库>]
 #   bash round-log.sh --config <项目配置> show <编号> [--all]
 #
-# attach（GitHub#830）：一节放不下的大段原文（完整测试日志、SQL 原文……）先用它单独发成一条「附件」评论，再 post。
+# attach（GitHub#830）：一节放不下、又必须原样留档的大段原文（例如生产库上真正执行过的 SQL；测试日志不发，只写摘要）先用它单独发成一条「附件」评论，再 post。
 #   附件不打断往返记录（记录之后只有附件时下一节照样追加进去），也不算交付（复审的 --of 不会指到它）。
 #   写之前做和 post 一样的目标核对；结果码沿用下表：written / expired / unknown / failed；rejected = 开关关着或
 #   正文里有记录标记（照现在单独发）；usage = 缺参数、整条超过一条评论放得下的长度（拆成几份分别 attach）。
