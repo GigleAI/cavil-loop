@@ -16,6 +16,7 @@ import { startFakeGitHub } from '../fake-github/server';
 import { launchApp, closeEngine, type AppEnv } from './bridge';
 import { unfoldSettings } from './unfold';
 import { NARROW_BELOW } from '../../src/shared/layout';
+import { tapPlusExpectList, type PageRecord } from './plusRecord';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const screens = join(root, 'test-results', 'screens');
@@ -350,10 +351,9 @@ test('GitHub#777 iPad: the wide layout with finger-sized controls; a tap opens, 
   const chip = (await card.locator('.label').first().boundingBox())!;
   expect(chip.height).toBeLessThan(44);
   // a tap 2 px inside the corner of ＋ opens the label picker and writes nothing; it never reaches the × beside it
-  const plus = (await card.getByTestId('card-label-add').boundingBox())!;
+  // (GitHub#856: when the list does not come, the error says what the moment of the tap looked like)
   let beforeTap = writes().length;
-  await page.touchscreen.tap(plus.x + 2, plus.y + 2);
-  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
+  await tapPlusExpectList(page, card, env.fake, 'GigleAI/cavil-loop');
   await page.waitForTimeout(500);
   expect(writes().slice(beforeTap)).toEqual([]);
   await expect(page.getByTestId('detail')).toHaveCount(0);
@@ -638,4 +638,153 @@ test('GitHub#800 iPad: a notice above the detail leaves its reply buttons on scr
   await detail.getByTestId('hand-back').tap();
   await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`)).toContain(`POST /api/repos/GigleAI/cavil-loop/issues/${PENDING[0]}/labels`);
   await app.close();
+});
+
+// ---- GitHub#856: the field record of a tap on a card's 「＋」, checked on situations made on purpose ----
+// The nightly run once saw the iPad tap on 「＋」 bring up no label list, and it never came back here. These make
+// each situation the record must tell apart and check what it says; the list's own expectation still decides,
+// shortened to 2 s so a failing case does not wait the full 5.
+
+const PLUS_WAIT = 2_000;
+const REPO = 'GigleAI/cavil-loop';
+const labelsPath = (e: { method: string; path: string }) => e.method === 'GET' && /^\/api\/repos\/gigleai\/cavil-loop\/labels\?/i.test(e.path);
+const milestonesPath = (e: { method: string; path: string }) => e.method === 'GET' && /^\/api\/repos\/gigleai\/cavil-loop\/milestones\?/i.test(e.path);
+const reads = (pred: (e: { method: string; path: string }) => boolean) => env.fake.log.filter(pred);
+/** the page record read as missing (the account must say "unknown", never decide) */
+const noPage = (): PageRecord | null => null;
+
+async function ipadCard(page: Page) {
+  await expect.poll(() => layout(page)).toBe('wide');
+  await signIn(page, false);
+  await page.getByTestId('back').tap();
+  await page.locator('[data-testid="layout"] button[data-value="board"]').tap();
+  await page.getByTestId('mode').selectOption('status');
+  const card = page.locator(`[data-testid="card"][data-key="${keyOf(PENDING[0])}"]`).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByTestId('card-label-add')).toBeVisible();
+  return card;
+}
+
+/** the error of a list that did not come, and the first line the same expectation gives without any record */
+async function failedPlus(page: Page, card: Locator, opts: Parameters<typeof tapPlusExpectList>[4]) {
+  const err = await tapPlusExpectList(page, card, env.fake, REPO, { timeout: PLUS_WAIT, ...opts }).then(
+    () => null,
+    (e: Error) => e,
+  );
+  expect(err, 'the list did not come, so the step fails').not.toBeNull();
+  const plain = await expect(card.getByTestId('card-label-add-select'))
+    .toBeVisible({ timeout: 300 })
+    .then(
+      () => null,
+      (e: Error) => e,
+    );
+  // the original error comes first, word for word; the record follows it
+  expect(err!.message.split('\n')[0]).toBe(plain!.message.split('\n')[0]);
+  expect(err!.message).toContain('\n\n现场记录（');
+  return err!.message;
+}
+
+test('GitHub#856 「＋」 record: a plain tap passes and says the list came from new reads, one of each, both answered', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const l0 = reads(labelsPath).length;
+  const m0 = reads(milestonesPath).length;
+  const text = await tapPlusExpectList(page, card, env.fake, REPO, { timeout: PLUS_WAIT });
+  expect(text).toContain('下拉框出现了');
+  expect(text).toContain('读取来源：新读取');
+  expect(reads(labelsPath).slice(l0).map((e) => e.status)).toEqual([200]);
+  expect(reads(milestonesPath).slice(m0).map((e) => e.status)).toEqual([200]);
+  expect(text).toContain('click→「＋」');
+});
+
+test('GitHub#856 「＋」 record: a finger on the card title instead fails with the original error, reason 2, landed on the title', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const title = card.getByTestId('card-title');
+  const msg = await failedPlus(page, card, {
+    tap: async () => {
+      const b = (await title.boundingBox())!;
+      await page.touchscreen.tap(b.x + 4, b.y + b.height / 2);
+    },
+  });
+  expect(msg).toContain('最可能的原因：2. 没点中');
+  expect(msg).toMatch(/click 落到了 [^\n]*card-title/);
+});
+
+test('GitHub#856 「＋」 record: labels held unanswered fails with the original error, reason 3 (labels); released, the list comes', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const release = env.fake.holdWhen(labelsPath);
+  const msg = await failedPlus(page, card, {});
+  expect(msg).toContain('最可能的原因：3. 读取服务端还没回答：是标签');
+  release();
+  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
+});
+
+test('GitHub#856 「＋」 record: only milestones held fails with the original error, reason 3 (milestones, labels answered); released, the list comes', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const l0 = reads(labelsPath).length;
+  const release = env.fake.holdWhen(milestonesPath);
+  const msg = await failedPlus(page, card, {});
+  // the label read did reach the fake and was answered: only the milestone read is waiting
+  expect(reads(labelsPath).slice(l0).map((e) => e.status)).toEqual([200]);
+  expect(msg).toContain('最可能的原因：3. 读取服务端还没回答：是里程碑');
+  expect(msg).toContain('标签（服务端已回答 200）');
+  release();
+  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
+});
+
+test('GitHub#856 「＋」 record: a second tap while the first read is unanswered lands on 「＋」, sends no new read, reason 5; released, the list comes', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const l0 = reads(labelsPath).length;
+  const m0 = reads(milestonesPath).length;
+  const release = env.fake.holdWhen(labelsPath);
+  const plus = (await card.getByTestId('card-label-add').boundingBox())!;
+  await page.touchscreen.tap(plus.x + 2, plus.y + 2);
+  await expect.poll(() => reads(labelsPath).slice(l0).map((e) => e.status)).toEqual([0]);
+  // 「＋」 is still where it was: tap it again
+  await expect(card.getByTestId('card-label-add')).toBeVisible();
+  const msg = await failedPlus(page, card, {});
+  expect(msg).toMatch(/手指事件：[^\n]*click→「＋」/);
+  expect(reads(labelsPath).length - l0).toBe(1);
+  expect(reads(milestonesPath).length - m0).toBe(1);
+  expect(msg).toContain('最可能的原因：5. 先前那次读取服务端还没回答：是标签');
+  release();
+  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
+});
+
+test('GitHub#856 「＋」 record: the list put away and 「＋」 tapped again passes with no new read, said as reused', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  await tapPlusExpectList(page, card, env.fake, REPO, { timeout: PLUS_WAIT });
+  await card.getByTestId('card-label-add-select').evaluate((e) => (e as HTMLSelectElement).blur());
+  await expect(card.getByTestId('card-label-add')).toBeVisible();
+  const l0 = reads(labelsPath).length;
+  const m0 = reads(milestonesPath).length;
+  const text = await tapPlusExpectList(page, card, env.fake, REPO, { timeout: PLUS_WAIT });
+  expect(reads(labelsPath).length).toBe(l0);
+  expect(reads(milestonesPath).length).toBe(m0);
+  expect(text).toContain('下拉框出现了');
+  expect(text).toContain('读取来源：复用了之前的读取，或等到了先前那次读取');
+});
+
+test('GitHub#856 「＋」 record: the page record unreadable on a plain tap still passes, the finger events said unknown', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const text = await tapPlusExpectList(page, card, env.fake, REPO, { timeout: PLUS_WAIT, readPage: noPage });
+  expect(text).toContain('下拉框出现了');
+  expect(text).toContain('手指事件：未知（读不到）');
+});
+
+test('GitHub#856 「＋」 record: the page record unreadable and labels held fails with the original error, reason 1; released, the list comes', async () => {
+  const { page } = await launchApp(env, { device: 'ipad' });
+  const card = await ipadCard(page);
+  const release = env.fake.holdWhen(labelsPath);
+  const msg = await failedPlus(page, card, { readPage: noPage });
+  expect(msg).toContain('手指事件：未知（读不到）');
+  expect(msg).toContain('最可能的原因：1. 原因不明：手指事件读不到');
+  release();
+  await expect(card.getByTestId('card-label-add-select')).toBeVisible();
 });
