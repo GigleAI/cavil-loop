@@ -7801,8 +7801,8 @@ autopilot_merged_handoff_run() {   # <issue> <PR> [<这次交接对应的已合�
 #   inflight  已发出、结果还没处理完；下一轮看到它仍为真 = 结果不明（中途退出、回复丢失）→ 让位
 #   outcome   "" | rejected（明确被拒、读回两个都不在）| written（两个都在、等摘 pending/PR）| finished | yielded
 #   residual  让位时 issue 上还挂着的流程标签，供排查
-# 能证明「这次请求没有执行」的只有一种：GitHub 回了 4xx，紧接着读回两个标签都不在。其余一律按可能已写：
-# 5xx、超时、连接断开、拿不到状态码、读回失败、中途退出。可能已写时不再发，维护者摘掉的提醒不会被挂回去。
+# 能证明「这次请求没有执行」的只有一种：响应自己的状态行是 4xx，紧接着读回（状态认得、每个标签都有名字）两个标签都不在。
+# 其余一律按可能已写：5xx、超时、连接断开、拿不到状态码、读回失败或不完整、中途退出。可能已写时不再发，维护者摘掉的提醒不会被挂回去。
 # 临时交接记录只留现有的 human_added（读回两个都在之后写），供摘 pending/PR 前判断提醒是不是本次挂的，不授权任何加标签请求。
 # 返回 0 = 两个都已写上并读回确认；2 = 让位停手（已记进长期记录）；1 = 本轮不记完成，下一轮再判
 autopilot_handoff_add_pair() {   # <issue> <PR> <这次交接对应的已合并 PR 集合>
@@ -7823,19 +7823,28 @@ autopilot_handoff_add_pair() {   # <issue> <PR> <这次交接对应的已合并 
     mf_iw_set "$issue" "$key" '{attempts: ((.attempts // 0) + 1), inflight: true, outcome: ""}' \
         || { log "  ⚠️ 托管合并交接：issue #$issue 的加标签记录写不进去，本轮不发请求"; return 1; }
     a=$((a + 1))
-    out=$(gh_write api -X POST "repos/$REPO/issues/$issue/labels" -f "labels[]=$LABEL_PENDING_HUMAN" -f "labels[]=$LABEL_DONE" 2>&1 >/dev/null) || rc=$?
+    # 是不是「明确被拒」只看响应自己的状态行（-i 把它印在 stdout 第一行），不在错误文本里搜：504 的错误正文里提到
+    # 「HTTP 404」不能当成拒绝（PR #865 复审第 1 轮）。gh 退出码 0 就是 2xx
+    local ef code
+    ef=$(mktemp 2>/dev/null) || ef=/dev/null
+    out=$(gh_write api -X POST "repos/$REPO/issues/$issue/labels" -i -f "labels[]=$LABEL_PENDING_HUMAN" -f "labels[]=$LABEL_DONE" 2>"$ef") || rc=$?
+    code=$(printf '%s\n' "$out" | head -n 1 | tr -d '\r' | sed -nE 's#^HTTP/[0-9.]+ ([0-9]{3})( .*)?$#\1#p')
     if [ "$rc" = 0 ]; then cls=ok
-    elif printf '%s' "$out" | grep -Eq 'HTTP 4[0-9][0-9]'; then cls=rejected
-    elif printf '%s' "$out" | grep -Eq 'HTTP 5[0-9][0-9]'; then cls=server
-    else cls=unknown
+    else
+        case "$code" in
+            4[0-9][0-9]) cls=rejected ;;
+            5[0-9][0-9]) cls=server ;;
+            *) cls=unknown ;;
+        esac
     fi
-    [ "$cls" = ok ] || log "  托管合并交接：issue #$issue 加 $LABEL_PENDING_HUMAN + $LABEL_DONE 的请求（第 ${a} 次）没成功：$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+    [ "$cls" = ok ] || log "  托管合并交接：issue #$issue 加 $LABEL_PENDING_HUMAN + $LABEL_DONE 的请求（第 ${a} 次）没成功（状态 ${code:-无}）：$(tr '\n' ' ' < "$ef" | cut -c1-200)"
+    [ "$ef" = /dev/null ] || rm -f "$ef"
     if [ "$cls" = unknown ]; then
         log "  托管合并交接：issue #$issue 的请求结果不明（拿不到状态码），本轮不记完成；下一轮按可能已写让位"; return 1
     fi
-    if ! got=$(gh api "repos/$REPO/issues/$issue" 2>/dev/null) \
-       || ! got=$(printf '%s' "$got" | jq -ce '[.labels[].name]' 2>/dev/null); then
-        log "  托管合并交接：issue #$issue 加标签之后读不回来，本轮不记完成；下一轮按可能已写让位"; return 1
+    # 读回要完整：状态认得、每个标签都有名字；缺一项就不能证明「两个都不在」，按结果不明处理（不授权重发）
+    if ! got=$(autopilot_issue_label_names "$issue"); then
+        log "  托管合并交接：issue #$issue 加标签之后读不回来（或读回不完整），本轮不记完成；下一轮按可能已写让位"; return 1
     fi
     local hh hd
     hh=$(printf '%s' "$got" | jq --arg L "$LABEL_PENDING_HUMAN" 'index($L) != null'); hd=$(printf '%s' "$got" | jq --arg L "$LABEL_DONE" 'index($L) != null')
@@ -7863,23 +7872,32 @@ autopilot_handoff_add_pair() {   # <issue> <PR> <这次交接对应的已合并 
     esac
 }
 
+# 现读 issue 的标签名（GitHub#854）：stdout 一行 JSON 数组。读不到、状态不认得、标签不是数组、哪一项缺名字 → return 1。
+# 让位和加标签之后的读回都用它：不完整的读回不能证明「哪个标签不在」（PR #865 复审第 1 轮）
+autopilot_issue_label_names() {   # <issue>
+    local j
+    j=$(gh api "repos/$REPO/issues/$1" 2>/dev/null) || return 1
+    printf '%s' "$j" | jq -ce '
+        if (.state == "open" or .state == "closed") and (.labels | type) == "array"
+           and all(.labels[]; type == "object" and (.name | type) == "string" and .name != "")
+        then [.labels[].name] else error("shape") end' 2>/dev/null
+}
+
 # 让位停手（GitHub#854）：结果和残留的流程标签记进长期记录、删掉临时交接记录、日志写明。不是「交接完成」：
 # 调用方看 AH_RESULT=yielded，不把提醒记成 daemon 挂的。返回 2 = 已停手；1 = 记录写不进去，下一轮再判
 autopilot_handoff_yield() {   # <issue> <PR> <这次交接对应的已合并 PR 集合> <读到的标签 JSON 数组或空> <原因>
     local issue="$1" pr="$2" key="$3" labs="$4" why="$5" sf="${STATE_FILE:-$STATE_DIR/state.json}" res
-    if [ -z "$labs" ]; then
-        labs=$(gh api "repos/$REPO/issues/$issue" 2>/dev/null | jq -ce '[.labels[].name]' 2>/dev/null) || labs=""
+    # 残留标签读不到 / 读回不完整：这次停手不落结果，下一轮再读（在途记号留着，期间不会发请求）
+    if [ -z "$labs" ] && ! labs=$(autopilot_issue_label_names "$issue"); then
+        log "  托管合并交接：issue #$issue 要让位停手（${why}），但读不回它的标签，本轮不记结果，下一轮再读"
+        return 1
     fi
-    if [ -n "$labs" ]; then
-        res=$(printf '%s' "$labs" | jq -c --argjson f "$(autopilot_handoff_flow_labels)" --arg P "$LABEL_PENDING_PR" \
-            '[.[] | select(. as $l | ($f + [$P]) | index($l))] | sort')
-    else
-        res='"unknown"'
-    fi
+    res=$(printf '%s' "$labs" | jq -c --argjson f "$(autopilot_handoff_flow_labels)" --arg P "$LABEL_PENDING_PR" \
+        '[.[] | select(. as $l | ($f + [$P]) | index($l))] | sort') || return 1
     mf_iw_set "$issue" "$key" '{outcome: "yielded", inflight: false, residual: $r}' --argjson r "$res" || return 1
     autopilot_state_set "$sf" 'del(.handoff[$p])' --arg p "$pr" || true
     AH_RESULT=yielded
-    log "  托管合并交接：issue #$issue 让位停手（${why}）；残留流程标签：$(printf '%s' "$res" | jq -r 'if type == "array" then (if length == 0 then "无" else join("、") end) else "读不到" end')"
+    log "  托管合并交接：issue #$issue 让位停手（${why}）；残留流程标签：$(printf '%s' "$res" | jq -r 'if length == 0 then "无" else join("、") end')"
     return 2
 }
 

@@ -74,24 +74,33 @@ mf_set() {   # <jq 表达式（作用于 .merge_followup）> [jq 参数…]
 
 # 合并后 issue 仍开着时「加提醒 + Done」的长期记录（GitHub#854；字段和规则见 _lib.sh 的 autopilot_handoff_add_pair 上方）。
 # 按这次交接对应的已合并 PR 集合（prs）分界：记录里的 prs 和这次的不同 = 新一次交接，按空记录算。
-# 读：stdout 一行 {attempts, inflight, outcome}；状态文件读不出、字段形状不对 → return 1（不当成空记录）
+# 读：stdout 一行 {attempts, inflight, outcome}；状态文件读不出、已有记录任何字段形状不对 → return 1（不当成空记录）。
+# 先把已有记录整个验完再比 prs：缺 prs、prs 类型不对的坏记录不能被当成「另一批 PR」而把请求次数清零（PR #865 复审第 1 轮）
 mf_iw_get() {   # <issue> <这次交接对应的已合并 PR 集合，JSON 数组>
     local out
     out=$(jq -ce --arg n "$1" --argjson k "$2" '
         ((.merge_followup // {}).targets // {})[$n].issue_write as $w
-        | if $w == null or ($w.prs // null) != $k then {attempts: 0, inflight: false, outcome: ""}
-          elif ($w.attempts | type) == "number" and ($w.inflight | type) == "boolean" and ($w.outcome | type) == "string"
+        | if $w == null then {attempts: 0, inflight: false, outcome: ""}
+          elif ($w | type) == "object"
+               and ($w.prs | type) == "array" and ($w.prs | length) > 0
+               and all($w.prs[]; type == "number" or (type == "string" and test("^[0-9]+$")))
+               and ($w.attempts | type) == "number" and $w.attempts == ($w.attempts | floor)
+               and $w.attempts >= 0 and $w.attempts <= 2
+               and ($w.inflight | type) == "boolean" and ($w.outcome | type) == "string"
                and ([$w.outcome] | inside(["", "rejected", "written", "finished", "yielded"]))
-          then {attempts: $w.attempts, inflight: $w.inflight, outcome: $w.outcome}
+               and ($w.residual == null or (($w.residual | type) == "array" and all($w.residual[]; type == "string")))
+          then (if $w.prs != $k then {attempts: 0, inflight: false, outcome: ""}
+                else {attempts: $w.attempts, inflight: $w.inflight, outcome: $w.outcome} end)
           else error("shape") end' "${STATE_FILE:-$STATE_DIR/state.json}" 2>/dev/null) || return 1
     printf '%s\n' "$out"
 }
-# 写：把 <jq 对象表达式>（作用于旧记录，可带 jq 参数）并进记录；prs 不同时从空记录起算。写不进去 return 1
+# 写：把 <jq 对象表达式>（作用于旧记录，可带 jq 参数）并进记录；prs 不同时从空记录起算。没发过请求就写下的记录
+# （人先挂了提醒而让位）也带上 attempts: 0，读回来形状完整。写不进去 return 1
 mf_iw_set() {   # <issue> <这次交接对应的已合并 PR 集合> <jq 对象表达式> [jq 参数…]
     local n="$1" k="$2" e="$3"
     shift 3
     mf_set ".targets[\$n].issue_write = ((if (.targets[\$n].issue_write.prs // null) == \$k then .targets[\$n].issue_write else {} end)
-            | . + ($e) + {prs: \$k})" --arg n "$n" --argjson k "$k" "$@"
+            | . + ($e) + {prs: \$k} | if has(\"attempts\") then . else . + {attempts: 0} end)" --arg n "$n" --argjson k "$k" "$@"
 }
 
 # ── T1–T3：托管合并的预存与结果确认 ──

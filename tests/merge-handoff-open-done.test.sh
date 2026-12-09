@@ -12,6 +12,7 @@
 #   · 被拒两次还再发 → 同一次合并发出第三次请求（断言：请求总数为 2）
 #   · 「已发过」的记号随临时记录删掉 → PR 收尾失败后重来时再发一次（断言：重来那一轮 issue 零请求）
 #   · 停手也记成「提醒是 daemon 挂的」/ 报成交接完成（断言：持久记号、日志）
+#   · 坏记录被当成新一次交接、读回不完整或错误文本里的「HTTP 404」被当成明确拒绝 → 多发请求（断言：零请求、记录原样）
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -289,6 +290,85 @@ jq 'del(.merge_followup.targets["10"].converged) | .merge_followup.prs["11"] |= 
 tick
 chk "重来那一轮 issue 零请求（共 1 次），标签不变" "$POSTS|$(labels_of 10)" "1|Done,pending/human"
 chk "重来那一轮确实读了记录（日志）" "$(log_has '这次交接已有结果')" yes
+
+echo "⑫ 人先挂了提醒（零次请求就让位）、PR 自己的标签写失败 → 下一轮记录读得出，只补 PR，提醒不动"
+fresh; ISSUE=10
+mkissue 10 "pending/PR,pending/human"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+touch "$GD/F_POST_issues_11_labels"
+tick
+chk "第一轮：零请求、让位、PR 没写成、没收敛" "$POSTS|$(iw 10 | jq -r .outcome)|$(labels_of 11)|$(converged 10)" "0|yielded||false"
+chk "零次请求的让位记录形状完整（次数 0）" "$(iw 10)" '{"attempts":0,"inflight":false,"outcome":"yielded","residual":["pending/PR","pending/human"]}'
+rm -f "$GD/F_POST_issues_11_labels"
+tick
+chk "第二轮：PR 补上 Done、收敛，issue 仍零请求" "$POSTS|$(labels_of 11)|$(converged 10)" "0|Done|true"
+chk "第二轮：没有「记录读不出」" "$(log_has '加标签记录读不出')" no
+chk "人挂的提醒留着、没有 Done" "$(labels_of 10)" "pending/PR,pending/human"
+
+echo "⑬ 已有记录坏了（缺 PR 列表、类型不对、次数无效）→ 停手核实：零请求、记录原样留着"
+for bad in '{attempts: 2, inflight: false, outcome: "rejected"}' \
+           '{prs: "11", attempts: 2, inflight: false, outcome: "rejected"}' \
+           '{prs: [], attempts: 2, inflight: false, outcome: "rejected"}' \
+           '{prs: [11], attempts: -1, inflight: false, outcome: "rejected"}' \
+           '{prs: [11], attempts: 1.5, inflight: false, outcome: "rejected"}' \
+           '{prs: [11], attempts: 3, inflight: false, outcome: "rejected"}' \
+           '"broken"'; do
+    fresh; ISSUE=10
+    mkissue 10 "pending/PR"
+    mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+    tick
+    jq ".merge_followup.targets[\"10\"].issue_write = $bad | del(.merge_followup.targets[\"10\"].converged)" \
+        "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+    jset labels.json '.["10"] = ["pending/PR"]'
+    before=$(jq -c '.merge_followup.targets["10"].issue_write' "$STATE")
+    POSTS=0
+    tick
+    chk "（$bad）零请求、标签不动" "$POSTS|$(labels_of 10)" "0|pending/PR"
+    chk "（$bad）记录原样留着" "$(jq -c '.merge_followup.targets["10"].issue_write' "$STATE")" "$before"
+    chk "（$bad）确实走到了交接（日志）" "$(log_has '加标签记录读不出')" yes
+done
+
+echo "⑭ 被拒之后读回的标签有一项缺名字 → 不算「两个都不在」：不重发，下一轮按可能已写让位"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+touch "$GD/F403rl_POST_issues_10_labels"
+cat > "$GD/hook_fail_POST_issues_10_labels" <<SH
+echo '.labels += [{}]' > "$GD/jq_issues_10"
+SH
+tick
+chk "当轮：请求 1 次、不记被拒、在途记号留着" "$POSTS|$(iw 10 | jq -c '{attempts, inflight, outcome}')" '1|{"attempts":1,"inflight":true,"outcome":""}'
+chk "当轮：日志说读回不完整" "$(log_has '读回不完整')" yes
+rm -f "$GD/F403rl_POST_issues_10_labels" "$GD/hook_fail_POST_issues_10_labels" "$GD/jq_issues_10"
+tick; tick
+chk "之后零请求（共 1 次）、停手、只剩 pending/PR" "$POSTS|$(iw 10 | jq -r .outcome)|$(labels_of 10)" "1|yielded|pending/PR"
+
+echo "⑮ 504 的错误正文里提到 HTTP 404 → 按状态行算服务器错误：停手，不重发"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+touch "$GD/F504msg_post_labels"
+tick
+chk "当轮停手、日志记的是 504" "$(iw 10 | jq -r .outcome)|$(log_has '状态 504')" "yielded|yes"
+rm -f "$GD/F504msg_post_labels"
+tick; tick
+chk "之后零请求（共 1 次），只剩 pending/PR" "$POSTS|$(labels_of 10)" "1|pending/PR"
+
+echo "⑯ 要让位时连续两轮读回的标签不完整（有一项缺名字）→ 不记结果、不收敛、不发请求；读得完整之后照实停手"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+touch "$GD/Fnostatus_post_labels"
+tick
+rm -f "$GD/Fnostatus_post_labels"
+echo '.labels += [{}]' > "$GD/jq_issues_10"   # issue 状态照常读得到，只有标签不完整
+tick; tick
+chk "两轮读回不完整：零新请求、在途记号留着、没收敛" "$POSTS|$(iw 10 | jq -c '{inflight, outcome}')|$(converged 10)" '1|{"inflight":true,"outcome":""}|false'
+chk "两轮读回不完整：确实走到了让位（日志）" "$(log_has '读不回它的标签')" yes
+rm -f "$GD/jq_issues_10"
+tick
+chk "读得完整之后：停手、残留照实记、仍零新请求" "$POSTS|$(iw 10 | jq -r .outcome)|$(iw 10 | jq -c .residual)" '1|yielded|["Done","pending/PR","pending/human"]'
+chk "读得完整之后：交接收敛（PR 有 Done）" "$(converged 10)|$(labels_of 11)" "true|Done"
 
 report_counts "$pass" "$fail"
 [ "$fail" = 0 ]

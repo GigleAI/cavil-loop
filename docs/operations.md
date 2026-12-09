@@ -1085,11 +1085,12 @@ branch other than the default one (GitHub does not close issues then) takes this
 - If any flow label (dispatch, in progress, review, waiting, pending/human…) is already on the issue by the time of the
   hand-over, a new round has started: no label is touched, only the comment is posted if missing. `Done` on an open
   issue is not such a label.
-- When the label request's outcome is unclear (a server error, no answer, only one of the two labels read back), the
-  daemon stops for that issue instead of sending it again, leaves `pending/PR` and logs the labels left on it; only a
-  refusal (4xx) with neither label on the issue afterwards is retried, once.
-- Every write re-reads the issue first and writes nothing if its state or label set changed; unreadable = retried next
-  round; the comment is de-duplicated by its marker.
+- When the label request's outcome is unclear (a server error, no answer, a read-back that fails, is incomplete or shows
+  only one of the two labels), the daemon stops for that issue instead of sending it again, leaves `pending/PR` and logs
+  the labels left on it; only an answer with a 4xx status followed by a complete read-back without either label is
+  retried, once.
+- Every write re-reads the issue first and writes nothing if its state or label set changed; unreadable = read again
+  next round (the label request above is never re-sent because of it); the comment is de-duplicated by its marker.
 - An autopilot PR merged by a maintainer by hand gets no special treatment: like any PR, the issue its `Closes #N`
   closed gets `Done`.
 
