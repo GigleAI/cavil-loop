@@ -332,7 +332,9 @@ mf_target_conclude() {   # <目标编号> [兜底 PR：目标就是这个正文�
 _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
     local n="$1" fb="$2" d="$3" ij st labs kind need actors writers='{}' closers='{}' login atype rc ended me flows sup=false newest nid out pr lastclose=unread
     ij=$(gh api "repos/$REPO/issues/$n" 2>/dev/null) || return 1
-    printf '%s' "$ij" | jq -e '(.state | type) == "string" and (.labels | type) == "array"' >/dev/null 2>&1 || return 1
+    # 标签要读全（LABELS_OK_JQ）：缺一个名字就不发清单、不写标签，下一轮重新读（PR #865 复审第 3 轮）
+    printf '%s' "$ij" | jq -e "$LABELS_OK_JQ"'(.state | type) == "string" and labels_ok' >/dev/null 2>&1 \
+        || { log "  合并后交接：#$n 读到的状态或标签不完整（缺字段、有标签缺名字），本轮不写"; return 1; }
     st=$(printf '%s' "$ij" | jq -r .state); labs=$(printf '%s' "$ij" | jq -c '[.labels[].name] | sort')
     kind=issue; [ "$(printf '%s' "$ij" | jq -r '.pull_request != null')" = true ] && kind=pr
     if [ -n "$fb" ]; then
@@ -346,8 +348,8 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
     : > "$d/ident"
     for pr in $(jq -r '.[].pr' "$d/recs"); do
         gh api "repos/$REPO/pulls/$pr" > "$d/pj" 2>/dev/null || return 1
-        jq -c --arg p "$pr" "$MF_IDENT_JQ"' {pr: $p, merged: (.merged // null)} + mf_ident + {
-            labels: (if (.labels | type) == "array" then ([.labels[].name] | sort) else error("labels") end)}' "$d/pj" >> "$d/ident" 2>/dev/null || return 1
+        jq -c --arg p "$pr" "$MF_IDENT_JQ$LABELS_OK_JQ"' {pr: $p, merged: (.merged // null)} + mf_ident + {
+            labels: (if labels_ok then ([.labels[].name] | sort) else error("labels") end)}' "$d/pj" >> "$d/ident" 2>/dev/null || return 1
         # 合并提交、目标分支、来源分支、分支最新提交、来源仓库：记录和现读两边都得有值、而且相等，缺一样就不写
         jq -e --slurpfile i <(tail -n 1 "$d/ident") --arg p "$pr" "$MF_IDENT_JQ"' .[] | select(.pr == $p) as $r | $i[0] as $i
             | $i.merged == true and mf_ident_ok($r; $i)' \
@@ -480,9 +482,9 @@ mf_pr_state() {   # <PR> → stdout 一行 JSON {merged, ident, labels, merged_p
     pj=$(gh api "repos/$REPO/pulls/$pr" 2>/dev/null) || return 1
     ev=$(gh api --paginate --slurp "repos/$REPO/issues/$pr/events" 2>/dev/null) || return 1
     flows=$(mf_flow_labels)
-    { printf '%s\n' "$pj"; printf '%s\n' "$ev"; } | jq -cs --argjson f "$flows" "$MF_IDENT_JQ"'
+    { printf '%s\n' "$pj"; printf '%s\n' "$ev"; } | jq -cs --argjson f "$flows" "$MF_IDENT_JQ$LABELS_OK_JQ"'
         .[0] as $p | .[1] as $pages
-        | if ($p.labels | type) != "array" or ($p.merged | type) != "boolean"
+        | if ($p | labels_ok | not) or ($p.merged | type) != "boolean"
              or any($p | mf_ident | .[]; . == "")
           then error("pr") else . end
         | [$pages[] | if type == "array" then .[] else error("page") end] as $e
@@ -626,7 +628,7 @@ mf_target_tick() {   # <目标> [兜底 PR]
     # 它就不是「新一轮」，先摘掉——和主干「清理成功后摘 doing/agent」同一时刻；之后的轮次里再出现的 doing/agent
     # 是人或 daemon 新开的一轮，交接照表 1 第 3 行不动标签
     if [ -z "$fb" ] && [ -n "${LABEL_AGENT_DOING:-}" ] && case "$MF_CLEANED_THIS_ROUND" in *" $n "*) true ;; *) false ;; esac \
-       && labs=$(gh api "repos/$REPO/issues/$n" --jq '[.labels[].name]' 2>/dev/null) \
+       && labs=$(gh api "repos/$REPO/issues/$n" 2>/dev/null | jq -ce "$LABELS_OK_JQ"'if labels_ok then [.labels[].name] else error("labels") end' 2>/dev/null) \
        && printf '%s' "$labs" | jq -e --arg D "$LABEL_AGENT_DOING" 'index($D) != null' >/dev/null 2>&1 \
        && ! session_alive "$(tmux_session_name "$n")"; then
         if run_gh "合并后交接：#$n 摘掉上一轮留下的 $LABEL_AGENT_DOING" \
@@ -798,7 +800,7 @@ mf_notice_basis() {   # <PR> [来源 issue]
         item=$(gh api "repos/$REPO/issues/$pr" 2>/dev/null) || return 1
         requester_bot_item_origin "$pr" "$item" >/dev/null 2>&1 || orc=$?
         [ "$orc" = 0 ] && [ "${REQUESTER_BOT_ORIGIN:-}" = "$origin" ] || return 1
-        oj=$(gh api "repos/$REPO/issues/$origin" --jq '{n: .number, state: (.state // ""), labels: ([.labels[].name] | sort)}' 2>/dev/null) || return 1
+        oj=$(gh api "repos/$REPO/issues/$origin" 2>/dev/null | jq -c "$LABELS_OK_JQ"'if labels_ok then {n: .number, state: (.state // ""), labels: ([.labels[].name] | sort)} else error("labels") end' 2>/dev/null) || return 1
         printf '%s' "$oj" | jq -e '.state != ""' >/dev/null 2>&1 || return 1
     fi
     [ "$MF_DISCOVERED" = 1 ] || return 1

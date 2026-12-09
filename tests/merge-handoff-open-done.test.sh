@@ -77,7 +77,7 @@ CONF
     echo '{}' > "$GD/items.json"; echo '{}' > "$GD/labels.json"; echo '{}' > "$GD/events.json"
     echo '{}' > "$GD/comments.json"; echo '{"maint":"admin"}' > "$GD/perms.json"; echo loop-bot > "$GD/me"
     echo '{"cleaned_prs":[],"cleaned_issues":[]}' > "$STATE"
-    POSTS=0
+    POSTS=0; ALLCALLS="$W/allcalls.log"; : > "$ALLCALLS"
 }
 jset() { local f="$GD/$1" e="$2"; shift 2; jq "$@" "$e" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
 mkissue() {   # <n> <labels_csv>
@@ -98,6 +98,7 @@ mkmerged() {   # <n> <分支> <正文> <合并时间>
 tick() {
     : > "$CALLS"; : > "$LOG"
     env CODING_AGENT_CONFIG="$CONF" bash "$REPO_DIR/scripts/agent-poll.sh" >/dev/null 2>&1
+    cat "$CALLS" >> "$ALLCALLS"
     LAST_POSTS=$(grep -c -- "-X POST repos/example/mf/issues/$ISSUE/labels" "$CALLS" || true)
     POSTS=$((POSTS + LAST_POSTS))
 }
@@ -106,6 +107,9 @@ iw() { jq -c --arg n "$1" '.merge_followup.targets[$n].issue_write // null | if 
 human_mark() { jq -r --arg n "$1" '.merge_followup.targets[$n].human_added // false' "$STATE"; }
 converged() { jq -r --arg n "$1" '(.merge_followup.targets[$n].converged // "") != ""' "$STATE"; }
 log_has() { grep -qF -- "$1" "$LOG" && echo yes || echo no; }
+comments_on() { jq -r --arg n "$1" '(.[$n] // []) | length' "$GD/comments.json"; }
+# 这次测试开始以来对 <n> 的标签写入次数（加 + 摘），跨轮累计
+writes_on() { grep -cE -- "-X (POST|DELETE) repos/example/mf/issues/$1/labels" "$ALLCALLS" || true; }
 
 LIST=$'<!-- merge-followup:begin -->\n- 谁做：维护者 ｜ 做什么：部署后读回 ｜ 怎么触发：部署完成后\n<!-- merge-followup:end -->'
 NONE='<!-- merge-followup:none -->'
@@ -357,7 +361,7 @@ rm -f "$GD/F504msg_post_labels"
 tick; tick
 chk "之后零请求（共 1 次），只剩 pending/PR" "$POSTS|$(labels_of 10)" "1|pending/PR"
 
-echo "⑯ 要让位时连续两轮读回的标签不完整（有一项缺名字）→ 不记结果、不收敛、不发请求；读得完整之后照实停手"
+echo "⑯ 请求结果不明之后连续两轮读回的标签不完整（有一项缺名字）→ 不记结果、不收敛、不发请求；读得完整之后照实停手"
 fresh; ISSUE=10
 mkissue 10 "pending/PR"
 mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
@@ -367,7 +371,8 @@ rm -f "$GD/Fnostatus_post_labels"
 echo '.labels += [{}]' > "$GD/jq_issues_10"   # issue 状态照常读得到，只有标签不完整
 tick; tick
 chk "两轮读回不完整：零新请求、在途记号留着、没收敛" "$POSTS|$(iw 10 | jq -c '{inflight, outcome}')|$(converged 10)" '1|{"inflight":true,"outcome":""}|false'
-chk "两轮读回不完整：确实走到了让位（日志）" "$(log_has '读不回它的标签')" yes
+# 发清单前的读取也要求标签读全（PR #865 复审第 3 轮），所以停在交接最前面的判定，比让位更早；结果一样：不记、不发
+chk "两轮读回不完整：确实走到了交接，停在最先读 issue 的那次判定（日志）" "$(log_has '有标签缺名字')" yes
 rm -f "$GD/jq_issues_10"
 tick
 chk "读得完整之后：停手、残留照实记、仍零新请求" "$POSTS|$(iw 10 | jq -r .outcome)|$(iw 10 | jq -c .residual)" '1|yielded|["Done","pending/PR","pending/human"]'
@@ -386,18 +391,31 @@ tick
 chk "第二次合并：再发 1 次并写成（共 3 次）" "$POSTS|$(labels_of 10)" "3|Done,pending/human"
 chk "第二次合并：记录按新的 PR 集合从头记" "$(jq -c '.merge_followup.targets["10"].issue_write | [.prs, .attempts, .outcome]' "$STATE")" '[[11,12],1,"finished"]'
 
-echo "⑱ 写前读到的标签有一项缺名字 → 不判、不发请求；读得完整之后按现状写"
+echo "⑱ 读到的 issue 标签有一项缺名字 → 不发清单、不写任何标签、不记结果；读得完整之后只补一次清单并写成"
 fresh; ISSUE=10
 mkissue 10 "pending/PR"
 mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
 echo '.labels += [{}]' > "$GD/jq_issues_10"
-tick
-chk "读不完整：零请求、标签不动、没收敛" "$POSTS|$(labels_of 10)|$(converged 10)" "0|pending/PR|false"
-chk "读不完整：确实到了写前判定（日志）" "$(log_has '有标签缺名字')" yes
+tick; tick
+chk "读不完整（两轮）：零清单、零标签写入、标签不动、没收敛" "$(comments_on 10)|$(writes_on 10)|$(writes_on 11)|$(labels_of 10)|$(converged 10)" "0|0|0|pending/PR|false"
+chk "读不完整：确实到了发清单前的判定（日志）" "$(log_has '有标签缺名字')" yes
 chk "读不完整：没有记任何结果" "$(iw 10)" null
 rm -f "$GD/jq_issues_10"
 tick
-chk "读得完整之后：一个请求写成、收敛" "$POSTS|$(labels_of 10)|$(converged 10)" "1|Done,pending/human|true"
+chk "读得完整之后：清单恰好一条，一个请求写成、收敛" "$(comments_on 10)|$POSTS|$(labels_of 10)|$(converged 10)" "1|1|Done,pending/human|true"
+chk "读得完整之后：PR 打上 Done" "$(labels_of 11)" "Done"
+
+echo "⑲ 读到的合并 PR 标签有一项缺名字 → 同样不发清单、不写标签；恢复后照常"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+echo '.labels += [{}]' > "$GD/jq_pulls_11"
+tick
+chk "读不完整：零清单、零标签写入、没收敛" "$(comments_on 10)|$(writes_on 10)|$(writes_on 11)|$(converged 10)" "0|0|0|false"
+chk "读不完整：确实走到了交接（日志里发现了合并）" "$(log_has '发现 1 个新合并的 PR')" yes
+rm -f "$GD/jq_pulls_11"
+tick
+chk "读得完整之后：清单一条，issue 和 PR 都写成" "$(comments_on 10)|$(labels_of 10)|$(labels_of 11)|$(converged 10)" "1|Done,pending/human|Done|true"
 
 report_counts "$pass" "$fail"
 [ "$fail" = 0 ]
