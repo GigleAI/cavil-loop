@@ -45,7 +45,8 @@ merge_followup_parse() {
 #                 ended（yes 之后永不改）、handed（覆盖它的已收敛版本）、pr_labeled、notified、
 #                 ap（托管合并预存：{pre: prestored|requested|found, head, base, title, desc, desc_sent}）
 #   targets[<N>]  目标记录：v（最新版本号）、fp（最新版本指纹）、sent（已确认发出的版本指纹）、
-#                 converged（已收敛的版本指纹）、tries、failed、human_added
+#                 converged（已收敛的版本指纹）、tries、failed、human_added（只在交接收齐时记）、
+#                 issue_write（合并后 issue 仍开着时「加提醒 + Done」请求的长期记录，GitHub#854，见 mf_iw_get）
 #   round         本项目做过几轮交接（兜底目标、正文补读按它数「每 30 轮」）
 # 写入：所有对 .merge_followup 的写都经 mf_set（写不进去 return 1，调用方本轮停手）。
 # 标签：issue 目标的标签一律交给托管交接那套（autopilot_merged_handoff：一次写一个、写前判两次、写后核对），
@@ -69,6 +70,28 @@ mf_set() {   # <jq 表达式（作用于 .merge_followup）> [jq 参数…]
     else
         rm -f "$tmp"; log "  ⚠️ 合并后交接：状态写入失败（${expr}）"; return 1
     fi
+}
+
+# 合并后 issue 仍开着时「加提醒 + Done」的长期记录（GitHub#854；字段和规则见 _lib.sh 的 autopilot_handoff_add_pair 上方）。
+# 按这次交接对应的已合并 PR 集合（prs）分界：记录里的 prs 和这次的不同 = 新一次交接，按空记录算。
+# 读：stdout 一行 {attempts, inflight, outcome}；状态文件读不出、字段形状不对 → return 1（不当成空记录）
+mf_iw_get() {   # <issue> <这次交接对应的已合并 PR 集合，JSON 数组>
+    local out
+    out=$(jq -ce --arg n "$1" --argjson k "$2" '
+        ((.merge_followup // {}).targets // {})[$n].issue_write as $w
+        | if $w == null or ($w.prs // null) != $k then {attempts: 0, inflight: false, outcome: ""}
+          elif ($w.attempts | type) == "number" and ($w.inflight | type) == "boolean" and ($w.outcome | type) == "string"
+               and ([$w.outcome] | inside(["", "rejected", "written", "finished", "yielded"]))
+          then {attempts: $w.attempts, inflight: $w.inflight, outcome: $w.outcome}
+          else error("shape") end' "${STATE_FILE:-$STATE_DIR/state.json}" 2>/dev/null) || return 1
+    printf '%s\n' "$out"
+}
+# 写：把 <jq 对象表达式>（作用于旧记录，可带 jq 参数）并进记录；prs 不同时从空记录起算。写不进去 return 1
+mf_iw_set() {   # <issue> <这次交接对应的已合并 PR 集合> <jq 对象表达式> [jq 参数…]
+    local n="$1" k="$2" e="$3"
+    shift 3
+    mf_set ".targets[\$n].issue_write = ((if (.targets[\$n].issue_write.prs // null) == \$k then .targets[\$n].issue_write else {} end)
+            | . + ($e) + {prs: \$k})" --arg n "$n" --argjson k "$k" "$@"
 }
 
 # ── T1–T3：托管合并的预存与结果确认 ──
@@ -365,7 +388,9 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
         jq -c --argjson e "$ended" 'map(.ended = ($e[.pr] // .ended // "no"))' "$d/recs" > "$d/recs2" && mv "$d/recs2" "$d/recs" || return 1
     fi
     if [ "$st" = open ]; then
-        flows=$(autopilot_handoff_flow_labels)
+        # 开着的 issue：Done 不算新一轮（GitHub#854，和写标签的判定用同一个函数；T8 给开着的 issue 记的交接一律不是
+        # 合并即关——closes 取自 reminder，只在 issue 已关闭时为真）
+        flows=$(autopilot_handoff_round_labels "$([ "$kind" = issue ] && echo yes || echo no)")
         [ "$(mf_get '.targets[$n].human_added // false' --arg n "$n")" = true ] && flows=$(printf '%s' "$flows" | jq -c --arg H "$LABEL_PENDING_HUMAN" 'map(select(. != $H))')
         printf '%s' "$labs" | jq -e --argjson f "$flows" 'any(.[]; . as $l | $f | index($l))' >/dev/null 2>&1 && sup=true
     fi
@@ -583,7 +608,7 @@ mf_try_fail() {   # <目标> <原因>：一次真正尝试了读写却没成功�
 
 # ── T6–T8：交接一个目标 ──
 mf_target_tick() {   # <目标> [兜底 PR]
-    local n="$1" fb="${2:-}" c1 c2 fp v sent bf rc pr own fv labs
+    local n="$1" fb="${2:-}" c1 c2 fp v sent bf rc pr own fv labs ires=""
     # 做出这个 PR 的那一轮留下的 doing/agent：这一轮刚为这个 issue 做完合并清理（会话已收掉）、也确实没有会话，
     # 它就不是「新一轮」，先摘掉——和主干「清理成功后摘 doing/agent」同一时刻；之后的轮次里再出现的 doing/agent
     # 是人或 daemon 新开的一轮，交接照表 1 第 3 行不动标签
@@ -647,12 +672,16 @@ mf_target_tick() {   # <目标> [兜底 PR]
     if [ "$(printf '%s' "$c1" | jq -r .kind)" = issue ]; then
         autopilot_state_set "${STATE_FILE:-$STATE_DIR/state.json}" '.handoff[$k] = ((.handoff[$k] // {}) + {issue: $n, closes: ($c == "true"), commented: true, body: "", mf: true})' \
             --arg k "mf$n" --arg n "$n" --arg c "$(printf '%s' "$c1" | jq -r .reminder)" || return 1
-        rc=0; autopilot_merged_handoff "$n" "mf$n" || rc=$?
+        rc=0; AH_RESULT=""; autopilot_merged_handoff "$n" "mf$n" "$(printf '%s' "$c1" | jq -c '.covers')" || rc=$?
+        ires="${AH_RESULT:-}"
         # 没开托管的项目：交接记录用完就删，不在 state.json 里留下空的 .autopilot
         jq 'if (.autopilot.handoff // null) == {} then del(.autopilot.handoff) else . end | if .autopilot == {} then del(.autopilot) else . end' \
             "${STATE_FILE:-$STATE_DIR/state.json}" > "${STATE_FILE:-$STATE_DIR/state.json}.mf" && mv "${STATE_FILE:-$STATE_DIR/state.json}.mf" "${STATE_FILE:-$STATE_DIR/state.json}"
         if [ "$rc" != 0 ]; then mf_try_fail "$n" "#$n 的标签没收敛"; return 1; fi
-        [ "$(printf '%s' "$c1" | jq -r .state)" = open ] && mf_set '.targets[$n].human_added = true' --arg n "$n" || true
+        # 「提醒是 daemon 挂的」只在交接真的收齐时记（GitHub#854）：让位停手（新一轮、人接手、写入结果拿不准）不记
+        if [ "$(printf '%s' "$c1" | jq -r .state)" = open ] && [ "${AH_RESULT:-}" = finished ]; then
+            mf_set '.targets[$n].human_added = true' --arg n "$n" || true
+        fi
     else
         # 目标就是 PR 本身：Done，有待办（或兜底）时另挂 pending/human；读回确认才算写成
         if ! mf_pr_labels "$n" "$(printf '%s' "$c1" | jq -r .reminder)"; then mf_try_fail "$n" "PR #$n 的标签没写成"; return 1; fi
@@ -686,7 +715,13 @@ mf_target_tick() {   # <目标> [兜底 PR]
     mf_set '.targets[$n] += {converged: $f, tries: 0, wake: false, close_waits: 0} | del(.targets[$n].failed)
             | reduce ($c[] | tostring) as $p (.; if .prs[$p] != null then .prs[$p].handed = $v else . end)' \
         --arg n "$n" --arg f "$fp" --argjson v "$v" --argjson c "$(printf '%s' "$c1" | jq -c .covers)" || return 1
-    [ -n "$fb" ] || log "  合并后交接：#$n 交接完成（第 $v 版，覆盖 PR $(printf '%s' "$c1" | jq -r '.covers | map("#\(.)") | join(" ")')）"
+    if [ -n "$fb" ]; then :
+    elif [ "$ires" = yielded ]; then
+        # 标签让位停手（GitHub#854）：评论和 PR 自己的标签已收尾，issue 的标签没收齐，不报成「交接完成」
+        log "  合并后交接：#$n 已结束、issue 的标签让位停手（第 $v 版，覆盖 PR $(printf '%s' "$c1" | jq -r '.covers | map("#\(.)") | join(" ")')；残留标签见上一行）"
+    else
+        log "  合并后交接：#$n 交接完成（第 $v 版，覆盖 PR $(printf '%s' "$c1" | jq -r '.covers | map("#\(.)") | join(" ")')）"
+    fi
     for pr in $(printf '%s' "$c1" | jq -r '.covers[]'); do
         # 合并清理关着时主干不发机器人的结果通知（发送那一段也在清理开着时才跑），这里也不入队
         if requester_bot_enabled && [ "${AUTO_CLEANUP_ON_MERGE:-true}" != false ] \

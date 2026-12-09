@@ -356,7 +356,7 @@ Closes #30" "pending/human,pending/merge"
     tick
     chk "合并的 PR 打了 Done、流程标签摘掉" "$(labels_of 31)/$(labels_of 33)" "Done/Done"
     chk "被带关的 issue 打了 Done、autopilot 保留" "$(labels_of 30)" "Done,autopilot"
-    chk "Refs 的 issue 翻 pending/human" "$(labels_of 32)" "pending/human"
+    chk "Refs 的 issue 挂 pending/human + Done（GitHub#854）" "$(labels_of 32)" "Done,pending/human"
     chk "带关的 issue 也进了新队列、重读一次后零写入出队" "$(reread 30)/$(queued 30)" "1/无"
     chk "记为已清理" "$(jq -c '.cleaned_prs | sort' "$STATE")" "[31,33]"
 

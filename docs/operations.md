@@ -1078,12 +1078,16 @@ separate view with just `label:pending/human`.
 <details><summary>PRs that only reference the issue: the issue stays open</summary>
 
 An autopilot PR whose body only says `Refs #N`, with no closing keyword, still merges, and GitHub does not close the
-issue. After the comment the daemon flips the issue to `pending/human`, removing `pending/PR`; the human closes it when
-satisfied (closing as *completed* adds `Done` as usual) or adds `pending/agent` for rework. A `Closes #N` PR merged into a
+issue. After the comment the daemon adds `pending/human` and `Done` to the issue in one request, then removes
+`pending/PR`; the human closes it when satisfied or adds `pending/agent` for rework (the claim removes `Done`). A `Closes #N` PR merged into a
 branch other than the default one (GitHub does not close issues then) takes this path too.
 
 - If any flow label (dispatch, in progress, review, waiting, pending/human…) is already on the issue by the time of the
-  hand-over, a new round has started: no label is touched, only the comment is posted if missing.
+  hand-over, a new round has started: no label is touched, only the comment is posted if missing. `Done` on an open
+  issue is not such a label.
+- When the label request's outcome is unclear (a server error, no answer, only one of the two labels read back), the
+  daemon stops for that issue instead of sending it again, leaves `pending/PR` and logs the labels left on it; only a
+  refusal (4xx) with neither label on the issue afterwards is retried, once.
 - Every write re-reads the issue first and writes nothing if its state or label set changed; unreadable = retried next
   round; the comment is de-duplicated by its marker.
 - An autopilot PR merged by a maintainer by hand gets no special treatment: like any PR, the issue its `Closes #N`

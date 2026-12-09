@@ -264,6 +264,8 @@ def conclude(d):
     else:
         lines.append("## 已合并 PR #%s，PR 没写合并后有没有待办" % d["newest"])
     lines.append("")
+    # 开着的 issue 交接后会挂上 Done（GitHub#854）；评论不承诺写标签的结果，只说返工时它会怎样
+    redo = "（issue 上挂着的 `%s` 会在派工时自动摘掉）" % L["done"] if kind == "issue" and st == "open" else ""
     if fu:
         if st == "closed":
             todo = ("要人做的：%s已关闭，但下面的待办还没确认做完，挂着 `%s` 提醒。按清单逐项处理；全部做完后摘掉 `%s`。"
@@ -271,6 +273,8 @@ def conclude(d):
         else:
             todo = ("要人做的：按下面的清单逐项处理（谁做 / 做什么 / 怎么触发）；全部做完后关闭%s"
                     "（daemon 只在维护者亲手关闭之后才认为这些待办已结束）。" % where.rstrip())
+            if redo:
+                todo += "要返工就打 `%s`%s。" % (L["agent"], redo)
     elif st == "closed" and kind == "pr":
         todo = "本条不需要人做任何事；要撤回就在 GitHub 上 revert 这个 PR。"
     elif st == "closed" and not reminder:
@@ -280,12 +284,12 @@ def conclude(d):
         todo = ("要人做的：%s已随合并关闭，挂着 `%s` 提醒人看。看过满意就摘掉 `%s`（`%s` 留着）；要返工就重开%s、摘掉 `%s` 和 `%s`、打 `%s`。"
                 % (where, L["human"], L["human"], L["done"], where.rstrip(), L["done"], L["human"], L["agent"]))
     elif ap:
-        todo = "要人做的：看过之后满意就关闭%s（关成「已完成」会自动打 `%s`）；要返工就打 `%s`。" % (where.rstrip(), L["done"], L["agent"])
+        todo = "要人做的：看过之后满意就关闭%s；要返工就打 `%s`%s。" % (where.rstrip(), L["agent"], redo)
     elif cell == "none":
-        todo = "PR 写明合并后没有待办。是否关闭%s由人决定；要返工就打 `%s`。" % (where, L["agent"])
+        todo = "PR 写明合并后没有待办。是否关闭%s由人决定；要返工就打 `%s`%s。" % (where, L["agent"], redo)
     else:
-        todo = ("PR 没写合并后有没有待办。是否关闭%s由人决定；要 agent 整理还剩什么，就打 `%s`。"
-                % (where, L["agent"]))
+        todo = ("PR 没写合并后有没有待办。是否关闭%s由人决定；要 agent 整理还剩什么，就打 `%s`%s。"
+                % (where, L["agent"], redo))
     if d.get("superseded"):
         todo += "（%s已挂着新一轮的流程标签，daemon 这次不动它的标签。）" % where
     if any(r.get("confirmations") for r in fu):

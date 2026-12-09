@@ -36,7 +36,8 @@ permission 403, F403rl_<key>: a rate-limit 403 — GitHub#243) (key = path with
 F_post_comment / F_post_labels / F_delete_labels make those writes fail (F_post_comment_lost: the comment
 is created but the call reports failure; hook_POST_issues_<n>_comments_<k> / hook_after_POST_issues_<n>_comments_<k>
 run right before / after the k-th comment on item n — GitHub#382; Flost_post_labels / Flost_delete_labels: the
-label write takes effect and the caller still gets a failure — GitHub#341); F_post_label_<name> fails
+label write takes effect and the caller still gets a failure — GitHub#341; Fnostatus_post_labels: the same with a
+connection error and no HTTP status — GitHub#854); F_post_label_<name> fails
 adding just that label, F_post_label_noop_<name> answers success without adding it; F_user fails `gh api user`.
 tokens.log records the GH_TOKEN each call ran with.
 CI 失败报告（GitHub#345）用到的几样，只在对应文件 / 请求出现时才起作用：
@@ -887,6 +888,9 @@ if method == "POST" and len(parts) == 3 and parts[0] == "issues" and parts[2] ==
         cur = load("labels.json", {}).get(parts[1], [])
     if os.path.exists(p("Flost_post_labels")):
         fail("HTTP 502: injected lost response (labels were added)")
+    # Fnostatus_post_labels：已经加上了、调用方却只拿到连接错误，没有状态码（GitHub#854）
+    if os.path.exists(p("Fnostatus_post_labels")):
+        fail("error connecting to api.github.com: context deadline exceeded")
     emit([{"name": l} for l in cur])
 
 if method == "DELETE" and len(parts) == 4 and parts[0] == "issues" and parts[2] == "labels":

@@ -12,7 +12,8 @@
 # 这里断言的是先后和结果，不是源码：
 #   ① 认领（加 doing/agent、摘触发标签、读回）全部发生在送任务 / 起程序之前；送任务之后没有标签写入
 #   ② 送任务那一刻跑真实的状态读取脚本，输出 holding yes；worker 秒交回下一轮不会被 daemon 盖掉
-#   ③ 正常复审（pending/review）、挂着等前置标签又被打了派工标签的，照常认领、交任务
+#   ③ 正常复审（pending/review）、挂着等前置标签又被打了派工标签的，照常认领、交任务；打开的 issue 上的 Done
+#     随认领摘掉，PR 上的不动（GitHub#854）
 #   ④ 认领前人已撤回 / 关闭 / PR 变了 → 78，什么都不写；读不到 → 77，什么都不写
 #   ⑤ 认领只做成一部分 → 复原成原样、读回一致 → 1；复原前人改了 → 78；读回读不到 → 77
 #   ⑥ 交任务开始后起程序报错 → 77，doing/agent 留着
@@ -217,6 +218,23 @@ fresh; mkissue 17 ""; live 17
 DISPATCH_CLAIM_SOURCE=free run_dispatch dispatch-issue-comment 17 0
 chk "greedy 兜底派的（没有标签）：退出 0" "$RC" 0
 chk "greedy 兜底派的：加上 doing/agent" "$(labels_of 17)" "doing/agent"
+
+echo "── ③b 打开的 issue 上的 Done 随认领摘掉，PR 上的不动（GitHub#854）──"
+fresh; mkissue 18 "pending/agent,Done"; live 18
+DISPATCH_PENDING_AGENT_LABEL=pending/agent DISPATCH_CLAIM_SOURCE=label run_dispatch dispatch-issue-comment 18 0
+chk "issue · 退出 0，Done 和派工标签一起摘、只剩 doing/agent" "$RC/$(labels_of 18)" "0/doing/agent"
+chk "issue · 确实发了摘 Done 的请求，且在送任务之前" \
+    "$(d=$(at "^gh api -X DELETE $R/issues/18/labels/Done"); [ "$d" -gt 0 ] && [ "$d" -lt "$(at '^tmux paste-buffer')" ] && echo yes)" yes
+fresh; mkpr 49 "pending/agent,Done"; live 49
+DISPATCH_PENDING_AGENT_LABEL=pending/agent DISPATCH_CLAIM_SOURCE=label DISPATCH_PR_BASE=main DISPATCH_PR_HEAD="$HEAD_SHA" \
+    DISPATCH_PR_SOURCE=example/dc run_dispatch dispatch-pr-comment 49 feature/issue-49 0
+chk "PR 对照 · 退出 0、任务送出，Done 不动" "$RC/$(delivered)/$(labels_of 49)" "0/1/Done,doing/agent"
+chk "PR 对照 · 没有摘 Done 的请求" "$(grep -c "^gh api -X DELETE $R/issues/49/labels/Done" "$CALLS")" 0
+fresh; mkissue 19 "pending/agent,Done"; live 19
+printf 'touch "%s/F_delete_labels"\n' "$GD" > "$GD/hook_DELETE_issues_19_labels_2"
+printf 'rm -f "%s/F_delete_labels"\n' "$GD" > "$GD/hook_DELETE_issues_19_labels_3"
+DISPATCH_PENDING_AGENT_LABEL=pending/agent DISPATCH_CLAIM_SOURCE=label run_dispatch dispatch-issue-comment 19 0
+chk "摘 Done 失败（只做成一半）：复原成认领前的样子，退出 1" "$RC/$(labels_of 19)/$(delivered)" "1/Done,pending/agent/0"
 
 echo "── ④ 认领前：人已撤回 / 关闭 / PR 变了 → 78；读不到 → 77。都什么都不写 ──"
 pre_case() {   # <说明> <期望退出码> <脚本> <参数…>（条目已经造好）
