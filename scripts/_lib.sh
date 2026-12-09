@@ -5457,7 +5457,7 @@ pr_conflict_reread_fail() {   # <state_file> <pr> <cap> <pr_conflict_reread 的�
 pending_human_conflict_tick() {
     local state_file="$1" pages rows bases tips
     local num head base fork tip key st_key st_done st_acted pr_json verdict
-    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait
+    local labels_csv recent days cap ret_label marker_worker marker_remind body host st_flip st_flip_key existing mode rc st_wait st_cancel
     PR_CONFLICT_ACTED=0
     [ "${PENDING_HUMAN_CONFLICT_CHECK:-true}" = "true" ] || return 0
     # 默认 0 = 不自动交回，要 agent 解冲突由维护者改标签（GitHub#837）。不交回时这一段对 GitHub
@@ -5535,9 +5535,14 @@ pending_human_conflict_tick() {
         else verdict=$(pr_conflict_verdict "$num" "$base" "$tip" "$head"); fi
         case "$verdict" in
             clean)
-                # 决定交回之后它不冲突了（例如改投了干净的分支）：不再交回。标签是一次换完的，
-                # pending/human 一直在，丢掉待补记录即可
-                pr_conflict_state_set "$state_file" "$num" '.done = "clean" | del(.flip_pending, .flip_key)'
+                # 决定交回之后它不冲突了（例如改投了干净的分支）：不再交回，丢掉待补记录。这个提交的
+                # 交回评论已经发了，记下「交回已取消」（cancelled）：以后再冲突时这条评论不能算「交回过」，
+                # 要重新判断（GitHub#858 复审）
+                if [ "$st_flip" = "$head" ]; then
+                    pr_conflict_state_set "$state_file" "$num" ".done = \"clean\" | .cancelled = \"$head\" | del(.flip_pending, .flip_key)"
+                else
+                    pr_conflict_state_set "$state_file" "$num" '.done = "clean"'
+                fi
                 log_debug "PR #$num: 与 $base 无冲突（${tip:0:7} + ${head:0:7}）"
                 continue ;;
             conflict)
@@ -5559,8 +5564,13 @@ pending_human_conflict_tick() {
             log "  ⚠️ 读取 PR #$num 的评论失败，本轮不处理它的冲突"
             continue
         fi
+        st_cancel=$(jq -r --arg p "$num" '.pr_conflict[$p].cancelled // ""' "$state_file")
         if [ "$st_flip" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
             mode=flip       # 交回评论已发、标签还没改成：只补改标签，不看更新时间
+        elif [ "$st_cancel" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
+            # 这个提交的交回评论发过、后来取消了（当时不冲突了）：评论不算「交回过」，重新判断；
+            # 要交回就不再发第二条评论，直接改标签。本机记录丢了时回到下面「处理过」那一支（不重复派工）
+            mode=decide
         elif printf '%s' "$existing" | grep -qF "$marker_worker" \
              || printf '%s' "$existing" | grep -qF "$marker_remind"; then
             # 这个提交已经处理过（本机状态丢了，或另一台机器先处理了）。交回过 worker 而它又回到
@@ -5601,7 +5611,7 @@ pending_human_conflict_tick() {
             pr_conflict_state_set "$state_file" "$num" ".miss = 0 | .wait = 0"
             if [ "$recent" != 1 ]; then
                 # 不交回：GitHub 的 PR 页面自己显示冲突，daemon 不再另发提醒（GitHub#857），只记本机状态
-                pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\""
+                pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | del(.cancelled)"
                 log "PR #$num 与 $base 冲突（$( [ "$fork" = same ] && echo "超过 ${days} 天没更新" || echo "外部仓库" )）→ 不交回，标签不动"
                 continue
             fi
@@ -5613,11 +5623,13 @@ pending_human_conflict_tick() {
                 "$ret_label" "$LABEL_PENDING_HUMAN" "$base" "$host" "$marker_worker")"
             # 先记下「已决定交回、标签待换」再发评论：记不下来就不发——发了评论却没有本机记录，
             # 下一轮会把这条评论当成「处理过」，标签就永远不换了
-            if ! pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\" | .flip_key = \"$base $key\""; then
+            if ! pr_conflict_state_set "$state_file" "$num" ".flip_pending = \"$head\" | .flip_key = \"$base $key\" | del(.cancelled)"; then
                 log "  ⚠️ PR #$num: 本机记录写不进去，不发交回评论，下轮再来"
                 continue
             fi
-            if ! run_gh "冲突交回评论 (PR #$num)" \
+            if [ "$st_cancel" = "$head" ] && printf '%s' "$existing" | grep -qF "$marker_worker"; then
+                log "PR #$num: 这个提交的交回评论之前发过（当时取消了），这次不再发第二条，直接改标签"
+            elif ! run_gh "冲突交回评论 (PR #$num)" \
                 gh_write api -X POST "repos/$REPO/issues/$num/comments" -f "body=$body"; then
                 continue    # 下轮重来：评论里没有标记，照「第一次决定」重走；评论没发出去之前不换标签
             fi
@@ -5640,7 +5652,7 @@ pending_human_conflict_tick() {
         fi
         PR_CONFLICT_ACTED=1
         log "PR #$num 与 $base 冲突（最近 ${days} 天内有更新）→ 交回 worker：$LABEL_PENDING_HUMAN → $ret_label"
-        pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | .miss = 0 | .wait = 0 | del(.flip_pending, .flip_key)"
+        pr_conflict_state_set "$state_file" "$num" ".done = \"conflict\" | .acted_head = \"$head\" | .miss = 0 | .wait = 0 | del(.flip_pending, .flip_key, .cancelled)"
     done
     return 0
 }

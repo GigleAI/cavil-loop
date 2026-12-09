@@ -550,7 +550,7 @@ CONF
     pat2=""; for i in 1 2 3; do tick; pat2+="$(flipped 52 pending/agent)"; done
     chk "#52 恢复后到了重读那一轮补翻标签" "$pat2/$(st 52 acted_head)" "001/$H52"
 
-    [ "$QUIET" = 1 ] || echo "【25】决定交回、标签没翻成，之后改投了干净的分支 → 重判、不交回；主干动了仍冲突 / PR 推了新提交 → 照常重判"
+    [ "$QUIET" = 1 ] || echo "【25】决定交回、标签没翻成，之后改投了干净的分支 → 重判、不交回；再改投回冲突的分支 → 确实交回、不发第二条评论；主干动了仍冲突 / PR 推了新提交 → 照常重判"
     local H53 H54 H55 H55b; H53=$(mkpr 53); H54=$(mkpr 54); H55=$(mkpr 55); main_touch 53 54 55
     set_pulls "$(snap 53 "$H53" main "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55" main "$PH")"
     prj 53 "$H53" "$(iso_ago 60)" "$PH"; prj 54 "$H54" "$(iso_ago 60)" "$PH"; prj 55 "$H55" "$(iso_ago 60)" "$PH"
@@ -566,6 +566,12 @@ CONF
         "$(judged 53)/$(labelw 53)/$(st 53 done)/$(st 53 flip_pending)" "1/0/clean/"
     chk "#54 主干动了：重判过、仍冲突、补翻标签、评论仍一条" "$(judged 54)/$(flipped 54 pending/agent)/$(marker_count 54 "$H54" worker)" "1/1/1"
     chk "#55 推了新提交：按新提交重判、干净、不翻标签" "$(judged 55)/$(labelw 55)/$(st 55 done)" "1/0/clean"
+    chk "#53 记下「这个提交的交回已取消」" "$(st 53 cancelled)" "$H53"
+    # 第三轮：改投回有冲突的 main，PR 提交没变 → 不能把那条旧评论当成「交回过」，要重新判断并确实交回
+    set_pulls "$(snap 53 "$H53" main "$PH")"; prj 53 "$H53" "$(iso_ago 60)" "$PH"
+    tick
+    chk "#53 改投回 main：重判过、仍冲突、确实翻标签交回" "$(judged 53)/$(flipped 53 pending/agent)/$(st 53 acted_head)" "1/1/$H53"
+    chk "#53 不再发第二条交回评论、取消记录清掉" "$(marker_count 53 "$H53" worker)/$(posted 53)/$(st 53 cancelled)" "1/0/"
 
     [ "$QUIET" = 1 ] || echo "【13】主 checkout 不受影响：工作区、分支、引用都没动"
     chk "工作区干净" "$("$REAL_GIT" -C "$W/project" status --porcelain | wc -l)" 0
