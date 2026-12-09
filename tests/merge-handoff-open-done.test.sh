@@ -305,13 +305,16 @@ chk "第二轮：PR 补上 Done、收敛，issue 仍零请求" "$POSTS|$(labels_
 chk "第二轮：没有「记录读不出」" "$(log_has '加标签记录读不出')" no
 chk "人挂的提醒留着、没有 Done" "$(labels_of 10)" "pending/PR,pending/human"
 
-echo "⑬ 已有记录坏了（缺 PR 列表、类型不对、次数无效）→ 停手核实：零请求、记录原样留着"
+echo "⑬ 已有记录坏了（缺 PR 列表、类型不对、编号写成字符串 / 重复 / 乱序、次数无效）→ 停手核实：零请求、记录原样留着"
 for bad in '{attempts: 2, inflight: false, outcome: "rejected"}' \
            '{prs: "11", attempts: 2, inflight: false, outcome: "rejected"}' \
            '{prs: [], attempts: 2, inflight: false, outcome: "rejected"}' \
            '{prs: [11], attempts: -1, inflight: false, outcome: "rejected"}' \
            '{prs: [11], attempts: 1.5, inflight: false, outcome: "rejected"}' \
            '{prs: [11], attempts: 3, inflight: false, outcome: "rejected"}' \
+           '{prs: ["11"], attempts: 2, inflight: false, outcome: "rejected"}' \
+           '{prs: [11, 11], attempts: 2, inflight: false, outcome: "rejected"}' \
+           '{prs: [12, 11], attempts: 2, inflight: false, outcome: "rejected"}' \
            '"broken"'; do
     fresh; ISSUE=10
     mkissue 10 "pending/PR"
@@ -369,6 +372,32 @@ rm -f "$GD/jq_issues_10"
 tick
 chk "读得完整之后：停手、残留照实记、仍零新请求" "$POSTS|$(iw 10 | jq -r .outcome)|$(iw 10 | jq -c .residual)" '1|yielded|["Done","pending/PR","pending/human"]'
 chk "读得完整之后：交接收敛（PR 有 Done）" "$(converged 10)|$(labels_of 11)" "true|Done"
+
+echo "⑰ 连续两次被拒停手之后，真的又合并了一个 PR → 新的一次交接，可以再发请求并写成"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+touch "$GD/F403rl_POST_issues_10_labels"
+tick; tick
+chk "第一次合并：共 2 次请求后停手" "$POSTS|$(iw 10 | jq -c '{attempts, outcome}')" '2|{"attempts":2,"outcome":"yielded"}'
+rm -f "$GD/F403rl_POST_issues_10_labels"
+mkmerged 12 feature/issue-10 "Refs #10" 2026-03-02T10:00:00Z
+tick
+chk "第二次合并：再发 1 次并写成（共 3 次）" "$POSTS|$(labels_of 10)" "3|Done,pending/human"
+chk "第二次合并：记录按新的 PR 集合从头记" "$(jq -c '.merge_followup.targets["10"].issue_write | [.prs, .attempts, .outcome]' "$STATE")" '[[11,12],1,"finished"]'
+
+echo "⑱ 写前读到的标签有一项缺名字 → 不判、不发请求；读得完整之后按现状写"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10" 2026-03-01T10:00:00Z
+echo '.labels += [{}]' > "$GD/jq_issues_10"
+tick
+chk "读不完整：零请求、标签不动、没收敛" "$POSTS|$(labels_of 10)|$(converged 10)" "0|pending/PR|false"
+chk "读不完整：确实到了写前判定（日志）" "$(log_has '有标签缺名字')" yes
+chk "读不完整：没有记任何结果" "$(iw 10)" null
+rm -f "$GD/jq_issues_10"
+tick
+chk "读得完整之后：一个请求写成、收敛" "$POSTS|$(labels_of 10)|$(converged 10)" "1|Done,pending/human|true"
 
 report_counts "$pass" "$fail"
 [ "$fail" = 0 ]

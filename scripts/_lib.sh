@@ -7914,8 +7914,11 @@ autopilot_handoff_judge() {   # <issue> <PR>
     local issue="$1" pr="$2" sf="${STATE_FILE:-$STATE_DIR/state.json}" ij st labs mine rest closes facts c rel hst life evs
     AH_V=unknown; AH_ID=""; AH_REASON=""; AH_NEXT=""; AH_STATE=""; AH_CMP=""; AH_HEV=""
     if ! ij=$(gh api "repos/$REPO/issues/$issue" 2>/dev/null) \
-       || ! printf '%s' "$ij" | jq -e '(.state | type) == "string" and (.labels | type) == "array"' >/dev/null 2>&1; then
-        AH_REASON="读不到 issue #${issue}（或缺字段）"; return 0
+       || ! printf '%s' "$ij" | jq -e '(.state | type) == "string" and (.labels | type) == "array"
+               and all(.labels[]; type == "object" and (.name | type) == "string" and .name != "")' >/dev/null 2>&1; then
+        # 标签要每一项都有名字（和 autopilot_issue_label_names 同一条完整性要求，PR #865 复审第 2 轮）：
+        # 缺一个名字就分不清人有没有接手，写前判定不能当它不存在
+        AH_REASON="读不到 issue #${issue}（或缺字段、有标签缺名字）"; return 0
     fi
     st=$(printf '%s' "$ij" | jq -r .state); labs=$(printf '%s' "$ij" | jq -c '[.labels[].name] | sort')
     AH_STATE="$st"

@@ -75,15 +75,19 @@ mf_set() {   # <jq 表达式（作用于 .merge_followup）> [jq 参数…]
 # 合并后 issue 仍开着时「加提醒 + Done」的长期记录（GitHub#854；字段和规则见 _lib.sh 的 autopilot_handoff_add_pair 上方）。
 # 按这次交接对应的已合并 PR 集合（prs）分界：记录里的 prs 和这次的不同 = 新一次交接，按空记录算。
 # 读：stdout 一行 {attempts, inflight, outcome}；状态文件读不出、已有记录任何字段形状不对 → return 1（不当成空记录）。
-# 先把已有记录整个验完再比 prs：缺 prs、prs 类型不对的坏记录不能被当成「另一批 PR」而把请求次数清零（PR #865 复审第 1 轮）
+# 先把已有记录整个验完再比 prs：缺 prs、prs 类型不对的坏记录不能被当成「另一批 PR」而把请求次数清零（PR #865 复审第 1 轮）。
+# PR 集合只有一种格式，和 merge_followup.py 生成的 covers 相同：升序、不重复的正整数数组。这次的集合和记录里的
+# 都按它验，不是这个格式（数字写成字符串、乱序、重复）就算记录坏了，不做「换个写法再比」（PR #865 复审第 2 轮）
 mf_iw_get() {   # <issue> <这次交接对应的已合并 PR 集合，JSON 数组>
     local out
     out=$(jq -ce --arg n "$1" --argjson k "$2" '
+        def prset: type == "array" and length > 0
+            and all(.[]; type == "number" and . == floor and . > 0) and . == (unique);
         ((.merge_followup // {}).targets // {})[$n].issue_write as $w
-        | if $w == null then {attempts: 0, inflight: false, outcome: ""}
+        | if ($k | prset | not) then error("key")
+          elif $w == null then {attempts: 0, inflight: false, outcome: ""}
           elif ($w | type) == "object"
-               and ($w.prs | type) == "array" and ($w.prs | length) > 0
-               and all($w.prs[]; type == "number" or (type == "string" and test("^[0-9]+$")))
+               and ($w.prs | prset)
                and ($w.attempts | type) == "number" and $w.attempts == ($w.attempts | floor)
                and $w.attempts >= 0 and $w.attempts <= 2
                and ($w.inflight | type) == "boolean" and ($w.outcome | type) == "string"
