@@ -290,8 +290,11 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
   await expect.poll(() => writes().slice(w0)).toEqual(['CavilSetIteration']);
   // a click on another option: one write, the list goes away
+  // GitHub#856: the list stays disabled until GitHub answers the previous write; every reopen
+  // after a write waits for that before a key or a click (pressed earlier, they are ignored)
   await cell(page, 349, 'iteration').click();
   await expect(list).toBeVisible();
+  await expect(list).toBeEnabled();
   const other = await list.evaluate((s: HTMLSelectElement, m) => [...s.options].find((o) => o.value !== m && o.value !== '')!.value, marked);
   const w1 = writes().length;
   await clickOption(list, other);
@@ -300,6 +303,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   // PR #749 review round 1, problem 1: ↓ then a click on the option now marked — written once, the list goes away
   await cell(page, 349, 'iteration').click();
   await expect(list).toBeVisible();
+  await expect(list).toBeEnabled();
   const w15 = writes().length;
   const was = await list.inputValue();
   await page.keyboard.press('ArrowDown');
@@ -314,6 +318,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   // a click on the value it already has: no write, the list goes away
   await cell(page, 349, 'iteration').click();
   await expect(list).toBeVisible();
+  await expect(list).toBeEnabled();
   const w16 = writes().length;
   await clickOption(list, await list.inputValue());
   await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
@@ -323,6 +328,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   // PR #749 review round 2, problem 4: a right click on another option writes nothing; a left click on it then writes once
   await cell(page, 349, 'iteration').click();
   await expect(list).toBeVisible();
+  await expect(list).toBeEnabled();
   const own = await list.inputValue();
   const another = await list.evaluate((s: HTMLSelectElement, v) => [...s.options].find((o) => o.value !== v && o.value !== '')!.value, own);
   const w17 = writes().length;
@@ -338,6 +344,7 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   // Esc puts it away without a write
   await cell(page, 349, 'iteration').click();
   await expect(list).toBeVisible();
+  await expect(list).toBeEnabled();
   const w2 = writes().length;
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('Escape');
