@@ -915,12 +915,16 @@ AUTO_CLEANUP_ON_MERGE=true
 # checkout's object store; no ref or working-tree change). Clean PRs cost no API
 # call. A conflict is handled once per PR head commit:
 #   AUTOFIX_DAYS=0 (the default, also when the line is missing; GitHub#837)
-#       → one reminder comment, label unchanged; to have the worker resolve it,
-#         a maintainer changes pending/human to pending/agent
+#       → not checked at all, nothing posted: GitHub shows the conflict on the
+#         PR page (GitHub#857); to have the worker resolve it, a maintainer
+#         changes pending/human to pending/agent
 #   AUTOFIX_DAYS=N > 0, updated within N days, same repo
 #       → one comment + pending/human → pending/agent; the worker merges the base
 #         in, resolves, pushes and hands back as usual
-#   older, or from a fork → one reminder comment, label unchanged
+#   older, or from a fork → nothing posted, label unchanged (recorded locally)
+#   An incomplete re-read of the PR (missing field, unnamed label, bad update
+#   time) is retried, never treated as an answer: every tick for MAX_TRIES
+#   ticks, then once every MAX_TRIES ticks.
 # CHECK=false turns the whole check off.
 PENDING_HUMAN_CONFLICT_CHECK=true
 PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=0

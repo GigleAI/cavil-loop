@@ -15,7 +15,10 @@
 #   · 不去重 → 每次目标分支一动，同一个 PR 就收一条评论、被送回 worker 一次；
 #   · 每轮都问 → 调用量随轮数线性涨（bot 号被封过一次，这是最怕的那种）；
 #   · 拿本机过期的目标分支去判 → 主干新进的冲突看不见；
-#   · 两种评论共用标记 → 只提醒的 PR 在状态丢失后被静默升级成自动改代码。
+#   · 两种评论共用标记 → 旧版只提醒过的 PR 在状态丢失后被静默升级成自动改代码；
+#   · 现读的 PR 读不全（缺字段、标签缺名称、更新时间坏）当成确定结论 → 写错或永久跳过；
+#   · 发评论和改标签之间有人改了标签，仍按旧状态改 → 维护者的安排被覆盖。
+# 不交回的 PR（天数为 0、太久没动、外部仓库）不写 GitHub：PR 页面自己就显示冲突（GitHub#857）。
 # 「对拍」一节拿同一批 PR 让 worker 交 PR 前那段冲突检查命令和 daemon 各判一遍，结论必须一致。
 set -uo pipefail
 # shellcheck source=lib/report.sh
@@ -80,12 +83,16 @@ case "$method $path" in
         emit "$(cat "$f")"; exit 0 ;;
     "POST $R/issues/"*/comments)
         n="${path#$R/issues/}"; n="${n%/comments}"
+        [ -f "$D/SNAP_STATE_AT_COMMENT" ] && cp "$FAKE_STATE" "$D/state-at-comment.json"
         [ -f "$D/F_comment" ] && { echo "HTTP 500 comment" >&2; exit 1; }
         f="$D/comments-$n.json"; [ -f "$f" ] || echo '[]' > "$f"
         jq --arg b "$body" '. + [{body: $b}]' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+        # 评论写入的那一刻有人改了 PR（测「两次写之间」）：换上预备好的那份现读结果
+        [ -f "$D/after-comment-$n.json" ] && mv "$D/after-comment-$n.json" "$D/pr-$n.json"
         echo '{}'; exit 0 ;;
     "POST $R/issues/"*/labels)
-        [ -f "$D/F_labels" ] && { echo "HTTP 500 labels" >&2; exit 1; }
+        n="${path#$R/issues/}"; n="${n%/labels}"
+        [ -f "$D/F_labels" ] || [ -f "$D/F_labels_$n" ] && { echo "HTTP 500 labels" >&2; exit 1; }
         echo '[]'; exit 0 ;;
     "DELETE $R/issues/"*) exit 0 ;;
 esac
@@ -140,7 +147,7 @@ AUTO_CLEANUP_ON_MERGE=false
 POLL_BACKOFF_LADDER=""
 PRICE_AUTO_FETCH=0
 PENDING_HUMAN_CONFLICT_MAX_TRIES=3
-# 默认是 0（只提醒，GitHub#837）；下面多数场景测「明写了天数」的自动交回，【12】删掉这一行测默认
+# 默认是 0（不交回、整段不查，GitHub#837 / #857）；下面多数场景测「明写了天数」的自动交回，【12】删掉这一行测默认
 PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2
 PATH="$SANDBOX/bin:\$PATH"
 CONF
@@ -151,7 +158,7 @@ CONF
     "$REAL_GIT" init -q --bare "$W/origin.git"
     "$REAL_GIT" init -q -b main "$SEED"
     local n
-    for n in $(seq 10 29); do echo base > "$SEED/p$n.txt"; done
+    for n in $(seq 10 59); do echo base > "$SEED/p$n.txt"; done
     g add . && g commit -qm base && g push -q "$W/origin.git" main 2>/dev/null
     local T0; T0=$(g rev-parse HEAD)
     "$REAL_GIT" clone -q "$W/origin.git" "$W/project" 2>/dev/null
@@ -168,12 +175,15 @@ CONF
         g commit -qam "main touches $*"; g push -q "$W/origin.git" main 2>/dev/null
     }
 
-    tick() { : > "$CALLS"; env CODING_AGENT_CONFIG="$CONF" bash "$SCRIPTS/agent-poll.sh" >/dev/null 2>&1; }
+    tick() { : > "$CALLS"; env CODING_AGENT_CONFIG="$CONF" FAKE_STATE="$STATE" bash "$SCRIPTS/agent-poll.sh" >/dev/null 2>&1; }
     n_calls() { grep -cE -- "$1" "$CALLS" 2>/dev/null || true; }
     judged() { n_calls "^git .*fetch.* refs/pull/$1/head\$"; }        # 这一轮判了它几次
     got_pull() { n_calls "^gh api repos/example/cf/pulls/$1\$"; }
+    base_marker() { jq -r '.[].body' "$GD/comments-$1.json" 2>/dev/null | grep -cF "pending-human-conflict head=$2 mode=worker base=$3 -->" || true; }
+    last_comment_says() { if jq -r '.[-1].body' "$GD/comments-$1.json" 2>/dev/null | grep -qF -- "$2"; then echo 1; else echo 0; fi; }
     posted() { n_calls "^gh api -X POST repos/example/cf/issues/$1/comments "; }
     flipped() { n_calls "^gh api -X POST repos/example/cf/issues/$1/labels -f labels\\[\\]=$2\$"; }
+    labelw() { n_calls "^gh api -X (POST|DELETE) repos/example/cf/issues/$1/labels"; }
     marker_count() { jq -r '.[].body' "$GD/comments-$1.json" 2>/dev/null | grep -c "pending-human-conflict head=$2 mode=$3" || true; }
     st() { jq -r --arg p "$1" ".pr_conflict[\$p].$2 // \"\"" "$STATE"; }
 
@@ -230,12 +240,15 @@ CONF
     chk "目标分支提交只取一次" "$(n_calls '^git .*ls-remote')" 1
     chk "#10（1 天前更新）发「交回 worker」评论" "$(marker_count 10 "$H10" worker)" 1
     chk "#10 翻成 pending/agent" "$(flipped 10 pending/agent)" 1
-    chk "#11（5 天没动）只发提醒" "$(marker_count 11 "$H11" remind)" 1
-    chk "#11 标签不动" "$(n_calls '^gh api -X POST repos/example/cf/issues/11/labels')" 0
+    chk "#11（5 天没动）不发评论" "$(posted 11)" 0
+    chk "#11 标签不动" "$(labelw 11)" 0
+    chk "#11 记为已处理（下轮不再判）" "$(st 11 acted_head)" "$H11"
+    chk "到达性 · #11 确实现读过" "$(got_pull 11)" 1
     chk "#12（worker 正在干）不判" "$(judged 12)" 0
     chk "#13（复审轮次用尽、等人拍板）不判" "$(judged 13)" 0
-    chk "#14（外部仓库）只提醒" "$(marker_count 14 "$H14" remind)" 1
-    chk "#14 标签不动" "$(n_calls '^gh api -X POST repos/example/cf/issues/14/labels')" 0
+    chk "#14（外部仓库）不发评论" "$(posted 14)" 0
+    chk "#14 标签不动" "$(labelw 14)" 0
+    chk "#14 记为已处理" "$(st 14 acted_head)" "$H14"
     chk "#15 干净 → 不发评论" "$(posted 15)" 0
     chk "#15 干净 → 连 PR 都不现读（不占接口额度）" "$(got_pull 15)" 0
     chk "#15 记为干净" "$(st 15 done)" clean
@@ -306,6 +319,8 @@ CONF
     prj 18 "$H18" "$(iso_ago 60)" "$PH"
     touch "$GD/F_labels"; tick; rm -f "$GD/F_labels"
     chk "第一轮评论已发" "$(marker_count 18 "$H18" worker)" 1
+    # 补翻那一轮现读不到更新时间：补改标签不看更新时间，照样补上
+    jq 'del(.updated_at)' "$GD/pr-18.json" > "$GD/x" && mv "$GD/x" "$GD/pr-18.json"
     tick
     chk "补翻标签" "$(flipped 18 pending/agent)" 1
     chk "评论没重发" "$(marker_count 18 "$H18" worker)" 1
@@ -323,7 +338,7 @@ CONF
     chk "到达性 · #19 #20 这一轮确实判过" "$(judged 19)$(judged 20)" 11
     chk "#19 不再塞回 worker" "$(flipped 19 pending/agent)" 0
     chk "#19 不再发评论" "$(posted 19)" 0
-    chk "#20 提醒过的不升级成自动解" "$(flipped 20 pending/agent)" 0
+    chk "#20 旧版提醒过的不升级成自动解" "$(flipped 20 pending/agent)" 0
     chk "#20 不再发评论" "$(posted 20)" 0
 
     [ "$QUIET" = 1 ] || echo "【11】故障：现读 PR 失败 / 人刚改了标签 / 一直拉不到"
@@ -336,7 +351,7 @@ CONF
     chk "到达性 · #21 #22 确实走到了写前现读" "$(got_pull 21)$(got_pull 22)" 11
     chk "#21 现读失败 → 不写" "$(posted 21)" 0
     chk "#22 现读标签已不是等人 → 不写" "$(posted 22)" 0
-    chk "#22 不翻标签" "$(n_calls '^gh api -X POST repos/example/cf/issues/22/labels')" 0
+    chk "#22 不翻标签" "$(labelw 22)" 0
     tick; tick
     chk "#23 判满 3 次后放弃这一版" "$(st 23 done)" gaveup
     tick
@@ -344,18 +359,23 @@ CONF
     chk "#21 同样到上限后不再拉" "$(judged 21)" 0
     rm -f "$GD/F_pull_21"
 
-    [ "$QUIET" = 1 ] || echo "【12】配置：不写天数（默认 0）→ 最近更新的也只提醒、标签不动；整段关掉 → 一次都不问"
+    [ "$QUIET" = 1 ] || echo "【12】配置：不写天数（默认 0）→ 整段不查、什么都不写；同一个冲突写上天数 → 确实交回；整段关掉 → 一次都不问"
     local H24; H24=$(mkpr 24); main_touch 24
     set_pulls "$(snap 24 "$H24" main "$PH")"
     prj 24 "$H24" "$(iso_ago 60)" "$PH"
     sed -i '/^PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2$/d' "$CONF"
     tick
-    chk "不写天数（默认 0）：只提醒" "$(marker_count 24 "$H24" remind)" 1
-    chk "不写天数（默认 0）：不翻标签" "$(flipped 24 pending/agent)" 0
-    chk "不写天数（默认 0）：提醒里写明「冲突只提醒」和改标签开工" \
-        "$(jq -r '.[].body' "$GD/comments-24.json" | grep -c '本项目设为冲突只提醒、不自动派 worker' || true)/$(jq -r '.[].body' "$GD/comments-24.json" | grep -c '把标签改成 `pending/agent`' || true)" 1/1
+    chk "不写天数（默认 0）：不取目标分支提交" "$(n_calls '^git .*ls-remote')" 0
+    chk "不写天数（默认 0）：不拉 PR" "$(n_calls '^git .*fetch.*refs/pull/')" 0
+    chk "不写天数（默认 0）：不现读 PR" "$(got_pull 24)" 0
+    chk "不写天数（默认 0）：不发评论、不翻标签" "$(posted 24)/$(flipped 24 pending/agent)" "0/0"
+    chk "到达性 · 这一轮确实读了 PR 列表" "$([ "$(n_calls '^gh api .*repos/example/cf/pulls')" -gt 0 ] && echo yes || echo no)" yes
     tick
-    chk "不写天数（默认 0）：之后再跑一轮也不派工、不重复提醒" "$(flipped 24 pending/agent)/$(marker_count 24 "$H24" remind)" "0/1"
+    chk "不写天数（默认 0）：再跑一轮仍什么都不写" "$(posted 24)/$(flipped 24 pending/agent)/$(n_calls '^git .*ls-remote')" "0/0/0"
+    echo 'PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2' >> "$CONF"
+    tick
+    chk "对照 · 同一个冲突写上天数：确实判过" "$(judged 24)" 1
+    chk "对照 · 同一个冲突写上天数：发交回评论并翻 pending/agent" "$(marker_count 24 "$H24" worker)/$(flipped 24 pending/agent)" "1/1"
     local H25; H25=$(mkpr 25); main_touch 25
     set_pulls "$(snap 25 "$H25" main "$PH")"
     prj 25 "$H25" "$(iso_ago 60)" "$PH"
@@ -365,7 +385,7 @@ CONF
     chk "关掉：不拉 PR" "$(judged 25)" 0
 
     [ "$QUIET" = 1 ] || echo "【14】判定之后、写之前 PR 变了：改投别的分支 / 已关闭合并 / 现读缺状态字段 → 不写，下轮按现状判"
-    sed -i '/^PENDING_HUMAN_CONFLICT_CHECK=false$/d' "$CONF"; echo 'PENDING_HUMAN_CONFLICT_AUTOFIX_DAYS=2' >> "$CONF"
+    sed -i '/^PENDING_HUMAN_CONFLICT_CHECK=false$/d' "$CONF"
     g push -q "$W/origin.git" "$T0:refs/heads/release" 2>/dev/null     # release = 没被主干改过的 T0
     local H27 H28 H29; H27=$(mkpr 27); H28=$(mkpr 28); H29=$(mkpr 29); main_touch 27 28 29
     set_pulls "$(snap 27 "$H27" main "$PH")" "$(snap 28 "$H28" main "$PH")" "$(snap 29 "$H29" main "$PH")"
@@ -386,6 +406,207 @@ CONF
     chk "#27 按新目标 release 重判" "$(judged 27)" 1
     chk "#27 与 release 干净" "$(st 27 done)" clean
     chk "#27 全程没评论" "$(posted 27)" 0
+
+    [ "$QUIET" = 1 ] || echo "【15】现读的更新时间缺失 / 格式不对 → 不写、不记已处理；恢复后同一个提交确实交回"
+    local H30 H31; H30=$(mkpr 30); H31=$(mkpr 31); main_touch 30 31
+    set_pulls "$(snap 30 "$H30" main "$PH")" "$(snap 31 "$H31" main "$PH")"
+    prj 30 "$H30" "$(iso_ago 60)" "$PH"; jq 'del(.updated_at)' "$GD/pr-30.json" > "$GD/x" && mv "$GD/x" "$GD/pr-30.json"
+    prj 31 "$H31" "not-a-date" "$PH"
+    tick
+    chk "到达性 · #30 #31 确实现读过" "$(got_pull 30)$(got_pull 31)" 11
+    chk "#30 #31 不发评论、不翻标签" "$(( $(posted 30) + $(posted 31) + $(flipped 30 pending/agent) + $(flipped 31 pending/agent) ))" 0
+    chk "#30 #31 不记为已处理" "$(st 30 acted_head)$(st 31 acted_head)" ""
+    chk "#30 #31 不当成放弃" "$(st 30 done)$(st 31 done)" ""
+    prj 30 "$H30" "$(iso_ago 60)" "$PH"; prj 31 "$H31" "$(iso_ago 60)" "$PH"
+    tick
+    chk "恢复后 #30 #31 确实交回" "$(flipped 30 pending/agent)$(flipped 31 pending/agent)" 11
+    chk "恢复后 #30 #31 各一条交回评论" "$(marker_count 30 "$H30" worker)$(marker_count 31 "$H31" worker)" 11
+
+    [ "$QUIET" = 1 ] || echo "【16】读不全过了上限 → 改为每 3 轮重读一次、永不放弃；只把字段补回 → 确实交回"
+    local H32 pat=""; H32=$(mkpr 32); main_touch 32
+    set_pulls "$(snap 32 "$H32" main "$PH")"
+    prj 32 "$H32" "$(iso_ago 60)" "$PH"; jq 'del(.updated_at)' "$GD/pr-32.json" > "$GD/x" && mv "$GD/x" "$GD/pr-32.json"
+    local i; for i in 1 2 3 4 5 6; do tick; pat+="$(got_pull 32)"; done
+    chk "前 3 轮每轮重读，之后每 3 轮一次" "$pat" 111001
+    chk "从未标成放弃" "$(st 32 done)" ""
+    chk "仍没写任何东西" "$(( $(posted 32) + $(flipped 32 pending/agent) ))" 0
+    prj 32 "$H32" "$(iso_ago 60)" "$PH"
+    pat=""; for i in 1 2 3; do tick; pat+="$(got_pull 32)$(flipped 32 pending/agent)/"; done
+    chk "补回字段后，到了重读那一轮确实交回（发评论前、换标签前各现读一次）" "$pat" "00/00/21/"
+
+    [ "$QUIET" = 1 ] || echo "【17】写前现读只缺一项（状态 / 合并 / 提交 / 目标分支 / 来源仓库 / 标签 / 某个标签的名称）→ 都不写；补齐后按真实情况走"
+    local -A HF=(); local n2 f
+    local -a FIELDS=(".state" ".merged" ".head.sha" ".base.ref" ".head.repo.full_name" ".labels")
+    for i in 0 1 2 3 4 5 6; do n2=$((33 + i)); HF[$n2]=$(mkpr "$n2"); done
+    main_touch 33 34 35 36 37 38 39
+    local snaps=(); for i in 0 1 2 3 4 5 6; do n2=$((33 + i)); snaps+=("$(snap "$n2" "${HF[$n2]}" main "$PH")"); done
+    set_pulls "${snaps[@]}"
+    for i in 0 1 2 3 4 5; do
+        n2=$((33 + i)); f="${FIELDS[$i]}"
+        prj "$n2" "${HF[$n2]}" "$(iso_ago 60)" "$PH"
+        jq "del($f)" "$GD/pr-$n2.json" > "$GD/x" && mv "$GD/x" "$GD/pr-$n2.json"
+    done
+    prj 39 "${HF[39]}" "$(iso_ago 60)" "$PH"; jq '.labels += [{}]' "$GD/pr-39.json" > "$GD/x" && mv "$GD/x" "$GD/pr-39.json"
+    tick
+    local reached="" wrote=0 acted=""
+    for i in 0 1 2 3 4 5 6; do n2=$((33 + i)); reached+="$(got_pull "$n2")"; wrote=$((wrote + $(posted "$n2") + $(flipped "$n2" pending/agent))); acted+="$(st "$n2" acted_head)"; done
+    chk "到达性 · 7 个 PR 都确实现读过" "$reached" 1111111
+    chk "7 个 PR 都不发评论、不翻标签" "$wrote" 0
+    chk "7 个 PR 都不记为已处理" "$acted" ""
+    for i in 0 1 2 3 4 5; do n2=$((33 + i)); prj "$n2" "${HF[$n2]}" "$(iso_ago 60)" "$PH"; done
+    prj 39 "${HF[39]}" "$(iso_ago 60)" "$PH,pending/review"     # 缺名称的那一项原来是忙碌标签
+    tick
+    local flips=""; for i in 0 1 2 3 4 5; do n2=$((33 + i)); flips+="$(flipped "$n2" pending/agent)"; done
+    chk "补齐后 6 个 PR 确实交回" "$flips" 111111
+    chk "#39 补回的是忙碌标签 → 不发评论、不交回" "$(posted 39)/$(flipped 39 pending/agent)" "0/0"
+    prj 39 "${HF[39]}" "$(iso_ago 60)" "$PH,bug"                # 补回的是无关标签
+    tick
+    chk "#39 补回的是无关标签 → 交回" "$(flipped 39 pending/agent)" 1
+
+    [ "$QUIET" = 1 ] || echo "【18】交回评论刚写入、改标签之前维护者把它改成等复审 → 不改标签、不记已处理；恢复后补改、评论不重发"
+    local H40; H40=$(mkpr 40); main_touch 40
+    set_pulls "$(snap 40 "$H40" main "$PH")"
+    prj 40 "$H40" "$(iso_ago 60)" "$PH,pending/review"; mv "$GD/pr-40.json" "$GD/after-comment-40.json"
+    prj 40 "$H40" "$(iso_ago 60)" "$PH"
+    tick
+    chk "交回评论已发" "$(marker_count 40 "$H40" worker)" 1
+    chk "到达性 · 发评论后又现读了一次" "$(got_pull 40)" 2
+    chk "改标签前核对没过 → 不翻标签" "$(flipped 40 pending/agent)" 0
+    chk "不记为已处理、留着「标签待补」" "$(st 40 acted_head)/$(st 40 flip_pending)" "/$H40"
+    set_pulls "$(snap 40 "$H40" main "$PH,pending/review")"
+    tick; tick
+    chk "一直挂着等复审 → 一直不补、不再判" "$(flipped 40 pending/agent)/$(judged 40)" "0/0"
+    set_pulls "$(snap 40 "$H40" main "$PH")"
+    prj 40 "$H40" "$(iso_ago 60)" "$PH"
+    tick
+    chk "恢复成只挂 pending/human → 补改标签" "$(flipped 40 pending/agent)" 1
+    chk "评论没重发" "$(marker_count 40 "$H40" worker)" 1
+
+    [ "$QUIET" = 1 ] || echo "【19】交回评论已发、加派工标签失败 → 留着「标签待换」，下轮不重判、只补翻，评论不重发"
+    local H41; H41=$(mkpr 41); main_touch 41
+    set_pulls "$(snap 41 "$H41" main "$PH")"; prj 41 "$H41" "$(iso_ago 60)" "$PH"
+    touch "$GD/F_labels_41"; tick; rm -f "$GD/F_labels_41"
+    chk "#41 交回评论已发、确实试过加派工标签" "$(marker_count 41 "$H41" worker)/$(flipped 41 pending/agent)" "1/1"
+    chk "#41 没记已处理、留着「标签待换」" "$(st 41 acted_head)/$(st 41 flip_pending)" "/$H41"
+    tick
+    chk "#41 下轮：不重判，补翻标签，评论不重发、记为已处理" \
+        "$(judged 41)/$(flipped 41 pending/agent)/$(marker_count 41 "$H41" worker)/$(st 41 acted_head)" "0/1/1/$H41"
+
+    [ "$QUIET" = 1 ] || echo "【20】PR 上已有处理过的标记，但现读改投了别的分支 / 读不全 → 不记已处理；恢复后才记"
+    local H44 H45; H44=$(mkpr 44); H45=$(mkpr 45); main_touch 44 45
+    set_pulls "$(snap 44 "$H44" main "$PH")" "$(snap 45 "$H45" main "$PH")"
+    jq -cn --arg m "<!-- cavil-loop:pending-human-conflict head=$H44 mode=remind -->" '[{body:$m}]' > "$GD/comments-44.json"
+    jq -cn --arg m "<!-- cavil-loop:pending-human-conflict head=$H45 mode=worker -->" '[{body:$m}]' > "$GD/comments-45.json"
+    prj 44 "$H44" "$(iso_ago 60)" "$PH" release
+    prj 45 "$H45" "$(iso_ago 60)" "$PH"; jq '.labels += [{}]' "$GD/pr-45.json" > "$GD/x" && mv "$GD/x" "$GD/pr-45.json"
+    tick
+    chk "到达性 · #44 #45 确实现读过" "$(got_pull 44)$(got_pull 45)" 11
+    chk "#44（改投）#45（读不全）都不记已处理" "$(st 44 acted_head)/$(st 45 acted_head)" "/"
+    chk "#44 #45 都不写" "$(( $(posted 44) + $(posted 45) + $(flipped 44 pending/agent) + $(flipped 45 pending/agent) ))" 0
+    prj 44 "$H44" "$(iso_ago 60)" "$PH"; prj 45 "$H45" "$(iso_ago 60)" "$PH"
+    tick
+    chk "恢复后 #44 #45 记为已处理、仍不写" "$(st 44 acted_head)/$(st 45 acted_head)/$(( $(posted 44) + $(posted 45) + $(flipped 44 pending/agent) + $(flipped 45 pending/agent) ))" "$H44/$H45/0"
+
+    [ "$QUIET" = 1 ] || echo "【21】分支名里没有 issue 编号：派工标签只用核对过的那次现读（正文）定，核对到写入之间不再读 GitHub"
+    local H46; H46=$(mkpr 46); main_touch 46
+    set_pulls "$(snap 46 "$H46" main "$PH")"
+    prj 46 "$H46" "$(iso_ago 60)" "$PH"; jq '.head.ref = "topic/x" | .body = "Closes #7"' "$GD/pr-46.json" > "$GD/x" && mv "$GD/x" "$GD/pr-46.json"
+    touch "$GD/F_labels"; tick; rm -f "$GD/F_labels"
+    chk "首次发评论这一轮：没有去 GitHub 读正文" "$(marker_count 46 "$H46" worker)/$(n_calls '^gh pr view')" "1/0"
+    tick
+    chk "跨轮补改这一轮：没有去 GitHub 读正文，标签补上" "$(flipped 46 pending/agent)/$(n_calls '^gh pr view')" "1/0"
+
+    [ "$QUIET" = 1 ] || echo "【22】读不全过了上限后读全了、但发评论失败 → 计数清零；再读不全时从头数（下一轮照常重读）"
+    local H47; H47=$(mkpr 47); main_touch 47
+    set_pulls "$(snap 47 "$H47" main "$PH")"
+    prj 47 "$H47" "$(iso_ago 60)" "$PH"; jq 'del(.updated_at)' "$GD/pr-47.json" > "$GD/x" && mv "$GD/x" "$GD/pr-47.json"
+    tick; tick; tick
+    chk "连续 3 轮读不全 → 进入每 3 轮一次" "$(st 47 miss)/$(st 47 wait)" "3/2"
+    tick; tick
+    prj 47 "$H47" "$(iso_ago 60)" "$PH"; touch "$GD/F_comment"; tick; rm -f "$GD/F_comment"
+    chk "读全了、发评论失败：确实现读过、没发出去、计数清零" "$(got_pull 47)/$(marker_count 47 "$H47" worker)/$(st 47 miss)/$(st 47 wait)" "1/0/0/0"
+    jq 'del(.updated_at)' "$GD/pr-47.json" > "$GD/x" && mv "$GD/x" "$GD/pr-47.json"
+    tick
+    chk "再读不全：下一轮照常重读，从 1 数起" "$(got_pull 47)/$(st 47 miss)/$(st 47 wait)" "1/1/0"
+
+    [ "$QUIET" = 1 ] || echo "【23】发交回评论之前就记下了「标签待换」：评论发完进程就被杀，重启后补翻标签、评论不重发"
+    local H51; H51=$(mkpr 51); main_touch 51
+    set_pulls "$(snap 51 "$H51" main "$PH")"; prj 51 "$H51" "$(iso_ago 60)" "$PH"
+    touch "$GD/SNAP_STATE_AT_COMMENT" "$GD/F_labels"; tick; rm -f "$GD/SNAP_STATE_AT_COMMENT" "$GD/F_labels"
+    chk "#51 发交回评论那一刻，本机已记下「标签待换」和当时的判定依据" \
+        "$(jq -r '.pr_conflict["51"] | "\(.flip_pending // "")|\(.flip_key // "" | split(" ")[0])"' "$GD/state-at-comment.json")" "$H51|main"
+    # 模拟评论发完进程就被杀：状态停在发评论那一刻
+    cp "$GD/state-at-comment.json" "$STATE"
+    tick
+    chk "#51 重启后：补翻标签、评论仍一条、记为已处理" "$(flipped 51 pending/agent)/$(marker_count 51 "$H51" worker)/$(st 51 acted_head)" "1/1/$H51"
+
+    [ "$QUIET" = 1 ] || echo "【24】补翻标签那一步一直读不到 PR → 不当成放弃，按读不全慢速重试；恢复后补翻"
+    local H52 pat2=""; H52=$(mkpr 52); main_touch 52
+    set_pulls "$(snap 52 "$H52" main "$PH")"; prj 52 "$H52" "$(iso_ago 60)" "$PH"
+    touch "$GD/F_labels"; tick; rm -f "$GD/F_labels"
+    chk "#52 评论已发、标签没翻成、留着「标签待换」" "$(marker_count 52 "$H52" worker)/$(st 52 flip_pending)" "1/$H52"
+    touch "$GD/F_pull_52"
+    for i in 1 2 3 4 5 6; do tick; pat2+="$(got_pull 52)"; done
+    chk "#52 读不到 PR：前 3 轮每轮重读，之后每 3 轮一次，从未标成放弃" "$pat2/$(st 52 done)" "111001/"
+    rm -f "$GD/F_pull_52"
+    pat2=""; for i in 1 2 3; do tick; pat2+="$(flipped 52 pending/agent)"; done
+    chk "#52 恢复后到了重读那一轮补翻标签" "$pat2/$(st 52 acted_head)" "001/$H52"
+
+    [ "$QUIET" = 1 ] || echo "【25】决定交回、标签没翻成，之后改投了干净的分支 → 重判、不交回；再改投到另一个冲突的分支 → 确实交回、另发一条写着新分支的评论；改投回原来的冲突分支 → 沿用原评论、不发第二条；不经过干净直接改投另一个冲突分支 → 另发新评论；主干动了仍冲突 / PR 推了新提交 → 照常重判"
+    local H53 H54 H55 H55b H56 H57; H53=$(mkpr 53); H54=$(mkpr 54); H55=$(mkpr 55); H56=$(mkpr 56); H57=$(mkpr 57)
+    main_touch 53 54 55 56 57
+    g push -q "$W/origin.git" "main:refs/heads/hot" 2>/dev/null     # hot = 现在的主干：和这几个 PR 同样冲突
+    set_pulls "$(snap 53 "$H53" main "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55" main "$PH")" \
+        "$(snap 56 "$H56" main "$PH")" "$(snap 57 "$H57" main "$PH")"
+    local x; for x in 53 54 55 56 57; do prj "$x" "$(eval echo "\$H$x")" "$(iso_ago 60)" "$PH"; done
+    touch "$GD/F_labels"; tick; rm -f "$GD/F_labels"
+    chk "#53 #54 #55 交回评论已发、都留着「标签待换」" \
+        "$(marker_count 53 "$H53" worker)$(marker_count 54 "$H54" worker)$(marker_count 55 "$H55" worker)/$(st 53 flip_pending)$(st 54 flip_pending)$(st 55 flip_pending)" "111/$H53$H54$H55"
+    chk "交回评论写着目标分支 main" "$(base_marker 53 "$H53" main)$(base_marker 56 "$H56" main)$(base_marker 57 "$H57" main)" "111"
+    H55b=$(mkpr 55 pr-clean "$("$REAL_GIT" -C "$SEED" rev-parse main)")   # 作者合了主干、推了不冲突的新提交
+    # 同一轮：#56 不经过干净、直接改投另一个冲突的分支 hot；#57 改投干净的 release（取消）
+    set_pulls "$(snap 53 "$H53" release "$PH")" "$(snap 54 "$H54" main "$PH")" "$(snap 55 "$H55b" main "$PH")" \
+        "$(snap 56 "$H56" hot "$PH")" "$(snap 57 "$H57" release "$PH")"
+    prj 53 "$H53" "$(iso_ago 60)" "$PH" release; prj 54 "$H54" "$(iso_ago 60)" "$PH"; prj 55 "$H55b" "$(iso_ago 60)" "$PH"
+    prj 56 "$H56" "$(iso_ago 60)" "$PH" hot; prj 57 "$H57" "$(iso_ago 60)" "$PH" release
+    main_touch 49     # 主干又进了一个不相干的提交：#54 的目标分支提交变了
+    tick
+    chk "#53 按新目标 release 重判过、不翻标签、记为干净、待换记录清掉" \
+        "$(judged 53)/$(labelw 53)/$(st 53 done)/$(st 53 flip_pending)" "1/0/clean/"
+    chk "#54 主干动了：重判过、仍冲突、补翻标签、评论仍一条" "$(judged 54)/$(flipped 54 pending/agent)/$(marker_count 54 "$H54" worker)" "1/1/1"
+    chk "#55 推了新提交：按新提交重判、干净、不翻标签" "$(judged 55)/$(labelw 55)/$(st 55 done)" "1/0/clean"
+    chk "#53 记下「这个提交的交回已取消」" "$(st 53 cancelled)" "$H53"
+    chk "#56 直接改投 hot：写着 main 的评论不沿用，重判、另发一条写着 hot 的评论、翻标签交回" \
+        "$(judged 56)/$(posted 56)/$(base_marker 56 "$H56" hot)/$(flipped 56 pending/agent)/$(st 56 acted_head)" "1/1/1/1/$H56"
+    chk "#57 改投 release：取消" "$(st 57 done)/$(st 57 cancelled)/$(labelw 57)" "clean/$H57/0"
+    # 第三轮：改投到另一个有冲突的分支 hot，PR 提交没变 → 旧评论不算「交回过」，重新判断并确实交回；
+    # 旧评论写的是 main，worker 要拿到的是「合入 hot」
+    # #57 改投回 main：写着 main 的那条评论沿用，不发第二条
+    set_pulls "$(snap 53 "$H53" hot "$PH")" "$(snap 57 "$H57" main "$PH")"
+    prj 53 "$H53" "$(iso_ago 60)" "$PH" hot; prj 57 "$H57" "$(iso_ago 60)" "$PH"
+    tick
+    chk "#57 改投回 main：沿用原评论、不发第二条、翻标签交回、取消记录清掉" \
+        "$(judged 57)/$(posted 57)/$(marker_count 57 "$H57" worker)/$(flipped 57 pending/agent)/$(st 57 cancelled)" "1/0/1/1/"
+    chk "#53 改投到 hot：重判过、仍冲突、确实翻标签交回" "$(judged 53)/$(flipped 53 pending/agent)/$(st 53 acted_head)" "1/1/$H53"
+    chk "#53 另发一条写着 hot 的交回评论、取消记录清掉" \
+        "$(posted 53)/$(base_marker 53 "$H53" hot)/$(last_comment_says 53 '把 `hot` 合进本分支')/$(st 53 cancelled)" "1/1/1/"
+
+    [ "$QUIET" = 1 ] || echo "【26】来回改投：main 上交回没成 → 改投 hot 交回又没成 → 改投回 main 才成：最新一条评论必须写 main"
+    local H58; H58=$(mkpr 58); main_touch 58
+    g push -q -f "$W/origin.git" "main:refs/heads/hot" 2>/dev/null
+    set_pulls "$(snap 58 "$H58" main "$PH")"; prj 58 "$H58" "$(iso_ago 60)" "$PH"
+    touch "$GD/F_labels_58"; tick
+    chk "#58 第一轮：写着 main 的评论、标签没换成" "$(base_marker 58 "$H58" main)/$(st 58 acted_head)/$(st 58 flip_pending)" "1//$H58"
+    set_pulls "$(snap 58 "$H58" hot "$PH")"; prj 58 "$H58" "$(iso_ago 60)" "$PH" hot
+    tick
+    chk "#58 第二轮改投 hot：另发写着 hot 的评论、标签仍没换成" "$(posted 58)/$(base_marker 58 "$H58" hot)/$(st 58 flip_pending)/$(st 58 acted_head)" "1/1/$H58/"
+    rm -f "$GD/F_labels_58"
+    set_pulls "$(snap 58 "$H58" main "$PH")"; prj 58 "$H58" "$(iso_ago 60)" "$PH"
+    tick
+    chk "#58 第三轮切回 main：最近一条写的是 hot，另发写着 main 的评论再换标签" \
+        "$(posted 58)/$(base_marker 58 "$H58" main)/$(last_comment_says 58 "base=main -->")/$(flipped 58 pending/agent)/$(st 58 acted_head)" "1/2/1/1/$H58"
+    tick
+    chk "#58 已交回：下一轮不再发评论、不再换标签" "$(posted 58)/$(labelw 58)" "0/0"
 
     [ "$QUIET" = 1 ] || echo "【13】主 checkout 不受影响：工作区、分支、引用都没动"
     chk "工作区干净" "$("$REAL_GIT" -C "$W/project" status --porcelain | wc -l)" 0
