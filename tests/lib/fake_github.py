@@ -9,8 +9,9 @@ Invoked as `gh` (via a tiny wrapper on PATH). State lives in $FAKE_GH_DIR:
   comments.json   {"<n>": [ {id, body, user:{login}, created_at} ]}
   now             （可选）写了就是 daemon 写入的时间（评论 / 事件 / 更新时间），不写用真实时间
   perms.json      {"<login>": "admin|write|read|none"}
-  files.json      {"<pr>": [ {filename, previous_filename?} ]}   PR 详情的 changed_files 默认按它算（items 里可另写，
-                  "__missing__" = 缺这个字段）；raw_pulls_<n>_files 文件 = 原样当作文件列表的响应（GitHub#337）
+  files.json      {"<pr>": [ {filename, previous_filename?, status?} ]}   PR 详情的 changed_files 默认按它算（items 里可另写，
+                  "__missing__" = 缺这个字段）；raw_pulls_<n>_files 文件 = 原样当作文件列表的响应（GitHub#337）。
+                  没写 status 的记录照真实 GitHub 补上（有旧路径 renamed，没有 modified）；要测缺 status 用 raw_ 文件
   checks.json     {"<sha>": {"check_runs": [...], "statuses": [...]}}
   trees.json      {"<sha>": {"<path>": <bytes> | <tree entry without name>}}  GraphQL `cavilLessons` (GitHub#811): each
                   `d<i>: object(expression: "<sha>:<dir>")` gets the entries listed under that dir (a number = a regular
@@ -699,7 +700,11 @@ if method == "GET":
         if os.path.exists(p("raw_" + key)):
             sys.stdout.write(open(p("raw_" + key)).read())
             sys.exit(0)
-        emit(load("files.json", {}).get(parts[1], [{"filename": "scripts/x.sh"}]), pages=True)
+        _fs = load("files.json", {}).get(parts[1], [{"filename": "scripts/x.sh"}])
+        # 真实 GitHub 每条都带 status（GitHub#849）：夹具省略时照它补，记录本身不改
+        _fs = [dict(r, status=("renamed" if r.get("previous_filename") else "modified"))
+               if isinstance(r, dict) and "status" not in r else r for r in _fs]
+        emit(_fs, pages=True)
     if len(parts) == 3 and parts[0] == "pulls" and parts[2] in ("comments", "reviews"):
         # GitHub#391：review_comments.json（行内评论）/ reviews.json，{"<pr>": [...]}；没有 = 空
         emit(load(("review_comments" if parts[2] == "comments" else "reviews") + ".json", {}).get(parts[1], []), pages=True)

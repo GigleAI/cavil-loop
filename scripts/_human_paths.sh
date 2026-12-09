@@ -113,14 +113,18 @@ AUTOPILOT_PATHS_JQ='
                else true end);
     # files_ok：GitHub 改动文件列表（按页的数组）形状对：每页都是数组、每项都是带非空文件名的对象、旧路径有就是字符串。
     # 合并检查的每一步（认归档候选、核对归档、没配清单的 .github/ 筛选、配了清单的命中计算）都先过它，坏页绝不跳过
-    # 每一项另外过 rec_complete（下面），缺的旧路径怎么处理看新路径（rec_blocks_unread）
+    # 每一项另外过 rec_complete（下面）：不完整的记录一律算读不全
     def files_ok: type == "array" and all(.[]; type == "array")
         and all(.[][]; type == "object" and (.filename | type) == "string" and .filename != ""
                         and ((has("status") | not) or (.status | type) == "string"));
-    # rec_complete：这条记录的旧路径读得全。旧路径字段有就必须是非空字符串（null、false、数字、空串都不算）；改动类型是
-    #   renamed / copied 的必须带旧路径。GitHub 对别的改动不给旧路径字段，没有它就是「没有旧路径」
+    # rec_complete：这条记录说得清有没有旧路径。旧路径字段有就必须是非空字符串（null、false、数字、空串都不算）；改动
+    #   类型是 renamed / copied 的必须带旧路径；改动类型和旧路径都没有的，分不清是普通改动还是缺了旧路径的改名，也不算
+    #   完整。GitHub 对别的改动不给旧路径字段，有改动类型、没有这个字段就是「没有旧路径」。
+    #   不完整的记录不管新路径受不受控，一律算读不全：重试，连续读不到到上限才交人（交人说明不带授权段）——维护者在
+    #   PR #855 复审第 6 轮选的 A；否则只认新路径会生成、接受只覆盖新路径的授权
     def rec_complete: ((has("previous_filename") | not)
                        or ((.previous_filename | type) == "string" and .previous_filename != ""))
+        and (has("status") or has("previous_filename"))
         and ((((.status == "renamed") or (.status == "copied")) | not) or has("previous_filename"));
     def rules($spec; $def):
         ([$spec | splits("[,\\s]+") | select(. != "")]
@@ -134,9 +138,7 @@ AUTOPILOT_PATHS_JQ='
     def rec_paths: [.filename, (.previous_filename // empty) | select(type == "string" and . != "")];
     def rec_exempt($ex): $ex == "on" and (rec_paths | all(is_test));
     def rec_hits($res): [rec_paths[] | select(. as $f | any($res[]; . as $re | $f | test($re)))];
-    #   rec_blocks_unread  旧路径读不全（rec_complete 不成立）而新路径又不命中：旧路径可能正是要拦的文件，只能算读不全。
-    #                      新路径已经命中的照常交人（结论不会因为缺旧路径变松）
-    def rec_blocks_unread($res): (rec_complete | not) and (rec_hits($res) | length) == 0;
+
     #   rec_lessons    这条是「只改了在用的复盘经验文件的内容」（GitHub#811）：$l 是派工读取规则在 PR 最新提交上
     #                  选中的那一份（空串 = 没有选中的），改动类型必须正好是 modified、没有旧路径——新建、删除、改名、
     #                  复制都会改变派工读哪一份，照常拿去比清单

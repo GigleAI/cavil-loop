@@ -537,11 +537,29 @@ badprev off "旧路径缺失" 'del(.previous_filename)'
 badprev off "旧路径是 false" '.previous_filename = false'
 badprev off "旧路径是空串" '.previous_filename = ""'
 badprev list "旧路径缺失" 'del(.previous_filename)'
-# 新路径本身就受控：缺旧路径也照常直接交人（结论不会因为缺旧路径变松，也不多等一轮）
-fresh; g mv README.md .github/readme.md; pr_to "$(commit 挪进 .github)"
-files "$(jq -c '.["8"] | map(del(.previous_filename))' "$GD/files.json")"
+# 新路径本身就受控、旧路径缺了：也先重试，连续读不到到上限才交人，交人说明不带授权段——不会生成或接受只覆盖新路径的
+# 授权（PR #855 复审第 6 轮，维护者选 A）
+for mode in off list; do
+    if [ "$mode" = list ]; then fresh "$ON" 'AUTOPILOT_UNKNOWN_MAX=2'; else fresh 'AUTOPILOT_UNKNOWN_MAX=2'; fi
+    g mv .github/workflows/ci.yml .github/ci2.yml; pr_to "$(commit 在 .github 里挪)"
+    good=$(jq -c '.["8"]' "$GD/files.json")
+    files "$(printf '%s' "$good" | jq -c 'map(del(.previous_filename))')"
+    tick
+    chk "$mode 新旧路径都在 .github/、缺旧路径 → 先不交人：零写入、读不到计数 1" "$(writes)/$(unknown_n)/$(n_handovers)" "0/1/0"
+    tick
+    chk "$mode 连续读不到到上限 → 交人，原因是连续读不到，没有授权段" \
+        "$(handed)/$(comments_with '连续 2 轮读不到')/$(n_offers)" "yes/no/false/1/0"
+    files "$good"; T=$((T + 5)); requeue "$T"; tick
+    chk "$mode 资料补全、重新入队 → 再交人，授权段列出新旧两个路径" \
+        "$(handed)/$(offer_files)" "yes/no/false/$(enc .github/ci2.yml),$(enc .github/workflows/ci.yml)"
+done
+# 改动类型和旧路径都没有（只能原样交出这种记录）：分不清是普通改动还是缺旧路径的改名 → 读不全
+fresh; put README.md "hi 2"; pr_to "$(commit 改说明)"
+printf '[[{"filename":"README.md"}]]' > "$GD/raw_pulls_8_files"
 tick
-chk "off 新路径在 .github/ 下、缺旧路径 → 照常交人、读不到计数 0" "$(handed)/$(unknown_n)" "yes/no/false/0"
+chk "off 记录缺改动类型又缺旧路径 → 不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+rm -f "$GD/raw_pulls_8_files"; tick
+chk "off 恢复完整记录 → 照常合并" "$(merged)" true
 fresh; put README.md "hi 2"; pr_to "$(commit 只改说明)"
 tick
 chk "off 完整列表、没碰需人过目的文件 → 照常合并（正向对照）" "$(merged)/$(n_handovers)" "true/0"

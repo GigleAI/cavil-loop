@@ -6793,8 +6793,7 @@ autopilot_files_verdict() {   # <PR> <PR JSON>
     AP_PATHS_FILES="$files"
     # 一共三步，每一步都分清「成功」和「失败」，失败一律是 unknown（不合并、不交人、照读不到计数）：
     #   ⓪ 文件列表形状（files_ok：每页都是数组、每项都是带文件名的对象）不对 → unknown；之后每一步都用这份核过的列表，
-    #     坏页、坏项绝不跳过。改名 / 复制记录缺旧路径（或旧路径写法不对）而新路径不在 .github/ 下（rec_blocks_unread）
-    #     → unknown：旧路径可能正是 .github/ 下的文件
+    #     坏页、坏项绝不跳过。有记录说不清旧路径（rec_complete 不成立）→ unknown，不管新路径在不在 .github/ 下
     #   ① 候选识别（autopilot_history_check）跑不成 → unknown
     #   ② 归档核对：核对不了只是不放行（照旧受控），不会让结果更松
     #   ③ 碰到的文件：一次算出排序去重的名单，跑失败或结果不是字符串数组 → unknown；成功且为空才算没碰
@@ -6805,7 +6804,7 @@ autopilot_files_verdict() {   # <PR> <PR JSON>
     [ "$AP_HIST_CHECK" = ok ] || return 0
     local det
     if ! det=$(printf '%s' "$files" | jq -c --slurpfile h <(printf '%s' "$AP_HIST_OK") "$AUTOPILOT_PATHS_JQ"'
-            if any(.[][]; rec_blocks_unread(["^\\.github/"])) then error("incomplete") else . end
+            if any(.[][]; rec_complete | not) then error("incomplete") else . end
             | [ .[][] | select(rec_history($h[0]) | not) | rec_paths[] | select(startswith(".github/")) ] | unique' 2>/dev/null) \
        || ! printf '%s' "$det" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
         return 0
@@ -6902,8 +6901,8 @@ autopilot_paths_verdict() {   # <PR> <PR JSON>
           elif ([.[][]] | length) != $n then "unread\t列表有 \([.[][]] | length) 个文件，PR 自报 \($n) 个"
           elif $ex == "on" and any(.[][]; (.filename | is_test) and (test_rec_ok | not))
           then "unread\t测试文件的改动记录不完整（改动类型不认识，或改名缺旧路径）"
-          elif (rules($spec; $def) | map(.re)) as $res | any(.[][]; rec_blocks_unread($res))
-          then "unread\t改名 / 复制记录缺旧路径（或旧路径写法不对），新路径又不在清单里"
+          elif any(.[][]; rec_complete | not)
+          then "unread\t有改动记录说不清旧路径（改名 / 复制缺旧路径、旧路径写法不对，或改动类型和旧路径都没有）"
           else (rules($spec; $def) | map(.re)) as $res
             | ([ .[][] | select((rec_exempt($ex) or rec_lessons($lessons) or rec_history($hist[0])) | not) | rec_hits($res)[] ] | unique) as $hits
             | if ($hits | length) > 0 then "hit\t\($hits | tojson)" else "ok\t" end
