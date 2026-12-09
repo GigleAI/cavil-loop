@@ -36,7 +36,10 @@ permission 403, F403rl_<key>: a rate-limit 403 — GitHub#243) (key = path with
 F_post_comment / F_post_labels / F_delete_labels make those writes fail (F_post_comment_lost: the comment
 is created but the call reports failure; hook_POST_issues_<n>_comments_<k> / hook_after_POST_issues_<n>_comments_<k>
 run right before / after the k-th comment on item n — GitHub#382; Flost_post_labels / Flost_delete_labels: the
-label write takes effect and the caller still gets a failure — GitHub#341); F_post_label_<name> fails
+label write takes effect and the caller still gets a failure — GitHub#341; Fnostatus_post_labels: the same with a
+connection error and no HTTP status — GitHub#854; F504msg_post_labels: nothing added, a 504 whose message mentions
+"HTTP 404"; hook_fail_<key> runs right before an injected F403rl_<key> write refusal; `-i` prints the status line
+first on stdout, for errors too); F_post_label_<name> fails
 adding just that label, F_post_label_noop_<name> answers success without adding it; F_user fails `gh api user`.
 tokens.log records the GH_TOKEN each call ran with.
 CI 失败报告（GitHub#345）用到的几样，只在对应文件 / 请求出现时才起作用：
@@ -134,6 +137,13 @@ with open(p("tokens.log"), "a") as f:
 
 
 def fail(msg, code=1):
+    # -i / --include（GitHub#854）：和真 gh 一样，错误回复的状态行也印在 stdout 第一行。状态码取自错误文本末尾的
+    # 「(HTTP NNN)」或开头的「HTTP NNN:」；连接错误一类没有状态码的不印
+    if globals().get("include"):
+        import re as _re
+        m = _re.search(r"\(HTTP (\d{3})\)\s*$", msg) or _re.match(r"HTTP (\d{3})\b", msg)
+        if m:
+            sys.stdout.write("HTTP/2.0 %s Injected\n\n" % m.group(1))
     sys.stderr.write(msg + "\n")
     sys.exit(code)
 
@@ -202,6 +212,7 @@ if not argv or argv[0] != "api":
     sys.exit(0)
 
 method, jqexpr, paginate, slurp, path = "GET", None, False, False, None
+include = False
 fields = {}
 labels_add = []
 i = 1
@@ -215,6 +226,8 @@ while i < len(argv):
         paginate = True; i += 1; continue
     if a == "--slurp":
         slurp = True; i += 1; continue
+    if a in ("-i", "--include"):
+        include = True; i += 1; continue
     if a == "--input":   # 真 gh：--input 文件 = 请求体（GitHub#610 往返记录按文件传正文）
         with open(argv[i + 1], encoding="utf-8") as fh:
             fields.update(json.load(fh))
@@ -359,6 +372,8 @@ def emit(data, pages=False):
     if pages and slurp:
         data = [data]
     txt = json.dumps(data)
+    if include:
+        sys.stdout.write("HTTP/2.0 200 OK\n\n")
     if jqexpr:
         r = subprocess.run(["jq", "-r", jqexpr], input=txt, capture_output=True, text=True)
         sys.stdout.write(r.stdout)
@@ -726,6 +741,9 @@ if method == "GET":
 if method != "GET":
     _wkey = method + "_" + ("_".join(key.split("_")[:3]) if method == "DELETE" and len(parts) == 4 else key)
     if os.path.exists(p("F403rl_" + _wkey)):
+        # hook_fail_<key>：这次注入的拒绝发出之前运行（GitHub#854：让紧接着的读回变得不完整）
+        if os.path.exists(p("hook_fail_" + _wkey)):
+            subprocess.run(["bash", p("hook_fail_" + _wkey)], check=False, stdin=subprocess.DEVNULL, timeout=30)
         fail("gh: You have exceeded a secondary rate limit. (HTTP 403)")
     if os.path.exists(p("F_" + _wkey)):
         fail("HTTP 500: injected write failure (" + _wkey + ")")
@@ -866,6 +884,9 @@ if method == "PATCH" and len(parts) == 3 and parts[0] == "issues" and parts[1] =
 if method == "POST" and len(parts) == 3 and parts[0] == "issues" and parts[2] == "labels":
     if os.path.exists(p("F_post_labels")):
         fail("HTTP 500: injected label failure")
+    # F504msg_post_labels：没加上，回 504，错误正文里却提到 HTTP 404（GitHub#854：只能按状态行判断）
+    if os.path.exists(p("F504msg_post_labels")):
+        fail("gh: upstream described HTTP 404 (HTTP 504)")
     cur = labels.setdefault(parts[1], [])
     for l in labels_add:
         # F_post_label_<标签> 只让加这一个标签失败；F_post_label_noop_<标签> 返回成功却没加上（GitHub#190）
@@ -887,6 +908,9 @@ if method == "POST" and len(parts) == 3 and parts[0] == "issues" and parts[2] ==
         cur = load("labels.json", {}).get(parts[1], [])
     if os.path.exists(p("Flost_post_labels")):
         fail("HTTP 502: injected lost response (labels were added)")
+    # Fnostatus_post_labels：已经加上了、调用方却只拿到连接错误，没有状态码（GitHub#854）
+    if os.path.exists(p("Fnostatus_post_labels")):
+        fail("error connecting to api.github.com: context deadline exceeded")
     emit([{"name": l} for l in cur])
 
 if method == "DELETE" and len(parts) == 4 and parts[0] == "issues" and parts[2] == "labels":

@@ -549,7 +549,7 @@ ready "Closes #7
 $SUMMARY"
 tick
 chk "合并了、交接没记「合并即关」" "$(merged 8)/$(handoff 8)" "1/none"
-chk "issue 开着、pending/human、摘 pending/PR" "$(issue_state 7)/$(labels_of 7)" "open/autopilot,pending/human"
+chk "issue 开着、pending/human + Done、摘 pending/PR" "$(issue_state 7)/$(labels_of 7)" "open/Done,autopilot,pending/human"
 chk "说明是「满意就关闭」那一版" "$(comments_with 7 '要人做的：看过之后满意就关闭本 issue')" 1
 
 section "【7b】老的 Refs 交接：发说明之后读到的 issue 状态词不认识 → 这一轮零标签写入、留在重试里；下一轮恢复就收尾"
@@ -569,8 +569,8 @@ chk "第 1 轮：说明发了、issue 零标签写入、交接还在重试里" \
 chk "  → 到达性：不认识的状态词确实读到过" "$(grep -c '状态异常' "$W/state/poll.log" | awk '{print ($1>0)?"seen":"no"}')" "seen"
 rm -f "$GD/jq_issues_7"
 tick
-chk "第 2 轮：issue 开着、pending/human、pending/PR 摘掉，交接完成、说明没重发" \
-    "$(label_writes 7)/$(labels_of 7)/$(handoff 8)/$(mqueued 7)/$(comments_with 7 'autopilot-merged pr=8 ')" "2/autopilot,pending/human/none/false/1"
+chk "第 2 轮：issue 开着、pending/human + Done（一个请求）、pending/PR 摘掉，交接完成、说明没重发" \
+    "$(label_writes 7)/$(labels_of 7)/$(handoff 8)/$(mqueued 7)/$(comments_with 7 'autopilot-merged pr=8 ')" "2/Done,autopilot,pending/human/none/false/1"
 
 section "【7c】交接记录是哪一种：缺 closes / false → 老交接；true → 合并即关；形状不对 / 读不出 → 判不了"
 fresh
@@ -616,8 +616,8 @@ if ! compat_skip "直接关闭的清扫与改动前" "$SANDBOX/old" "$REPO_DIR" 
     chk "两轮里 #32 的写请求、最终标签、评论逐字一致" "$([ "$old_out" = "$new_out" ] && echo same || diff <(echo "$old_out") <(echo "$new_out") | head -8 | tr '\n' ' ')" same
 fi
 same_scene; tick; tick
-chk "到达性 · Refs 写法照旧：合并、issue 开着、pending/human" "$(merged 8)/$(issue_state 7)/$(labels_of 7)" "0/open/autopilot,pending/human"
-chk "到达性 · 非托管 PR 的 issue → pending/human，并有一条清单评论" "$(labels_of 30)/$(comments_with 30 'cavil-loop:merge-followup target=30 ')" "pending/human/1"
+chk "到达性 · Refs 写法照旧：合并、issue 开着、pending/human + Done" "$(merged 8)/$(issue_state 7)/$(labels_of 7)" "0/open/Done,autopilot,pending/human"
+chk "到达性 · 非托管 PR 的 issue → pending/human + Done，并有一条清单评论" "$(labels_of 30)/$(comments_with 30 'cavil-loop:merge-followup target=30 ')" "Done,pending/human/1"
 chk "到达性 · 直接关闭的 issue → Done、pending/human 摘掉" "$(labels_of 32)" "Done,bug"
 chk "到达性 · Refs 写法的 PR 确实合并过（第 1 轮）" "$(comments_with 7 'autopilot-merged pr=8 ')" 1
 

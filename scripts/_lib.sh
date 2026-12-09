@@ -604,6 +604,10 @@ dispatch_claim() {   # <编号>
     pre="$DISPATCH_PRE_DOC"
     add=$(printf '%s' "$pre" | jq -c --arg d "$LABEL_AGENT_DOING" 'if (.labels | index($d)) then [] else [$d] end')
     rm=$(dispatch_clear_labels | jq -R . | jq -cs --argjson pre "$pre" '[.[] | select(. as $l | $pre.labels | index($l))]')
+    # 打开的 issue 上的 Done 一起摘（GitHub#854）：合并后交接给开着的 issue 打了 Done，人要返工、打派工标签时，新一轮
+    # 不该还挂着「已完成」。只对 issue：PR 上的 Done 不动。复原照现有规则加回
+    rm=$(printf '%s' "$rm" | jq -c --argjson pre "$pre" --arg D "$LABEL_DONE" \
+        'if ($pre.pr | not) and $pre.state == "open" and ($pre.labels | index($D)) != null and (index($D) == null) then . + [$D] else . end')
     STUCK_RELEASE_FLIP_OK=1
     rc=0; dispatch_label_steps "$num" "$pre" "$add" "$rm" "认领" || rc=$?
     STUCK_RELEASE_FLIP_OK=""
@@ -7640,7 +7644,9 @@ autopilot_merged_desc() {   # <PR> <短提交号> <目标分支> <授权在哪�
 }
 
 # 合并后 issue 的标签收敛（GitHub#233；GitHub#656 起合并后的交接 mf_target_tick 对每个 issue 目标都用它，交接记录带 mf: true）。
-# 目标：issue 上有合并说明；issue 仍打开 → 翻 pending/human、摘 pending/PR，留给人验收、关闭；人先关了 → 打 Done。
+# 目标：issue 上有合并说明；issue 仍打开 → 一个请求挂 pending/human + 打 Done（GitHub#854，autopilot_handoff_add_pair）、
+# 摘 pending/PR，留给人验收、关闭；人先关了 → 打 Done。结果另放在 AH_RESULT：finished（收齐）/ yielded（让位停手，
+# 合并后 issue 仍开着的交接）/ superseded（其他交接的新一轮）；调用方只在 finished 时把提醒记成 daemon 挂的。
 # 但人可能已经接着动了：issue 上挂着派工 / 进行中 / 复审 / 等前置 / 等人 等任何流程标签，说明新一轮已经开始
 # 或已交人——这时一个标签都不动，只补说明（还没发的话），这条交接作废。
 # 判定只有一个（autopilot_handoff_judge），每次写标签之前都现读重判一次，结论和依据（状态 + 标签集合 + 本机
@@ -7675,8 +7681,9 @@ autopilot_handoff_mode() {   # <PR>
     case "$out" in closes|refs) printf '%s\n' "$out" ;; *) printf 'unknown\n' ;; esac
 }
 
-autopilot_merged_handoff_run() {   # <issue> <PR>
-    local issue="$1" pr="$2" sf="${STATE_FILE:-$STATE_DIR/state.json}" body comments me v id
+autopilot_merged_handoff_run() {   # <issue> <PR> [<这次交接对应的已合并 PR 集合，JSON 数组>]
+    local issue="$1" pr="$2" key="${3:-}" sf="${STATE_FILE:-$STATE_DIR/state.json}" body comments me v id iw=no r
+    AH_RESULT=""
     # 1. 合并说明：还没确认发出去就先查有没有（按标记），没有再发。说明在任何结论下都要有，所以先做
     if [ "$(autopilot_state_get "$sf" '.handoff[$p].commented // false' --arg p "$pr")" != true ]; then
         me=$(write_identity_login)
@@ -7700,9 +7707,29 @@ autopilot_merged_handoff_run() {   # <issue> <PR>
         fi
         autopilot_state_set "$sf" '.handoff[$p].commented = true' --arg p "$pr" || true
     fi
+    # 1b. 合并后 issue 仍开着的交接（GitHub#854）：加标签的请求由长期记录管着（autopilot_handoff_add_pair 上方的说明）。
+    #     同一批已合并 PR 的交接重来时（PR 自己的标签收尾失败、进程退出、收敛记录没写成）先看这份记录：
+    #     已有结果就不再碰 issue 的标签；上次的请求结果没处理完 = 结果不明，让位
+    [ -n "$key" ] && [ "$(autopilot_handoff_mode "$pr")" = refs ] && iw=yes
+    if [ "$iw" = yes ]; then
+        r=$(mf_iw_get "$issue" "$key") || { log "  ⚠️ 托管合并交接：issue #$issue 的加标签记录读不出，本轮不写"; return 1; }
+        case "$(printf '%s' "$r" | jq -r '.outcome')" in
+            finished|yielded)
+                AH_RESULT=$(printf '%s' "$r" | jq -r '.outcome')
+                autopilot_state_set "$sf" 'del(.handoff[$p])' --arg p "$pr" || true
+                log "  托管合并交接：issue #$issue 这次交接已有结果（${AH_RESULT}），不再动它的标签"
+                return 0 ;;
+        esac
+        if [ "$(printf '%s' "$r" | jq -r '.inflight')" = true ]; then
+            autopilot_handoff_yield "$issue" "$pr" "$key" "" "上一次加标签的请求结果没处理完（中途退出或回复丢失），可能已经写上" \
+                || { [ $? = 2 ] && return 0; return 1; }
+            return 1
+        fi
+    fi
     # 2. 一次只写一个标签：每一步都现读判定两次（结论、依据、下一步都不变才写），写完回到循环开头重新判。
-    #    这样加完 Done / pending/human 之后、摘下一个标签之前，有人重开 issue、新一轮开工，下一圈就停手
-    local step=0 kind lab next expect="" prev_ev=""
+    #    这样加完 Done / pending/human 之后、摘下一个标签之前，有人重开 issue、新一轮开工，下一圈就停手。
+    #    例外是合并后 issue 仍开着时的提醒 + Done（pair），一个请求写两个（GitHub#854）
+    local step=0 kind lab next expect="" prev_ev="" prc
     while [ "$step" -lt 12 ]; do
         step=$((step + 1))
         autopilot_handoff_judge "$issue" "$pr"
@@ -7715,11 +7742,21 @@ autopilot_merged_handoff_run() {   # <issue> <PR>
         case "$v" in
             unknown) log "  ⚠️ 托管合并交接：${AH_REASON}，下轮再试"; return 1 ;;
             finished)
+                if [ "$iw" = yes ]; then
+                    mf_iw_set "$issue" "$key" '{outcome: "finished", inflight: false}' || return 1
+                fi
                 autopilot_state_set "$sf" 'del(.handoff[$p])' --arg p "$pr" || true
-                log "  PR #$pr → Done；托管 issue #$issue 交接完成（$( if [ "$AH_STATE" = closed ] && [ -n "$AH_CMP" ]; then echo "随合并关闭 → $LABEL_DONE + $LABEL_PENDING_HUMAN"; elif [ "$AH_STATE" = closed ]; then echo "已关闭 → $LABEL_DONE"; else echo "留给人验收 → $LABEL_PENDING_HUMAN"; fi)）"
+                AH_RESULT=finished
+                log "  PR #$pr → Done；托管 issue #$issue 交接完成（$( if [ "$AH_STATE" = closed ] && [ -n "$AH_CMP" ]; then echo "随合并关闭 → $LABEL_DONE + $LABEL_PENDING_HUMAN"; elif [ "$AH_STATE" = closed ]; then echo "已关闭 → $LABEL_DONE"; elif [ "$iw" = yes ]; then echo "留给人验收 → $LABEL_PENDING_HUMAN + $LABEL_DONE"; else echo "留给人验收 → $LABEL_PENDING_HUMAN"; fi)）"
                 return 0 ;;
             superseded)
+                if [ "$iw" = yes ]; then
+                    autopilot_handoff_yield "$issue" "$pr" "$key" "" "已经挂着 ${AH_REASON}（新一轮已开始或已交人）" \
+                        || { [ $? = 2 ] && return 0; return 1; }
+                    return 1
+                fi
                 autopilot_state_set "$sf" 'del(.handoff[$p])' --arg p "$pr" || true
+                AH_RESULT=superseded
                 log "  托管 PR #$pr 已合并；issue #$issue 已经挂着 ${AH_REASON}（新一轮已开始或已交人）→ 标签不动"
                 return 0 ;;
         esac
@@ -7737,6 +7774,15 @@ autopilot_merged_handoff_run() {   # <issue> <PR>
                 # 记下「这个 pending/human 是 daemon 自己加的」：下一圈重判认得出它不是人的新动作
                 [ "$lab" != "$LABEL_PENDING_HUMAN" ] || autopilot_state_set "$sf" '.handoff[$p].human_added = true' --arg p "$pr" || true ;;
             del) autopilot_handoff_converge "$issue" "" "$lab" || return 1 ;;
+            pair)
+                # 只在有长期记录可管的交接里写（GitHub#854）；没有记录可管就不写，下轮再判
+                [ "$iw" = yes ] || { log "  ⚠️ 托管合并交接：issue #$issue 没有可用的加标签记录（交接记录读不出或缺这次交接的 PR 集合），不加标签"; return 1; }
+                prc=0; autopilot_handoff_add_pair "$issue" "$pr" "$key" || prc=$?
+                case "$prc" in
+                    0) ;;
+                    2) return 0 ;;
+                    *) return 1 ;;
+                esac ;;
             *) log "  ⚠️ 托管合并交接：issue #$issue 下一步读不懂（${AH_NEXT}）"; return 1 ;;
         esac
         if [ -n "$AH_CMP" ]; then
@@ -7748,19 +7794,136 @@ autopilot_merged_handoff_run() {   # <issue> <PR>
     return 1
 }
 
+# ── 合并后 issue 仍开着：一个请求写提醒 + Done（GitHub#854，方案第 10 版） ──
+# 加标签的请求只由一份长期记录管：.merge_followup.targets[N].issue_write（_merge_followup.sh 的 mf_iw_get / mf_iw_set），
+#   prs       这次交接对应的已合并 PR 集合；变了（新的 PR 合并到这个 issue）= 新一次交接，记录从头来
+#   attempts  已发出的请求次数：最多 2 = 首次 + 维护者选定的一次重试
+#   inflight  已发出、结果还没处理完；下一轮看到它仍为真 = 结果不明（中途退出、回复丢失）→ 让位
+#   outcome   "" | rejected（明确被拒、读回两个都不在）| written（两个都在、等摘 pending/PR）| finished | yielded
+#   residual  让位时 issue 上还挂着的流程标签，供排查
+# 能证明「这次请求没有执行」的只有一种：响应自己的状态行是 4xx，紧接着读回（状态认得、每个标签都有名字）两个标签都不在。
+# 其余一律按可能已写：5xx、超时、连接断开、拿不到状态码、读回失败或不完整、中途退出。可能已写时不再发，维护者摘掉的提醒不会被挂回去。
+# 临时交接记录只留现有的 human_added（读回两个都在之后写），供摘 pending/PR 前判断提醒是不是本次挂的，不授权任何加标签请求。
+# 返回 0 = 两个都已写上并读回确认；2 = 让位停手（已记进长期记录）；1 = 本轮不记完成，下一轮再判
+autopilot_handoff_add_pair() {   # <issue> <PR> <这次交接对应的已合并 PR 集合>
+    local issue="$1" pr="$2" key="$3" sf="${STATE_FILE:-$STATE_DIR/state.json}" r a o rc=0 out cls got
+    r=$(mf_iw_get "$issue" "$key") || { log "  ⚠️ 托管合并交接：issue #$issue 的加标签记录读不出，本轮不写"; return 1; }
+    a=$(printf '%s' "$r" | jq -r '.attempts'); o=$(printf '%s' "$r" | jq -r '.outcome')
+    if [ "$(printf '%s' "$r" | jq -r '.inflight')" = true ]; then
+        autopilot_handoff_yield "$issue" "$pr" "$key" "" "上一次加标签的请求结果没处理完，可能已经写上" || return $?; return 2
+    fi
+    case "$o" in
+        written) autopilot_handoff_yield "$issue" "$pr" "$key" "" "标签已经写上过，但认不出提醒是不是本次挂的" || return $?; return 2 ;;
+        finished|yielded) autopilot_handoff_yield "$issue" "$pr" "$key" "" "这次交接已有结果（${o}）" || return $?; return 2 ;;
+    esac
+    if [ "$a" -ge 2 ] || { [ "$a" -ge 1 ] && [ "$o" != rejected ]; }; then
+        autopilot_handoff_yield "$issue" "$pr" "$key" "" "加标签的请求已发过 ${a} 次，不再发" || return $?; return 2
+    fi
+    # 发之前先把次数和「进行中」落盘：落不下就不发
+    mf_iw_set "$issue" "$key" '{attempts: ((.attempts // 0) + 1), inflight: true, outcome: ""}' \
+        || { log "  ⚠️ 托管合并交接：issue #$issue 的加标签记录写不进去，本轮不发请求"; return 1; }
+    a=$((a + 1))
+    # 是不是「明确被拒」只看响应自己的状态行（-i 把它印在 stdout 第一行），不在错误文本里搜：504 的错误正文里提到
+    # 「HTTP 404」不能当成拒绝（PR #865 复审第 1 轮）。gh 退出码 0 就是 2xx
+    local ef code
+    ef=$(mktemp 2>/dev/null) || ef=/dev/null
+    out=$(gh_write api -X POST "repos/$REPO/issues/$issue/labels" -i -f "labels[]=$LABEL_PENDING_HUMAN" -f "labels[]=$LABEL_DONE" 2>"$ef") || rc=$?
+    code=$(printf '%s\n' "$out" | head -n 1 | tr -d '\r' | sed -nE 's#^HTTP/[0-9.]+ ([0-9]{3})( .*)?$#\1#p')
+    if [ "$rc" = 0 ]; then cls=ok
+    else
+        case "$code" in
+            4[0-9][0-9]) cls=rejected ;;
+            5[0-9][0-9]) cls=server ;;
+            *) cls=unknown ;;
+        esac
+    fi
+    [ "$cls" = ok ] || log "  托管合并交接：issue #$issue 加 $LABEL_PENDING_HUMAN + $LABEL_DONE 的请求（第 ${a} 次）没成功（状态 ${code:-无}）：$(tr '\n' ' ' < "$ef" | cut -c1-200)"
+    [ "$ef" = /dev/null ] || rm -f "$ef"
+    if [ "$cls" = unknown ]; then
+        log "  托管合并交接：issue #$issue 的请求结果不明（拿不到状态码），本轮不记完成；下一轮按可能已写让位"; return 1
+    fi
+    # 读回要完整：状态认得、每个标签都有名字；缺一项就不能证明「两个都不在」，按结果不明处理（不授权重发）
+    if ! got=$(autopilot_issue_label_names "$issue"); then
+        log "  托管合并交接：issue #$issue 加标签之后读不回来（或读回不完整），本轮不记完成；下一轮按可能已写让位"; return 1
+    fi
+    local hh hd
+    hh=$(printf '%s' "$got" | jq --arg L "$LABEL_PENDING_HUMAN" 'index($L) != null'); hd=$(printf '%s' "$got" | jq --arg L "$LABEL_DONE" 'index($L) != null')
+    case "$cls" in
+        ok)
+            if [ "$hh" = true ] && [ "$hd" = true ]; then
+                autopilot_state_set "$sf" '.handoff[$p].human_added = true' --arg p "$pr" || return 1
+                mf_iw_set "$issue" "$key" '{outcome: "written", inflight: false}' || return 1
+                log "  托管合并交接：issue #$issue 已加 ${LABEL_PENDING_HUMAN} + ${LABEL_DONE}（一个请求，读回确认）"
+                return 0
+            fi
+            autopilot_handoff_yield "$issue" "$pr" "$key" "$got" "请求成功、读回却不是两个都在（提醒 ${hh}、Done ${hd}），可能有人刚改过" || return $?; return 2 ;;
+        rejected)
+            if [ "$hh" = false ] && [ "$hd" = false ]; then
+                if [ "$a" -ge 2 ]; then
+                    autopilot_handoff_yield "$issue" "$pr" "$key" "$got" "加标签的请求连续 ${a} 次被拒" || return $?; return 2
+                fi
+                mf_iw_set "$issue" "$key" '{outcome: "rejected", inflight: false}' || return 1
+                log "  托管合并交接：issue #$issue 的请求被 GitHub 明确拒绝、两个标签都不在，下一轮再试一次"
+                return 1
+            fi
+            autopilot_handoff_yield "$issue" "$pr" "$key" "$got" "请求被拒、读回却见到了标签" || return $?; return 2 ;;
+        *)
+            autopilot_handoff_yield "$issue" "$pr" "$key" "$got" "服务器错误，请求可能已经执行" || return $?; return 2 ;;
+    esac
+}
+
+# 一份 issue / PR 回复读全了没有（GitHub#854）：labels_ok = 标签是数组、每一项都有非空名字；item_ok = 再加上状态只认
+# open / closed。缺一个名字、或状态词不认得，就分不清人有没有接手、该发哪种交接，所以合并后交接里凡是拿状态和标签
+# 做判定、再往 GitHub 写的读取（发清单前的 issue 和每个 PR、PR 自己的标签收尾、摘上一轮留下的进行中标签、给需求
+# 机器人的通知依据、写后读回、让位）都过 item_ok；issue 加标签前的判定（autopilot_handoff_judge）过 labels_ok，
+# 状态词由它自己的分支判为「状态异常」= 读不到（PR #865 复审第 3、4 轮）
+ITEM_READ_OK_JQ='def labels_ok: (.labels | type) == "array" and all(.labels[]; type == "object" and (.name | type) == "string" and .name != "");
+def item_ok: (.state == "open" or .state == "closed") and labels_ok;'
+
+# 现读 issue 的标签名（GitHub#854）：stdout 一行 JSON 数组。读不到、状态不认得、标签不是数组、哪一项缺名字 → return 1。
+# 让位和加标签之后的读回都用它：不完整的读回不能证明「哪个标签不在」（PR #865 复审第 1 轮）
+autopilot_issue_label_names() {   # <issue>
+    local j
+    j=$(gh api "repos/$REPO/issues/$1" 2>/dev/null) || return 1
+    printf '%s' "$j" | jq -ce "$ITEM_READ_OK_JQ"'
+        if item_ok
+        then [.labels[].name] else error("shape") end' 2>/dev/null
+}
+
+# 让位停手（GitHub#854）：结果和残留的流程标签记进长期记录、删掉临时交接记录、日志写明。不是「交接完成」：
+# 调用方看 AH_RESULT=yielded，不把提醒记成 daemon 挂的。返回 2 = 已停手；1 = 记录写不进去，下一轮再判
+autopilot_handoff_yield() {   # <issue> <PR> <这次交接对应的已合并 PR 集合> <读到的标签 JSON 数组或空> <原因>
+    local issue="$1" pr="$2" key="$3" labs="$4" why="$5" sf="${STATE_FILE:-$STATE_DIR/state.json}" res
+    # 残留标签读不到 / 读回不完整：这次停手不落结果，下一轮再读（在途记号留着，期间不会发请求）
+    if [ -z "$labs" ] && ! labs=$(autopilot_issue_label_names "$issue"); then
+        log "  托管合并交接：issue #$issue 要让位停手（${why}），但读不回它的标签，本轮不记结果，下一轮再读"
+        return 1
+    fi
+    res=$(printf '%s' "$labs" | jq -c --argjson f "$(autopilot_handoff_flow_labels)" --arg P "$LABEL_PENDING_PR" \
+        '[.[] | select(. as $l | ($f + [$P]) | index($l))] | sort') || return 1
+    mf_iw_set "$issue" "$key" '{outcome: "yielded", inflight: false, residual: $r}' --argjson r "$res" || return 1
+    autopilot_state_set "$sf" 'del(.handoff[$p])' --arg p "$pr" || true
+    AH_RESULT=yielded
+    log "  托管合并交接：issue #$issue 让位停手（${why}）；残留流程标签：$(printf '%s' "$res" | jq -r 'if length == 0 then "无" else join("、") end')"
+    return 2
+}
+
 # 交接的纯判定（不写任何东西）：现读 issue，AH_V =
 #   unknown     读不到 / 缺字段 / 状态不认识
 #   finished    已经是目标状态（关闭且挂着 Done、没有要摘的；或打开、挂着 daemon 自己加的 pending/human、没有 pending/PR）
-#   superseded  打开，挂着任何流程标签（daemon 自己加的那个 pending/human 除外）→ 新一轮已开始，不动
+#   superseded  打开，挂着任何流程标签（daemon 自己加的那个 pending/human 除外；不是合并即关时 Done 也不算，GitHub#854）
+#               → 新一轮已开始，不动
 #   done        关闭，还没收敛到 Done；flip  打开，没有流程标签（或只有 daemon 自己加的 pending/human），还没收敛
-# AH_NEXT = 下一个要写的标签（add:<标签> / del:<标签>），一次只写一个
+# AH_NEXT = 下一步（add:<标签> / del:<标签> / pair:<提醒>）：一次只写一个；pair = 合并后 issue 仍开着，提醒和 Done
+#           一个请求写上（GitHub#854），只在 daemon 还没挂过提醒时出现，完成条件不看 Done 在不在（人摘掉不补）
 # AH_ID = 状态 | 排好序的标签集合 | daemon 自己加没加过 pending/human，两次判定逐字比较
 autopilot_handoff_judge() {   # <issue> <PR>
     local issue="$1" pr="$2" sf="${STATE_FILE:-$STATE_DIR/state.json}" ij st labs mine rest closes facts c rel hst life evs
     AH_V=unknown; AH_ID=""; AH_REASON=""; AH_NEXT=""; AH_STATE=""; AH_CMP=""; AH_HEV=""
     if ! ij=$(gh api "repos/$REPO/issues/$issue" 2>/dev/null) \
-       || ! printf '%s' "$ij" | jq -e '(.state | type) == "string" and (.labels | type) == "array"' >/dev/null 2>&1; then
-        AH_REASON="读不到 issue #${issue}（或缺字段）"; return 0
+       || ! printf '%s' "$ij" | jq -e "$ITEM_READ_OK_JQ"'(.state | type) == "string" and labels_ok' >/dev/null 2>&1; then
+        # 标签要每一项都有名字（ITEM_READ_OK_JQ 的 labels_ok，PR #865 复审第 2 轮）：缺一个名字就分不清人有没有接手
+        AH_REASON="读不到 issue #${issue}（或缺字段、有标签缺名字）"; return 0
     fi
     st=$(printf '%s' "$ij" | jq -r .state); labs=$(printf '%s' "$ij" | jq -c '[.labels[].name] | sort')
     AH_STATE="$st"
@@ -7817,16 +7980,21 @@ autopilot_handoff_judge() {   # <issue> <PR>
                 if [ -n "$AH_NEXT" ]; then AH_NEXT="del:$AH_NEXT"; else AH_V=finished; fi
             fi ;;
         open)
-            # 流程标签（daemon 自己加的那个 pending/human 不算）：有就说明新一轮已开始或已交人
-            rest=$(printf '%s' "$labs" | jq -r --argjson f "$(autopilot_handoff_flow_labels)" --arg H "$LABEL_PENDING_HUMAN" --arg m "$mine" \
+            # 流程标签（daemon 自己加的那个 pending/human 不算）：有就说明新一轮已开始或已交人。
+            # 不是合并即关的交接：开着的 issue 上的 Done 不算（GitHub#854，见 autopilot_handoff_round_labels）
+            rest=$(printf '%s' "$labs" | jq -r --argjson f "$(autopilot_handoff_round_labels "$([ "$closes" = yes ] && echo no || echo yes)")" \
+                --arg H "$LABEL_PENDING_HUMAN" --arg m "$mine" \
                 '[.[] | select($m != "yes" or . != $H) | select(. as $l | $f | index($l))] | join(",")')
             if [ -n "$rest" ]; then
                 AH_V=superseded; AH_REASON="$rest"
             elif [ "$mine" = yes ] && ! _ah_has "$LABEL_PENDING_HUMAN"; then
                 # daemon 加过 pending/human，现在却没了：人摘的，算人接过了这件事
                 AH_V=superseded; AH_REASON="（人已摘掉 daemon 加的 ${LABEL_PENDING_HUMAN}）"
-            elif [ "$mine" != yes ]; then
+            elif [ "$mine" != yes ] && [ "$closes" = yes ]; then
                 AH_V=flip; AH_NEXT="add:$LABEL_PENDING_HUMAN"
+            elif [ "$mine" != yes ]; then
+                # 合并后 issue 仍开着（GitHub#854）：提醒和 Done 一个请求写上，见 autopilot_handoff_add_pair
+                AH_V=flip; AH_NEXT="pair:$LABEL_PENDING_HUMAN"
             elif _ah_has "$LABEL_PENDING_PR"; then
                 AH_V=flip; AH_NEXT="del:$LABEL_PENDING_PR"
             else
@@ -7871,6 +8039,17 @@ autopilot_handoff_converge() {   # <issue> <要加的> <要摘的…>
         fi
     done
     return 0
+}
+
+# 开着的 issue 上算「新一轮已开始」的流程标签（JSON 数组，GitHub#854）：参数 yes = 目标是开着的 issue、不是合并即关的
+# 交接——这时去掉 Done：交接自己会给这种 issue 打 Done，派工认领时摘掉它，它不表示有人开了新一轮。其他情况（合并即关、
+# 目标是 PR）照旧是完整清单。写标签的判定（autopilot_handoff_judge）和发清单前的判断（_mf_conclude_in）都用它
+autopilot_handoff_round_labels() {   # <yes|no>
+    if [ "$1" = yes ]; then
+        autopilot_handoff_flow_labels | jq -c --arg D "$LABEL_DONE" 'map(select(. != $D))'
+    else
+        autopilot_handoff_flow_labels
+    fi
 }
 
 # 合并后交接要让路的流程标签（JSON 数组）：派工、进行中、复审、等合并、等前置、等人、等外部需求机器人、Done

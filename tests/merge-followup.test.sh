@@ -123,7 +123,7 @@ c=$(last_comment 10)
 chk "issue 上一条清单评论" "$(comments_of 10)" 1
 chk "评论里列出了待办原文" "$(has "$c" '在生产库执行 `migrate-x.sql`')" yes
 chk "评论标题说还有待办" "$(has "$c" '还有 1 个 PR 的待办没确认做完')" yes
-chk "issue 翻 pending/human、摘 pending/PR" "$(labels_of 10)" "pending/human"
+chk "issue 挂 pending/human + Done、摘 pending/PR" "$(labels_of 10)" "Done,pending/human"
 chk "PR 打 Done、摘流程标签" "$(labels_of 11)" "Done"
 chk "记为已清理" "$(jq -c '.cleaned_prs' "$STATE")" "[11]"
 tick
@@ -158,7 +158,7 @@ tick
 c=$(last_comment 40)
 chk "一条评论" "$(comments_of 40)" 1
 chk "说 PR 没写合并后有没有待办" "$(has "$c" 'PR 没写合并后有没有待办')" yes
-chk "翻 pending/human" "$(labels_of 40)" "pending/human"
+chk "挂 pending/human + Done" "$(labels_of 40)" "Done,pending/human"
 
 echo "⑤ 写法不对 → 原文照搬进评论、标出来；代码块里的示例不算登记"
 fresh
@@ -213,7 +213,7 @@ chk "等的轮次不计重试" "$(jq -r '.merge_followup.targets["70"].tries // 
 rm -f "$W/tmux-busy"
 tick
 chk "清理成功后：一条评论" "$(comments_of 70)" 1
-chk "清理成功后：pending/human" "$(labels_of 70)" "pending/human"
+chk "清理成功后：pending/human + Done" "$(labels_of 70)" "Done,pending/human"
 chk "清理成功后：PR Done" "$(labels_of 71)" "Done"
 
 echo "⑧ 评论发出但调用报失败 → 下一轮按标记找到、不重发"
@@ -225,7 +225,7 @@ tick
 rm -f "$GD/F_post_comment_lost"
 tick
 chk "只有一条评论" "$(comments_of 80)" 1
-chk "标签收敛" "$(labels_of 80)" "pending/human"
+chk "标签收敛" "$(labels_of 80)" "Done,pending/human"
 
 echo "⑨ 正文字段读不到、分支名认得出目标 → 清单里写「正文读不到」；补读到之后发新的完整评论"
 fresh
@@ -234,7 +234,7 @@ mkmerged 91 feature/issue-90 null 2026-03-01T10:00:00Z ""
 tick
 c=$(last_comment 90)
 chk "评论写正文读不到" "$(has "$c" '正文读不到，有没有待办无法确认')" yes
-chk "pending/human" "$(labels_of 90)" "pending/human"
+chk "pending/human + Done" "$(labels_of 90)" "Done,pending/human"
 jset items.json '.["91"].body = $b' --arg b "Refs #90"$'\n\n'"$LIST"
 tick
 c=$(last_comment 90)
@@ -249,7 +249,7 @@ echo '{"cleaned_prs":[101],"cleaned_issues":[],"merged_label_queue":{"100":{"pr"
 tick
 chk "旧条目已删" "$(jq -c '.merged_label_queue' "$STATE")" "{}"
 chk "接管后发了清单评论" "$(comments_of 100)" 1
-chk "issue 翻 pending/human" "$(labels_of 100)" "pending/human"
+chk "issue 挂 pending/human + Done" "$(labels_of 100)" "Done,pending/human"
 
 echo "⑪ 正文读不到、分支名也认不出属于哪个 issue → 不清理本机；30 轮后在 PR 本身上交人兜底"
 fresh
@@ -369,7 +369,7 @@ mkmerged 191 feature/issue-190 "Refs #190"$'\n\n'"$LIST" 2026-03-01T10:00:00Z ""
 jset labels.json '.["191"] = ["pending/review"]'
 jset events.json '.["191"] = [{event:"labeled", label:{name:"pending/review"}, actor:{login:"maint", type:"User"}, created_at:"2026-03-01T12:00:00Z"}]'
 tick
-chk "PR 标签原样、issue 有清单评论并翻 pending/human" "$(labels_of 191)/$(comments_of 190)/$(labels_of 190)" "pending/review/1/pending/human"
+chk "PR 标签原样、issue 有清单评论并翻 pending/human" "$(labels_of 191)/$(comments_of 190)/$(labels_of 190)" "pending/review/1/Done,pending/human"
 chk "  → 交接照常收敛" "$(jq -r '.merge_followup.prs["191"].handed // "none"' "$STATE")" "1"
 
 echo "⑳ 给 PR 加完 Done 之后有人挂上 pending/review → 写完读回用同一判定认出新一轮：不摘它，记让位，交接收敛"

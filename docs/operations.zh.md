@@ -909,13 +909,16 @@ issue 打 `Done`、挂 `pending/human`、摘 `pending/PR` 等流程标签。
 
 <details><summary>只引用 issue 的 PR：issue 留着</summary>
 
-正文只写 `Refs #N`、不写关闭关键词的托管 PR 照合，GitHub 合并时不关 issue。daemon 发说明后把 issue 翻 `pending/human`、摘
-`pending/PR`，人看过满意就关闭（关成「已完成」照常自动打 `Done`），要返工就打 `pending/agent`。合进的不是默认分支（GitHub
+正文只写 `Refs #N`、不写关闭关键词的托管 PR 照合，GitHub 合并时不关 issue。daemon 发说明后用一个请求给 issue 挂
+`pending/human`、打 `Done`，再摘 `pending/PR`；人看过满意就关闭，要返工就打 `pending/agent`（认领时摘掉 `Done`）。合进的不是默认分支（GitHub
 不会按关键词关 issue）的 `Closes #N` PR 也走这一套。
 
 - 合并之后、交接之前 issue 上已经挂了任何流程标签（派工、进行中、复审、等前置、等人……），说明新一轮已经开始，交接一个
-  标签都不动、只补说明。
-- 交接每次写之前现读 issue，状态或标签集合变了本轮不写；读不到下轮再试，说明按标记去重。
+  标签都不动、只补说明。开着的 issue 上的 `Done` 不算这种标签。
+- 加标签的请求结果拿不准（服务器错误、没有回复、读回失败或不完整或只见其中一个）时，这个 issue 的交接停手、不再发请求，
+  `pending/PR` 留着，日志列出 issue 上剩下的标签；只有回复的状态码是 4xx、之后完整读回两个标签都不在，才再试一次。
+- 交接每次写之前现读 issue，状态或标签集合变了本轮不写；读不到就下一轮重新读（上面的加标签请求不会因此再发），说明按
+  标记去重。
 - 维护者手动合并的托管 PR 不特殊处理：和普通 PR 一样，`Closes #N` 带关的 issue 打 `Done`。
 
 </details>
