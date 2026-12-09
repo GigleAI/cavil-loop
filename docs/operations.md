@@ -1402,8 +1402,8 @@ AUTOPILOT_HUMAN_PATHS="default /setup.sh /scripts/check-commit.sh"
   number of entries read. Missing pages (the endpoint returns at most 3000 files per PR), a missing count, a malformed
   answer or a failed request all count as "can't read": no merge and nothing written this round, a human after
   `AUTOPILOT_UNKNOWN_MAX` rounds. "Can't read" is never "no hit". An entry that does not say whether there is an old path
-  is "can't read" too — a renamed or copied file without its old path, an old path that is not a non-empty name, or an
-  entry with neither a change type nor an old path — even when its new path is on the list: handing it over at once
+  is "can't read" too — a renamed or copied file without its old path, an old path that is not a non-empty name, a change type
+  that is empty or not one GitHub uses, or an entry with neither a change type nor an old path — even when its new path is on the list: handing it over at once
   would offer an "授权自动合并" for the new path only. After the repeated "can't read" rounds it goes to a human without
   that section. With no list set, the `.github/` check treats a malformed page or such an entry the same way.
 - **Judged again before the hand-off**: after a hit (or an unreadable entry) the whole merge permit runs again from

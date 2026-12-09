@@ -553,6 +553,23 @@ for mode in off list; do
     chk "$mode 资料补全、重新入队 → 再交人，授权段列出新旧两个路径" \
         "$(handed)/$(offer_files)" "yes/no/false/$(enc .github/ci2.yml),$(enc .github/workflows/ci.yml)"
 done
+# 改动类型是空串或不认识的词、又没有旧路径（第 1 轮复审，重新入队后）：说不清是不是改名 → 先重试，到上限交人不带授权段，
+# 恢复后按完整记录判
+badstatus() {   # <模式> <改动类型>
+    if [ "$1" = list ]; then fresh "$ON" 'AUTOPILOT_UNKNOWN_MAX=2'; else fresh 'AUTOPILOT_UNKNOWN_MAX=2'; fi
+    g mv .github/workflows/ci.yml ci.yml; pr_to "$(commit 挪出工作流)"
+    printf '[[{"filename":"ci.yml","status":"%s"}]]' "$2" > "$GD/raw_pulls_8_files"
+    tick
+    chk "$1 改动类型「$2」、没有旧路径 → 不合并、零写入、读不到计数 1" "$(merged)/$(writes)/$(unknown_n)" "false/0/1"
+    tick
+    chk "$1 改动类型「$2」：连续读不到到上限 → 交人、没有授权段" "$(handed)/$(comments_with '连续 2 轮读不到')/$(n_offers)" "yes/no/false/1/0"
+    rm -f "$GD/raw_pulls_8_files"; T=$((T + 5)); requeue "$T"; tick
+    chk "$1 改动类型「$2」：恢复完整记录、重新入队 → 交人，受控文件是旧路径" "$(handed)/$(handed_files)" "yes/no/false/$(enc .github/workflows/ci.yml)"
+}
+badstatus off ""
+badstatus off unknown
+badstatus list ""
+badstatus list unknown
 # 改动类型和旧路径都没有（只能原样交出这种记录）：分不清是普通改动还是缺旧路径的改名 → 读不全
 fresh; put README.md "hi 2"; pr_to "$(commit 改说明)"
 printf '[[{"filename":"README.md"}]]' > "$GD/raw_pulls_8_files"

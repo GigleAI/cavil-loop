@@ -104,10 +104,11 @@ AUTOPILOT_PATHS_JQ='
         (startswith(".github/") | not)
         and ((split("/") | last | test("^.+\\.(test|spec)\\.[^./]+$"))
              or (split("/") | .[:-1] | any(.[]; . == "__tests__")));
+    # status_known：GitHub 改动记录的改动类型是认识的词（只此一份：测试文件检查和 rec_complete 都用它）
+    def status_known: (type == "string") and IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged");
     def test_rec_ok:
         .status as $st
-        | (($st | type) == "string")
-          and ($st | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged"))
+        | ($st | status_known)
           and (if $st == "renamed" or $st == "copied"
                then ((.previous_filename | type) == "string" and .previous_filename != "")
                else true end);
@@ -118,13 +119,13 @@ AUTOPILOT_PATHS_JQ='
         and all(.[][]; type == "object" and (.filename | type) == "string" and .filename != ""
                         and ((has("status") | not) or (.status | type) == "string"));
     # rec_complete：这条记录说得清有没有旧路径。旧路径字段有就必须是非空字符串（null、false、数字、空串都不算）；改动
-    #   类型是 renamed / copied 的必须带旧路径；改动类型和旧路径都没有的，分不清是普通改动还是缺了旧路径的改名，也不算
-    #   完整。GitHub 对别的改动不给旧路径字段，有改动类型、没有这个字段就是「没有旧路径」。
+    #   类型是 renamed / copied 的必须带旧路径；改动类型有就必须是认识的词（status_known：空串、不认识的词说明不了有没有
+    #   旧路径）；改动类型和旧路径都没有的，分不清是普通改动还是缺了旧路径的改名，也不算完整。GitHub 对别的改动不给旧路径字段，有改动类型、没有这个字段就是「没有旧路径」。
     #   不完整的记录不管新路径受不受控，一律算读不全：重试，连续读不到到上限才交人（交人说明不带授权段）——维护者在
     #   PR #855 复审第 6 轮选的 A；否则只认新路径会生成、接受只覆盖新路径的授权
     def rec_complete: ((has("previous_filename") | not)
                        or ((.previous_filename | type) == "string" and .previous_filename != ""))
-        and (has("status") or has("previous_filename"))
+        and (if has("status") then (.status | status_known) else has("previous_filename") end)
         and ((((.status == "renamed") or (.status == "copied")) | not) or has("previous_filename"));
     def rules($spec; $def):
         ([$spec | splits("[,\\s]+") | select(. != "")]
