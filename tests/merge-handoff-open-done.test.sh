@@ -417,5 +417,20 @@ rm -f "$GD/jq_pulls_11"
 tick
 chk "读得完整之后：清单一条，issue 和 PR 都写成" "$(comments_on 10)|$(labels_of 10)|$(labels_of 11)|$(converged 10)" "1|Done,pending/human|Done|true"
 
+echo "⑳ PR 登记了合并后待办、读到的 issue 状态词不认得 → 不发清单、不写标签；恢复后清单只补一条并写成"
+fresh; ISSUE=10
+mkissue 10 "pending/PR"
+mkmerged 11 feature/issue-10 "Refs #10"$'\n\n'"$LIST" 2026-03-01T10:00:00Z
+echo '.state = "weird"' > "$GD/jq_issues_10"
+tick; tick
+chk "状态不认得（两轮）：零清单、零标签写入、标签不动、没收敛" "$(comments_on 10)|$(writes_on 10)|$(writes_on 11)|$(labels_of 10)|$(converged 10)" "0|0|0|pending/PR|false"
+chk "状态不认得：确实到了发清单前的判定（日志）" "$(log_has '状态不认得')" yes
+chk "状态不认得：没有记任何结果" "$(iw 10)" null
+rm -f "$GD/jq_issues_10"
+tick
+chk "恢复后：清单恰好一条且带着待办，issue 和 PR 都写成、收敛" "$(comments_on 10)|$(jq -r '.["10"][0].body | contains("部署后读回")' "$GD/comments.json")|$(labels_of 10)|$(labels_of 11)|$(converged 10)" "1|true|Done,pending/human|Done|true"
+tick
+chk "再下一轮：清单仍只有一条" "$(comments_on 10)" 1
+
 report_counts "$pass" "$fail"
 [ "$fail" = 0 ]

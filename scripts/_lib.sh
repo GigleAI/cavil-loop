@@ -7872,18 +7872,21 @@ autopilot_handoff_add_pair() {   # <issue> <PR> <这次交接对应的已合并 
     esac
 }
 
-# 一份 issue / PR 回复里的标签读全了没有（GitHub#854）：是数组，而且每一项都有非空名字。缺一个名字就分不清人有没有
-# 接手、残留的是什么，所以合并后交接里凡是拿标签做判定、再往 GitHub 写的读取（发清单前的判定、issue 的加标签判定、
-# 写后读回、让位、PR 自己的标签收尾、摘上一轮留下的进行中标签、给需求机器人的通知依据）都先过这一条（PR #865 复审第 3 轮）
-LABELS_OK_JQ='def labels_ok: (.labels | type) == "array" and all(.labels[]; type == "object" and (.name | type) == "string" and .name != "");'
+# 一份 issue / PR 回复读全了没有（GitHub#854）：labels_ok = 标签是数组、每一项都有非空名字；item_ok = 再加上状态只认
+# open / closed。缺一个名字、或状态词不认得，就分不清人有没有接手、该发哪种交接，所以合并后交接里凡是拿状态和标签
+# 做判定、再往 GitHub 写的读取（发清单前的 issue 和每个 PR、PR 自己的标签收尾、摘上一轮留下的进行中标签、给需求
+# 机器人的通知依据、写后读回、让位）都过 item_ok；issue 加标签前的判定（autopilot_handoff_judge）过 labels_ok，
+# 状态词由它自己的分支判为「状态异常」= 读不到（PR #865 复审第 3、4 轮）
+ITEM_READ_OK_JQ='def labels_ok: (.labels | type) == "array" and all(.labels[]; type == "object" and (.name | type) == "string" and .name != "");
+def item_ok: (.state == "open" or .state == "closed") and labels_ok;'
 
 # 现读 issue 的标签名（GitHub#854）：stdout 一行 JSON 数组。读不到、状态不认得、标签不是数组、哪一项缺名字 → return 1。
 # 让位和加标签之后的读回都用它：不完整的读回不能证明「哪个标签不在」（PR #865 复审第 1 轮）
 autopilot_issue_label_names() {   # <issue>
     local j
     j=$(gh api "repos/$REPO/issues/$1" 2>/dev/null) || return 1
-    printf '%s' "$j" | jq -ce "$LABELS_OK_JQ"'
-        if (.state == "open" or .state == "closed") and labels_ok
+    printf '%s' "$j" | jq -ce "$ITEM_READ_OK_JQ"'
+        if item_ok
         then [.labels[].name] else error("shape") end' 2>/dev/null
 }
 
@@ -7918,8 +7921,8 @@ autopilot_handoff_judge() {   # <issue> <PR>
     local issue="$1" pr="$2" sf="${STATE_FILE:-$STATE_DIR/state.json}" ij st labs mine rest closes facts c rel hst life evs
     AH_V=unknown; AH_ID=""; AH_REASON=""; AH_NEXT=""; AH_STATE=""; AH_CMP=""; AH_HEV=""
     if ! ij=$(gh api "repos/$REPO/issues/$issue" 2>/dev/null) \
-       || ! printf '%s' "$ij" | jq -e "$LABELS_OK_JQ"'(.state | type) == "string" and labels_ok' >/dev/null 2>&1; then
-        # 标签要每一项都有名字（LABELS_OK_JQ，PR #865 复审第 2 轮）：缺一个名字就分不清人有没有接手
+       || ! printf '%s' "$ij" | jq -e "$ITEM_READ_OK_JQ"'(.state | type) == "string" and labels_ok' >/dev/null 2>&1; then
+        # 标签要每一项都有名字（ITEM_READ_OK_JQ 的 labels_ok，PR #865 复审第 2 轮）：缺一个名字就分不清人有没有接手
         AH_REASON="读不到 issue #${issue}（或缺字段、有标签缺名字）"; return 0
     fi
     st=$(printf '%s' "$ij" | jq -r .state); labs=$(printf '%s' "$ij" | jq -c '[.labels[].name] | sort')
