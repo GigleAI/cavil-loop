@@ -96,12 +96,86 @@ async function ready(page: Page) {
   await expect(page.locator(`[data-testid="card"][data-key="${REPO}#10"]`)).toBeVisible({ timeout: 15_000 });
 }
 
+/**
+ * Open item n by clicking its card. GitHub#864: the card is clicked only once it has stood still for a few frames (a
+ * click point taken just before the board moves lands on whatever slid under it — on a nightly run that was the ×
+ * of a label on the card below); and when the detail does not open the item, the failure says what the press landed on.
+ */
 async function openItem(page: Page, n: number) {
-  await page.locator(`[data-testid="card"][data-key="${REPO}#${n}"]`).first().click();
+  const key = `${REPO}#${n}`;
+  const card = page.locator(`[data-testid="card"][data-key="${key}"]`).first();
+  await expect.poll(() => card.evaluate(stillFor6Frames), { timeout: 15_000 }).toBe(true);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__lastPress = null;
+    if (w.__pressHooked) return;
+    w.__pressHooked = true;
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        const el = e.target as HTMLElement;
+        const tid = el.closest('[data-testid]');
+        const label = tid?.getAttribute('data-label');
+        w.__lastPress = `${tid?.getAttribute('data-testid') ?? el.tagName}${label ? `(${label})` : ''} at (${e.clientX}, ${e.clientY}) on card ${el.closest('[data-testid="card"]')?.getAttribute('data-key') ?? '-'}`;
+      },
+      true,
+    );
+  });
+  const box = await card.boundingBox();
+  await card.click();
   const detail = page.getByTestId('detail');
-  await expect(detail).toHaveAttribute('data-key', `${REPO}#${n}`);
+  try {
+    await expect(detail).toHaveAttribute('data-key', key);
+  } catch (e) {
+    const press = await page.evaluate(() => (window as any).__lastPress as string | null);
+    const now = await card.boundingBox().catch(() => null);
+    throw new Error(`clicked the card of ${key}, the detail did not open it; the press landed on ${press ?? 'nothing recorded'}; the card was at ${JSON.stringify(box)} before the click, ${JSON.stringify(now)} now\n${(e as Error).message}`);
+  }
   await expect(detail.getByTestId('quick-actions')).toBeVisible({ timeout: 15_000 });
   return detail;
+}
+
+/** runs in the page: the element keeps the same place for 6 animation frames (about 100 ms) */
+function stillFor6Frames(el: Element): Promise<boolean> {
+  const at = () => {
+    const r = el.getBoundingClientRect();
+    return `${r.x},${r.y},${r.width},${r.height}`;
+  };
+  const first = at();
+  return new Promise((done) => {
+    let frames = 0;
+    const tick = () => {
+      if (at() !== first) return done(false);
+      if (++frames >= 6) return done(true);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+/** the labels card n shows in the window, sorted like labelsOf; one still being changed is marked with a leading * */
+const cardLabels = (page: Page, n: number) =>
+  page
+    .locator(`[data-testid="card"][data-key="${REPO}#${n}"] .labels .label`)
+    .evaluateAll((els) =>
+      els.map((e) => {
+        const c = e.cloneNode(true) as HTMLElement;
+        c.querySelectorAll('button').forEach((b) => b.remove());
+        return `${e.classList.contains('pending') ? '*' : ''}${(c.textContent ?? '').trim()}`;
+      }),
+    )
+    .then((names) => names.sort());
+
+/**
+ * GitHub#864: the window has caught up with an operation on item n — every notice of it says it settled, none is still
+ * working or unsure, and its card shows exactly these labels, none still being changed. The fake GitHub holding the
+ * result says nothing about the window: it redraws the board a moment later, and cards move.
+ */
+async function windowSettled(page: Page, n: number, labels: string[]) {
+  const notices = page.locator(`[data-testid="op-notice"][data-key="${REPO}#${n}"]`);
+  await expect(notices.first()).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => notices.evaluateAll((els) => els.filter((e) => e.getAttribute('data-phase') !== 'settled').length), { timeout: 15_000 }).toBe(0);
+  await expect.poll(() => cardLabels(page, n), { timeout: 15_000 }).toEqual(labels);
 }
 
 const labelsOf = (n: number) => gqlContent(findCopies(env.fake.state as any, REPO, n)!).labels.nodes.map((l: any) => l.name).sort();
@@ -391,6 +465,9 @@ test('PR #441 review round 1: only taking the pause off failed — after a resta
   const before = writesTo(10);
   expect(before).toEqual(['POST comments', 'POST labels ["pending/blocked"]', `DELETE labels/${encodeURIComponent('pending/human')}`]);
   env.fake.state.w.failUnlabel = null;
+  // GitHub#864: the window has settled this operation before the restart (one still being checked would keep the
+  // dialog's button locked after it, "上一次操作还没结清")
+  await windowSettled(page, 10, ['pending/blocked', 'pending/human']);
   // restart: nothing goes on by itself
   await app.close();
   app = await launchApp(env);
@@ -410,13 +487,22 @@ test('PR #441 review round 1: only taking the pause off failed — after a resta
   await expect.poll(() => labelsOf(10), { timeout: 15_000 }).toEqual(['pending/blocked']);
   // only the missing step went out
   expect(writesTo(10)).toEqual([...before, `DELETE labels/${encodeURIComponent('pending/human')}`]);
-  // the control: already waiting with a full registration and nothing new — confirm stays off, nothing sent
+  // the control: already waiting with a full registration and nothing new — confirm stays off, nothing sent.
+  // GitHub#864: card #14 sits below #10, which loses a row of labels when the window catches up; the notice above the
+  // board goes away by itself after 5 s. Both are over before #14 is clicked.
+  await windowSettled(page, 10, ['pending/blocked']);
+  const notices10 = page.locator(`[data-testid="op-notice"][data-key="${REPO}#10"]`);
+  // both of #10's notices (the refused one from before the restart, the one that finished it); the ok one may go by itself meanwhile
+  for (let i = 0; i < 4 && (await notices10.count()) > 0; i++) await notices10.first().getByTestId('op-dismiss').click({ timeout: 2_000 }).catch(() => {});
+  await expect(notices10).toHaveCount(0, { timeout: 15_000 });
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('detail')).toHaveCount(0);
   detail = await openItem(page, 14);
   await detail.getByTestId('blocked-open').click();
   await expect(dialog.getByTestId('blocked-current')).toContainText('PR #12');
   await expect(page.getByTestId('confirm-ok')).toBeDisabled();
   expect(writesTo(14)).toEqual([]);
+  expect(labelsOf(14)).toEqual(['pending/blocked']);
 });
 
 // ---- GitHub#448: a number prefix, a number in another repository, an address ----
