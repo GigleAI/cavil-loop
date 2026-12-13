@@ -1108,6 +1108,7 @@ LABEL_PENDING_LATER="${LABEL_PENDING_LATER-pending/later}"
 # GitHub#243）时，worker 挂这个标签并登记
 # 前置；daemon 定期检查（blocked_tick），前置全部成功完成 → 留一条说明、翻回原触发标签接着干；
 # 有前置以失败收场 / 读全了却找不到前置 → 交人。
+# 登记里还可以写最早开工时间（`not-before=`，GitHub#868）：前置全部完成且到点才翻回；只写时间就到点翻回；时间读不懂 → 交人。
 # 配置里没有这一行 = 开，用 pending/blocked；写成空值（LABEL_PENDING_BLOCKED=""）= 人决定不开，行为和以前一样。
 # 用 ${X-默认}（不带冒号）：只有「没设置」才取默认，空值原样保留。
 #
@@ -4498,8 +4499,14 @@ BLOCKED_MARK='<!-- agent-blocked-by:'
 # 从一组评论里挑出这一轮等待算数的那条前置登记，解析出前置（GitHub#429 抽出，供 daemon 和客户端对拍）。
 # stdin：评论列表，REST 形状（user.login / author_association / body / created_at / id），可以是
 # --paginate --slurp 的「页的数组」。参数：<loop 写入账号> <本仓库 owner/repo 小写> <最近一次摘掉等前置标签的时间，空 = 从没摘过>
-# stdout：{set:[{r,n}], resume}；r 空 = 本仓库。客户端（client/src/data/loopBlocked.ts）照同一套规则实现，
+# stdout：{set:[{r,n}], resume, nb}；r 空 = 本仓库。客户端（client/src/shared/blocked.ts parseMark）照同一套规则实现，
 # 两边用 tests/fixtures/blocked-marks.json 对拍（tests/blocked-mark-parse.test.sh、client 单元测试）——改这里要两边一起改。
+#
+# nb = 登记里的最早开工时间（GitHub#868，`not-before=`，一条标记里写了几个只认第一个）：
+#   null = 没写；{raw, at} = 读懂了，at 是换算成的 Unix 秒；{raw, bad} = 读不懂，bad 是原因：
+#   nozone（日期时刻都对，只是没带时区）/ range（格式对，但日期或时刻不存在，或早于 1970 年）/ format（其余）。
+# 只认一种写法：YYYY-MM-DDTHH:MM[:SS[.小数]] 加 Z 或 ±HH:MM（大写 T、Z，时区带冒号），小数秒舍去。
+# 只认一种，是为了 daemon（jq）和客户端（TypeScript）能对同一份样例给出一模一样的结果。
 blocked_mark_pick() {   # <me> <self> <since>
     jq -c --arg M "$BLOCKED_MARK" --arg me "$1" --arg self "$2" --arg since "$3" '
         [ .[][]? | select((.body // "") | contains($M))
@@ -4508,11 +4515,26 @@ blocked_mark_pick() {   # <me> <self> <since>
           | select((.body | contains("<!-- agent-blocked-resolved")) | not)
           | select($since == "" or (.created_at // "") > $since) ]
         | sort_by(.created_at // "", .id // 0) | last
-        | if . == null then {set: [], resume: ""} else
+        | if . == null then {set: [], resume: "", nb: null} else
             (.body | [ match("<!-- agent-blocked-by:([^>]*)-->"; "g") ] | last | .captures[0].string // "") as $m
             | { set: ([ $m | scan("(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9-]*/\\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*)?#([0-9]+)")
                           | {r: ((.[0] // "") | ascii_downcase | if . == $self then "" else . end), n: (.[1] | tonumber)} ] | unique),
-                resume: (first($m | capture("resume=(?<r>[^ ]+)") | .r) // "") } end'
+                resume: (first($m | capture("resume=(?<r>[^ ]+)") | .r) // ""),
+                nb: ((first($m | capture("not-before=(?<t>[^ ]*)") | .t) // null) as $raw
+                     | if $raw == null then null
+                       else (first($raw | capture("^(?<Y>[0-9]{4})-(?<Mo>[0-9]{2})-(?<D>[0-9]{2})T(?<h>[0-9]{2}):(?<mi>[0-9]{2})(:(?<s>[0-9]{2})(\\.[0-9]+)?)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})?$")) // null) as $c
+                         | if $c == null then {raw: $raw, bad: "format"}
+                           elif $c.z == null then {raw: $raw, bad: "nozone"}
+                           else ([$c.Y, $c.Mo, $c.D, $c.h, $c.mi, ($c.s // "0")] | map(tonumber)) as $t
+                             | (if $c.z == "Z" then 0
+                                else ($c.z[1:3] | tonumber) as $zh | ($c.z[4:6] | tonumber) as $zm
+                                  | if $zh > 23 or $zm > 59 then null
+                                    else (if $c.z[0:1] == "-" then -1 else 1 end) * ($zh * 3600 + $zm * 60) end end) as $off
+                             | if $off == null or $t[0] < 1970 or $t[1] < 1 or $t[1] > 12 or $t[2] < 1 or $t[2] > 31
+                                  or $t[3] > 23 or $t[4] > 59 or $t[5] > 59 then {raw: $raw, bad: "range"}
+                               else ([$t[0], $t[1] - 1, $t[2], $t[3], $t[4], $t[5], 0, 0] | mktime) as $u
+                                 | if ($u | gmtime | .[0:3] | map(floor)) != [$t[0], $t[1] - 1, $t[2]] then {raw: $raw, bad: "range"}
+                                   else {raw: $raw, at: ($u - $off)} end end end end) } end'
 }
 
 # 挂着就说明这条活不归「等前置」管：人叫停了，或已经在别的流程里
@@ -4571,9 +4593,14 @@ blocked_trusted_json() {
 # a case of its own (`clientWant`)
 #
 # 判定。stdout 一行 JSON（键固定顺序，两次判定直接按字符串比）：
-#   {v, event, set:[{r,n}], resume, pre:[{r,n,o}], why}
-#   v = resume（全部完成）/ failed（有前置失败收场）/ none（读全了却没有前置）
-#       / foreign（有不在互通名单里的别的仓库的前置）/ wait（还有没完成的）/ skip（不归这里管：关了、标签没了、人叫停或在别的流程里）
+#   {v, event, set:[{r,n}], resume, pre:[{r,n,o}], why[, nb]}
+#   v = resume（全部完成，登记了最早开工时间的还要已到点）/ failed（有前置失败收场）/ none（读全了却没有前置、也没写时间）
+#       / foreign（有不在互通名单里的别的仓库的前置）/ wait（还有没完成的，或时间没到）
+#       / badtime（登记的最早开工时间读不懂，why = 原因）/ skip（不归这里管：关了、标签没了、人叫停或在别的流程里）
+#   nb 只在登记里写了 `not-before=` 时才有（GitHub#868，形状见 blocked_mark_pick）：没写时间的登记，
+#   判定结果、评论、日志都和以前一字不差。时间只在「全部读成功」之后才参与判断，读失败照旧判不了；
+#   「现在」取 pace_now（测试用 POLL_FAKE_NOW 固定）。时间只往前走，第一次判「已到点」，写前重读的
+#   第二次也一定是「已到点」；两次之间有人发了改时间的新登记，nb 不同，两次结论就对不上、本轮不写。
 # return 0 = 判得出；2 = 判不了（原因在 stdout）
 blocked_decide() {   # <编号>
     local num="$1" item labels_csv stop ev ep comments me deps self_set mark pre_json p pj o out resume
@@ -4639,7 +4666,15 @@ blocked_decide() {   # <编号>
 
     local base
     base=$(jq -cn --argjson e "$(printf '%s' "$ep" | jq .id)" --argjson a "$mark" --argjson b "$self_set" --arg r "$resume" --argjson me "$num" \
-        '{event: $e, set: (($a.set + $b) | unique | map(select(.r != "" or .n != $me))), resume: $r}')
+        '{event: $e, set: (($a.set + $b) | unique | map(select(.r != "" or .n != $me))), resume: $r}
+         + (if ($a.nb // null) == null then {} else {nb: $a.nb} end)')
+    # 登记的最早开工时间读不懂：登记本身写错了，最先交人（要是排在「前置都完成」之后，人得等到那时才发现时间白写了）
+    if printf '%s' "$base" | jq -e '.nb.bad // empty' >/dev/null 2>&1; then
+        printf '%s' "$base" | jq -c '{v:"badtime", event, set, resume, pre:[], why:.nb.bad, nb}'; return 0
+    fi
+    # 「现在」只在登记里写了时间时才取（没写时间的判定一次都不多做）
+    local now_s=""
+    if printf '%s' "$base" | jq -e 'has("nb")' >/dev/null 2>&1; then now_s=$(pace_now); fi
     # 别的仓库只认互通名单里的（GitHub#233 的维护者决定：没有名单就限定不了读哪些仓库）；名单外的一律
     # 不读、交人。名单为空时别的仓库的前置都走这里——不再像以前那样丢掉仓库名、按本仓库同号去判（GitHub#243）
     if ! base=$(printf '%s' "$base" | jq -c --argjson T "$(blocked_trusted_json)" \
@@ -4647,10 +4682,13 @@ blocked_decide() {   # <编号>
         _bfail "读不懂互通名单"; return 2
     fi
     if [ "$(printf '%s' "$base" | jq '.foreign | length')" -gt 0 ]; then
-        printf '%s' "$base" | jq -c '{v:"foreign", event, set, resume, pre:[], why:(.foreign | join(" "))}'; return 0
+        printf '%s' "$base" | jq -c '{v:"foreign", event, set, resume, pre:[], why:(.foreign | join(" "))} + (if has("nb") then {nb} else {} end)'; return 0
     fi
     if [ "$(printf '%s' "$base" | jq '.set | length')" = 0 ]; then
-        printf '%s' "$base" | jq -c '{v:"none", event, set, resume, pre:[], why:""}'; return 0
+        # 只登记了时间、没有前置（GitHub#868）：到点放行，没到继续等；什么都没登记才是「找不到在等谁」
+        printf '%s' "$base" | jq -c --arg now "$now_s" '
+            if has("nb") then {v:(if ($now | tonumber) >= .nb.at then "resume" else "wait" end), event, set, resume, pre:[], why:"", nb}
+            else {v:"none", event, set, resume, pre:[], why:""} end'; return 0
     fi
 
     pre_json='[]'
@@ -4682,11 +4720,13 @@ blocked_decide() {   # <编号>
         fi
         pre_json=$(printf '%s' "$pre_json" | jq -c --arg r "$pr" --argjson n "$p" --arg o "$o" '. + [{r: $r, n: $n, o: $o}]')
     done < <(printf '%s' "$base" | jq -r '.set[] | "\(.r)|\(.n)"')
-    out=$(printf '%s' "$base" | jq -c --argjson pre "$pre_json" '
+    out=$(printf '%s' "$base" | jq -c --argjson pre "$pre_json" --arg now "$now_s" '
         del(.foreign) | ($pre | map(.o)) as $os
         | {v: (if any($os[]; . == "missing" or . == "unreadable" or . == "forbidden" or startswith("closed-")) then "failed"
-               elif any($os[]; . == "open") then "wait" else "resume" end),
-           event, set, resume, pre: $pre, why: ""}')
+               elif any($os[]; . == "open") then "wait"
+               elif has("nb") and ($now | tonumber) < .nb.at then "wait" else "resume" end),
+           event, set, resume, pre: $pre, why: ""}
+          + (if has("nb") then {nb} else {} end)')
     printf '%s\n' "$out"
 }
 
@@ -4765,7 +4805,7 @@ blocked_apply() {   # <state_file> <编号> <判定 JSON>
     if [ "$ok" = 1 ]; then
         blocked_state_set "$sf" 'del(.blocked_resume[$n])' --arg n "$num" || true
         case "$v" in
-            resume) log "等前置：#$num 的前置全部完成（$(printf '%s' "$d" | jq -r '.set | map(.r + "#" + (.n | tostring)) | join(" ")')）→ ${target}，下一轮派工" ;;
+            resume) log "等前置：#$num 的前置全部完成（$(printf '%s' "$d" | jq -r '(.set | map(.r + "#" + (.n | tostring))) + [.nb.raw // empty | "最早开工时间 " + . + " 已到"] | join(" ")')）→ ${target}，下一轮派工" ;;
             *) log "等前置：#$num 交人（${v}）→ $LABEL_PENDING_HUMAN" ;;
         esac
         return 0
@@ -4785,8 +4825,14 @@ blocked_apply() {   # <state_file> <编号> <判定 JSON>
 # 交人评论里「怎么继续」的步骤（失败收场 / 找不到前置共用）。要人照做，所以写全：在哪改前置、
 # 怎么解除人工等待、怎么重新挂、看到什么算成功（代码复审第 1 轮：只写「重新挂等前置标签」，
 # 人照做后 pending/human 还在，daemon 按叫停处理，条目永远卡住）。
-blocked_recovery_steps() {   # <failed|none>
+blocked_recovery_steps() {   # <failed|none|badtime>
     local fix
+    if [ "$1" = badtime ]; then
+        # 时间写错了（GitHub#868）：重发一条写对的登记就行，前置不用动
+        printf '**改好时间接着等**（按顺序做）：\n\n1. **重新登记**：在本条发一条评论，单独一行写 `<!-- agent-blocked-by: #编号 resume=%s not-before=2026-12-17T00:00+08:00 -->`，换成要等的编号和正确的时间（只等时间、不等别的条目，就不写编号；daemon 只认这次之后最新的一条登记）\n2. **解除人工等待**：摘掉本条的 `%s` 标签\n3. **重新挂** `%s`\n\n成功的样子：时间没到、或登记的前置还没完成时，本条一直只挂着 `%s`，daemon 不留言；都满足后 daemon 下一次检查本条时（默认每 5 分钟一次）留一条「自动继续」的评论并改挂 `%s`。如果又出现这样一条「读不懂」，说明时间还是没写对，对照上面的正确写法再改。\n\n**不需要再等**：摘掉 `%s`，打 `%s` 接着干。\n' \
+            "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_AGENT_DEFAULT"
+        return 0
+    fi
     if [ "$1" = failed ]; then
         fix="1. **更新前置**：本条侧栏 Relationships 的「Blocked by」里如果有上面那个失败收场的条目，点它旁边的 × 去掉；要等的新 issue 在同一处用「Add blocked by」加上（只能加 issue）"
     else
@@ -4797,7 +4843,7 @@ blocked_recovery_steps() {   # <failed|none>
 }
 
 blocked_comment_body() {   # <判定 JSON>
-    local d="$1" v list r n o access=""
+    local d="$1" v list r n o access="" nb
     v=$(printf '%s' "$d" | jq -r .v)
     list=""
     while IFS='|' read -r r n o; do
@@ -4805,10 +4851,29 @@ blocked_comment_body() {   # <判定 JSON>
         list+="- $(blocked_pre_name "$r" "$n")：$(blocked_outcome_text "$o")"$'\n'
         case "$o" in unreadable|forbidden) access=1 ;; esac
     done < <(printf '%s' "$d" | jq -r '.pre[] | "\(.r)|\(.n)|\(.o)"')
+    nb=$(printf '%s' "$d" | jq -r '.nb.raw // empty')
     case "$v" in
         resume)
-            printf '## 前置已完成，自动继续\n\n本条在等的前置都已完成：\n\n%s\n已摘掉 `%s`、改挂 `%s`，daemon 下一轮派工接着干。本条不需要人做任何事；想先拦住，给本条加 `%s`。\n' \
-                "$list" "$LABEL_PENDING_BLOCKED" "$(printf '%s' "$d" | jq -r .resume)" "$LABEL_PENDING_HUMAN" ;;
+            if [ -z "$nb" ]; then
+                printf '## 前置已完成，自动继续\n\n本条在等的前置都已完成：\n\n%s\n已摘掉 `%s`、改挂 `%s`，daemon 下一轮派工接着干。本条不需要人做任何事；想先拦住，给本条加 `%s`。\n' \
+                    "$list" "$LABEL_PENDING_BLOCKED" "$(printf '%s' "$d" | jq -r .resume)" "$LABEL_PENDING_HUMAN"
+            elif [ -n "$list" ]; then
+                printf '## 前置已完成，自动继续\n\n本条在等的前置都已完成：\n\n%s\n登记的最早开工时间 `%s` 也已到，按这个时间放行。\n\n已摘掉 `%s`、改挂 `%s`，daemon 下一轮派工接着干。本条不需要人做任何事；想先拦住，给本条加 `%s`。\n' \
+                    "$list" "$nb" "$LABEL_PENDING_BLOCKED" "$(printf '%s' "$d" | jq -r .resume)" "$LABEL_PENDING_HUMAN"
+            else
+                printf '## 已到登记的开工时间，自动继续\n\n本条登记的最早开工时间 `%s` 已到（这次登记没有要等的 issue / PR），按这个时间放行。\n\n已摘掉 `%s`、改挂 `%s`，daemon 下一轮派工接着干。本条不需要人做任何事；想先拦住，给本条加 `%s`。\n' \
+                    "$nb" "$LABEL_PENDING_BLOCKED" "$(printf '%s' "$d" | jq -r .resume)" "$LABEL_PENDING_HUMAN"
+            fi ;;
+        badtime)
+            local why
+            case "$(printf '%s' "$d" | jq -r .why)" in
+                nozone) why="没写时区：同一个钟点在不同时区差好几个小时，daemon 不猜" ;;
+                range) why="格式对，但这个日期或时刻不存在（例如 2 月 30 日、24 点），或早于 1970 年" ;;
+                *) why="格式不对" ;;
+            esac
+            printf '## 登记的开工时间读不懂，交给人决定\n\n本条最新的前置登记写了 `not-before=%s`，daemon 读不懂这个时间（%s），不知道该等到什么时候，已摘掉 `%s`、改挂 `%s`。\n\n正确写法：`not-before=2026-12-17T00:00+08:00`——日期和钟点之间用大写 `T`，结尾必须带时区：`+08:00` 是北京时间，`Z` 是 UTC；秒可写可不写（`00:00:00`）。\n\n' \
+                "$(printf '%s' "$d" | jq -r .nb.raw)" "$why" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN"
+            blocked_recovery_steps badtime ;;
         failed)
             printf '## 前置没有完成，交给人决定\n\n本条在等的前置里有以失败收场的，daemon 不会自动继续：\n\n%s\n已摘掉 `%s`、改挂 `%s`。\n\n' \
                 "$list" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN"
@@ -4880,7 +4945,7 @@ blocked_tick() {   # <state_file>
         case "$v" in
             skip) continue ;;
             wait)
-                log_debug "等前置：#$num 还在等（$(printf '%s' "$d1" | jq -r '[.pre[] | select(.o == "open") | .r + "#" + (.n | tostring)] | join(" ")')）"
+                log_debug "等前置：#$num 还在等（$(printf '%s' "$d1" | jq -r '[(.pre[] | select(.o == "open") | .r + "#" + (.n | tostring)), (.nb.raw // empty | "最早开工时间 " + .)] | join(" ")')）"
                 blocked_state_set "$sf" '.blocked_resume[$n] = (((.blocked_resume // {})[$n] // {}) + {checked_at: $t})' --arg n "$num" --argjson t "$now" || true
                 continue ;;
         esac

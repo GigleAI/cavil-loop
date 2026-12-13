@@ -1,5 +1,5 @@
 {
- "_doc": "GitHub#429：哪条前置登记算数——daemon（scripts/_lib.sh blocked_mark_pick）与客户端（client/src/data/loopBlocked.ts pickLoopMark）共用的样例与期望。want = daemon 的结果；clientWant 只在客户端结果不同（已知限制）时给出。",
+ "_doc": "GitHub#429：哪条前置登记算数——daemon（scripts/_lib.sh blocked_mark_pick）与客户端（client/src/data/loopBlocked.ts pickLoopMark）共用的样例与期望。want = daemon 的结果；clientWant 只在客户端结果不同（已知限制）时给出。 wantNb = 登记里 not-before= 的读法（GitHub#868，daemon 的 nb；没写这一项的用例期望 null）。",
  "self": "gigleai/cavil-loop",
  "me": "luosky-bot-pusher",
  "cases": [
@@ -315,6 +315,411 @@
     }
    ],
    "clientWant": []
+  },
+  {
+   "name": "最早开工时间（GitHub#868）：北京时间，和前置混写",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 resume=pending/agent not-before=2026-12-17T00:00+08:00 -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T00:00+08:00",
+    "at": 1797436800
+   }
+  },
+  {
+   "name": "最早开工时间：只写时间、不写前置",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: resume=pending/agent not-before=2026-12-17T00:00Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [],
+   "wantNb": {
+    "raw": "2026-12-17T00:00Z",
+    "at": 1797465600
+   }
+  },
+  {
+   "name": "最早开工时间：写在前置和恢复标签前面也认",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: not-before=2026-12-17T08:00+08:00 #12 resume=pending/agent -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T08:00+08:00",
+    "at": 1797465600
+   }
+  },
+  {
+   "name": "最早开工时间：带秒和小数秒（舍去）、负时区",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-16T10:30:15.250-05:30 -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-16T10:30:15.250-05:30",
+    "at": 1797436815
+   }
+  },
+  {
+   "name": "最早开工时间：闰年 2 月 29 日",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2028-02-29T00:00Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2028-02-29T00:00Z",
+    "at": 1835395200
+   }
+  },
+  {
+   "name": "最早开工时间：一条标记里写了两个，只认第一个",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17T00:00Z not-before=2027-01-01T00:00Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T00:00Z",
+    "at": 1797465600
+   }
+  },
+  {
+   "name": "最早开工时间：没写时区 → 读不懂（nozone）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17T00:00 -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T00:00",
+    "bad": "nozone"
+   }
+  },
+  {
+   "name": "最早开工时间：只有日期 → 读不懂（format）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17 -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17",
+    "bad": "format"
+   }
+  },
+  {
+   "name": "最早开工时间：时区不带冒号 → 读不懂（format）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17T00:00+0800 -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T00:00+0800",
+    "bad": "format"
+   }
+  },
+  {
+   "name": "最早开工时间：小写 t / z → 读不懂（format）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17t00:00z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17t00:00z",
+    "bad": "format"
+   }
+  },
+  {
+   "name": "最早开工时间：等号后面空着 → 读不懂（format）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before= resume=pending/agent -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "",
+    "bad": "format"
+   }
+  },
+  {
+   "name": "最早开工时间：2 月 30 日 → 读不懂（range）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-02-30T00:00Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-02-30T00:00Z",
+    "bad": "range"
+   }
+  },
+  {
+   "name": "最早开工时间：24 点 → 读不懂（range）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17T24:00Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T24:00Z",
+    "bad": "range"
+   }
+  },
+  {
+   "name": "最早开工时间：时区 +24:00 → 读不懂（range）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17T00:00+24:00 -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "2026-12-17T00:00+24:00",
+    "bad": "range"
+   }
+  },
+  {
+   "name": "最早开工时间：早于 1970 年 → 读不懂（range）",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=1969-12-31T23:59Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    }
+   ],
+   "wantNb": {
+    "raw": "1969-12-31T23:59Z",
+    "bad": "range"
+   }
+  },
+  {
+   "name": "最早开工时间：只有旧登记写了时间，最新一条没写 → 没有时间",
+   "since": "",
+   "comments": [
+    {
+     "id": 1,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 not-before=2026-12-17T00:00Z -->",
+     "created_at": "2026-11-05T00:00:00Z"
+    },
+    {
+     "id": 2,
+     "user": {
+      "login": "luosky-bot-pusher"
+     },
+     "author_association": "MEMBER",
+     "body": "## 在等\n\n<!-- agent-blocked-by: #12 #13 -->",
+     "created_at": "2026-11-06T00:00:00Z"
+    }
+   ],
+   "want": [
+    {
+     "r": "",
+     "n": 12
+    },
+    {
+     "r": "",
+     "n": 13
+    }
+   ],
+   "wantNb": null
   }
  ]
 }

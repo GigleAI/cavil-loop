@@ -82,6 +82,8 @@ export interface BlockedOpData {
   picks: Pick[];
   /** the prerequisites the registration lists */
   markRefs: Ref[];
+  /** GitHub#868: the earliest start the registration carries over ('' or absent = none) */
+  notBefore?: string;
   /** the resume label written into the registration ("交给 agent" when it started); absent in a record from before PR #441 round 1 */
   resume?: string;
   /** the registration's comment, once posted (its numeric id) */

@@ -184,7 +184,7 @@ export function BlockedDialog({ item, state, items, onClose }: { item: Item; sta
   };
 
   const restoreRefs: Ref[] = view?.ok ? view.lost.filter((r) => restore.has(refKey(r))).map((r) => ({ repo: r.repo, number: r.number })) : [];
-  const plan = view?.ok && !view.refuse ? planBlocked({ itemIsPr: view.isPr, selfRepo: item.repo, entry: view.entry, latest: view.latest, native: view.native, picks, restore: restoreRefs }) : null;
+  const plan = view?.ok && !view.refuse ? planBlocked({ itemIsPr: view.isPr, selfRepo: item.repo, entry: view.entry, latest: view.latest, native: view.native, picks, restore: restoreRefs, notBefore: view.notBefore }) : null;
   // one rule with the controller: something new, or a registration stopped half way to finish
   const blockWhy = view?.ok && plan ? confirmBlock({ picks: picks.length, restore: restoreRefs.length, current: view.current.length, plan }) : null;
   const lines = plan && !blockWhy ? planLines(plan, item.repo, { human: handBackFor(state, item.repo).human, blocked: blockedLabelsFor(state, item.repo).blocked }) : [];

@@ -329,7 +329,8 @@ Projects v2 只有 GraphQL 接口。
 ## 等前置：`pending/blocked`
 
 worker 的活卡在**别的 issue / PR** 上（而不是卡在要人拍板）时，登记前置、挂 `pending/blocked`，不再翻
-`pending/human`；前置全部完成后 daemon 把它放回队列。默认开启：配置里没有 `LABEL_PENDING_BLOCKED` 这一行
+`pending/human`；前置全部完成后 daemon 把它放回队列。登记里还可以写一个时间点，到点之前不接着做（例如「上线满
+3 个工作日后再看日志」）：daemon 会连这个时间一起等，也可以只等时间。默认开启：配置里没有 `LABEL_PENDING_BLOCKED` 这一行
 = 用 `pending/blocked`；写成空值（`LABEL_PENDING_BLOCKED=""`）= 关闭。
 
 <details><summary>标签本身</summary>
@@ -345,11 +346,13 @@ daemon 每轮看挂着这个标签的条目：
 
 | 前置的情况 | daemon 做什么 |
 |---|---|
-| 全部完成（issue 以「已完成」关闭、PR 已合并） | 留一条说明，摘标签，加回标记里写的触发标签（默认 `pending/agent`），下一轮派工 |
+| 全部完成（issue 以「已完成」关闭、PR 已合并），且登记的最早开工时间（如果写了）已到 | 留一条说明，摘标签，加回标记里写的触发标签（默认 `pending/agent`），下一轮派工；说明里写明按哪个时间放行 |
+| 没有前置、只写了最早开工时间，且时间已到 | 同上，说明的标题写到时间 |
+| 登记的最早开工时间读不懂（没带时区、格式不对、日期不存在） | 评论引用原文、写明原因和正确写法，附重新登记的步骤，翻 `pending/human`——这一条最先判，排在所有前置之前 |
 | 有一个以别的方式收场（关成不做 / 重复 / 没写原因、PR 没合就关、读到 404） | 评论写明是哪个，翻 `pending/human` |
 | 互通名单里别的仓库的前置读不到：404 / 410（不存在、已删除，或私有仓库轮询令牌无权读——GitHub 对后者也回 404），或不是限流的 403 | 评论写明是哪个、怎么给令牌加读权限，翻 `pending/human` |
-| 找不到前置，或前置在互通名单（`TRUSTED_REPOS`）外的别的仓库 | 评论说明（含怎么把仓库加进名单），翻 `pending/human` |
-| 还有没完成的 | 什么都不做 |
+| 找不到前置、也没写最早开工时间，或前置在互通名单（`TRUSTED_REPOS`）外的别的仓库 | 评论说明（含怎么把仓库加进名单），翻 `pending/human` |
+| 还有没完成的，或最早开工时间没到 | 什么都不做 |
 | 读不到 GitHub（报错、缺字段；别的仓库还包括限流、网络失败、5xx） | 什么都不做，下一轮再看——绝不当成「已完成」 |
 
 </details>
@@ -373,6 +376,23 @@ daemon 每轮看挂着这个标签的条目：
 
 </details>
 
+<details><summary>等到某个时间点：<code>not-before=</code></summary>
+
+标记里可以加一个 `not-before=<时间>`：
+
+```
+<!-- agent-blocked-by: #12 resume=pending/agent not-before=2026-12-17T00:00+08:00 -->
+<!-- agent-blocked-by: resume=pending/agent not-before=2026-12-17T00:00Z -->
+```
+
+第一条既等 #12 完成、**也**等到这个时间；第二条只等时间。时间写成 `YYYY-MM-DDTHH:MM`，可加 `:SS`（小数秒舍去），
+结尾必须带时区：`Z`（UTC），或带冒号的 `+HH:MM` / `-HH:MM`。别的写法一律不认——只有日期、没带时区、`+0800`
+都不行——这样 daemon 和桌面客户端读同一条标记的结果一定相同；读不懂的时间交人，不会被悄悄忽略。一条标记里写了
+几个只认第一个。只认最新一条算数的登记，所以新登记不写时间，时间就没了（桌面客户端的「等前置…」发新登记时会把
+最新登记里的时间照抄过去）。前置以失败收场时照旧交人，和时间无关；不按工作日算日期，写登记的一方自己算好。
+
+</details>
+
 <details><summary>别的仓库的前置</summary>
 
 配了互通名单 `TRUSTED_REPOS` 时，标记里可以写 `owner/repo#N`，「Blocked by」里那个仓库的条目也认；daemon 读那个
@@ -388,7 +408,7 @@ daemon 每轮看挂着这个标签的条目：
 <details><summary>交人之后怎么恢复等待、怎么叫停</summary>
 
 **交人之后怎么恢复等待**：daemon 的评论里写了步骤——改前置（「Blocked by」里去掉失败的那个、加上新的，等 PR
-就发一条新登记），**摘掉 `pending/human`**，重新挂 `pending/blocked`。`pending/human` 还在时 daemon 按叫停处理，
+就发一条新登记；时间读不懂时，发一条把时间写对的新登记），**摘掉 `pending/human`**，重新挂 `pending/blocked`。`pending/human` 还在时 daemon 按叫停处理，
 永远不会自动继续。
 
 **叫停**：加 `pending/human`（或任何流程标签——`doing/agent`、`pending/PR`、`pending/review`、触发标签……），
@@ -410,6 +430,9 @@ daemon 就不碰它。手动打触发标签照常派工，派工时摘掉 `pendi
 有条目在等时，轮询间隔最长 `BLOCKED_RECHECK_SECS`（300 秒），前置完成后通常 7 分钟内接上。**第一次发现**新挂上
 的条目仍按空闲退避：项目安静了一周时，手动挂上的标签最长约 30 分钟才被看到（worker 自己挂的，项目刚活跃过，
 1 分钟内就看到）。`rm poll-pace.json` 立刻回到全速。
+
+最早开工时间不是定时任务：时间已到、前置也都完成之后，daemon 下一次成功检查这一条时才放行——默认在
+`BLOCKED_RECHECK_SECS` 之内；刚挂上、还没被发现（见上面的空闲退避）、daemon 停着、或那一次读不到 GitHub 时会更晚。
 
 「已合并」不等于「本机已部署」：前置是 loop 自身的改动时，被叫回来的 worker 先核对本机部署版本再用。不支持：
 github.com 以外的前置、环形依赖检测（互相等的两条都一直等）。

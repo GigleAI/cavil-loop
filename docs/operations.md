@@ -369,7 +369,9 @@ identity is written to the shared config and items are not signed per person.
 
 When a worker's work is blocked on **another issue / PR** (not on a human decision), it records the
 prerequisites and puts `pending/blocked` on instead of `pending/human`; the daemon puts the item
-back in the queue once they are all done. On by default: a config without the
+back in the queue once they are all done. A registration may also name a point in time before which
+the work must not continue (for example "three working days after the release"): the daemon then
+waits for that too, or for that alone. On by default: a config without the
 `LABEL_PENDING_BLOCKED` line uses `pending/blocked`; `LABEL_PENDING_BLOCKED=""` turns it off.
 
 <details><summary>The label itself</summary>
@@ -386,11 +388,13 @@ Every poll round the daemon looks at items carrying the label:
 
 | Prerequisites | Daemon does |
 |---|---|
-| all done (issue closed as *completed*, PR merged) | one comment, removes the label, adds back the trigger label the marker names (default `pending/agent`) — the next round dispatches it |
+| all done (issue closed as *completed*, PR merged), and the marker's earliest start (if any) has passed | one comment, removes the label, adds back the trigger label the marker names (default `pending/agent`) — the next round dispatches it; the comment names the earliest start it went by |
+| none at all, only an earliest start that has passed | the same, comment titled by the earliest start |
+| the marker's earliest start cannot be read (no time zone, wrong form, no such date) | comment quoting it, saying why and how to write it, with the steps to register again; `pending/human` — this comes first, before any prerequisite is judged |
 | one ended otherwise (closed *not planned* / *duplicate* / no reason, PR closed unmerged, unreadable 404) | comment naming it, `pending/human` |
 | one in a trusted repo cannot be read: 404 / 410 (does not exist, deleted, or a private repo the polling token may not read — GitHub answers 404 for that too) or a 403 that is not a rate limit | comment naming it and saying how to grant read access, `pending/human` |
-| none can be found, or one lives in another repo that is not on the trusted list (`TRUSTED_REPOS`) | comment (how to add the repo to the list), `pending/human` |
-| some still open | nothing |
+| none can be found and no earliest start is given, or one lives in another repo that is not on the trusted list (`TRUSTED_REPOS`) | comment (how to add the repo to the list), `pending/human` |
+| some still open, or the earliest start has not passed yet | nothing |
 | GitHub cannot be read (error, missing field; for another repo also a rate limit, network error or 5xx) | nothing; looks again next round — never treated as done |
 
 </details>
@@ -417,6 +421,27 @@ cases), except that the client does not know the loop's write account and only a
 
 </details>
 
+<details><summary>Waiting until a point in time: <code>not-before=</code></summary>
+
+The marker takes an optional `not-before=<time>`:
+
+```
+<!-- agent-blocked-by: #12 resume=pending/agent not-before=2026-12-17T00:00+08:00 -->
+<!-- agent-blocked-by: resume=pending/agent not-before=2026-12-17T00:00Z -->
+```
+
+The first waits for #12 **and** for that time; the second only for the time. The time is
+`YYYY-MM-DDTHH:MM`, optionally `:SS` (a fraction of a second is ignored), and must end in a time
+zone: `Z` (UTC) or `+HH:MM` / `-HH:MM` with the colon. Nothing else is accepted — no date alone,
+no time without a zone, no `+0800` — so the daemon and the desktop client read every marker the same
+way; a time it cannot read is handed to a human rather than ignored. If a marker has more than one,
+the first counts. Only the latest counting marker matters, so a new marker that leaves the time out
+drops it (the desktop client's "等前置…" copies the latest marker's time into the marker it posts).
+A failed prerequisite is handed to a human whatever the time; working days are not computed — whoever
+writes the marker works out the date.
+
+</details>
+
 <details><summary>Prerequisites in another repo</summary>
 
 With `TRUSTED_REPOS` set, the marker may say `owner/repo#N` and that repo's *Blocked by* entries
@@ -437,7 +462,8 @@ prerequisite.
 <details><summary>Recovering after a hand-off, and stopping it</summary>
 
 **Recovering after a hand-off**: the daemon's comment lists the steps — fix the prerequisites
-(remove the failed one from *Blocked by*, add the new one, or post a new marker for a PR),
+(remove the failed one from *Blocked by*, add the new one, or post a new marker for a PR — or,
+when the time could not be read, a new marker with the time written correctly),
 **remove `pending/human`**, put `pending/blocked` back. While `pending/human` is still on, the
 daemon treats the item as stopped and never resumes it.
 
@@ -466,6 +492,11 @@ finished prerequisite is usually picked up within about 7 minutes. *Noticing* a 
 still follows the idle backoff — in a project that has been quiet for a week a hand-added label can
 take up to ~30 minutes to be seen (the worker's own label is seen within a minute, the project
 having just been active). `rm poll-pace.json` brings polling back to full speed.
+
+An earliest start is not a scheduled run: the item resumes at the first successful check of it
+after the time has passed and the prerequisites are done — by default within `BLOCKED_RECHECK_SECS`
+of it; later if the item was only just noticed (idle backoff, above), the daemon was stopped, or
+that check could not read GitHub.
 
 "Merged" is not "deployed here": when the prerequisite is a change to this loop itself, the resumed
 worker checks the locally deployed version before relying on it. Not supported: prerequisites on

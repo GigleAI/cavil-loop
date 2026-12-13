@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # kind: unit
-# 哪条前置登记算数（GitHub#429）：daemon 的 blocked_mark_pick 跑共享样例 tests/fixtures/blocked-marks.json。
+# 哪条前置登记算数（GitHub#429）、登记里的最早开工时间怎么读（GitHub#868）：daemon 的 blocked_mark_pick 跑共享样例 tests/fixtures/blocked-marks.json。
 #
 # 跑法：bash tests/blocked-mark-parse.test.sh
 # 依赖：bash、jq。不碰网络。
@@ -56,13 +56,20 @@ for i in $(seq 0 $((n - 1))); do
     name=$(jq -r ".cases[$i].name" "$FIX")
     since=$(jq -r ".cases[$i].since" "$FIX")
     want=$(jq -c ".cases[$i].want | sort_by(.r, .n)" "$FIX")
-    got=$(jq -c "[.cases[$i].comments]" "$FIX" | blocked_mark_pick "$me" "$self" "$since" | jq -c '.set | sort_by(.r, .n)')
+    out=$(jq -c "[.cases[$i].comments]" "$FIX" | blocked_mark_pick "$me" "$self" "$since")
+    got=$(printf '%s' "$out" | jq -c '.set | sort_by(.r, .n)')
     chk "$name" "$got" "$want"
+    # 最早开工时间（GitHub#868）：每条用例都比，没写 wantNb 的期望 null（「不写时间」的登记读出来就是没有）
+    chk "$name · 最早开工时间" "$(printf '%s' "$out" | jq -c '.nb')" "$(jq -c ".cases[$i].wantNb // null" "$FIX")"
 done
 
 # 「到达性」：同一份样例里确实有判出前置的、也有判出空的，不是全空
 nonempty=$(jq '[.cases[] | select(.want | length > 0)] | length' "$FIX")
 chk "样例里有判出前置的用例" "$([ "$nonempty" -ge 5 ] && echo yes)" yes
+# 最早开工时间的三种读法在样例里都有：读懂的、读不懂的（三种原因都有）、没写的
+chk "样例里有读懂的最早开工时间" "$([ "$(jq '[.cases[] | select(.wantNb.at != null)] | length' "$FIX")" -ge 5 ] && echo yes)" yes
+chk "样例里读不懂的三种原因都有" "$(jq -c '[.cases[] | .wantNb.bad // empty] | unique' "$FIX")" '["format","nozone","range"]'
+chk "样例里有写了 not-before 字样却该读成没有时间的" "$(jq '[.cases[] | select(.wantNb == null and (.comments | map(.body) | join(" ") | contains("not-before=")))] | length' "$FIX")" 1
 
 echo
 echo "通过 $pass，失败 $fail"

@@ -345,6 +345,119 @@ CONF
     chk "再跑一轮不重复评论" "$(comments_with 10 '## 挂了等前置标签，但找不到在等谁')" 1
     fi
 
+    # ── 【5b】最早开工时间（GitHub#868：登记里的 not-before=）──
+    if want notbefore; then
+    section "【5b】登记了最早开工时间：前置完成也要等到点；只写时间到点放行；时间写错交人；读失败不写"
+    # 「现在」由 POLL_FAKE_NOW 控制；时间点设在 T0 之后 10 分钟，写成北京时间（+08:00）
+    local NB NBZ
+    NB=$(jq -nr "$((T0 + 600 + 28800)) | todate | sub(\"Z$\"; \"+08:00\")")
+    NBZ=$(jq -nr "$((T0 + 600)) | todate")
+    nbmark() {   # <n> <前置，可空> <not-before 原文> [作者] [author_association]
+        comment "$1" "## 在等
+
+<!-- agent-blocked-by: ${2:+$2 }resume=pending/agent not-before=$3 -->" "${4:-loop-bot}" "${5:-COLLABORATOR}"
+    }
+    nbwaiting() { mkissue 10 "pending/blocked"; ev 10 labeled pending/blocked; nbmark 10 "$@"; }
+
+    on; nbwaiting "#11" "$NB"; mkissue 11 "" closed completed
+    NOW=$T0 tick
+    chk "前置已完成、时间没到 → 不写" "$(writes)" 0
+    chk "前置已完成、时间没到 → 标签不动" "$(labels_of 10)" "pending/blocked"
+    chk "到达性 · 这一轮确实读了前置 #11 和 #10 的评论" "$(yes_if_pos "$(n_calls "^gh api $R/issues/11\$")")/$(yes_if_pos "$(n_calls "^gh api .*$R/issues/10/comments")")" yes/yes
+    NOW=$((T0 + 301)) tick
+    chk "过了一个检查间隔、仍差几分钟 → 仍不写" "$(writes)" 0
+    chk "到达性 · 第二次检查确实又读了前置 #11" "$(yes_if_pos "$(n_calls "^gh api $R/issues/11\$")")" yes
+    NOW=$((T0 + 602)) tick
+    chk "到点后的下一次检查 → 翻回 pending/agent、摘掉等前置标签" "$(labels_of 10)" "pending/agent"
+    chk "接力评论照旧是「前置已完成，自动继续」" "$(comments_with 10 '## 前置已完成，自动继续')" 1
+    chk "接力评论写明按哪个时间放行" "$(comments_with 10 "登记的最早开工时间 \`$NB\` 也已到")" 1
+    chk "接力评论的结论标记是 v=resume" "$(comments_with 10 'v=resume')" 1
+    chk "日志写明时间已到" "$(yes_if_pos "$(log_has "最早开工时间 $NB 已到")")" yes
+
+    section "【5b】只写时间、不写前置：到点前不交人不留言，到点后放行"
+    on; nbwaiting "" "$NBZ"
+    NOW=$T0 tick
+    chk "只写时间、没到 → 不写（不再当成「找不到在等谁」）" "$(writes)" 0
+    chk "只写时间、没到 → 没挂 pending/human" "$(has_label 10 pending/human)" no
+    chk "到达性 · 这一轮确实细查了 #10（读了「Blocked by」）" "$(yes_if_pos "$(read_deps 10)")" yes
+    NOW=$((T0 + 600)) tick
+    chk "正好到点 → 翻回 pending/agent" "$(labels_of 10)" "pending/agent"
+    chk "评论标题是「已到登记的开工时间」" "$(comments_with 10 '## 已到登记的开工时间，自动继续')" 1
+    chk "评论写明时间" "$(comments_with 10 "最早开工时间 \`$NBZ\` 已到")" 1
+    chk "没有「找不到在等谁」的评论" "$(comments_with 10 '找不到在等谁')" 0
+    NOW=$((T0 + 660)) tick
+    chk "下一轮进派工队列" "$(queued 10)" 1
+
+    section "【5b】时间写不对 → 交人并写明原因和正确写法"
+    local c raw why
+    for c in "2026-12-17T00:00|没写时区" "2026-12-17|格式不对" "2026-02-30T00:00Z|日期或时刻不存在"; do
+        raw=${c%%|*}; why=${c#*|}
+        on; nbwaiting "#11" "$raw"; mkissue 11 ""
+        NOW=$T0 tick
+        chk "$raw → 交人" "$(labels_of 10)" "pending/human"
+        chk "$raw → 评论标题" "$(comments_with 10 '## 登记的开工时间读不懂，交给人决定')" 1
+        chk "$raw → 评论里有原文" "$(comments_with 10 "\`not-before=$raw\`")" 1
+        chk "$raw → 评论写明原因（$why）" "$(yes_if_pos "$(comments_with 10 "$why")")" yes
+        chk "$raw → 评论给出正确写法和恢复步骤" "$(comments_with 10 '正确写法：`not-before=2026-12-17T00:00+08:00`')/$(comments_with 10 '**改好时间接着等**')" 1/1
+        chk "$raw → 结论标记 v=badtime" "$(comments_with 10 'v=badtime')" 1
+        body=$(jq -r '.["10"][-1].body' "$GD/comments.json")
+        chk "$raw → 评论不用「你」「我」" "$(printf '%s' "$body" | grep -cE '[你我]')" 0
+    done
+
+    section "【5b】时间写错交人后，照评论里的步骤逐字做：重新登记 → 摘 pending/human → 重挂 → 先等着，到点且前置完成后接力"
+    local tpl
+    as_human() { echo maint > "$GD/me"; env FAKE_GH_DIR="$GD" "$SANDBOX/bin/gh" "$@" >/dev/null 2>&1; echo loop-bot > "$GD/me"; }
+    on; nbwaiting "#11" "2026-12-17T00:00"; mkissue 11 ""
+    NOW=$T0 tick
+    chk "先交人" "$(labels_of 10)" "pending/human"
+    body=$(jq -r '.["10"][-1].body' "$GD/comments.json")
+    # 第 1 步给的那一行，原样取出来，只把「#编号」和示例时间换成这次要等的
+    tpl=$(printf '%s' "$body" | grep -o '<!-- agent-blocked-by: #编号 resume=pending/agent not-before=2026-12-17T00:00+08:00 -->' | head -1)
+    chk "步骤里有可照抄的登记行" "$([ -n "$tpl" ] && echo yes)" yes
+    chk "步骤里有「摘掉 pending/human」「重新挂 pending/blocked」" "$(printf '%s' "$body" | grep -c '摘掉本条的 `pending/human` 标签')/$(printf '%s' "$body" | grep -c '重新挂\*\* `pending/blocked`')" 1/1
+    sleep 1.2   # 和 daemon 摘标签不在同一秒（GitHub 的时间只到秒）
+    as_human api -X POST "repos/example/ap/issues/10/comments" -f "body=改好时间
+$(printf '%s' "$tpl" | sed -e 's/#编号/#11/' -e "s/2026-12-17T00:00+08:00/$NB/")"
+    as_human api -X DELETE "repos/example/ap/issues/10/labels/pending%2Fhuman"
+    as_human api -X POST "repos/example/ap/issues/10/labels" -f "labels[]=pending/blocked"
+    NOW=$((T0 + 400)) tick
+    chk "照做后、前置还开着且时间没到 → 只挂着等前置标签、不留言" "$(labels_of 10)/$(writes)" "pending/blocked/0"
+    chk "到达性 · 照做后那一轮确实细查了它" "$(yes_if_pos "$(read_deps 10)")" yes
+    set_state 11 closed completed
+    NOW=$((T0 + 800)) tick
+    chk "前置完成、时间已到 → 接力" "$(labels_of 10)" "pending/agent"
+    chk "接力评论写明按改好的时间放行" "$(comments_with 10 "登记的最早开工时间 \`$NB\` 也已到")" 1
+
+    section "【5b】前置失败收场、时间没到 → 照旧交人，和时间无关"
+    on; nbwaiting "#11" "$NB"; mkissue 11 "" closed not_planned
+    NOW=$T0 tick
+    chk "前置关成不做 → 交人" "$(labels_of 10)" "pending/human"
+    chk "评论是「前置没有完成」" "$(comments_with 10 '## 前置没有完成，交给人决定')" 1
+
+    section "【5b】时间已到、前置已合并，但读前置这一轮超时 / 限流 → 不写；恢复后放行"
+    local f
+    for f in F_issues_11 F429_issues_11; do
+        on; nbwaiting "#11" "$NB"; mkissue 11 "" closed completed
+        : > "$GD/$f"
+        NOW=$((T0 + 700)) tick
+        chk "$f → 不写" "$(writes)" 0
+        chk "$f → 标签不动" "$(labels_of 10)" "pending/blocked"
+        chk "到达性 · $f 那一轮确实发出了读前置 #11 的请求" "$(yes_if_pos "$(n_calls "^gh api $R/issues/11\$")")" yes
+        rm -f "$GD/$f"
+        NOW=$((T0 + 1001)) tick
+        chk "$f 恢复后 → 放行" "$(labels_of 10)" "pending/agent"
+    done
+
+    section "【5b】判定之后、写之前有人发了改时间的新登记 → 本轮不写"
+    on; nbwaiting "#11" "$NB"; mkissue 11 "" closed completed
+    hook issues_10_comments 2 'jq '"'"'.["10"] += [{id:998, body:"<!-- agent-blocked-by: #11 resume=pending/agent not-before=2099-01-01T00:00Z -->", user:{login:"loop-bot"}, author_association:"COLLABORATOR", created_at:"2026-01-03T00:00:00Z"}]'"'"' $GD/comments.json > $GD/x && mv $GD/x $GD/comments.json'
+    NOW=$((T0 + 700)) tick
+    chk "改了时间 → 本轮不写" "$(writes)" 0
+    chk "到达性 · 第二次判定确实发生（钩子跑了）" "$(yes_if_pos "$(cat "$GD/count_issues_10_comments" 2>/dev/null)")" yes
+    NOW=$((T0 + 1001)) tick
+    chk "新时间（2099 年）没到 → 仍不写" "$(writes)" 0
+    fi
+
     # ── 【6】判定之后、写之前的变化（受控交错）──
     if want race; then
     section "【6】第一次判定后、写之前：变化了就本轮不写"
