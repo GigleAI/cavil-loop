@@ -441,6 +441,123 @@ if path == "graphql" and "cavilLessons" in fields.get("query", ""):
         _repo["d" + _k[1:]] = {"entries": _ents} if _ents else None
     emit({"data": {"repository": _repo}})
 
+def events_cap():
+    """events_cap 文件（GitHub#870）：写了 N = 真 GitHub 的「REST 事件接口只给最早的 N 条」（真值 310）；
+    同时打开单类 GraphQL 时间线查询（每类同样最多 N 条），事件的 node_id 按真格式由编号编出。没有这个文件一切照旧"""
+    try:
+        return int(open(p("events_cap")).read().strip())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+_NODE_PREFIX = {"labeled": "LE", "unlabeled": "UNLE", "closed": "CE", "reopened": "REE", "merged": "ME",
+                "assigned": "AE", "unassigned": "UAE"}
+
+
+def real_node_id(kind, eid):
+    """真 GitHub 的全局编号形状：<前缀>_<base64url(msgpack [0, 仓库号, 条目号, 事件编号])>（在真响应上核对过）"""
+    import base64 as _b
+    b = bytes([0x94, 0x00, 0xCE]) + (1119906756).to_bytes(4, "big") + bytes([0xCF]) + (6895497077).to_bytes(8, "big") \
+        + bytes([0xCF]) + int(eid).to_bytes(8, "big")
+    return _NODE_PREFIX.get(kind, "X") + "_" + _b.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def node_id_of(e):
+    if "node_id" in e:
+        return e["node_id"]
+    if events_cap() is not None and isinstance(e.get("id"), int):
+        return real_node_id(e.get("event"), e["id"])
+    if e.get("event") == "closed":
+        return "CE_%s" % e["id"]
+    return None
+
+
+def rest_events(n):
+    """条目 n 的全部事件（REST 形状，没截断）"""
+    # 真接口的每个事件都带递增的 id；夹具没写 id 的按位置补上（写了 "id": null 的原样保留，测「缺编号」）
+    evl = [dict(e) for e in load("events.json", {}).get(n, [])]
+    # 和真 GitHub 一样：挂着的每个标签都有一条「加上」它的事件，合并的 PR 有一条 merged 事件（GitHub#656）。夹具没写的
+    # 在这里补：补的「加上」排在最前（时间 2026-01-01），补的 merged 按合并时间插在对应位置。放了 nosynth_<n> 文件的
+    # 条目不补（测「事件缺失」）
+    # 记下的事件先按位置编号（和以前一样），补出来的事件用按标签名算的固定编号：标签集合变了编号也不会挪
+    for i, e in enumerate(evl):
+        if "id" not in e:
+            e["id"] = 5000 + i
+    _it = items.get(n, {})
+    # 只给已合并的 PR 补（issue 和打开的 PR 照旧：别的测试靠「挂着却没有事件」测判不了）
+    if _it.get("kind") == "pr" and _it.get("merged") and not os.path.exists(p("nosynth_" + n)):
+        _have = {e.get("label", {}).get("name") for e in evl if e.get("event") == "labeled"}
+        import zlib as _z
+        _syn = [{"id": 100 + _z.crc32(l.encode()) % 4000, "event": "labeled", "label": {"name": l},
+                 "actor": {"login": "maint", "type": "User"}, "created_at": "2026-01-01T00:00:00Z"}
+                for l in labels.get(n, []) if l not in _have]
+        evl = _syn + evl
+        if not any(e.get("event") == "merged" for e in evl):
+            _mt = _it.get("merged_at") or "2026-01-01T00:00:00Z"
+            _k = len(evl)
+            for _j, _e in enumerate(evl):
+                if (_e.get("created_at") or "") > _mt:
+                    _k = _j; break
+            evl.insert(_k, {"id": 4999, "event": "merged", "actor": {"login": "maint", "type": "User"}, "created_at": _mt})
+    for i, e in enumerate(evl):
+        if "id" not in e:
+            e["id"] = 5000 + i
+        if "node_id" not in e and node_id_of(e):
+            e["node_id"] = node_id_of(e)
+    return evl
+
+
+if path == "graphql" and "timelineItems(itemTypes:[" in fields.get("query", ""):
+    # 单类时间线（GitHub#870 item_events.py）：events_cap 打开时才有。事件取自 rest_events（和 REST 同一份），
+    # 每类最多 events_cap 条，每页 100 条，游标是偏移量。F_graphql_timeline 让这类读取失败；
+    # gql_drop_<n> 文件里的编号（每行一个）不出现在回答里，gql_patch_<n> 文件 = {编号: 要改的字段}（测「两边不一致」）
+    import re as _re
+    if os.path.exists(p("F_graphql_timeline")) or events_cap() is None:
+        fail("HTTP 502: injected failure (graphql timeline)")
+    q = fields["query"]
+    kind = {"LABELED_EVENT": "labeled", "UNLABELED_EVENT": "unlabeled", "CLOSED_EVENT": "closed",
+            "REOPENED_EVENT": "reopened", "MERGED_EVENT": "merged", "ASSIGNED_EVENT": "assigned",
+            "UNASSIGNED_EVENT": "unassigned"}[_re.search(r"itemTypes:\[(\w+)\]", q).group(1)]
+    n = str(fields.get("number"))
+    if n not in items:
+        emit({"data": {"repository": {"issueOrPullRequest": None}}})
+    typ = "PullRequest" if items[n]["kind"] == "pr" else "Issue"
+    if typ == "Issue" and kind == "merged":
+        emit({"data": {"repository": {"issueOrPullRequest": {"__typename": "Issue"}}}})
+    def _drops():
+        try:
+            return {int(x) for x in open(p("gql_drop_" + n)).read().split()}
+        except FileNotFoundError:
+            return set()
+    patch = load("gql_patch_" + n, {})
+    def _acct(a):
+        if not a:
+            return None
+        lg, t = a.get("login", ""), a.get("type", "User")
+        return {"__typename": t, "login": lg[:-5] if t == "Bot" and lg.endswith("[bot]") else lg}
+    nodes = []
+    for e in rest_events(n):
+        if e.get("event") != kind or e.get("id") in _drops():
+            continue
+        nd = {"id": node_id_of(e), "createdAt": e.get("created_at"), "actor": _acct(e.get("actor"))}
+        if kind in ("labeled", "unlabeled"):
+            nd["label"] = {"name": (e.get("label") or {}).get("name")}
+        if kind == "closed":
+            nd["closer"] = ({"__typename": "Commit", "oid": e["commit_id"]} if e.get("commit_id") else e.get("closer"))
+        if kind == "merged":
+            nd["commit"] = {"oid": e.get("commit_id")}
+        if kind in ("assigned", "unassigned"):
+            nd["assignee"] = _acct(e.get("assignee"))
+            nd["actor"] = _acct(e.get("assigner") or e.get("actor"))
+        nd.update(patch.get(str(e.get("id")), {}))
+        nodes.append(nd)
+    nodes = nodes[:events_cap()]
+    off = int(fields.get("after") or 0)
+    page = nodes[off:off + 100]
+    more = off + 100 < len(nodes)
+    emit({"data": {"repository": {"issueOrPullRequest": {"__typename": typ, "timelineItems": {
+        "pageInfo": {"hasNextPage": more, "endCursor": str(off + 100) if more else None}, "nodes": page}}}}})
+
 if path == "graphql" and "ClosedEvent" in fields.get("query", ""):
     # 关闭事件是谁关的（GitHub#656）：node(id) → ClosedEvent.closer。events.json 里事件的 "closer" 原样给出
     # （{"__typename": "PullRequest"} / {"__typename": "Commit"} / 没写 = null，即人亲手关）；节点号是 REST 事件的
@@ -451,8 +568,8 @@ if path == "graphql" and "ClosedEvent" in fields.get("query", ""):
     found = None
     for _n, _evl in load("events.json", {}).items():
         for _i, _e in enumerate(_evl):
-            _id = _e.get("id", 5000 + _i)
-            if _e.get("node_id", "CE_%s" % _id) == nid and _e.get("event") == "closed":
+            _e = dict(_e); _e.setdefault("id", 5000 + _i)
+            if node_id_of(_e) == nid and _e.get("event") == "closed":
                 found = _e
     if found is None:
         emit({"data": {"node": None}})
@@ -654,36 +771,9 @@ if method == "GET":
             fail("HTTP 404: Not Found")
         emit(shaped(as_issue(parts[1])))
     if len(parts) == 3 and parts[0] == "issues" and parts[2] == "events":
-        # 真接口的每个事件都带递增的 id；夹具没写 id 的按位置补上（写了 "id": null 的原样保留，测「缺编号」）
-        evl = [dict(e) for e in load("events.json", {}).get(parts[1], [])]
-        # 和真 GitHub 一样：挂着的每个标签都有一条「加上」它的事件，合并的 PR 有一条 merged 事件（GitHub#656）。夹具没写的
-        # 在这里补：补的「加上」排在最前（时间 2026-01-01），补的 merged 按合并时间插在对应位置。放了 nosynth_<n> 文件的
-        # 条目不补（测「事件缺失」）
-        # 记下的事件先按位置编号（和以前一样），补出来的事件用按标签名算的固定编号：标签集合变了编号也不会挪
-        for i, e in enumerate(evl):
-            if "id" not in e:
-                e["id"] = 5000 + i
-        _it = items.get(parts[1], {})
-        # 只给已合并的 PR 补（issue 和打开的 PR 照旧：别的测试靠「挂着却没有事件」测判不了）
-        if _it.get("kind") == "pr" and _it.get("merged") and not os.path.exists(p("nosynth_" + parts[1])):
-            _have = {e.get("label", {}).get("name") for e in evl if e.get("event") == "labeled"}
-            import zlib as _z
-            _syn = [{"id": 100 + _z.crc32(l.encode()) % 4000, "event": "labeled", "label": {"name": l},
-                     "actor": {"login": "maint", "type": "User"}, "created_at": "2026-01-01T00:00:00Z"}
-                    for l in labels.get(parts[1], []) if l not in _have]
-            evl = _syn + evl
-            if not any(e.get("event") == "merged" for e in evl):
-                _mt = _it.get("merged_at") or "2026-01-01T00:00:00Z"
-                _k = len(evl)
-                for _j, _e in enumerate(evl):
-                    if (_e.get("created_at") or "") > _mt:
-                        _k = _j; break
-                evl.insert(_k, {"id": 4999, "event": "merged", "actor": {"login": "maint", "type": "User"}, "created_at": _mt})
-        for i, e in enumerate(evl):
-            if "id" not in e:
-                e["id"] = 5000 + i
-            if e.get("event") == "closed" and "node_id" not in e:
-                e["node_id"] = "CE_%s" % e["id"]
+        evl = rest_events(parts[1])
+        if events_cap() is not None:
+            evl = evl[:events_cap()]
         emit(evl, pages=True)
     if len(parts) == 3 and parts[0] == "issues" and parts[2] == "comments":
         emit(paged(load("comments.json", {}).get(parts[1], [])), pages=True)

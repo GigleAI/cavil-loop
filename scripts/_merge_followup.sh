@@ -361,7 +361,7 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
     MF_BOTS_JSON=$(printf '%s\n%s\n' "$me" "${REQUESTER_BOT_ACCOUNT:-}" | jq -Rsc 'split("\n") | map(select(. != ""))')
     need=$(jq -c '[.[] | select(.ended != "yes") | {(.pr): (.merged_at // "")}] | add // {}' "$d/recs")
     if [ "$need" != "{}" ]; then
-        if gh api --paginate --slurp "repos/$REPO/issues/$n/events" > "$d/evraw" 2>/dev/null \
+        if item_events --slurp "$REPO" "$n" closed > "$d/evraw" \
            && jq -c '[.[] | if type == "array" then .[] else error("page") end]' "$d/evraw" > "$d/evs" 2>/dev/null; then
             actors=$(jq -r --argjson b "$MF_BOTS_JSON" '[.[] | select(.event == "closed" and ((.commit_id // "") == ""))
                 | .actor | select(. != null) | select(((.login // "") | ascii_downcase) as $l | ($b | map(ascii_downcase) | index($l)) == null)
@@ -481,7 +481,7 @@ mf_comment_find() {   # <目标> <指纹>
 mf_pr_state() {   # <PR> → stdout 一行 JSON {merged, ident, labels, merged_pos, last:{标签: {id, at, pos, by}}, lev:[流程标签「加上」事件]}；return 1 = 读不全
     local pr="$1" pj ev flows
     pj=$(gh api "repos/$REPO/pulls/$pr" 2>/dev/null) || return 1
-    ev=$(gh api --paginate --slurp "repos/$REPO/issues/$pr/events" 2>/dev/null) || return 1
+    ev=$(item_events --slurp "$REPO" "$pr" labeled unlabeled merged) || return 1
     flows=$(mf_flow_labels)
     { printf '%s\n' "$pj"; printf '%s\n' "$ev"; } | jq -cs --argjson f "$flows" "$MF_IDENT_JQ$ITEM_READ_OK_JQ"'
         .[0] as $p | .[1] as $pages

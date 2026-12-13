@@ -461,9 +461,10 @@ ah_pages() {   # <不带分页参数的路径（可以已有查询串）> <校�
     jq -sc '.' "$out"
 }
 
-ah_events_of() {   # <仓库> <编号> → stdout 事件数组（按编号排好）；1 = 判不了
+ah_events_of() {   # <仓库> <编号> → stdout 事件数组（按编号排好）；1 = 判不了（读法见 _lib.sh 的 item_events）
     local ev
-    ev=$(ah_pages "repos/$1/issues/$2/events" "$AH_EVENTS_OK") || return 1
+    ev=$(item_events "$1" "$2" labeled unlabeled assigned unassigned) || return 1
+    printf '%s' "$ev" | jq -e "$AH_EVENTS_OK" >/dev/null 2>&1 || return 1
     printf '%s' "$ev" | jq -c 'sort_by(.id)'
 }
 

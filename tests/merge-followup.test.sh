@@ -480,7 +480,9 @@ chk "对照：读得出写入账号 → 认出新一轮，标签仍不动" "$(la
 echo "㉛ PR 的标签历史很长（流程标签事件超过一个命令行参数的上限）→ 照常收尾"
 fresh
 mkmerged 311 chore/no-issue "改了点东西"$'\n\n'"$LIST" 2026-03-01T10:00:00Z "pending/review"
-jset events.json '.["311"] = [range(0; 1600) | {event: (if . % 2 == 0 then "labeled" else "unlabeled" end), label:{name:"pending/agent"}, actor:{login:"maint", type:"User"}, created_at:"2026-02-01T00:00:00Z"}]'
+# 真 GitHub 的事件接口只给最早 310 条（GitHub#870），每条带完整的账号信息、约 1.5 KB；这里 300 条、每条撑到约 500 字节
+echo 310 > "$GD/events_cap"
+jset events.json '.["311"] = [range(0; 300) | {event: (if . % 2 == 0 then "labeled" else "unlabeled" end), label:{name:"pending/agent"}, actor:{login:"maint", type:"User", url:("https://api.github.com/users/maint" + ("/x" * 220))}, created_at:"2026-02-01T00:00:00Z"}]'
 chk "  → 前提：事件记录本身超过 128 KB" "$(jq -c '.["311"]' "$GD/events.json" | wc -c | awk '{print ($1>131072)?"yes":"no"}')" "yes"
 tick
 chk "Done、提醒、交接收敛" "$(labels_of 311)/$(jq -r '.merge_followup.prs["311"].handed // "none"' "$STATE")" "Done,pending/human/1"
