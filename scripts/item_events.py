@@ -17,7 +17,8 @@ How this reads, and why each step is there:
    for two types in one connection is cut at the same 310 (measured), one type alone is not until that type
    itself passes 310. Each type is paged to its end.
 3. Checks before any of it is used (any failure = "cannot tell", exit 2 with a one-line reason):
-   - a type with as many nodes as REST gave events is cut too (GigleTutor-Web#774: 310 + 310) → "too long".
+   - a type that fills the cap (310 measured, or REST's count if REST ever gives more) is cut too
+     (GigleTutor-Web#774: 310 + 310) → "too long"; a complete record of 300–309 events of one type is not.
      No GraphQL count field is used: `totalCount` counts the whole timeline, `filteredCount` was wrong in batches;
    - every REST event of an asked type is in the GraphQL answer (same global id), and its fields agree (type,
      time, label, actor after the mapping below) — the mapping is proven on the part both answers share;
@@ -40,6 +41,7 @@ import subprocess
 import sys
 
 SHORT = 300          # REST answered fewer → not cut (the cap measured is 310; 10 to spare)
+CAP = 310            # the cap measured on every long item of two repositories (whatever per_page)
 TYPES = {
     "labeled": ("LABELED_EVENT", "LabeledEvent", "label{name}"),
     "unlabeled": ("UNLABELED_EVENT", "UnlabeledEvent", "label{name}"),
@@ -117,14 +119,24 @@ def decode_id(node_id):
     return int(digits)
 
 
+class BadNode(Exception):
+    """A GraphQL node is missing something REST would have had (an account without a name or a known kind)."""
+
+
 def account(a):
-    if not isinstance(a, dict) or not a.get("login"):
+    """GraphQL account → REST's {login, type}. null stays null (a deleted account, REST says the same); anything
+    else must carry a name and a kind REST also uses — a missing or unknown kind is not guessed as "User" (L36)."""
+    if a is None:
         return None
-    t = a.get("__typename") or ""
+    if not isinstance(a, dict) or not isinstance(a.get("login"), str) or not a["login"]:
+        raise BadNode()
+    t = a.get("__typename")
+    if t not in ("User", "Bot", "Organization"):
+        raise BadNode()
     login = a["login"]
     if t == "Bot" and not login.endswith("[bot]"):
         login += "[bot]"   # REST names GitHub App accounts "<name>[bot]", GraphQL without the suffix (measured)
-    return {"login": login, "type": t if t in ("User", "Bot", "Organization") else (t or "User")}
+    return {"login": login, "type": t}
 
 
 def rest_shape(kind, node):
@@ -220,15 +232,23 @@ def complete(repo, num, flat, kinds):
         raise Unsure(MISMATCH % (num, "已读到的事件缺编号"))
     rest_max = max(ids)
     tail = []
+    # A type is cut when it fills the cap: REST's own count when REST went past the measured cap (the cap grew),
+    # else the measured cap. A complete record of 300–309 events all of one type is not "too long" (code review
+    # round 1). Accepted limit: if GitHub ever lowers the cap below 310, an item whose every event is of one type
+    # and that fills the new cap is not caught here (the overlap checks below still hold).
+    limit = max(len(flat), CAP)
     for kind in kinds:
-        nodes = graphql_type(repo, num, kind, len(flat))
-        if len(nodes) >= len(flat):
+        nodes = graphql_type(repo, num, kind, limit)
+        if len(nodes) >= limit:
             raise Unsure(TOO_LONG % (num, NAMES[kind]))
         got = {}
         for n in nodes:
             if not isinstance(n, dict) or not isinstance(n.get("id"), str):
                 raise Unsure(MISMATCH % (num, "补读的记录缺编号"))
-            got[n["id"]] = rest_shape(kind, n)
+            try:
+                got[n["id"]] = rest_shape(kind, n)
+            except BadNode:
+                raise Unsure(MISMATCH % (num, "补读记录的账号信息不全"))
         for e in flat:
             if e.get("event") != kind:
                 continue

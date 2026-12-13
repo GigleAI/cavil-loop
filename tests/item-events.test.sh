@@ -161,6 +161,22 @@ chk "退出码 2（判不了）" "$rc" 2
 has "原因写「事件记录太长」" "$out" "事件记录太长"
 has "  → 点明是哪一类" "$out" "「加标签」"
 
+section "【3b】全是同一类的完整记录：没到 310 的上限就不算太长（299 / 300 / 309 条读全，310 条判不了）"
+allsame() {   # <条数>：条目 9 的记录全是加标签，一条不缺
+    fresh; mkissue 9 ""
+    jset events.json '.["9"] = [range($k) as $i | {event:"labeled", label:{name:"x"}, actor:{login:"maint", type:"User"},
+        created_at:("2026-01-01T00:00:00Z" | fromdateiso8601 + $i | todateiso8601)}]' --argjson k "$1"
+}
+for k in 299 300 309 310; do
+    allsame "$k"; : > "$CALLS"; out=$(cli example/ap 9 labeled); rc=$?
+    case "$k" in
+        299) chk "299 条：短条目，读全、不发 GraphQL" "$rc/$(printf '%s' "$out" | jq length)/$(gql_calls)" "0/299/0" ;;
+        310) chk "310 条（到了上限，可能被截）→ 判不了、说记录太长" "$rc/$(printf '%s' "$out" | grep -c 事件记录太长)" "2/1" ;;
+        *)   chk "$k 条：发了 GraphQL 核对（翻到最后一页，共 $(( (k + 99) / 100 )) 页），读全、结果和 REST 相同" \
+                 "$rc/$(gql_calls)/$([ "$out" = "$(rest_all 9)" ] && echo same || echo diff)" "0/$(( (k + 99) / 100 ))/same" ;;
+    esac
+done
+
 section "【4】补读到的和已读到的对不上 → 判不了（每种各一例），读失败 → 1"
 long5() {   # 一个干净的长条目 6：310 条之后还有两条加标签
     fresh; mkissue 6 ""; ev 6 labeled a maint; pad 6 305; ev 6 labeled b maint; pad 6 4; ev 6 labeled c maint; ev 6 unlabeled c maint
@@ -178,6 +194,16 @@ long5; jset events.json '.["6"][-2].created_at = "2027-01-01T00:00:00Z"'
 out=$(cli example/ap 6 labeled unlabeled); chk "补读记录编号升序、时间却倒退 → 2" "$?/$(printf '%s' "$out" | grep -c 先后不一致)" "2/1"
 long5; jset events.json '.["6"][-1].node_id = "UNLE_zzzz"'
 out=$(cli example/ap 6 unlabeled); chk "认不出补读记录的编号格式 → 2" "$?/$(printf '%s' "$out" | grep -c 认不出)" "2/1"
+long5; echo '{"5311":{"actor":{"login":"maint"}}}' > "$GD/gql_patch_6"
+out=$(cli example/ap 6 labeled); chk "补读的一条账号缺类别 → 2（不补成普通用户）" "$?/$(printf '%s' "$out" | grep -c 账号信息不全)" "2/1"
+long5; echo '{"5311":{"actor":{"__typename":"Mannequin","login":"maint"}}}' > "$GD/gql_patch_6"
+out=$(cli example/ap 6 labeled); chk "补读的一条账号类别不认识 → 2" "$?/$(printf '%s' "$out" | grep -c 账号信息不全)" "2/1"
+long5; echo '{"5311":{"actor":{"__typename":"User"}}}' > "$GD/gql_patch_6"
+out=$(cli example/ap 6 labeled); chk "补读的一条账号缺名字 → 2" "$?/$(printf '%s' "$out" | grep -c 账号信息不全)" "2/1"
+long5; jset events.json '.["6"][-2].actor = null'
+out=$(cli example/ap 6 labeled); chk "账号已删（两边都给空账号）→ 照常读全，补上的这条账号为空" "$?/$(printf '%s' "$out" | jq -c '[.[310:][] | .actor]')" "0/[null]"
+long5; out=$(cli example/ap 6 labeled)
+chk "对照：普通用户照常补上（账号、类别原样）" "$?/$(printf '%s' "$out" | jq -c '.[310].actor')" '0/{"login":"maint","type":"User"}'
 long5; touch "$GD/F_graphql_timeline"
 out=$(cli example/ap 6 labeled); chk "GraphQL 读不到 → 1、stdout 为空" "$?/${#out}" "1/0"
 long5; touch "$GD/F_issues_6_events"
