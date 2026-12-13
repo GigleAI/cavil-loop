@@ -13,6 +13,7 @@ import { fetchRepo, fetchSource } from '../../src/data/fetchSources';
 import { applyFreshItem, fetchItem } from '../../src/data/itemRefresh';
 import { syncRound } from '../../src/data/sync';
 import { pickLoopMark, loopKnown } from '../../src/data/loopBlocked';
+import { countingMarks, parseMark } from '../../src/shared/blocked';
 import { buildGraph, nodeBadge, nodeTone } from '../../src/data/graph';
 import { badgeText, stateTone } from '../../src/shared/stateTone';
 import { parseSource } from '../../src/shared/sources';
@@ -34,6 +35,9 @@ describe('which registration counts: the same cases and answers as the daemon', 
       const want = (c.clientWant ?? c.want).map((e: any) => ({ r: e.r, n: e.n }));
       const sort = (l: { r: string; n: number }[]) => [...l].sort((a, b) => (a.r < b.r ? -1 : a.r > b.r ? 1 : a.n - b.n));
       expect(sort(pickLoopMark(comments, c.since, FIX.self))).toEqual(sort(want));
+      // GitHub#868: the earliest start of the counting registration, read the daemon's way (null = none written)
+      const last = countingMarks(comments, c.since).pop();
+      expect(last ? parseMark(last.body, FIX.self).notBefore : null).toEqual(c.wantNb ?? null);
     });
   }
 });

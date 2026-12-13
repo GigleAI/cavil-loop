@@ -181,6 +181,7 @@
   "加上「{label}」暂停等待（daemon 看到它就不按任何一份登记接着干）": "Add \"{label}\" to pause the wait (while it is on, the daemon does not resume from any registration)",
   "在 GitHub 上把 {ref} 设成本条的「Blocked by」（侧栏 Relationships 里看得到）": "Set {ref} as this item's \"Blocked by\" on GitHub (visible under Relationships in the sidebar)",
   "发一条登记评论，列出 {refs}（daemon 只认最新一条登记，已有的会一起写进去）": "Post a registration comment listing {refs} (the daemon only counts the newest registration, so existing ones are included)",
+  "发一条登记评论，列出 {refs}，原样保留最早开工时间 {field}（daemon 只认最新一条登记，已有的会一起写进去）": "Post a registration comment listing {refs}, keeping the earliest start {field} as written (the daemon only counts the newest registration, so existing ones are included)",
   "再读一遍：本轮最新登记就是这一条、期间没有别人的新登记": "Read again: this is the newest registration of this round, and nobody else registered meanwhile",
   "加上标签「{label}」": "Add the label \"{label}\"",
   "去掉「{label}」，开始 / 恢复等前置": "Remove \"{label}\" to start / resume waiting for prerequisites",

@@ -290,6 +290,32 @@ test('GitHub#434: a registration made by somebody else while the dialog is open 
   expect(labelsOf(14)).toEqual(['pending/blocked']);
 });
 
+// PR #869 code review round 1: a field written empty ('') is carried as it is — never dropped into "no time"
+for (const nb of ['2026-12-17T00:00+08:00', '']) test(`GitHub#868: the current registration waits until a point in time (${nb === '' ? 'field written empty' : nb}) — the new registration keeps it as written, and the dialog says so`, async () => {
+  env.fake.state.w.comments.get(`${REPO}#14`)![0].body = `在等 PR #12\n<!-- agent-blocked-by: #12 resume=pending/agent not-before=${nb} -->`;
+  const { page } = await launchApp(env);
+  await ready(page);
+  const detail = await openItem(page, 14);
+  await detail.getByTestId('blocked-open').click();
+  const dialog = page.getByTestId('blocked-dialog');
+  await expect(dialog.getByTestId('blocked-current')).toContainText('PR #12');
+  await dialog.getByTestId('blocked-search').fill('16');
+  await expect(dialog.getByTestId('blocked-result')).toHaveCount(1);
+  await dialog.getByTestId('blocked-search').press('Enter');
+  await expect(dialog.getByTestId('blocked-summary')).toContainText(`原样保留最早开工时间 not-before=${nb}（`);
+  await page.getByTestId('confirm-ok').click();
+  await expect(page.getByTestId('blocked-dialog')).toHaveCount(0);
+  await expect.poll(() => writesTo(14), { timeout: 15_000 }).toEqual([
+    'POST labels ["pending/human"]',
+    'POST comments',
+    `DELETE labels/${encodeURIComponent('pending/human')}`,
+  ]);
+  const last = commentsOf(14).filter((b) => b.includes('<!-- agent-blocked-by:')).pop()!;
+  expect(last).toContain(`<!-- agent-blocked-by: #12 #16 resume=pending/agent not-before=${nb} -->`);
+  // the check after the comment found exactly what was written (the time is part of it): the item is waiting, not stopped
+  expect(labelsOf(14)).toEqual(['pending/blocked']);
+});
+
 for (const variant of ['repause', 'closed'] as const) {
   test(`GitHub#434: another registration crosses this one after it was posted — ${variant === 'repause' ? 'only that changed: 等人处理 is put back, the item stays paused' : 'the item was closed too: nothing is put back, the pause is reported unconfirmed'}`, async () => {
     const { page } = await launchApp(env);

@@ -18,6 +18,7 @@ import {
   fingerprint,
   flowLabelsOf,
   latestRefs,
+  latestNotBefore,
   lostRefs,
   layerRows,
   markComment,
@@ -124,7 +125,7 @@ describe('the registration the daemon counts — client and daemon on the same i
         const marks = roundMarks(comments.map(asMark), roundOf(events, 'pending/blocked'), SELF);
         const { mark } = daemonRead(events, comments);
         const latest = marks.length ? marks[marks.length - 1] : null;
-        expect({ set: latest ? toDaemonSet(latest.refs) : [], resume: latest ? latest.resume : '' }, `events ${e} comments ${k}`).toEqual(mark);
+        expect({ set: latest ? toDaemonSet(latest.refs) : [], resume: latest ? latest.resume : '', nb: latest?.notBefore ?? null }, `events ${e} comments ${k}`).toEqual(mark);
         compared++;
       }
     expect(compared).toBe((EVENTS.length + 1) * (COMMENTS.length + 1));
@@ -146,9 +147,28 @@ describe('the registration the daemon counts — client and daemon on the same i
     ];
     const body = markComment(refs, 'GigleAI/cavil-loop', 'pending/agent', 'op-1-abc');
     const { mark } = daemonRead([], [cm(1, 1, body)]);
-    expect(mark).toEqual({ set: toDaemonSet(refs), resume: 'pending/agent' });
+    expect(mark).toEqual({ set: toDaemonSet(refs), resume: 'pending/agent', nb: null });
     // and it carries the hidden operation id
     expect(body).toContain('<!-- cavil-blocked-op:op-1-abc -->');
+  });
+
+  it('GitHub#868: a carried-over earliest start is read by the daemon exactly as written, readable or not', () => {
+    const refs = [{ repo: SELF, number: 12 }];
+    const body = markComment(refs, 'GigleAI/cavil-loop', 'pending/agent', 'op-2-abc', '2026-12-17T00:00+08:00');
+    expect(daemonRead([], [cm(1, 1, body)]).mark).toEqual({ set: toDaemonSet(refs), resume: 'pending/agent', nb: { raw: '2026-12-17T00:00+08:00', at: Date.parse('2026-12-16T16:00:00Z') / 1000 } });
+    expect(body).toContain('2026-12-17T00:00+08:00 之后');
+    // a time the daemon cannot read is carried as it is: the daemon then hands it to a person, as it would have
+    const bad = markComment(refs, 'GigleAI/cavil-loop', 'pending/agent', 'op-3-abc', '2026-12-17');
+    expect(daemonRead([], [cm(1, 1, bad)]).mark.nb).toEqual({ raw: '2026-12-17', bad: 'format' });
+    // the client's own reading of what it wrote is the daemon's
+    expect(roundMarks([asMark(cm(1, 1, body))], roundOf([], 'pending/blocked'), SELF)[0].notBefore).toEqual(daemonRead([], [cm(1, 1, body)]).mark.nb);
+    // PR #869 code review round 1: a field written empty stays a field written empty (the daemon still hands it to a person) …
+    const empty = markComment(refs, 'GigleAI/cavil-loop', 'pending/agent', 'op-4-abc', '');
+    expect(daemonRead([], [cm(1, 1, empty)]).mark.nb).toEqual({ raw: '', bad: 'format' });
+    // … and no time at all stays no field
+    const none = markComment(refs, 'GigleAI/cavil-loop', 'pending/agent', 'op-5-abc', null);
+    expect(none).not.toContain('not-before');
+    expect(daemonRead([], [cm(1, 1, none)]).mark.nb).toBeNull();
   });
 });
 
@@ -204,6 +224,39 @@ describe('the plan', () => {
   it('an issue already native is not added again', () => {
     const p = planBlocked({ itemIsPr: false, selfRepo: SELF, entry: { kind: 'none' }, latest: [], native: [{ repo: SELF, number: 1 }], picks: [issue(1), issue(2)], restore: [] });
     expect(p.steps.map((s) => `${s.name}${s.target ? ' ' + s.target : ''}`)).toEqual([`relation ${SELF}#2`, 'addBlocked']);
+  });
+  it('GitHub#868: a registration comment carries the newest registration\'s earliest start, and the dialog says so', () => {
+    const nb = '2026-12-17T00:00+08:00';
+    const p = planBlocked({ itemIsPr: false, selfRepo: SELF, entry: { kind: 'waiting' }, latest: [{ repo: SELF, number: 5 }], native: [], picks: [pr(7)], restore: [], notBefore: nb });
+    expect(p.notBefore).toBe(nb);
+    expect(planLines(p, SELF, { human: 'pending/human', blocked: 'pending/blocked' }).find((l) => l.includes('#5、#7'))).toContain(nb);
+    // no comment written: nothing to carry
+    const q = planBlocked({ itemIsPr: false, selfRepo: SELF, entry: { kind: 'waiting' }, latest: [], native: [], picks: [issue(8)], restore: [], notBefore: nb });
+    expect(q.notBefore).toBeNull();
+    // a field written empty is carried as it is, and the dialog shows the field (not a blank)
+    const e = planBlocked({ itemIsPr: false, selfRepo: SELF, entry: { kind: 'waiting' }, latest: [{ repo: SELF, number: 5 }], native: [], picks: [pr(7)], restore: [], notBefore: '' });
+    expect(e.notBefore).toBe('');
+    expect(planLines(e, SELF, { human: 'pending/human', blocked: 'pending/blocked' }).find((l) => l.includes('#5、#7'))).toContain('原样保留最早开工时间 not-before=（daemon');
+    // no time in the newest registration: the line is the one from before
+    const r = planBlocked({ itemIsPr: false, selfRepo: SELF, entry: { kind: 'waiting' }, latest: [{ repo: SELF, number: 5 }], native: [], picks: [pr(7)], restore: [] });
+    expect(r.notBefore).toBeNull();
+    expect(planLines(r, SELF, { human: 'pending/human', blocked: 'pending/blocked' }).join('\n')).not.toContain('最早开工时间');
+  });
+  it('GitHub#868: the newest registration\'s earliest start, and the facts tell a changed one apart', () => {
+    const m = (id: number, nb?: string) => ({ id, createdAt: 'a', refs: [{ repo: SELF, number: 1 }], resume: 'pending/agent', ...(nb !== undefined ? { notBefore: nb === '' ? { raw: '', bad: 'format' as const } : { raw: nb, at: 1 } } : {}) });
+    expect(latestNotBefore(read({ marks: [m(1, '2026-12-17T00:00Z'), m(2)] }))).toBeNull();
+    expect(latestNotBefore(read({ marks: [m(2, '')] }))).toBe('');
+    // PR #869 code review round 1: no field and a field written empty are different registrations to the check before a write
+    expect(fingerprint(factsOf(read({ marks: [m(2)] }), NAMES, BL))).not.toBe(fingerprint(factsOf(read({ marks: [m(2, '')] }), NAMES, BL)));
+    expect(latestNotBefore(read({ marks: [m(1), m(2, '2026-12-17T00:00Z')] }))).toBe('2026-12-17T00:00Z');
+    expect(fingerprint(factsOf(read({ marks: [m(2, '2026-12-17T00:00Z')] }), NAMES, BL))).not.toBe(fingerprint(factsOf(read({ marks: [m(2, '2026-12-18T00:00Z')] }), NAMES, BL)));
+    // what the comment step adds to the expected facts is what a read of that comment gives
+    const before = factsOf(read({ marks: [] }), NAMES, BL);
+    const after = applyDone(before, { name: 'comment' }, { human: 'pending/human', blocked: 'pending/blocked', commentId: 9, mark: { refs: [{ repo: SELF, number: 1 }], resume: 'pending/agent', notBefore: '2026-12-17T00:00Z' } });
+    expect(after.marks).toEqual(factsOf(read({ marks: [m(9, '2026-12-17T00:00Z')] }), NAMES, BL).marks);
+    const afterEmpty = applyDone(before, { name: 'comment' }, { human: 'pending/human', blocked: 'pending/blocked', commentId: 9, mark: { refs: [{ repo: SELF, number: 1 }], resume: 'pending/agent', notBefore: '' } });
+    expect(afterEmpty.marks).toEqual(factsOf(read({ marks: [m(9, '')] }), NAMES, BL).marks);
+    expect(afterEmpty.marks).not.toEqual(factsOf(read({ marks: [m(9)] }), NAMES, BL).marks);
   });
   it('lost prerequisites: in an earlier registration of the wait, not in the newest, not native', () => {
     const r = read({ marks: [{ id: 1, createdAt: 'a', refs: [{ repo: SELF, number: 1 }, { repo: SELF, number: 2 }], resume: '' }, { id: 2, createdAt: 'b', refs: [{ repo: SELF, number: 1 }], resume: '' }], native: [{ repo: SELF, number: 3 }] });

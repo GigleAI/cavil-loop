@@ -294,7 +294,9 @@ TRUSTED_REPOS=""
 # Prerequisites come from the issue's native "Blocked by" relationship (sidebar → Relationships;
 # GitHub only accepts issues there) plus a hidden marker comment written by the loop account or a
 # maintainer: <!-- agent-blocked-by: #12 owner/repo#34 resume=pending/agent -->. Free text like "waiting on
-# #12" is never read. Adding pending/human stops it. While an item is waiting, the poll interval is
+# #12" is never read. The marker may add not-before=2026-12-17T00:00+08:00 (time zone required): the item then also
+# waits for that time, or only for it when no prerequisite is named; a time it cannot read → pending/human.
+# Adding pending/human stops it. While an item is waiting, the poll interval is
 # capped at BLOCKED_RECHECK_SECS; noticing a NEWLY labelled item still follows the idle backoff.
 # Another repo counts only when it is on TRUSTED_REPOS (read-only; unreadable → pending/human with
 # the reason); any other repo goes to a human. On by default (GitHub#551): a config without this line uses
@@ -309,6 +311,7 @@ TRUSTED_REPOS=""
 #   · 读不到 GitHub → 什么都不做，下一轮再看（绝不当成「已完成」）
 # 前置从两处取：issue 侧栏 Relationships 里的「Blocked by」（GitHub 只接受 issue），以及 loop 写入账号或维护者
 # 发的隐藏标记评论 <!-- agent-blocked-by: #12 owner/repo#34 resume=pending/agent -->。「等 #12」这种普通文字不认。
+# 标记里可加 not-before=2026-12-17T00:00+08:00（必须带时区）：连这个时间一起等，没写前置就只等时间；时间读不懂 → 交人。
 # 加 pending/human 即可叫停。有条目在等时轮询间隔最长 BLOCKED_RECHECK_SECS；新挂上的那一次仍按空闲退避才发现。
 # 别的仓库只认 TRUSTED_REPOS 里的（只读；读不到 → 写明原因交人），其余别的仓库交人。
 # 默认开启（GitHub#551）：配置里没有这一行 = 用 pending/blocked。写成空值（LABEL_PENDING_BLOCKED=""）= 关闭，行为和以前

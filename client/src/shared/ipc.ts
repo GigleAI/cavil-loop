@@ -51,6 +51,8 @@ export type BlockedView =
       /** the newest registration's prerequisites, and the native "Blocked by" (what the plan is computed from) */
       latest: Ref[];
       native: Ref[];
+      /** GitHub#868: the newest registration's earliest start as written (null = none; '' = written empty): a new registration carries it over */
+      notBefore: string | null;
       fingerprint: string;
       /** set: the dialog may not confirm, and says why (labels missing in the repository, ...); the label names in it are holes shown as written (GitHub#474) */
       refuse: Said | null;
