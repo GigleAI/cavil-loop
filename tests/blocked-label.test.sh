@@ -404,16 +404,24 @@ CONF
         chk "$raw → 评论不用「你」「我」" "$(printf '%s' "$body" | grep -cE '[你我]')" 0
     done
 
-    section "【5b】时间写错交人后，照评论里的步骤逐字做：重新登记 → 摘 pending/human → 重挂 → 先等着，到点且前置完成后接力"
+    section "【5b】时间写错交人后，照评论里的步骤逐字做：重新登记 → 摘 pending/human → 重挂 → 先等着，到点且前置完成后回到原定的恢复标签"
+    # 原登记的恢复标签不是默认的 pending/agent（PR #869 代码复审第 1 轮问题 2：指引曾一律写成 pending/agent，
+    # 原定回别的队列的条目照做后会被改派）；这里用一个带后缀的触发标签，和【2b】同一种
     local tpl
     as_human() { echo maint > "$GD/me"; env FAKE_GH_DIR="$GD" "$SANDBOX/bin/gh" "$@" >/dev/null 2>&1; echo loop-bot > "$GD/me"; }
-    on; nbwaiting "#11" "2026-12-17T00:00"; mkissue 11 ""
+    on; mkissue 10 "pending/blocked"; ev 10 labeled pending/blocked
+    comment 10 "## 在等
+
+<!-- agent-blocked-by: #11 resume=pending/agent/fable not-before=2026-12-17T00:00 -->"
+    mkissue 11 ""
     NOW=$T0 tick
     chk "先交人" "$(labels_of 10)" "pending/human"
     body=$(jq -r '.["10"][-1].body' "$GD/comments.json")
     # 第 1 步给的那一行，原样取出来，只把「#编号」和示例时间换成这次要等的
-    tpl=$(printf '%s' "$body" | grep -o '<!-- agent-blocked-by: #编号 resume=pending/agent not-before=2026-12-17T00:00+08:00 -->' | head -1)
+    tpl=$(printf '%s' "$body" | grep -o '<!-- agent-blocked-by: #编号 resume=[^ ]* not-before=2026-12-17T00:00+08:00 -->' | head -1)
     chk "步骤里有可照抄的登记行" "$([ -n "$tpl" ] && echo yes)" yes
+    chk "登记行用的是原定的恢复标签" "$(printf '%s' "$tpl" | grep -c 'resume=pending/agent/fable ')" 1
+    chk "「成功的样子」「不需要再等」也是原定的恢复标签，没有一处写默认的 pending/agent" "$(printf '%s' "$body" | grep -c '改挂 `pending/agent/fable`')/$(printf '%s' "$body" | grep -c '打 `pending/agent/fable` 接着干')/$(printf '%s' "$body" | grep -cE '`pending/agent`')" 1/1/0
     chk "步骤里有「摘掉 pending/human」「重新挂 pending/blocked」" "$(printf '%s' "$body" | grep -c '摘掉本条的 `pending/human` 标签')/$(printf '%s' "$body" | grep -c '重新挂\*\* `pending/blocked`')" 1/1
     sleep 1.2   # 和 daemon 摘标签不在同一秒（GitHub 的时间只到秒）
     as_human api -X POST "repos/example/ap/issues/10/comments" -f "body=改好时间
@@ -425,7 +433,7 @@ $(printf '%s' "$tpl" | sed -e 's/#编号/#11/' -e "s/2026-12-17T00:00+08:00/$NB/
     chk "到达性 · 照做后那一轮确实细查了它" "$(yes_if_pos "$(read_deps 10)")" yes
     set_state 11 closed completed
     NOW=$((T0 + 800)) tick
-    chk "前置完成、时间已到 → 接力" "$(labels_of 10)" "pending/agent"
+    chk "前置完成、时间已到 → 回到原定的 pending/agent/fable" "$(labels_of 10)" "pending/agent/fable"
     chk "接力评论写明按改好的时间放行" "$(comments_with 10 "登记的最早开工时间 \`$NB\` 也已到")" 1
 
     section "【5b】前置失败收场、时间没到 → 照旧交人，和时间无关"

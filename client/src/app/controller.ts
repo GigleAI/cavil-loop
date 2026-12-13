@@ -5812,7 +5812,7 @@ export class Controller {
         labels: { blocked: bl.blocked, human: names.human },
         picks: fresh.filter((p) => plan.steps.some((s) => s.target === itemKey(p.repo, p.number))),
         markRefs: plan.markRefs,
-        ...(plan.notBefore ? { notBefore: plan.notBefore } : {}),
+        ...(plan.notBefore !== null ? { notBefore: plan.notBefore } : {}),
         resume: names.agent,
         commentId: null,
         stop: null,
@@ -5842,7 +5842,7 @@ export class Controller {
   private blockedExpected(r: OpRecord): Facts {
     const b = r.blocked!;
     let f = b.basis;
-    for (const s of r.steps) if (s.state === 'ok' && s.blocked) f = applyDone(f, { name: s.blocked, target: s.target }, { human: b.labels.human, blocked: b.labels.blocked, commentId: b.commentId, mark: { refs: b.markRefs, resume: b.resume ?? this.hb(r.repo).agent, notBefore: b.notBefore ?? '' } });
+    for (const s of r.steps) if (s.state === 'ok' && s.blocked) f = applyDone(f, { name: s.blocked, target: s.target }, { human: b.labels.human, blocked: b.labels.blocked, commentId: b.commentId, mark: { refs: b.markRefs, resume: b.resume ?? this.hb(r.repo).agent, notBefore: b.notBefore ?? null } });
     return f;
   }
 
@@ -5924,7 +5924,7 @@ export class Controller {
         if (s.name === 'addLabel') await addLabel(c.client, r.repo, r.number, s.label ?? '');
         else if (s.name === 'removeLabel') await removeLabel(c.client, r.repo, r.number, s.label ?? '');
         else if (s.name === 'relation') await addBlockedBy(c.client, r.repo, r.number, pick!.id);
-        else if (s.name === 'comment') commentId = await postComment(c.client, r.repo, r.number, markComment(b.markRefs, r.repo, b.resume ?? names.agent, b.opId, b.notBefore ?? ''));
+        else if (s.name === 'comment') commentId = await postComment(c.client, r.repo, r.number, markComment(b.markRefs, r.repo, b.resume ?? names.agent, b.opId, b.notBefore ?? null));
         state = 'ok';
       } catch (e) {
         if (s.name === 'removeLabel' && e instanceof GitHubError && e.status === 404) {

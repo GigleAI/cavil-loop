@@ -4825,12 +4825,14 @@ blocked_apply() {   # <state_file> <编号> <判定 JSON>
 # 交人评论里「怎么继续」的步骤（失败收场 / 找不到前置共用）。要人照做，所以写全：在哪改前置、
 # 怎么解除人工等待、怎么重新挂、看到什么算成功（代码复审第 1 轮：只写「重新挂等前置标签」，
 # 人照做后 pending/human 还在，daemon 按叫停处理，条目永远卡住）。
-blocked_recovery_steps() {   # <failed|none|badtime>
+blocked_recovery_steps() {   # <failed|none|badtime> [badtime：本次判定的恢复标签]
     local fix
     if [ "$1" = badtime ]; then
-        # 时间写错了（GitHub#868）：重发一条写对的登记就行，前置不用动
+        # 时间写错了（GitHub#868）：重发一条写对的登记就行，前置不用动。示例登记、「成功的样子」和
+        # 「不需要再等」都用本次判定的恢复标签——原定回复审队列的，改好时间后仍回复审，不是改派开发
+        local rl="${2:-$LABEL_PENDING_AGENT_DEFAULT}"
         printf '**改好时间接着等**（按顺序做）：\n\n1. **重新登记**：在本条发一条评论，单独一行写 `<!-- agent-blocked-by: #编号 resume=%s not-before=2026-12-17T00:00+08:00 -->`，换成要等的编号和正确的时间（只等时间、不等别的条目，就不写编号；daemon 只认这次之后最新的一条登记）\n2. **解除人工等待**：摘掉本条的 `%s` 标签\n3. **重新挂** `%s`\n\n成功的样子：时间没到、或登记的前置还没完成时，本条一直只挂着 `%s`，daemon 不留言；都满足后 daemon 下一次检查本条时（默认每 5 分钟一次）留一条「自动继续」的评论并改挂 `%s`。如果又出现这样一条「读不懂」，说明时间还是没写对，对照上面的正确写法再改。\n\n**不需要再等**：摘掉 `%s`，打 `%s` 接着干。\n' \
-            "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_AGENT_DEFAULT"
+            "$rl" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_BLOCKED" "$rl" "$LABEL_PENDING_HUMAN" "$rl"
         return 0
     fi
     if [ "$1" = failed ]; then
@@ -4873,7 +4875,7 @@ blocked_comment_body() {   # <判定 JSON>
             esac
             printf '## 登记的开工时间读不懂，交给人决定\n\n本条最新的前置登记写了 `not-before=%s`，daemon 读不懂这个时间（%s），不知道该等到什么时候，已摘掉 `%s`、改挂 `%s`。\n\n正确写法：`not-before=2026-12-17T00:00+08:00`——日期和钟点之间用大写 `T`，结尾必须带时区：`+08:00` 是北京时间，`Z` 是 UTC；秒可写可不写（`00:00:00`）。\n\n' \
                 "$(printf '%s' "$d" | jq -r .nb.raw)" "$why" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN"
-            blocked_recovery_steps badtime ;;
+            blocked_recovery_steps badtime "$(printf '%s' "$d" | jq -r .resume)" ;;
         failed)
             printf '## 前置没有完成，交给人决定\n\n本条在等的前置里有以失败收场的，daemon 不会自动继续：\n\n%s\n已摘掉 `%s`、改挂 `%s`。\n\n' \
                 "$list" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN"

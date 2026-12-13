@@ -290,9 +290,9 @@ test('GitHub#434: a registration made by somebody else while the dialog is open 
   expect(labelsOf(14)).toEqual(['pending/blocked']);
 });
 
-test('GitHub#868: the current registration waits until a point in time — the new registration keeps that time, and the dialog says so', async () => {
-  const nb = '2026-12-17T00:00+08:00';
-  env.fake.state.w.comments.get(`${REPO}#14`)![0].body = `在等 PR #12，最早 ${nb} 开工\n<!-- agent-blocked-by: #12 resume=pending/agent not-before=${nb} -->`;
+// PR #869 code review round 1: a field written empty ('') is carried as it is — never dropped into "no time"
+for (const nb of ['2026-12-17T00:00+08:00', '']) test(`GitHub#868: the current registration waits until a point in time (${nb === '' ? 'field written empty' : nb}) — the new registration keeps it as written, and the dialog says so`, async () => {
+  env.fake.state.w.comments.get(`${REPO}#14`)![0].body = `在等 PR #12\n<!-- agent-blocked-by: #12 resume=pending/agent not-before=${nb} -->`;
   const { page } = await launchApp(env);
   await ready(page);
   const detail = await openItem(page, 14);
@@ -302,7 +302,7 @@ test('GitHub#868: the current registration waits until a point in time — the n
   await dialog.getByTestId('blocked-search').fill('16');
   await expect(dialog.getByTestId('blocked-result')).toHaveCount(1);
   await dialog.getByTestId('blocked-search').press('Enter');
-  await expect(dialog.getByTestId('blocked-summary')).toContainText(`保留最早开工时间 ${nb}`);
+  await expect(dialog.getByTestId('blocked-summary')).toContainText(`原样保留最早开工时间 not-before=${nb}（`);
   await page.getByTestId('confirm-ok').click();
   await expect(page.getByTestId('blocked-dialog')).toHaveCount(0);
   await expect.poll(() => writesTo(14), { timeout: 15_000 }).toEqual([

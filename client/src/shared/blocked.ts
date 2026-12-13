@@ -230,18 +230,20 @@ export function roundMarks(comments: readonly MarkComment[], round: Round, selfR
 
 /**
  * The comment a registration of this client is: a sentence for people, the daemon's mark, this operation's id.
- * `notBefore` (GitHub#868): the newest registration's `not-before=` as written ('' = none) — carried over
- * unchanged, because the daemon counts only the newest registration and would otherwise lose it.
+ * `notBefore` (GitHub#868): the newest registration's `not-before=` as written, null = it has none — carried
+ * over unchanged, because the daemon counts only the newest registration and would otherwise lose it. An
+ * empty value ('') is a field written without a time and is carried too: the daemon hands that to a person,
+ * and a new registration must not quietly turn it into "no time" (PR #869 code review round 1).
  */
-export function markComment(refs: readonly Ref[], selfRepo: string, resume: string, opId: string, notBefore = ''): string {
+export function markComment(refs: readonly Ref[], selfRepo: string, resume: string, opId: string, notBefore: string | null = null): string {
   const list = refs.map((r) => refText(r, selfRepo));
   return [
     // written to GitHub for the daemon and the people there, in the daemon's language (not the window's)
-    notBefore
+    notBefore !== null
       ? outsideWords('在等 {list} 完成，全部完成且到了 {time} 之后 daemon 自动翻回 {resume} 接着干（由 Cavil Loop 客户端登记）。').replace('{list}', () => list.join(outsideWords('、'))).replace('{time}', () => notBefore).replace('{resume}', () => resume)
       : outsideWords('在等 {list} 完成，全部完成后 daemon 自动翻回 {resume} 接着干（由 Cavil Loop 客户端登记）。').replace('{list}', () => list.join(outsideWords('、'))).replace('{resume}', () => resume),
     '',
-    `${BLOCKED_MARK} ${list.join(' ')} resume=${resume}${notBefore ? ` not-before=${notBefore}` : ''} -->`,
+    `${BLOCKED_MARK} ${list.join(' ')} resume=${resume}${notBefore !== null ? ` not-before=${notBefore}` : ''} -->`,
     `<!-- ${OP_MARK}${opId} -->`,
   ].join('\n');
 }
@@ -284,14 +286,14 @@ export function factsOf(read: BlockedRead, names: { human: string; agent: string
     state: read.state,
     flow: flowLabelsOf(read.labels, names, bl),
     round: { ...read.round },
-    marks: read.marks.map((m) => markKey(m.id, m.refs, m.resume, m.notBefore?.raw ?? '')),
+    marks: read.marks.map((m) => markKey(m.id, m.refs, m.resume, m.notBefore?.raw ?? null)),
     native: read.native.map(refKey).sort(),
   };
 }
 
-/** One registration as the steps compare it: its id, its prerequisites (sorted), its resume label and (GitHub#868) its earliest start. */
-export function markKey(id: number, refs: readonly Ref[], resume: string, notBefore = ''): string {
-  return `${id}:${refs.map(refKey).sort().join(',')}|${resume}${notBefore ? `|not-before=${notBefore}` : ''}`;
+/** One registration as the steps compare it: its id, its prerequisites (sorted), its resume label and (GitHub#868) its earliest start as written (null = none; '' = written empty, a different registration). */
+export function markKey(id: number, refs: readonly Ref[], resume: string, notBefore: string | null = null): string {
+  return `${id}:${refs.map(refKey).sort().join(',')}|${resume}${notBefore !== null ? `|not-before=${notBefore}` : ''}`;
 }
 
 /** The fingerprint of a read: what the dialog showed. Two reads with the same one hold the same for this operation. */
@@ -322,8 +324,8 @@ export interface Plan {
   steps: BlockedStepPlan[];
   /** the prerequisites the registration comment lists ([] = no comment) */
   markRefs: Ref[];
-  /** GitHub#868: the newest registration's `not-before=` the comment carries over ('' = none, or no comment) */
-  notBefore: string;
+  /** GitHub#868: the newest registration's `not-before=` the comment carries over, as written (null = none, or no comment; '' = written empty) */
+  notBefore: string | null;
 }
 
 /**
@@ -336,7 +338,7 @@ export interface Plan {
  *   unpause    — take the "等人处理" label off, when it is on (or was added by `pause`)
  * `restore`: prerequisites of earlier registrations of this wait the newest one lost (ticked in the dialog).
  */
-export function planBlocked(o: { itemIsPr: boolean; selfRepo: string; entry: EntryState; latest: readonly Ref[]; native: readonly Ref[]; picks: readonly Pick[]; restore: readonly Ref[]; notBefore?: string }): Plan {
+export function planBlocked(o: { itemIsPr: boolean; selfRepo: string; entry: EntryState; latest: readonly Ref[]; native: readonly Ref[]; picks: readonly Pick[]; restore: readonly Ref[]; notBefore?: string | null }): Plan {
   const native = new Set(o.native.map(refKey));
   const latest = o.latest;
   const viaComment = o.picks.filter((p) => o.itemIsPr || p.kind === 'pr').map((p) => ({ repo: p.repo.toLowerCase(), number: p.number }));
@@ -351,7 +353,7 @@ export function planBlocked(o: { itemIsPr: boolean; selfRepo: string; entry: Ent
   if (needComment) steps.push({ name: 'comment' }, { name: 'check' });
   if (!hadBlocked) steps.push({ name: 'addBlocked' });
   if (hadHuman || needComment) steps.push({ name: 'unpause' });
-  return { steps, markRefs, notBefore: needComment ? (o.notBefore ?? '') : '' };
+  return { steps, markRefs, notBefore: needComment ? (o.notBefore ?? null) : null };
 }
 
 function dedupe(refs: readonly Ref[]): Ref[] {
@@ -373,7 +375,7 @@ export function lostRefs(read: BlockedRead): Ref[] {
 // ---- the permit, before every write ----
 
 /** What one step that is done changes in the facts (the waiting label going on starts a new wait: its id is not known in advance). */
-export function applyDone(f: Facts, step: { name: BlockedStepName; target?: string }, ctx: { human: string; blocked: string; commentId?: number | null; mark?: { refs: readonly Ref[]; resume: string; notBefore?: string } }): Facts {
+export function applyDone(f: Facts, step: { name: BlockedStepName; target?: string }, ctx: { human: string; blocked: string; commentId?: number | null; mark?: { refs: readonly Ref[]; resume: string; notBefore?: string | null } }): Facts {
   const h = ctx.human.toLowerCase();
   const b = ctx.blocked.toLowerCase();
   const withLabel = (x: string) => [...new Set([...f.flow, x])].sort();
@@ -388,7 +390,7 @@ export function applyDone(f: Facts, step: { name: BlockedStepName; target?: stri
     case 'relation':
       return { ...f, native: [...new Set([...f.native, step.target ?? ''])].sort() };
     case 'comment':
-      return { ...f, marks: ctx.commentId != null && ctx.mark ? [...f.marks, markKey(ctx.commentId, ctx.mark.refs, ctx.mark.resume, ctx.mark.notBefore ?? '')] : f.marks };
+      return { ...f, marks: ctx.commentId != null && ctx.mark ? [...f.marks, markKey(ctx.commentId, ctx.mark.refs, ctx.mark.resume, ctx.mark.notBefore ?? null)] : f.marks };
     case 'check':
       return f;
   }
@@ -438,9 +440,9 @@ export function latestRefs(read: BlockedRead): Ref[] {
   return read.marks.length ? read.marks[read.marks.length - 1].refs : [];
 }
 
-/** GitHub#868: the newest registration's `not-before=` as written ('' = none), whether or not the daemon can read it. */
-export function latestNotBefore(read: BlockedRead): string {
-  return read.marks.length ? (read.marks[read.marks.length - 1].notBefore?.raw ?? '') : '';
+/** GitHub#868: the newest registration's `not-before=` as written (null = it has none; '' = written empty), whether or not the daemon can read it. */
+export function latestNotBefore(read: BlockedRead): string | null {
+  return read.marks.length ? (read.marks[read.marks.length - 1].notBefore?.raw ?? null) : null;
 }
 
 /** GitHub#434: what the dialog says the confirm will do, one line per step. */
@@ -456,8 +458,8 @@ export function planLines(plan: Plan, selfRepo: string, names: { human: string; 
         break;
       case 'comment':
         out.push(
-          plan.notBefore
-            ? t('发一条登记评论，列出 {refs}，保留最早开工时间 {time}（daemon 只认最新一条登记，已有的会一起写进去）', { refs: plan.markRefs.map((r) => refText(r, selfRepo)).join(t('、')), time: plan.notBefore })
+          plan.notBefore !== null
+            ? t('发一条登记评论，列出 {refs}，原样保留最早开工时间 {field}（daemon 只认最新一条登记，已有的会一起写进去）', { refs: plan.markRefs.map((r) => refText(r, selfRepo)).join(t('、')), field: `not-before=${plan.notBefore}` })
             : t('发一条登记评论，列出 {refs}（daemon 只认最新一条登记，已有的会一起写进去）', { refs: plan.markRefs.map((r) => refText(r, selfRepo)).join(t('、')) }),
         );
         break;
