@@ -840,14 +840,14 @@ REQUESTER_BOT_WAIT_REASON=""; REQUESTER_BOT_WAIT_LOGGED=""
 # removed; with the feature off nothing changes
 #
 requester_bot_wait_hold() {   # <编号>
-    local n="$1" rows sorted e L lf key tmp u cm cid clogin cupd cb64 csha reps="" other_mark="" plain=""
+    local n="$1" rows sorted e L lf key tmp u cm cid clogin cupd cb64 csha reps="" other_mark="" plain="" ev erc=0
     # 每行：事件编号、labeled / unlabeled、标签名、操作账号（摘标签的事件用来认 GitHub#619 的「等待已摘」）
     REQUESTER_BOT_WAIT_DOC=""; REQUESTER_BOT_WAIT_REPLY=""
     REQUESTER_BOT_WAIT_REASON=""; REQUESTER_BOT_WAIT_LOGGED=""
     requester_bot_enabled || return 1
-    if ! rows=$(gh api --paginate "repos/$REPO/issues/$n/events" \
-            --jq '.[] | select(.event == "labeled" or .event == "unlabeled") | [(.id // "" | tostring), .event, (.label.name // ""), (.actor.login // "")] | @tsv' 2>/dev/null); then
-        REQUESTER_BOT_WAIT_REASON="读不到 #$n 的标签记录"; return 2
+    ev=$(item_events "$REPO" "$n" labeled unlabeled) || erc=$?
+    if [ "$erc" != 0 ] || ! rows=$(printf '%s' "$ev" | jq -r '.[] | select(.event == "labeled" or .event == "unlabeled") | [(.id // "" | tostring), .event, (.label.name // ""), (.actor.login // "")] | @tsv' 2>/dev/null); then
+        REQUESTER_BOT_WAIT_REASON=$(item_events_why "$erc" "$ev" "读不到 #$n 的标签记录"); return 2
     fi
     rows=$(printf '%s\n' "$rows" | awk -F'\t' 'NF')
     if [ -n "$rows" ] && ! printf '%s\n' "$rows" | awk -F'\t' '$1 !~ /^[0-9]+$/ { bad=1 } END { exit bad }'; then
@@ -1846,6 +1846,18 @@ gh_write() {
     else
         gh "$@"
     fi
+}
+
+# 条目的事件记录（加 / 摘标签、关闭、重开、合并）只经这一个入口读（GitHub#870）：GitHub 的 REST 事件接口只给最早的
+# 310 条，长条目上最新的记录读不到。规则、核对和为什么都在 scripts/item_events.py 的开头。
+# item_events [--slurp] <仓库> <编号> <类型…>：stdout 事件数组（--slurp = 包成一页 [[…]]，给原来按
+# `--paginate --slurp` 写的调用方）；return 1 = 读不到；2 = 判不了，stdout 是一行能写进留言的原因。
+# 只看你要的那几类：长条目上其余类型在截断点之后的记录没有补。tests/item-events.test.sh
+ITEM_EVENTS_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/item_events.py"
+item_events() { python3 -B "$ITEM_EVENTS_PY" "$@"; }
+# 失败时给调用方的原因：判不了（2）用 item_events 说的那句，其余用调用方原来的说法
+item_events_why() {   # <退出码> <item_events 的 stdout> <原来的说法>
+    if [ "$1" = 2 ] && [ -n "$2" ]; then printf '%s' "$2"; else printf '%s' "$3"; fi
 }
 
 # config 里写 `GH_TOKEN=xxx`（不加 export）时，gh / git 这些**子进程看不见它**。
@@ -4222,7 +4234,7 @@ closed_done_label_run() {
 closed_reminder_facts() {   # <issue> [另外要看的标签…]
     local ev issue="$1" xs; shift
     xs=$(jq -nc '$ARGS.positional' --args "$@") || return 1
-    ev=$(gh api --paginate --slurp "repos/$REPO/issues/$issue/events" 2>/dev/null) || return 1
+    ev=$(item_events --slurp "$REPO" "$issue" closed reopened labeled unlabeled) || return 1
     [ -n "$ev" ] || return 1
     printf '%s' "$ev" | jq -er --arg H "$LABEL_PENDING_HUMAN" --argjson X "$xs" '
         ([$H] + $X | map(select(. != ""))) as $track
@@ -4603,7 +4615,7 @@ blocked_trusted_json() {
 #   第二次也一定是「已到点」；两次之间有人发了改时间的新登记，nb 不同，两次结论就对不上、本轮不写。
 # return 0 = 判得出；2 = 判不了（原因在 stdout）
 blocked_decide() {   # <编号>
-    local num="$1" item labels_csv stop ev ep comments me deps self_set mark pre_json p pj o out resume
+    local num="$1" item labels_csv stop ev ep comments me deps self_set mark pre_json p pj o out resume erc
     BLOCKED_REASON=""
     if ! item=$(gh api "repos/$REPO/issues/$num" 2>/dev/null) || [ -z "$item" ]; then
         _bfail "读不到 #$num"; return 2
@@ -4623,8 +4635,9 @@ blocked_decide() {   # <编号>
     fi
 
     # 这一轮等待：等前置标签最后一次打上的那条事件（id 是这一轮的身份），以及它之前最后一次摘掉的时间
-    if ! ev=$(gh api --paginate --slurp "repos/$REPO/issues/$num/events" 2>/dev/null) || [ -z "$ev" ]; then
-        _bfail "读不到 #$num 的标签记录"; return 2
+    erc=0; ev=$(item_events --slurp "$REPO" "$num" labeled unlabeled) || erc=$?
+    if [ "$erc" != 0 ] || [ -z "$ev" ]; then
+        _bfail "$(item_events_why "$erc" "$ev" "读不到 #$num 的标签记录")"; return 2
     fi
     if ! ep=$(printf '%s' "$ev" | jq -c --arg L "$LABEL_PENDING_BLOCKED" '
         [ .[][]? | select((.event == "labeled" or .event == "unlabeled") and ((.label.name // "") == $L)) ]
@@ -6293,11 +6306,12 @@ autopilot_auth_from() {   # <autopilot_place_read 的输出> <issue|pr> <编号>
 # 全部事件原样留在 AUTOPILOT_PLACE_EVENTS（和 PR 上 pending/human 比先后用）。
 # return 2 = 读不到，或记录和当前标签对不上（挂着却找不到打上、最后一次是摘掉却还挂着、没挂却最后一次是打上）
 autopilot_place_read() {   # <编号> <条目 JSON> <称呼> [仓库，默认本仓库：拆分子项的父 issue 可以在互通名单里的别的仓库]
-    local num="$1" item="$2" what="$3" prepo="${4:-$REPO}" ev out present=false
+    local num="$1" item="$2" what="$3" prepo="${4:-$REPO}" ev out present=false erc=0
     AUTOPILOT_PLACE=""; AUTOPILOT_PLACE_EVENTS=""
     autopilot_has_label "$item" && present=true
-    if ! ev=$(gh api --paginate --slurp "repos/$prepo/issues/$num/events" 2>/dev/null) || [ -z "$ev" ]; then
-        AUTOPILOT_REASON="读不到 $what 的标签记录"; return 2
+    ev=$(item_events --slurp "$prepo" "$num" labeled unlabeled) || erc=$?
+    if [ "$erc" != 0 ] || [ -z "$ev" ]; then
+        AUTOPILOT_REASON=$(item_events_why "$erc" "$ev" "读不到 $what 的标签记录"); return 2
     fi
     if ! out=$(printf '%s' "$ev" | jq -c --arg L "$LABEL_AUTOPILOT" --argjson present "$present" '
         [ .[][]? ] | to_entries
@@ -6647,13 +6661,14 @@ autopilot_daemon_sig() { printf '<sub>cavil-loop daemon @ %s 自动留言</sub>'
 # 一处的现状。结果在 AF_PLACE（一行 JSON）、AF_EVENTS（这一处的标签事件 [{id,event,name,actor}]，按编号排序）；
 # 分不清时 return 1、AF_WHY 是原因。在调用方自己的 shell 里调。
 autopilot_fp_place() {   # <编号> <pr|issue> [仓库]
-    local n="$1" kind="$2" repo="${3:-$REPO}" j ev ck out m="${AUTOPILOT_MERGE_LABEL_NAME:-$LABEL_PENDING_MERGE}"
+    local n="$1" kind="$2" repo="${3:-$REPO}" j ev ck out m="${AUTOPILOT_MERGE_LABEL_NAME:-$LABEL_PENDING_MERGE}" erc
     AF_PLACE=""; AF_EVENTS=""; AF_WHY=""
     if [ "$kind" = pr ]; then j=$(gh api "repos/$repo/pulls/$n" 2>/dev/null) || j=""
     else j=$(gh api "repos/$repo/issues/$n" 2>/dev/null) || j=""; fi
     if [ -z "$j" ]; then AF_WHY="读不到 #$n"; return 1; fi
-    if ! ev=$(gh api --paginate --slurp "repos/$repo/issues/$n/events" 2>/dev/null) || [ -z "$ev" ]; then
-        AF_WHY="读不到 #$n 的标签记录"; return 1
+    erc=0; ev=$(item_events --slurp "$repo" "$n" labeled unlabeled) || erc=$?
+    if [ "$erc" != 0 ] || [ -z "$ev" ]; then
+        AF_WHY=$(item_events_why "$erc" "$ev" "读不到 #$n 的标签记录"); return 1
     fi
     ck=$(printf '%s' "$j" | jq -r '.body // ""' 2>/dev/null | cksum 2>/dev/null | tr -s ' \t' '-') || ck=""
     if [ -z "$ck" ]; then AF_WHY="读不懂 #$n"; return 1; fi
@@ -7255,9 +7270,9 @@ autopilot_grant_judge() {   # <PR> <现在命中的文件 JSON>
         [ "$rc" = 2 ] && { rm -rf "$d"; AP_GRANT_WHY="查不到 \`$login\` 在仓库里的权限"; return 0; }
         writers=$(printf '%s' "$writers" | jq -c --arg l "$login" --arg r "$rc" '.[$l] = ($r == "0")')
     done < <(printf '%s' "$out" | jq -r '.[] | "\(.login)\t\(.type)"')
-    if ! gh api --paginate --slurp "repos/$REPO/issues/$pr/events" > "$d/ev" 2>/dev/null \
-       || ! jq -ce '[.[] | if type == "array" then .[] else error("page") end]' "$d/ev" > "$d/e" 2>/dev/null; then
-        rm -rf "$d"; AP_GRANT_WHY="读不到 PR #$pr 的标签记录"; return 0
+    erc=0; item_events --slurp "$REPO" "$pr" labeled unlabeled > "$d/ev" || erc=$?
+    if [ "$erc" != 0 ] || ! jq -ce '[.[] | if type == "array" then .[] else error("page") end]' "$d/ev" > "$d/e" 2>/dev/null; then
+        AP_GRANT_WHY=$(item_events_why "$erc" "$(cat "$d/ev" 2>/dev/null)" "读不到 PR #$pr 的标签记录"); rm -rf "$d"; return 0
     fi
     printf '%s\n' "${TRIGGER_LABELS_ALL[@]:-}" | jq -Rsc 'split("\n") | map(select(. != ""))' > "$d/rq"
     if ! out=$(jq -c --slurpfile e "$d/e" --slurpfile w <(printf '%s' "$writers") --slurpfile rq "$d/rq" \
@@ -8400,7 +8415,7 @@ autopilot_takeover_unknown() {   # <state_file> <PR> <原因> <缓存键>
     autopilot_takeover_handoff "$sf" "$pr" "$key"
 }
 autopilot_takeover_handoff() {   # <state_file> <PR> <缓存键>
-    local sf="$1" pr="$2" key="$3" h k reason n ref repo labeled labels cmts body me drop=""
+    local sf="$1" pr="$2" key="$3" h k reason n ref repo labeled labels cmts body me drop="" next
     h=$(jq -c --arg p "$pr" '.autopilot.takeover_handoff[$p] // empty' "$sf" 2>/dev/null) || h=""
     [ -n "$h" ] || return 0
     k=$(printf '%s' "$h" | jq -r '.k'); reason=$(printf '%s' "$h" | jq -r '.reason')
@@ -8466,8 +8481,13 @@ autopilot_takeover_handoff() {   # <state_file> <PR> <缓存键>
     fi
     if ! printf '%s' "$cmts" | jq -e --arg T "<!-- cavil-loop:autopilot-takeover-unknown pr=$pr -->" \
             'any(.[][]?; (.body // "") | contains($T))' >/dev/null 2>&1; then
-        body="$(printf '⚠️ **托管：判断不了能不能接手 PR #%s，已转人工（`%s`）**\n\n**原因**：PR 上的托管标签 `%s` 连续 %s 轮判断不了，最后一次：%s。\n\n**怎么继续**：处理好之后请维护者摘掉再亲手打一次 `%s`（daemon 会重新判断、接手）；不托管就照普通流程处理。\n\n%s\n<!-- cavil-loop:autopilot-takeover-unknown pr=%s -->' \
-            "$pr" "$LABEL_PENDING_HUMAN" "$LABEL_AUTOPILOT" "$k" "$reason" "$LABEL_AUTOPILOT" "$(autopilot_daemon_sig)" "$pr")"
+        # 原因是「事件记录太长」（item_events.py 的 TOO_LONG）时重打也读不到，不叫人重打（GitHub#870）
+        case "$reason" in
+            *事件记录太长*) next="这个 PR 的事件记录超过了 GitHub 能给出的上限，摘掉再打托管标签也读不到，daemon 不会再自动判断它。请维护者自己审完后合并；要继续托管，就关掉这个 PR、从同一分支新开一个 PR 再打 \`$LABEL_AUTOPILOT\`；不托管就照普通流程处理。" ;;
+            *) next="处理好之后请维护者摘掉再亲手打一次 \`$LABEL_AUTOPILOT\`（daemon 会重新判断、接手）；不托管就照普通流程处理。" ;;
+        esac
+        body="$(printf '⚠️ **托管：判断不了能不能接手 PR #%s，已转人工（`%s`）**\n\n**原因**：PR 上的托管标签 `%s` 连续 %s 轮判断不了，最后一次：%s。\n\n**怎么继续**：%s\n\n%s\n<!-- cavil-loop:autopilot-takeover-unknown pr=%s -->' \
+            "$pr" "$LABEL_PENDING_HUMAN" "$LABEL_AUTOPILOT" "$k" "$reason" "$next" "$(autopilot_daemon_sig)" "$pr")"
         run_gh "托管接手判不了的交人说明 (PR #$pr)" gh_write api -X POST "repos/$REPO/issues/$pr/comments" -f "body=$body" || return 0
         AUTOPILOT_ACTED=1
     fi
@@ -11231,10 +11251,22 @@ stuck_gh_obj() {   # <repos/<本仓库>/ 下的路径> → 一个 JSON 对象；
 stuck_max_id() {   # <路径> [逐页 jq：每行输出一个编号]
     local rows
     rows=$(gh api --paginate "repos/$REPO/$1" --jq "${2:-.[] | .id}" 2>/dev/null) || return 1
-    rows=$(printf '%s\n' "$rows" | awk 'NF')
+    printf '%s\n' "$rows" | stuck_max_of_rows
+}
+# stdin 每行一个编号 → 最大的那个；没有 = 0，有一行不是编号 → 1
+stuck_max_of_rows() {
+    local rows
+    rows=$(awk 'NF')
     if [ -z "$rows" ]; then echo 0; return 0; fi
     if printf '%s\n' "$rows" | grep -qvE '^[0-9]+$'; then return 1; fi
     printf '%s\n' "$rows" | sort -n | tail -1
+}
+# 最新一条加 / 摘标签事件的编号（没有 = 0）；读不到、判不了或缺编号 → 1
+stuck_label_max_id() {   # <编号>
+    local ev rows
+    ev=$(item_events "$REPO" "$1" labeled unlabeled) || return 1
+    rows=$(printf '%s' "$ev" | jq -r '.[] | select(.event == "labeled" or .event == "unlabeled") | .id') || return 1
+    printf '%s\n' "$rows" | stuck_max_of_rows
 }
 # 一个条目判定用得上的全部字段。任何一个读不到、缺字段 → 1。第二个参数 event = 连最新的
 # 标签事件编号一起读（只有目标条目要）。
@@ -11243,7 +11275,7 @@ stuck_item_json() {   # <编号> [event]
     ij=$(stuck_gh_obj "issues/$n") || return 1
     c=$(stuck_max_id "issues/$n/comments") || return 1
     if [ "${2:-}" = event ]; then
-        e=$(stuck_max_id "issues/$n/events" '.[] | select(.event == "labeled" or .event == "unlabeled") | .id') || return 1
+        e=$(stuck_label_max_id "$n") || return 1
     fi
     out=$(printf '%s' "$ij" | jq -ce --argjson c "$c" --argjson e "$e" '
         if (.number | type) == "number" and (.state | type) == "string" and (.labels | type) == "array"
@@ -11428,9 +11460,9 @@ STUCK_RELEASE_MISS_MAX=3
 # 目标条目上编号大于 <after> 的标签事件，按编号升序，每行「编号 TAB 动作 TAB 标签 TAB 操作者」。
 # 读不到 / 有事件缺编号 → 1。
 stuck_label_events_after() {   # <编号> <after>
-    local rows
-    rows=$(gh api --paginate "repos/$REPO/issues/$1/events" \
-        --jq '.[] | select(.event == "labeled" or .event == "unlabeled")
+    local rows ev
+    ev=$(item_events "$REPO" "$1" labeled unlabeled) || return 1
+    rows=$(printf '%s' "$ev" | jq -r '.[] | select(.event == "labeled" or .event == "unlabeled")
               | [(.id // "" | tostring), .event, (.label.name // ""), (.actor.login // "")] | @tsv' 2>/dev/null) || return 1
     rows=$(printf '%s\n' "$rows" | awk -F'\t' 'NF')
     [ -n "$rows" ] || return 0
@@ -11719,7 +11751,7 @@ stuck_frozen_tick() {   # <工作编号> <记录 JSON>
     fi
     if ! [[ "$base" =~ ^[0-9]+$ ]]; then
         # 起点 = 说明确认发出之后第一次把标签事件读全时的最新编号。这之前人打的标签都不算
-        base=$(stuck_max_id "issues/$num/events" '.[] | select(.event == "labeled" or .event == "unlabeled") | .id') || return 0
+        base=$(stuck_label_max_id "$num") || return 0
         stuck_entry_set "$n" '.frozen.base = $b' --argjson b "$base" || return 0
         log "卡住检测：$kind #$num 的停住说明已发出，从标签事件 $base 之后开始认人的恢复指令"
         return 0
@@ -14102,7 +14134,7 @@ usage_limit_item_doc() {   # <issue|pr> <编号>
 # 条目的标签事件（加 / 摘），按编号排好。读不到、缺编号或缺操作人返回 2。
 usage_limit_label_events() {   # <编号>
     local ev
-    ev="$(gh api --paginate --slurp "repos/$REPO/issues/$1/events" 2>/dev/null)" || return 2
+    ev="$(item_events --slurp "$REPO" "$1" labeled unlabeled)" || return 2
     printf '%s' "$ev" | jq -ce '
         if type != "array" or any(.[]; type != "array") then error("shape") else
         [ .[][] | select(.event == "labeled" or .event == "unlabeled")

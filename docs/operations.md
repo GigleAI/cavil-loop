@@ -5380,6 +5380,40 @@ escalated, so re-labelling by hand always gives it a fresh set of attempts. To c
 
 </details>
 
+### An item's event record is too long
+
+GitHub gives only the **first 310 events** of an issue or PR through its event API — the rest is silently cut off.
+The daemon reads that record to see who last added or removed a label (autopilot authorization, waiting labels,
+stuck-worker checks, the hand-over after a merge). On an item with more than about 300 events it therefore asks
+GitHub for the newer part one event type at a time and checks it against the part it already has; nothing changes
+for shorter items.
+
+When even one event type has 310 or more entries (roughly 150 or more rounds of label changes), neither way the
+daemon reads the record reaches its newest entries. The daemon then says so instead of guessing: `poll.log` and its comments read
+`事件记录太长`, and it makes no automatic decision for that item. Removing and re-adding a label does not help — the
+new event lands after the cut too.
+
+What to do: handle the item by hand — review and merge the PR yourself, or close it and open a new PR from the
+same branch (a new PR starts a fresh record) and put the label on that one.
+
+<details><summary>Command</summary>
+
+```bash
+grep -E '事件记录太长|事件记录超过' "$STATE_DIR/poll.log" | tail
+```
+
+</details>
+
+<details><summary>Other messages about the event record</summary>
+
+`事件记录超过 GitHub 一次能给出的条数，补读到的最新记录和已读到的部分核对不上` means the newer part could be read
+but did not match the first 310 events (an entry missing, different contents, an unexpected id). The daemon treats
+the item as undecidable for that round and reads it again next round; it is the same as a failed read and usually
+passes on its own. It also relies on the internal format of GitHub's global ids to number the newer entries: if
+GitHub ever changes that format, long items get this message every round while short items are unaffected.
+
+</details>
+
 ### Debug a single poll
 
 Run one poll round by hand, right now, with this project's config, and read what it logged — useful after changing the config or a hook, or when the timer's own runs show nothing useful. It does real work (it can dispatch), like any scheduled round.

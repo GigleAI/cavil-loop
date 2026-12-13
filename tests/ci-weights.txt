@@ -61,6 +61,8 @@ greedy-dispatch 1
 heavy-test 173
 heavy-test-systemd 35
 install-scripts 32
+item-events 20
+item-events-guard 2
 label-rename 110
 later-label 7
 migrate-legacy 20

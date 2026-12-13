@@ -121,9 +121,9 @@ is_maintainer() {   # <login>
 # 输出仍在暂停中的那次是谁打的；读不到事件、或事件缺编号 → return 2（调用方当「不知道」，拒绝）。
 # 排序在拿全所有页之后做：--paginate 下 --jq 是逐页执行的，页内排序管不到跨页。
 maintainer_took_over() {
-    local n="$1" rows sorted id ev label actor paused="" L resume
-    rows=$(gh api --paginate "repos/$REPO/issues/$n/events" \
-        --jq '.[] | select(.event == "labeled" or .event == "unlabeled")
+    local n="$1" rows sorted id ev label actor paused="" L resume evs
+    evs=$(item_events "$REPO" "$n" labeled unlabeled) || return 2
+    rows=$(printf '%s' "$evs" | jq -r '.[] | select(.event == "labeled" or .event == "unlabeled")
               | [(.id // "" | tostring), .event, (.label.name // ""), (.actor.login // "?")] | @tsv') || return 2
     rows=$(printf '%s\n' "$rows" | awk -F'\t' 'NF' ) || return 2
     [ -z "$rows" ] && return 1
@@ -287,16 +287,18 @@ case "$WAKE_DEADLINE_SECS" in ''|*[!0-9]*) WAKE_DEADLINE_SECS=300 ;; esac
 WAKE_START=$(date +%s)
 E_ID=""; R_ID=""
 past_deadline() { [ $(( $(date +%s) - WAKE_START )) -ge "$WAKE_DEADLINE_SECS" ]; }
+# 长条目上截断点之后只补了标签事件（item_events），所以最大编号可能偏小——下面只拿它比「之后新挂的标签事件」，不受影响
 max_event_id() {
-    local rows
-    rows=$(gh api --paginate "repos/$REPO/issues/$NUM/events" --jq '.[] | (.id // "" | tostring)') || return 1
+    local rows ev
+    ev=$(item_events "$REPO" "$NUM" labeled unlabeled) || return 1
+    rows=$(printf '%s' "$ev" | jq -r '.[] | (.id // "" | tostring)') || return 1
     printf '%s\n' "$rows" | awk 'NF { if ($1 !~ /^[0-9]+$/) bad = 1; else if ($1 + 0 > m + 0) m = $1 } END { if (bad) exit 1; print m + 0 }'
 }
 # M 之后本账号挂等待标签的事件：恰好一个就输出它
 new_wait_event() {   # <M>
-    local rows
-    rows=$(gh api --paginate "repos/$REPO/issues/$NUM/events" \
-        --jq '.[] | select(.event == "labeled") | [(.id // "" | tostring), (.label.name // ""), (.actor.login // "")] | @tsv') || return 1
+    local rows ev
+    ev=$(item_events "$REPO" "$NUM" labeled) || return 1
+    rows=$(printf '%s' "$ev" | jq -r '.[] | select(.event == "labeled") | [(.id // "" | tostring), (.label.name // ""), (.actor.login // "")] | @tsv') || return 1
     printf '%s\n' "$rows" | awk -F'\t' -v m="$1" -v l="$LABEL_PENDING_REQUESTER_BOT" -v me="$(lc "$REQUESTER_BOT_ME")" \
         'NF && $1 ~ /^[0-9]+$/ && $1 + 0 > m + 0 && $2 == l && tolower($3) == me { n++; e = $1 } END { if (n == 1) print e; else print "count=" n + 0 }'
 }
