@@ -5055,13 +5055,12 @@ test('GitHub#231: 托管 asks in three paragraphs (four with the 「继续」 it
   const groups = await detailPick.locator('optgroup').evaluateAll((gs) => gs.map((g) => g.getAttribute('label')));
   expect(groups.length).toBeGreaterThan(0);
   expect(['当前', '即将开始', '已结束'].filter((l) => groups.includes(l))).toEqual(groups);
-  // GitHub#872: the picker sits in the head, where an option names the iteration alone — its start date is on the option
   const detailOptions = await detailPick.evaluate((sel: HTMLSelectElement) =>
-    [...sel.querySelectorAll('optgroup option')].map((o) => ({ id: (o as HTMLOptionElement).value, text: o.textContent!, start: (o as HTMLOptionElement).dataset.start!, part: o.parentElement!.getAttribute('label')! })),
+    [...sel.querySelectorAll('optgroup option')].map((o) => ({ id: (o as HTMLOptionElement).value, text: o.textContent!, part: o.parentElement!.getAttribute('label')! })),
   );
-  for (const o of detailOptions) expect(o.start).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-  const upcoming = detailOptions.filter((o) => o.part === '即将开始').map((o) => o.start);
-  const ended = detailOptions.filter((o) => o.part === '已结束').map((o) => o.start);
+  const start = (t: string) => /（(\d{4}-\d{2}-\d{2}) 起）/.exec(t)![1];
+  const upcoming = detailOptions.filter((o) => o.part === '即将开始').map((o) => start(o.text));
+  const ended = detailOptions.filter((o) => o.part === '已结束').map((o) => start(o.text));
   expect(upcoming).toEqual([...upcoming].sort());
   expect(ended).toEqual([...ended].sort().reverse());
   for (const o of detailOptions.filter((o) => o.part === '当前')) expect(o.text).toContain('（当前）');

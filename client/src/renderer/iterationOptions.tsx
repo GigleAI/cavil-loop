@@ -33,7 +33,7 @@ export function IterationOptions({
   const s = iterationSections(iterations, today);
   const opt = (it: Iteration, current: boolean) => (
     // an option holds text only: the iteration's name (GitHub's) cannot be wrapped on its own, so the option is marked
-    <option key={it.id} value={it.id} data-section={current ? 'current' : undefined} data-start={it.startDate} data-verbatim="github">
+    <option key={it.id} value={it.id} data-section={current ? 'current' : undefined} data-verbatim="github">
       {label(it)}
       {current ? CURRENT_MARK : ''}
     </option>

@@ -129,10 +129,19 @@ test('GitHub#872: labels and the iteration sit in the head — shown with the fi
   await expect(fields.getByTestId('milestone-select')).toBeVisible();
   await expect(fields.getByTestId('status-select')).toBeVisible();
   for (const id of ['detail-label', 'label-add', 'iteration-select']) await expect(fields.getByTestId(id)).toHaveCount(0);
-  // the iteration picker in the head names the iteration alone; its board and dates are on hover
+  // the iteration in the head: its face shows the chosen name alone (no date), the list it opens says every
+  // candidate's start date — the words a person sees in each, read from what is on screen and in the list
   const opts = await pick.evaluate((s: HTMLSelectElement) => [...s.querySelectorAll('optgroup option')].map((o) => o.textContent!));
   expect(opts.length).toBeGreaterThan(0);
-  for (const o of opts) expect(o).not.toMatch(/起）/);
+  for (const o of opts) expect(o).toMatch(/（\d{4}-\d{2}-\d{2} 起）/);
+  const face = head.getByTestId('head-iteration-text');
+  const chosen = await pick.evaluate((s: HTMLSelectElement) => s.selectedOptions[0]?.textContent ?? '');
+  const faceText = (await face.innerText()).trim();
+  expect(faceText).not.toMatch(/起）/);
+  expect(chosen.startsWith(faceText === '无迭代' ? '（无迭代）' : faceText)).toBe(true);
+  // the picker lies over its face: a click on the face is a click on the picker
+  const fb = (await head.getByTestId('head-iteration').boundingBox())!;
+  expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [fb.x + fb.width / 2, fb.y + fb.height / 2])).toBe('iteration-select');
   await expect(pick).toHaveAttribute('title', /看板「.+」的迭代/);
   await expect(detail.getByTestId('fields-toggle')).toHaveAttribute('title', /收起里程碑、看板状态/);
 
@@ -192,6 +201,9 @@ test('GitHub#872: labels and the iteration sit in the head — shown with the fi
   await pick.selectOption(target);
   await expect.poll(() => writes().slice(w2).map((w) => [w.operation, (w.variables as any)?.iterationId])).toEqual([['CavilSetIteration', target]]);
   await expect(pick).toHaveValue(target, { timeout: 15_000 });
+  // the face follows: the new iteration's name, without its date
+  const targetName = await pick.evaluate((s: HTMLSelectElement, v) => [...s.options].find((o) => o.value === v)!.textContent!.replace(/（\d{4}-\d{2}-\d{2} 起）.*$/, ''), target);
+  await expect(face).toHaveText(targetName);
   await expect.poll(async () => (await items(page)).find((i) => i.key === KEY)?.projects.find((p) => p.projectKey === `project:${BOARD}`)?.iteration?.id).toBe(target);
 });
 
@@ -213,6 +225,7 @@ test('GitHub#872: many labels on a narrow panel take a head line of their own, w
   await expect(detail.getByTestId('head-fields').getByTestId('iteration-select')).toBeVisible();
   await shot(page, '872-03-own-line');
 
+
   // wide again with one label: back on the first line
   await page.getByTestId('detail-close').click();
   setLabels(N, [many[0]]);
@@ -221,6 +234,42 @@ test('GitHub#872: many labels on a narrow panel take a head line of their own, w
   await page.evaluate(() => (window as any).cavil.setView({ panelWidth: 1100 }));
   await openDetail(page);
   await expect.poll(async () => (await headShape(page)).own).toBe(false);
+});
+
+test('GitHub#872 (PR #874 review round 1): the label picker opened from a + near the panel\'s right edge stays inside the panel', async () => {
+  setLabels(N, ['pending/review', 'autopilot', 'priority/p1', 'client', 'enhancement'].map((name) => ({ name, color: 'c5def5' })));
+  const { page } = await launchApp(env);
+  await ready(page);
+  await page.evaluate(() => (window as any).cavil.setView({ panelWidth: 560 }));
+  const detail = await openDetail(page);
+  await expect(detail.getByTestId('head-fields').getByTestId('detail-label')).toHaveCount(5);
+  // the label picker opened from the head stays inside the panel: nothing scrolls sideways, the title and
+  // the reply box keep their place, the picker is whole inside the panel
+  const sideways = () =>
+    page.evaluate(() => {
+      const d = document.querySelector('[data-testid="detail"]') as HTMLElement;
+      const left = (sel: string) => Math.round(document.querySelector(sel)!.getBoundingClientRect().left);
+      return { scroll: d.scrollLeft, over: d.scrollWidth - d.clientWidth, title: left('[data-testid="detail-title"]'), reply: left('[data-testid="reply-input"]') };
+    });
+  const before = await sideways();
+  expect(before).toMatchObject({ scroll: 0, over: 0 });
+  const plus = detail.getByTestId('head-fields').getByTestId('label-add');
+  // the + sits near the panel's right edge: a picker hung from it would run past the edge
+  const plusBox = (await plus.boundingBox())!;
+  const panelBox = (await detail.boundingBox())!;
+  expect(panelBox.x + panelBox.width - plusBox.x).toBeLessThan(300);
+  await plus.click();
+  const picker = detail.getByTestId('label-picker');
+  await expect(picker).toBeVisible();
+  await page.waitForTimeout(200); // the picker scrolls its chosen row into view as it opens
+  expect(await sideways()).toEqual(before);
+  const pb = (await picker.boundingBox())!;
+  const db = (await detail.boundingBox())!;
+  expect(pb.x).toBeGreaterThanOrEqual(db.x);
+  expect(pb.x + pb.width).toBeLessThanOrEqual(db.x + db.width);
+  await shot(page, '872-04-label-picker-narrow');
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
 });
 
 test('GitHub#872: a board this account cannot change — its iteration in the head is greyed and says why', async () => {

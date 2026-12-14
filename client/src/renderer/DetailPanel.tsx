@@ -1828,30 +1828,45 @@ export function DetailPanel({
     if (!p || !p.hasIterationField) return null;
     const ro = !p.viewerCanUpdate;
     const why = offlineWhy ?? (ro ? t('你在看板「{project}」上没有修改权限（GitHub 说这个账号不能改它），迭代和状态只能看', { project: p.title }) : undefined);
-    // in the head the picker shows the name alone (room is short there); its board and dates are said on hover
+    // in the head the picker's face shows the name alone (room is short there) — the list it opens names each
+    // iteration with its start date, as in the fields; the board and the chosen one's dates are said on hover
     const said = m.iteration
       ? t('看板「{project}」的迭代：{title}（{start} 起）', { project: p.title, title: m.iteration.title, start: m.iteration.startDate })
       : t('看板「{project}」的迭代', { project: p.title });
+    const select = (
+      <select
+        className={narrow ? undefined : 'head-iteration-select'}
+        data-testid="iteration-select"
+        data-project={m.projectKey}
+        value={m.iteration?.id ?? ''}
+        disabled={!canWrite || ro}
+        title={why ?? (narrow ? undefined : said)}
+        {...verbatimParts('github', why ? [ro ? p.title : null] : narrow ? [] : [p.title, m.iteration?.title ?? null])}
+        onChange={(e) =>
+          void change(
+            { kind: 'setIteration', key: item.key, projectKey: p.key, iterationId: e.target.value || null },
+            t('看板「{project}」的迭代已改', { project: p.title }),
+          )
+        }
+      >
+        <option value="">{t('（无迭代）')}</option>
+        <IterationOptions iterations={p.iterations} chosen={m.iteration} today={localToday(Date.now())} label={(i) => t('{title}（{start} 起）', { title: i.title, start: i.startDate })} />
+      </select>
+    );
     return (
       <Fragment key={m.projectKey}>
-        <select
-          className={narrow ? undefined : 'head-iteration'}
-          data-testid="iteration-select"
-          data-project={m.projectKey}
-          value={m.iteration?.id ?? ''}
-          disabled={!canWrite || ro}
-          title={why ?? (narrow ? undefined : said)}
-          {...verbatimParts('github', why ? [ro ? p.title : null] : narrow ? [] : [p.title, m.iteration?.title ?? null])}
-          onChange={(e) =>
-            void change(
-              { kind: 'setIteration', key: item.key, projectKey: p.key, iterationId: e.target.value || null },
-              t('看板「{project}」的迭代已改', { project: p.title }),
-            )
-          }
-        >
-          <option value="">{narrow ? t('（无迭代）') : t('无迭代')}</option>
-          <IterationOptions iterations={p.iterations} chosen={m.iteration} today={localToday(Date.now())} label={(i) => (narrow ? t('{title}（{start} 起）', { title: i.title, start: i.startDate }) : i.title)} />
-        </select>
+        {narrow ? (
+          select
+        ) : (
+          // the face: the chosen name over the native picker (laid over it, invisible), which opens the full list
+          <span className={`head-iteration${!canWrite || ro ? ' disabled' : ''}`} data-testid="head-iteration" data-project={m.projectKey}>
+            <span className="head-iteration-text" data-testid="head-iteration-text" aria-hidden="true">
+              {m.iteration ? <Verbatim from="github">{m.iteration.title}</Verbatim> : t('无迭代')}
+            </span>
+            <Icon name="chevron" size={10} />
+            {select}
+          </span>
+        )}
         <EditStatus mark={markFor('iteration', { projectKey: p.key })} field="iteration" />
       </Fragment>
     );
