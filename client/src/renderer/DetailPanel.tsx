@@ -1177,6 +1177,38 @@ export function DetailPanel({
     setFieldsPref(v);
     void Promise.resolve(api().setView({ detailFields: v })).catch(() => undefined);
   };
+  // GitHub#872: in the wide layout the labels and the iterations sit in the head, which never folds. They share the
+  // head's first line while everything fits there at its natural width; otherwise they take a line of their own
+  // under it (whole, never clipped) and the head's buttons keep the first line. Judged from natural widths only,
+  // so the choice does not feed back into what it measures.
+  const headRef = useRef<HTMLDivElement>(null);
+  const [headFieldsOwn, setHeadFieldsOwn] = useState(false);
+  useLayoutEffect(() => {
+    const head = headRef.current;
+    if (!head || narrow) return;
+    const px = (v: string) => parseFloat(v) || 0;
+    const natural = (el: Element) => {
+      const kids = [...el.children].filter((k) => getComputedStyle(k).position !== 'absolute') as HTMLElement[];
+      const gap = px(getComputedStyle(el).columnGap);
+      return kids.reduce((sum, k) => sum + Math.max(k.scrollWidth, k.getBoundingClientRect().width), 0) + gap * Math.max(0, kids.length - 1);
+    };
+    const measure = () => {
+      const info = head.querySelector(':scope > .head-info');
+      const fields = head.querySelector(':scope > .head-fields');
+      const actions = head.querySelector(':scope > .head-actions');
+      if (!info || !fields || !actions) return;
+      const cs = getComputedStyle(head);
+      const room = head.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight);
+      const need = natural(info) + natural(fields) + actions.getBoundingClientRect().width + 2 * px(cs.columnGap);
+      setHeadFieldsOwn(need > room + 0.5);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(head);
+    for (const el of head.querySelectorAll(':scope > .head-info, :scope > .head-info > *, :scope > .head-fields > *, :scope > .head-actions')) ro.observe(el);
+    return () => ro.disconnect();
+  });
   // ---- keyboard (GitHub#192): each key presses a button, behind that button's own enabled condition ----
   const sendBlocked = !item || !canWrite || busy || !reply.trim();
   const previewBlocked = !item || !canWrite || !reply.trim();
@@ -1330,7 +1362,8 @@ export function DetailPanel({
     // folded fields come back first: the picker opens next to them (GitHub#260)
     labels: () => {
       if (pickBlocked) return;
-      if (!fieldsShown) showFields(true);
+      // GitHub#872: in the wide layout the labels are in the head, which never folds
+      if (narrow && !fieldsShown) showFields(true);
       setPicker('labels');
     },
     milestone: () => {
@@ -1709,10 +1742,140 @@ export function DetailPanel({
     </button>
   );
 
+  // GitHub#872: the labels and the iterations — in the head in the wide layout (never folded), in the fields on a
+  // phone. One rendering for both places, so the two cannot drift apart.
+  const labelControls = (
+    <>
+      {item.labels.map((l) => {
+        const m = markFor('label', { label: l.name });
+        const pend = m && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing') ? m : null;
+        return (
+          <span
+            key={l.name}
+            className={`label${pend ? ' pending' : ''}`}
+            style={labelStyle(l.color, isDark)}
+            data-testid="detail-label"
+            data-label={l.name}
+            data-edit={pend?.status ?? ''}
+            title={pend ? tKey(EDIT_WORDS[pend.status]) : undefined}
+          >
+            {pend?.status === 'saving' && <span className="spin" aria-hidden="true" />}
+            <Verbatim from="github">{l.name}</Verbatim>
+            <button
+              className="label-x"
+              data-testid="label-remove"
+              data-label={l.name}
+              title={offlineWhy ?? t('去掉「{label}」', { label: l.name })}
+              {...verbatimParts('github', [l.name])}
+              disabled={!canWrite}
+              onClick={() => void change({ kind: 'removeLabel', key: item.key, label: l.name }, t('已去掉标签「{label}」', { label: l.name }))}
+            >
+              <Icon name="x" size={10} />
+            </button>
+          </span>
+        );
+      })}
+      {marks
+        .filter((m) => m.field === 'label' && m.label && !item.labels.some((l) => l.name === m.label) && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing'))
+        .map((m) => (
+          <span key={m.id} className="label pending removing" style={labelStyle(m.color ?? '', isDark)} data-testid="detail-label-removing" data-label={m.label} data-edit={m.status} title={t('正在去掉 · {status}', { status: tKey(EDIT_WORDS[m.status]) })}>
+            <Verbatim from="github">{m.label}</Verbatim>
+          </span>
+        ))}
+      {marks.some((m) => m.field === 'label' && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing')) && (
+        <span className="saving" data-testid="edit-status" data-field="label">
+          {tKey(EDIT_WORDS[marks.find((m) => m.field === 'label' && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing'))!.status])}
+        </span>
+      )}
+      <span className="picker-anchor">
+        <button
+          className={`label-plus${narrow ? '' : ' compact'}`}
+          data-testid="label-add"
+          disabled={pickBlocked}
+          aria-label={narrow ? undefined : opts ? t('加标签') : t('读取标签…')}
+          title={offlineWhy ?? (opts?.error ? opts.error : t('候选来自 {repo} 的标签（{key}）', { repo: item.repo, key: keyText('labels') }))}
+          {...saidParts(opts?.errorSaid, [item.repo])}
+          onClick={() => setPicker(picker === 'labels' ? null : 'labels')}
+        >
+          {narrow ? (opts ? t('+ 加标签') : t('读取标签…')) : opts ? '+' : <span className="spin" aria-hidden="true" />}
+          {narrow && <kbd>{keyText('labels')}</kbd>}
+        </button>
+        {picker === 'labels' && opts && (
+          <LabelPicker
+            title={t('设置标签')}
+            hint={<Verbatim from="github">{item.repo}</Verbatim>}
+            testid="label-picker"
+            pinned={pinnedLabels(hb)}
+            disabled={!canWrite}
+            items={[
+              ...opts.labels.map((l) => ({ name: l.name, color: l.color, checked: item.labels.some((x) => x.name === l.name) })),
+              ...item.labels.filter((l) => !opts.labels.some((x) => x.name === l.name)).map((l) => ({ name: l.name, color: l.color, checked: true })),
+            ]}
+            onToggle={(l) =>
+              void (l.checked
+                ? change({ kind: 'removeLabel', key: item.key, label: l.name }, t('已去掉标签「{label}」', { label: l.name }))
+                : change({ kind: 'addLabel', key: item.key, label: l.name, ...(l.color ? { color: l.color } : {}) }, t('已加上标签「{label}」', { label: l.name })))
+            }
+            onClose={() => setPicker(null)}
+          />
+        )}
+      </span>
+    </>
+  );
+  /** one board's iteration picker (null when that board has no iteration field) */
+  const iterationControl = (m: (typeof item.projects)[number]) => {
+    const p = metaOf(m.projectKey);
+    if (!p || !p.hasIterationField) return null;
+    const ro = !p.viewerCanUpdate;
+    const why = offlineWhy ?? (ro ? t('你在看板「{project}」上没有修改权限（GitHub 说这个账号不能改它），迭代和状态只能看', { project: p.title }) : undefined);
+    // in the head the picker's face shows the name alone (room is short there) — the list it opens names each
+    // iteration with its start date, as in the fields; the board and the chosen one's dates are said on hover
+    const said = m.iteration
+      ? t('看板「{project}」的迭代：{title}（{start} 起）', { project: p.title, title: m.iteration.title, start: m.iteration.startDate })
+      : t('看板「{project}」的迭代', { project: p.title });
+    const select = (
+      <select
+        className={narrow ? undefined : 'head-iteration-select'}
+        data-testid="iteration-select"
+        data-project={m.projectKey}
+        value={m.iteration?.id ?? ''}
+        disabled={!canWrite || ro}
+        title={why ?? (narrow ? undefined : said)}
+        {...verbatimParts('github', why ? [ro ? p.title : null] : narrow ? [] : [p.title, m.iteration?.title ?? null])}
+        onChange={(e) =>
+          void change(
+            { kind: 'setIteration', key: item.key, projectKey: p.key, iterationId: e.target.value || null },
+            t('看板「{project}」的迭代已改', { project: p.title }),
+          )
+        }
+      >
+        <option value="">{t('（无迭代）')}</option>
+        <IterationOptions iterations={p.iterations} chosen={m.iteration} today={localToday(Date.now())} label={(i) => t('{title}（{start} 起）', { title: i.title, start: i.startDate })} />
+      </select>
+    );
+    return (
+      <Fragment key={m.projectKey}>
+        {narrow ? (
+          select
+        ) : (
+          // the face: the chosen name over the native picker (laid over it, invisible), which opens the full list
+          <span className={`head-iteration${!canWrite || ro ? ' disabled' : ''}`} data-testid="head-iteration" data-project={m.projectKey}>
+            <span className="head-iteration-text" data-testid="head-iteration-text" aria-hidden="true">
+              {m.iteration ? <Verbatim from="github">{m.iteration.title}</Verbatim> : t('无迭代')}
+            </span>
+            <Icon name="chevron" size={10} />
+            {select}
+          </span>
+        )}
+        <EditStatus mark={markFor('iteration', { projectKey: p.key })} field="iteration" />
+      </Fragment>
+    );
+  };
+
   return shell(
     item.key,
     <>
-      <div className="detail-head">
+      <div ref={headRef} className={`detail-head${narrow ? '' : headFieldsOwn ? ' fields-own-line' : ' fields-inline'}`}>
         {narrow && (
           <button className="icon-btn narrow-back" data-testid="narrow-back" aria-label={t('返回')} title={t('返回')} onClick={() => (float ? float.onClose() : onHome())}>
             <Icon name="chevron-left" />
@@ -1766,6 +1929,12 @@ export function DetailPanel({
         </span>
         {note?.kind === 'ok' && <HeadNote note={note} onExpire={() => setNote(null)} />}
         </span>
+        {!narrow && (
+          <span className="head-fields labels" data-testid="head-fields">
+            {labelControls}
+            {item.projects.map(iterationControl)}
+          </span>
+        )}
         {picker === 'assignees' && (
           <div className="head-picker">
             <AssigneePicker
@@ -1818,8 +1987,8 @@ export function DetailPanel({
           data-testid="fields-toggle"
           data-shown={fieldsShown ? 'yes' : 'no'}
           aria-pressed={fieldsShown}
-          aria-label={fieldsShown ? t('收起标签、里程碑、看板字段') : t('显示标签、里程碑、看板字段')}
-          title={fieldsShown ? t('收起标签、里程碑、看板字段') : t('显示标签、里程碑、看板字段')}
+          aria-label={fieldsShown ? t('收起里程碑、看板状态') : t('显示里程碑、看板状态')}
+          title={fieldsShown ? t('收起里程碑、看板状态（标签、迭代在顶部，不收起）') : t('显示里程碑、看板状态')}
           onClick={() => showFields(!fieldsShown)}
         >
           <Icon name="sliders" />
@@ -1936,85 +2105,13 @@ export function DetailPanel({
         </button>
       )}
       {fieldsShown && (
-      <section className="detail-fields" data-testid="detail-fields">
-        <div className="field-row">
-          <span className="field-name">{t('标签')}</span>
-          <div className="labels">
-            {item.labels.map((l) => {
-              const m = markFor('label', { label: l.name });
-              const pend = m && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing') ? m : null;
-              return (
-                <span
-                  key={l.name}
-                  className={`label${pend ? ' pending' : ''}`}
-                  style={labelStyle(l.color, isDark)}
-                  data-testid="detail-label"
-                  data-label={l.name}
-                  data-edit={pend?.status ?? ''}
-                  title={pend ? tKey(EDIT_WORDS[pend.status]) : undefined}
-                >
-                  {pend?.status === 'saving' && <span className="spin" aria-hidden="true" />}
-                  <Verbatim from="github">{l.name}</Verbatim>
-                  <button
-                    className="label-x"
-                    data-testid="label-remove"
-                    data-label={l.name}
-                    title={offlineWhy ?? t('去掉「{label}」', { label: l.name })}
-                    {...verbatimParts('github', [l.name])}
-                    disabled={!canWrite}
-                    onClick={() => void change({ kind: 'removeLabel', key: item.key, label: l.name }, t('已去掉标签「{label}」', { label: l.name }))}
-                  >
-                    <Icon name="x" size={10} />
-                  </button>
-                </span>
-              );
-            })}
-            {marks
-              .filter((m) => m.field === 'label' && m.label && !item.labels.some((l) => l.name === m.label) && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing'))
-              .map((m) => (
-                <span key={m.id} className="label pending removing" style={labelStyle(m.color ?? '', isDark)} data-testid="detail-label-removing" data-label={m.label} data-edit={m.status} title={t('正在去掉 · {status}', { status: tKey(EDIT_WORDS[m.status]) })}>
-                  <Verbatim from="github">{m.label}</Verbatim>
-                </span>
-              ))}
-            {marks.some((m) => m.field === 'label' && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing')) && (
-              <span className="saving" data-testid="edit-status" data-field="label">
-                {tKey(EDIT_WORDS[marks.find((m) => m.field === 'label' && (m.status === 'saving' || m.status === 'verifying' || m.status === 'observing'))!.status])}
-              </span>
-            )}
-            <span className="picker-anchor">
-              <button
-                className="label-plus"
-                data-testid="label-add"
-                disabled={pickBlocked}
-                title={offlineWhy ?? (opts?.error ? opts.error : t('候选来自 {repo} 的标签（{key}）', { repo: item.repo, key: keyText('labels') }))}
-                {...saidParts(opts?.errorSaid, [item.repo])}
-                onClick={() => setPicker(picker === 'labels' ? null : 'labels')}
-              >
-                {opts ? t('+ 加标签') : t('读取标签…')}
-                <kbd>{keyText('labels')}</kbd>
-              </button>
-              {picker === 'labels' && opts && (
-                <LabelPicker
-                  title={t('设置标签')}
-                  hint={<Verbatim from="github">{item.repo}</Verbatim>}
-                  testid="label-picker"
-                  pinned={pinnedLabels(hb)}
-                  disabled={!canWrite}
-                  items={[
-                    ...opts.labels.map((l) => ({ name: l.name, color: l.color, checked: item.labels.some((x) => x.name === l.name) })),
-                    ...item.labels.filter((l) => !opts.labels.some((x) => x.name === l.name)).map((l) => ({ name: l.name, color: l.color, checked: true })),
-                  ]}
-                  onToggle={(l) =>
-                    void (l.checked
-                      ? change({ kind: 'removeLabel', key: item.key, label: l.name }, t('已去掉标签「{label}」', { label: l.name }))
-                      : change({ kind: 'addLabel', key: item.key, label: l.name, ...(l.color ? { color: l.color } : {}) }, t('已加上标签「{label}」', { label: l.name })))
-                  }
-                  onClose={() => setPicker(null)}
-                />
-              )}
-            </span>
+      <section className={`detail-fields${narrow ? '' : ' status-only'}`} data-testid="detail-fields">
+        {narrow && (
+          <div className="field-row">
+            <span className="field-name">{t('标签')}</span>
+            <div className="labels">{labelControls}</div>
           </div>
-        </div>
+        )}
         <div className="field-row">
           <span className="field-name">{t('里程碑')}</span>
           <select
@@ -2074,6 +2171,8 @@ export function DetailPanel({
         {item.projects.map((m) => {
           const p = metaOf(m.projectKey);
           if (!p) return null;
+          // GitHub#872: in the wide layout the iteration is in the head; a board with no status field has nothing left here
+          if (!narrow && !p.statusFieldId) return null;
           const ro = !p.viewerCanUpdate;
           const why = offlineWhy ?? (ro ? t('你在看板「{project}」上没有修改权限（GitHub 说这个账号不能改它），迭代和状态只能看', { project: p.title }) : undefined);
           const whyParts = verbatimParts('github', [ro ? p.title : null]);
@@ -2082,25 +2181,7 @@ export function DetailPanel({
               <span className="field-name">
                 <Verbatim from="github">{p.title}</Verbatim>
               </span>
-              {p.hasIterationField && (
-                <select
-                  data-testid="iteration-select"
-                  value={m.iteration?.id ?? ''}
-                  disabled={!canWrite || ro}
-                  title={why}
-                  {...whyParts}
-                  onChange={(e) =>
-                    void change(
-                      { kind: 'setIteration', key: item.key, projectKey: p.key, iterationId: e.target.value || null },
-                      t('看板「{project}」的迭代已改', { project: p.title }),
-                    )
-                  }
-                >
-                  <option value="">{t('（无迭代）')}</option>
-                  <IterationOptions iterations={p.iterations} chosen={m.iteration} today={localToday(Date.now())} label={(i) => t('{title}（{start} 起）', { title: i.title, start: i.startDate })} />
-                </select>
-              )}
-              <EditStatus mark={markFor('iteration', { projectKey: p.key })} field="iteration" />
+              {narrow && iterationControl(m)}
               {p.statusFieldId && (
                 <select
                   data-testid="status-select"

@@ -872,6 +872,26 @@ button.open-tab-btn.icon-only { width: 28px; padding: 0; }
 .detail-head .head-info .head-people, .detail-head .head-info .head-note { flex-shrink: 1; min-width: 0; overflow: hidden; }
 .detail-head .head-info .ref { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .detail-head .head-actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+/* GitHub#872: the labels and iterations in the head — never folded. On the first line while everything fits at its
+   natural width (then the info keeps to its content, so they sit right after it); otherwise on a line of their own
+   under it, wrapping inside it, the buttons staying on the first line (DetailPanel measures which) */
+.detail-head .head-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: none; min-width: 0; max-width: 100%; }
+.detail-head.fields-inline .head-info { flex: 0 1 auto; }
+.detail-head.fields-own-line .head-fields { order: 1; flex: 1 1 100%; }
+.detail-head .label-plus.compact { width: 20px; padding: 0; justify-content: center; display: inline-flex; align-items: center; font-size: 14px; line-height: 1; }
+.detail-head .label-plus.compact .spin { width: 8px; height: 8px; }
+.detail-head .head-iteration { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 22px; max-width: 220px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--ctl); font-size: 12px; color: var(--fg); }
+.detail-head .head-iteration-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.detail-head .head-iteration > .icon { flex: none; color: var(--muted); }
+.detail-head .head-iteration.disabled { opacity: 0.55; }
+.detail-head .head-iteration:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* the native picker covers the face and takes the clicks and keys; only the list it opens is seen */
+.detail-head select.head-iteration-select { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
+.detail-head select.head-iteration-select:disabled { cursor: not-allowed; }
+/* the label picker opened from the head hangs under the head itself, inside it — never past the panel's edge
+   (anchored to the + it would run off a narrow panel and scroll the whole detail sideways) */
+.detail-head .head-fields .picker-anchor { position: static; }
+.detail-head .head-fields .picker { left: 16px; top: calc(100% + 2px); width: min(300px, calc(100% - 28px)); }
 /* the notices open under the head, inside the panel whatever its width */
 .detail-head .notices-anchor { position: static; }
 .detail-head .notices-panel { top: calc(100% + 2px); right: 12px; width: min(460px, calc(100% - 24px)); }
@@ -882,6 +902,8 @@ button.open-tab-btn.icon-only { width: 28px; padding: 0; }
 .detail-fields .field-row:first-child { flex-grow: 0; }
 .detail-fields .field-name { flex: 0 0 auto; max-width: 140px; }
 .detail-fields .project-row { flex-basis: 100%; }
+/* GitHub#872: in the wide layout a board keeps only its status here — short enough to sit beside the milestone */
+.detail-fields.status-only .project-row { flex-basis: auto; }
 
 /* GitHub#304: dragging a repository to another place (the table's slices, the board's swimlane heads) */
 .slice[draggable='true'], .lane-head[draggable='true'] { cursor: grab; }

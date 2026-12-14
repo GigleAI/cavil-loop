@@ -6393,12 +6393,20 @@ test('GitHub#260: the detail starts under the view bar and never moves — bars 
   await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 });
   await card(page, prN).click();
   await expect(page.getByTestId('detail').getByTestId('detail-fields')).toHaveCount(0);
-  await expect(page.getByTestId('detail').getByTestId('label-add')).toHaveCount(0);
+  // GitHub#872: the labels are in the head, which never folds — the label key opens its picker there and leaves
+  // the fields folded; the milestone key (the milestone is still in the fields) brings them back with its picker
+  await expect(page.getByTestId('detail').getByTestId('head-fields').getByTestId('label-add')).toBeVisible();
   await expect(page.getByTestId('timeline-frame')).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
   await page.getByTestId('detail').focus();
   await page.keyboard.press('l');
+  await expect(page.getByTestId('detail').getByTestId('head-fields').getByTestId('label-picker')).toBeVisible();
+  await expect(page.getByTestId('detail').getByTestId('detail-fields')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('detail').getByTestId('label-picker')).toHaveCount(0);
+  await page.getByTestId('detail').focus();
+  await page.keyboard.press('m');
   await expect(page.getByTestId('detail').getByTestId('detail-fields')).toBeVisible();
-  await expect(page.getByTestId('detail').getByTestId('label-picker')).toBeVisible();
+  await expect(page.getByTestId('detail').getByTestId('milestone-picker')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('detail').getByTestId('fields-toggle')).toHaveAttribute('data-shown', 'yes');
 
