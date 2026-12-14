@@ -5055,12 +5055,13 @@ test('GitHub#231: 托管 asks in three paragraphs (four with the 「继续」 it
   const groups = await detailPick.locator('optgroup').evaluateAll((gs) => gs.map((g) => g.getAttribute('label')));
   expect(groups.length).toBeGreaterThan(0);
   expect(['当前', '即将开始', '已结束'].filter((l) => groups.includes(l))).toEqual(groups);
+  // GitHub#872: the picker sits in the head, where an option names the iteration alone — its start date is on the option
   const detailOptions = await detailPick.evaluate((sel: HTMLSelectElement) =>
-    [...sel.querySelectorAll('optgroup option')].map((o) => ({ id: (o as HTMLOptionElement).value, text: o.textContent!, part: o.parentElement!.getAttribute('label')! })),
+    [...sel.querySelectorAll('optgroup option')].map((o) => ({ id: (o as HTMLOptionElement).value, text: o.textContent!, start: (o as HTMLOptionElement).dataset.start!, part: o.parentElement!.getAttribute('label')! })),
   );
-  const start = (t: string) => /（(\d{4}-\d{2}-\d{2}) 起）/.exec(t)![1];
-  const upcoming = detailOptions.filter((o) => o.part === '即将开始').map((o) => start(o.text));
-  const ended = detailOptions.filter((o) => o.part === '已结束').map((o) => start(o.text));
+  for (const o of detailOptions) expect(o.start).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  const upcoming = detailOptions.filter((o) => o.part === '即将开始').map((o) => o.start);
+  const ended = detailOptions.filter((o) => o.part === '已结束').map((o) => o.start);
   expect(upcoming).toEqual([...upcoming].sort());
   expect(ended).toEqual([...ended].sort().reverse());
   for (const o of detailOptions.filter((o) => o.part === '当前')) expect(o.text).toContain('（当前）');
@@ -6393,12 +6394,20 @@ test('GitHub#260: the detail starts under the view bar and never moves — bars 
   await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 });
   await card(page, prN).click();
   await expect(page.getByTestId('detail').getByTestId('detail-fields')).toHaveCount(0);
-  await expect(page.getByTestId('detail').getByTestId('label-add')).toHaveCount(0);
+  // GitHub#872: the labels are in the head, which never folds — the label key opens its picker there and leaves
+  // the fields folded; the milestone key (the milestone is still in the fields) brings them back with its picker
+  await expect(page.getByTestId('detail').getByTestId('head-fields').getByTestId('label-add')).toBeVisible();
   await expect(page.getByTestId('timeline-frame')).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
   await page.getByTestId('detail').focus();
   await page.keyboard.press('l');
+  await expect(page.getByTestId('detail').getByTestId('head-fields').getByTestId('label-picker')).toBeVisible();
+  await expect(page.getByTestId('detail').getByTestId('detail-fields')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('detail').getByTestId('label-picker')).toHaveCount(0);
+  await page.getByTestId('detail').focus();
+  await page.keyboard.press('m');
   await expect(page.getByTestId('detail').getByTestId('detail-fields')).toBeVisible();
-  await expect(page.getByTestId('detail').getByTestId('label-picker')).toBeVisible();
+  await expect(page.getByTestId('detail').getByTestId('milestone-picker')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('detail').getByTestId('fields-toggle')).toHaveAttribute('data-shown', 'yes');
 
