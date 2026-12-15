@@ -1,0 +1,204 @@
+{
+  "config": {
+    "argv": [
+      "/usr/bin/node",
+      "/work/client/node_modules/.bin/playwright",
+      "test",
+      "-c",
+      "tauri.config.mjs",
+      "--reporter=list,json"
+    ],
+    "configFile": "/work/client/playwright.tauri.config.ts",
+    "rootDir": "/work/client/test/tauri",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/work/client/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "/work/client/test/tauri",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 30000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/work/client/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "/work/client/test/tauri",
+        "snapshotDir": "/work/client/test/tauri",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 30000,
+        "use": {},
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list"
+      ],
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.64.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "real-window.spec.ts",
+      "file": "real-window.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "real app: sign in, sync, a change, then click a link in the discussion",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 6,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"clicked\"\u001b[39m\nReceived: \u001b[31m\"timeout\"\u001b[39m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"clicked\"\u001b[39m\nReceived: \u001b[31m\"timeout\"\u001b[39m\n    at /work/client/test/tauri/real-window.spec.ts:2:112",
+                    "location": {
+                      "file": "/work/client/test/tauri/real-window.spec.ts",
+                      "column": 112,
+                      "line": 2
+                    },
+                    "snippet": "  1 | import { test, expect } from '@playwright/test';\n> 2 | test('real app: sign in, sync, a change, then click a link in the discussion', async () => { expect('timeout').toBe('clicked'); });\n    |                                                                                                                ^\n  3 | test('real app: the window keeps its size', async () => { expect(1).toBe(1); });\n  4 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "/work/client/test/tauri/real-window.spec.ts",
+                        "column": 112,
+                        "line": 2
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"clicked\"\u001b[39m\nReceived: \u001b[31m\"timeout\"\u001b[39m\n\n  1 | import { test, expect } from '@playwright/test';\n> 2 | test('real app: sign in, sync, a change, then click a link in the discussion', async () => { expect('timeout').toBe('clicked'); });\n    |                                                                                                                ^\n  3 | test('real app: the window keeps its size', async () => { expect(1).toBe(1); });\n  4 |\n    at /work/client/test/tauri/real-window.spec.ts:2:112"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-15T06:20:37.932Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "/work/client/test-results/real-window-real-app-sign--c5ebe-ck-a-link-in-the-discussion/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "/work/client/test/tauri/real-window.spec.ts",
+                    "column": 112,
+                    "line": 2
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "c711c8c4a535c8361bf2-8bd9d9ddf5eca49b8722",
+          "file": "real-window.spec.ts",
+          "line": 2,
+          "column": 5
+        },
+        {
+          "title": "real app: the window keeps its size",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-15T06:20:38.251Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "c711c8c4a535c8361bf2-d886831baf5eefa344ec",
+          "file": "real-window.spec.ts",
+          "line": 3,
+          "column": 5
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-15T06:20:37.603Z",
+    "duration": 689.4260000000002,
+    "expected": 1,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}
