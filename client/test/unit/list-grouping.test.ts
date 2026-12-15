@@ -57,7 +57,7 @@ describe('GitHub#840: which labels are a priority, and the groups they make', ()
     expect(t.groups[1].color).toBeUndefined();
     expect(t.groups[1].preset).toEqual({ by: 'none' });
     expect(t.groups[0].preset).toEqual({ by: 'priority', label: 'priority/p0' });
-    // never a drop target (a drag would have to write labels)
+    // no board column (GitHub#882: a drop here writes labels instead — test/unit/priority-drop.test.ts)
     expect(t.groups.every((g) => g.column === null)).toBe(true);
   });
 

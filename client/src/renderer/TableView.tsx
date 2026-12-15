@@ -3,7 +3,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { GroupBy, InboxGroupBy, Item, ProjectMeta, TableColumn, ViewSettings } from '../shared/types';
 import type { RepoAssignees, RepoOptions, WriteAction } from '../shared/actions';
 import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH } from '../shared/viewSettings';
-import { boardMode, buildTable, columnSlot, foldRuns, foldTally, isOwnGroup, moveColumn, tableDropPlan, type Group, type Row, type Table } from '../data/table';
+import { buildTable, canDragRows, columnSlot, foldRuns, foldTally, isOwnGroup, moveColumn, tableDropPlan, takesDrop, type Group, type Row, type Table } from '../data/table';
 import type { DropPlan } from '../data/board';
 import { issuePrLinks } from '../data/prNest';
 import { sameLabel } from '../data/pending';
@@ -713,7 +713,8 @@ export function TableView({
   const toggle = (k: string) => void Promise.resolve(api().setTableFold(foldBy, k, !folded.has(k))).catch(() => undefined);
 
   // ---- dragging a row to another group (GitHub#294): the board's drag, rows for cards, groups for columns ----
-  const canDrag = !flat && canWrite && Boolean(onDropPlan) && boardMode(tb.groupBy) !== null;
+  // GitHub#882: grouped by priority, 收件箱 and 最近完成 too — a drop writes the item's priority labels
+  const canDrag = canWrite && Boolean(onDropPlan) && canDragRows(grouping, flat !== null);
   const dragging = useRef<{ row: Row; from: Group } | null>(null);
   const [dragRow, setDragRow] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -724,7 +725,7 @@ export function TableView({
   };
   /** the handlers that make an element take a row dropped on group `g` */
   const dropTarget = (g: Group) =>
-    canDrag && g.column
+    canDrag && takesDrop(g, grouping)
       ? {
           onDragOver: (e: React.DragEvent) => {
             if (!dragging.current) return;
@@ -742,8 +743,18 @@ export function TableView({
             const d = dragging.current;
             endDrag();
             if (!d || !canWrite) return;
-            const plan = tableDropPlan(d.row, d.from, g, tb.groupBy, projects);
-            if (plan.kind !== 'none') onDropPlan?.(plan);
+            const plan = tableDropPlan(d.row, d.from, g, grouping, projects);
+            if (plan.kind !== 'readLabels') {
+              if (plan.kind !== 'none') onDropPlan?.(plan);
+              return;
+            }
+            // GitHub#882: adding a priority label needs the repository's own labels (read once per repository, kept)
+            void api()
+              .repoOptions(plan.repo)
+              .then((o) => {
+                const again = tableDropPlan(d.row, d.from, g, grouping, projects, o);
+                if (again.kind !== 'none' && again.kind !== 'readLabels') onDropPlan?.(again);
+              });
           },
         }
       : {};

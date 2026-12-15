@@ -342,5 +342,8 @@
   "回到普通表格，列出全部条目": "Back to the ordinary table, every item",
   "列出全部条目": "Every item",
   "再点一次回到全部条目": "Click again to go back to every item",
-  "序号": "No."
+  "序号": "No.",
+  "去掉 {repo}#{number} 的优先级": "Remove the priority of {repo}#{number}",
+  "把 {repo}#{number} 的优先级改成 {label}": "Set the priority of {repo}#{number} to {label}",
+  "{repo} 没有标签 {label}（客户端不替仓库新建标签）": "{repo} has no label {label} (the client does not create labels for a repository)"
 }

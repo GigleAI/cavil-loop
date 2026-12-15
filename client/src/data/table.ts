@@ -13,7 +13,7 @@
 // the indenting alike.
 
 import type { ColumnMode, GroupBy, InboxGroupBy, Item, Iteration, ProjectMeta, SourceConfig, SourceTimes, TableColumn, TableSettings } from '../shared/types';
-import type { GroupPreset } from '../shared/actions';
+import type { GroupPreset, RepoOptions, WriteAction } from '../shared/actions';
 import { isCurrentIteration } from '../shared/filter';
 import { COL_NO_ITERATION, COL_NO_MILESTONE, COL_NO_STATUS, dragScope, dropPlan, iterationColumnKey, type DropPlan } from './board';
 import { itemSorter } from './sort';
@@ -879,13 +879,79 @@ export function isOwnGroup(g: Pick<Group, 'preset'>): boolean {
  * Dropping a table row on a group (GitHub#294): the board's drop rule, with
  * the row standing for the card and the groups for their columns. Nothing
  * when the grouping has no board column; refused across repository sections
- * (the row would not show up in the other repository's section).
+ * (the row would not show up in the other repository's section). Grouped by
+ * priority (GitHub#882): `priorityDropPlan`, given the item's repository's
+ * labels once it asks for them.
  */
-export function tableDropPlan(row: Row, from: Group, to: Group, by: GroupBy, projects: ProjectMeta[]): DropPlan {
+export function tableDropPlan(row: Row, from: Group, to: Group, by: GroupBy, projects: ProjectMeta[], labels: RepoOptions | null = null): TableDrop {
+  if (by === 'priority') {
+    if (from.key === to.key) return { kind: 'none' };
+    if (from.section !== to.section) return { kind: 'refuse', reason: tKey(REFUSE_OTHER_REPO) };
+    return priorityDropPlan(row.item, from, to, labels);
+  }
   const mode = boardMode(by);
   if (!mode || !from.column || !to.column || from.key === to.key) return { kind: 'none' };
   if (from.section !== to.section) return { kind: 'refuse', reason: tKey(REFUSE_OTHER_REPO) };
   return dropPlan(row, from.column, { key: to.column }, mode, projects);
+}
+
+/**
+ * GitHub#882: what a drop decided, or that it needs the item's repository's labels first (`readLabels`): the caller
+ * reads them (`repoOptions`, kept per repository) and asks again with them. Only a drop that adds a label asks.
+ */
+export type TableDrop = DropPlan | { kind: 'readLabels'; repo: string };
+
+/**
+ * GitHub#882: rows may be dragged between groups — grouped by iteration / status / milestone in 「全部」 and the
+ * repositories (the board's columns, GitHub#294), and grouped by priority anywhere in the table, 收件箱 and
+ * 最近完成 included (a drop there writes the item's own labels, no board involved).
+ */
+export function canDragRows(by: GroupBy, flat: boolean): boolean {
+  return by === 'priority' || (!flat && boardMode(by) !== null);
+}
+
+/** GitHub#882: a group a dragged row can be dropped on, in a table grouped `by` */
+export function takesDrop(g: Pick<Group, 'column'>, by: GroupBy): boolean {
+  return by === 'priority' || g.column !== null;
+}
+
+/** a priority group's label (any case); null = 无优先级 */
+function priorityOf(g: Pick<Group, 'preset'>): string | null {
+  return g.preset.by === 'priority' ? g.preset.label : null;
+}
+
+/**
+ * GitHub#882: a row dropped from priority group `from` on priority group `to` (无优先级 = no label). The item gets
+ * `to`'s label, then loses `from`'s: added first, so a write that fails halfway leaves one priority too many, never
+ * none. Its other priority labels (it is in their groups too) stay. Dropped on 无优先级 it loses every priority label
+ * (it would not show there otherwise). The label added is the repository's own spelling of `to`'s name (groups merge
+ * the same name of every repository, any case); a repository without it is refused — GitHub creates a label it is
+ * asked to add and does not have, and the client never makes labels for a repository. Labels not read (`labels`
+ * null) = ask for them; read and failed = refused, never taken for "no such label". A label removed is spelt as the
+ * item carries it.
+ */
+export function priorityDropPlan(item: Item, from: Pick<Group, 'preset'>, to: Pick<Group, 'preset'>, labels: RepoOptions | null): TableDrop {
+  const fromName = priorityOf(from);
+  const toName = priorityOf(to);
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  if (fromName === toName || (fromName !== null && toName !== null && same(fromName, toName))) return { kind: 'none' };
+  const current = priorityLabels(item);
+  const ref = { repo: item.repo, number: item.number };
+  if (toName === null) {
+    if (!current.length) return { kind: 'none' };
+    return { kind: 'do', actions: current.map((l) => ({ kind: 'removeLabel', key: item.key, label: l.name })), summary: t('去掉 {repo}#{number} 的优先级', ref) };
+  }
+  const actions: WriteAction[] = [];
+  if (!current.some((l) => same(l.name, toName))) {
+    if (!labels) return { kind: 'readLabels', repo: item.repo };
+    if (labels.error !== null) return { kind: 'refuse', reason: labels.error };
+    const own = labels.labels.find((l) => same(l.name, toName));
+    if (!own) return { kind: 'refuse', reason: t('{repo} 没有标签 {label}（客户端不替仓库新建标签）', { repo: item.repo, label: toName }) };
+    actions.push({ kind: 'addLabel', key: item.key, label: own.name, color: own.color });
+  }
+  if (fromName !== null) for (const l of current) if (same(l.name, fromName)) actions.push({ kind: 'removeLabel', key: item.key, label: l.name });
+  if (!actions.length) return { kind: 'none' };
+  return { kind: 'do', actions, summary: t('把 {repo}#{number} 的优先级改成 {label}', { ...ref, label: toName }) };
 }
 
 /** One block of a list of groups as drawn (GitHub#275): a group, or two or more folded groups next to each other shown as one line. */

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { startFakeGitHub, loadCavilProjectPages, loadCavilRepoIssues } from '../fake-github/server';
 import { launchApp, closeEngine, type AppEnv } from './bridge';
 import { unfoldSettings } from './unfold';
+import { dragRow } from './dragRow';
 import { findCopies, gqlContent, handleGraphql, pullOf } from '../fake-github/writes';
 import { TASK_CHANGED as TASK_CHANGED193 } from '../../src/data/actions';
 import { PREVIEW_SANDBOX } from '../../src/renderer/detailHtml';
@@ -6911,33 +6912,6 @@ test('GitHub#297: swimlanes — each repository scrolls sideways on its own, eac
   await shot(page, '297-03-small-window-three-bars');
   await app.close();
 });
-
-/**
- * A row dragged onto a target by hand (GitHub#294): press, a first move (the drag starts), then the
- * target brought into view and moved onto. Playwright's dragTo scrolls to the target before the drag
- * has started, and a long table then never starts one.
- */
-async function dragRow(src: Locator, target: Locator) {
-  const page = src.page();
-  // in the middle of the view: a pointer near the edge makes the browser scroll the table while dragging
-  await src.evaluate((el: Element) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
-  const a = (await src.boundingBox())!;
-  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(a.x + a.width / 2 + 8, a.y + a.height / 2 + 8, { steps: 4 });
-  // a group head: its group's body, not the (sticky) head itself: scrolling to a sticky row can leave it under the next group's head
-  await target.evaluate((el: Element) => ((el.closest('.group-head') && el.closest('tbody')) || el).scrollIntoView({ block: 'center', inline: 'nearest' }));
-  const b = (await target.boundingBox())!;
-  const x = b.x + Math.min(20, b.width / 2);
-  const y = b.y + b.height / 2;
-  await page.mouse.move(x, y, { steps: 6 });
-  // WebKit only drops where the last "drag over" was accepted, and the last step above can end on an
-  // element the pointer has only just entered: stay on it for two more moves before letting go — a hand
-  // always does (GitHub#378: on WebKit the release right after entering dropped nothing)
-  await page.mouse.move(x + 1, y);
-  await page.mouse.move(x, y);
-  await page.mouse.up();
-}
 
 test('GitHub#294: drag a table row to another group — the board\'s drop: set, clear, onto folded groups, "add to the board?" first; not when grouped by repository or offline', async () => {
   const { app, page } = await launch(env);

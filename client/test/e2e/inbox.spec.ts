@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCavilProjectPages, startFakeGitHub } from '../fake-github/server';
 import { launchApp, closeEngine, type AppEnv } from './bridge';
 import { unfoldSettings } from './unfold';
+import { dragRow } from './dragRow';
 import { NARROW_BELOW } from '../../src/shared/layout';
 import type { Item } from '../../src/shared/types';
 
@@ -937,5 +938,113 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
   await page.getByTestId('slice-done').click();
   await expect(page.getByTestId('group-by')).toHaveValue('repo');
   await expect.poll(() => page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-key')))).toEqual([`flat:done:repo:${lc(REPO)}`]);
+  await app.close();
+});
+
+// GitHub#882: 收件箱 grouped by priority — a row dragged to another group changes the item's priority labels on GitHub.
+// Here the two pending issues of ME and two notified ones carry: PENDING_OPEN none, PENDING_CLOSED priority/p0, NOTIFIED
+// priority/p1, NOTIFIED_2 priority/p3 (any priority label they had is taken off first). The repository's label list
+// holds p0 and p1 but not p3 (an item can carry a label the repository has since deleted), so a drop on p3 is refused.
+test('GitHub#882: 收件箱 grouped by priority — dragging a row to another group adds its label, then takes the old one off; a label the repository lacks is refused; 「全部」 too', async () => {
+  const data = pages();
+  const give: Record<number, string> = { [PENDING_OPEN]: '', [PENDING_CLOSED]: 'priority/p0', [NOTIFIED]: 'priority/p1', [NOTIFIED_2]: 'priority/p3' };
+  let given = 0;
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    if (v.content?.__typename === 'Issue' && give[v.content.number] !== undefined && v.content.labels) {
+      const kept = v.content.labels.nodes.filter((l: any) => !l.name.toLowerCase().startsWith('priority/'));
+      const p = give[v.content.number];
+      v.content.labels = { ...v.content.labels, nodes: [...kept, ...(p ? [{ name: p, color: 'b60205' }] : [])] };
+      given++;
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  expect(given).toBe(4);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+  env.fake.state.inbox.pollSecs = 1;
+  env.fake.state.inbox.threads = [];
+  notify(NOTIFIED, '9001', 'mention');
+  notify(NOTIFIED_2, '9002', 'assign');
+  const repoKey = lc(REPO);
+  env.fake.state.w.repoLabels.set(repoKey, [
+    { name: 'pending/human', color: 'd93f0b' },
+    { name: 'priority/p0', color: 'b60205' },
+    { name: 'priority/p1', color: 'd93f0b' },
+  ]);
+
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  app.desktop.push({ kind: 'active' });
+  await expect.poll(async () => (app.desktop.push({ kind: 'tick' }), env.fake.log.filter((e) => e.operation === 'notifications' && e.status === 200).length), { timeout: 15_000 }).toBeGreaterThan(0);
+  const key = (n: number) => `${repoKey}#${n}`;
+  const G = (p: string | null) => page.locator(`[data-testid="group"][data-key="flat:inbox:${p === null ? 'none' : `priority:${p}`}"]`);
+  const rowIn = (p: string | null, n: number) => G(p).locator(`[data-testid="row"][data-key="${key(n)}"]`);
+  const handle = (p: string | null, n: number) => rowIn(p, n).locator('[data-testid="row-ref"]');
+  const writesOf = (n: number) =>
+    env.fake
+      .writes()
+      .filter((w) => w.path.startsWith(`/api/repos/${REPO}/issues/${n}/labels`))
+      .map((w) => `${w.method} ${w.method === 'POST' ? JSON.stringify((w.body as any)?.labels) : decodeURIComponent(w.path.split('/labels/')[1] ?? '')}`);
+  const prioOf = async (n: number) => ((await items(page)).find((i) => i.key === key(n))?.labels ?? []).map((l) => l.name).filter((x) => x.startsWith('priority/')).sort();
+
+  await page.getByTestId('slice-inbox').click();
+  await page.getByTestId('open-view-panel').click();
+  await page.getByTestId('group-by').selectOption('priority');
+  await page.getByTestId('open-view-panel').click();
+  await expect.poll(() => page.$$eval('[data-testid="group"]', (gs) => gs.map((g) => g.getAttribute('data-key')))).toEqual([
+    'flat:inbox:priority:priority/p0',
+    'flat:inbox:priority:priority/p1',
+    'flat:inbox:none',
+    'flat:inbox:priority:priority/p3',
+  ]);
+  await expect(rowIn(null, PENDING_OPEN)).toHaveAttribute('draggable', 'true');
+
+  // ---- 1. 无优先级 → p0: the repository's labels are read, p0 added; the row moves at once ----
+  await dragRow(handle(null, PENDING_OPEN), G('priority/p0').getByTestId('group-head'));
+  await expect(rowIn('priority/p0', PENDING_OPEN)).toBeVisible();
+  await expect(rowIn(null, PENDING_OPEN)).toHaveCount(0);
+  await expect.poll(() => writesOf(PENDING_OPEN)).toEqual(['POST ["priority/p0"]']);
+  expect(env.fake.log.some((e) => e.method === 'GET' && e.path.split('?')[0] === `/api/repos/${REPO}/labels`)).toBe(true);
+  await expect(page.locator('[data-drop-over]')).toHaveCount(0);
+
+  // ---- 2. p0 → p1, taking p0 off fails: p1 was added first, so the item keeps both and is in both groups; the failure is said ----
+  env.fake.state.w.failUnlabel = 'priority/p0';
+  await dragRow(handle('priority/p0', PENDING_CLOSED), G('priority/p1').getByTestId('group-head'));
+  await expect.poll(() => writesOf(PENDING_CLOSED)).toEqual(['POST ["priority/p1"]', 'DELETE priority/p0']);
+  await expect(page.locator('[data-testid="notice-area"] [data-testid="edit-issue"][data-field="label"]').first()).toHaveAttribute('data-edit', 'failed', { timeout: 15_000 });
+  await expect.poll(() => prioOf(PENDING_CLOSED)).toEqual(['priority/p0', 'priority/p1']);
+  await expect(rowIn('priority/p1', PENDING_CLOSED)).toBeVisible();
+  await expect(rowIn('priority/p0', PENDING_CLOSED)).toBeVisible();
+  env.fake.state.w.failUnlabel = null;
+
+  // ---- 3. p1 → p0 (both written): p0 added first, then p1 taken off ----
+  await dragRow(handle('priority/p1', NOTIFIED), G('priority/p0').getByTestId('group-head'));
+  await expect.poll(() => writesOf(NOTIFIED)).toEqual(['POST ["priority/p0"]', 'DELETE priority/p1']);
+  await expect(rowIn('priority/p0', NOTIFIED)).toBeVisible();
+  await expect.poll(() => prioOf(NOTIFIED)).toEqual(['priority/p0']);
+
+  // ---- 4. onto p3, which the repository does not have: refused with the reason, nothing sent ----
+  await dragRow(handle('priority/p0', PENDING_OPEN), G('priority/p3').getByTestId('group-head'));
+  await expect(page.getByTestId('board-action-result')).toContainText(`${REPO} 没有标签 priority/p3`);
+  await page.waitForTimeout(300);
+  expect(writesOf(PENDING_OPEN)).toEqual(['POST ["priority/p0"]']);
+  await expect(rowIn('priority/p0', PENDING_OPEN)).toBeVisible();
+  await shot(page, 'inbox-882-refused');
+
+  // ---- 5. 「全部」 grouped by priority, by repository: onto 无优先级 takes every priority label off ----
+  await page.locator('[data-testid="slice"][data-value=""]').click();
+  await expect(page.getByTestId('list-line')).toHaveCount(0);
+  await page.getByTestId('open-view-panel').click();
+  await page.getByTestId('group-by').selectOption('priority');
+  await page.getByTestId('open-view-panel').click();
+  const A = (g: string) => page.locator(`[data-testid="group"][data-key$="${g}"]`).first();
+  await expect(A('priority:priority/p0').locator(`[data-testid="row"][data-key="${key(PENDING_OPEN)}"]`)).toBeVisible();
+  await dragRow(A('priority:priority/p0').locator(`[data-testid="row"][data-key="${key(PENDING_OPEN)}"] [data-testid="row-ref"]`), A('none').locator('[data-testid="row"]').first());
+  await expect.poll(() => writesOf(PENDING_OPEN)).toEqual(['POST ["priority/p0"]', 'DELETE priority/p0']);
+  await expect(A('none').locator(`[data-testid="row"][data-key="${key(PENDING_OPEN)}"]`)).toBeVisible();
   await app.close();
 });
