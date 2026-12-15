@@ -105,6 +105,9 @@ num_texts() { grep -o -- '\*\*只有真的 issue / PR 才写 `#编号`\*\*。.*'
 handoff()   { sed -n '/^## 交人评论怎么写/,/^反面（读不懂的那版/p' "$1"; }
 quoted_pronouns() { handoff "$1" | grep -vF -- "$PRON_HEAD" | grep -oE '「[^」]*[你我他][^」]*」'; }
 ban_texts() { grep -oF -- "$BAN_HEAD" "$1" >/dev/null && grep -o -- "\*\*问题标题和选项里不许出现代码里的名字\*\*[^。]*。[^。]*不算" "$1"; }
+# 方案里照模板原样写的闭环勾选不算拍板题（GitHub#880）：禁用规则的每一处都带这句例外，没有一处漏
+CLOSURE_EXEMPT='以及方案里照模板原样写的「🔗 issue 闭环关系」勾选（模板给定的固定文字，不是 agent 出的拍板题），都不算'
+ban_unexempt() { local all with; all=$(grep -oF -- "$BAN_HEAD" "$1" | wc -l); with=$(ban_texts "$1" | grep -cF -- "$CLOSURE_EXEMPT"); [ "$all" -eq "$with" ] || echo "$((all - with))"; }
 
 # 打印发现的问题，一行一条；空输出 = 全部满足
 check_prompts() {
@@ -132,6 +135,8 @@ check_prompts() {
             # 骨架里一处 + 拍板规则（worker）或打回依据（review）里一处
             [ "$n" -ge 2 ] || echo "$name: 禁用规则只出现 $n 处（应在骨架和拍板规则 / 打回依据里各一处）"
         fi
+        t=$(ban_unexempt "$f")
+        [ -z "$t" ] || echo "$name: 禁用规则有 $t 处没带闭环勾选的例外"
     done
 
     local ref_self="" t
@@ -210,6 +215,9 @@ check_prompts() {
         if [ -s "$f" ] && pron_texts "$f" | grep -qF '引用人的原话'; then :; else
             echo "review（无项目增量）: 通用模板没有人称规则"
         fi
+        if [ -s "$f" ] && [ -n "$(ban_texts "$f")" ] && [ -z "$(ban_unexempt "$f")" ]; then :; else
+            echo "review（无项目增量）: 禁用规则缺失或有一处没带闭环勾选的例外"
+        fi
         mv "$extra.off" "$extra"
     fi
 
@@ -226,6 +234,10 @@ check_prompts() {
         grep -E '^2Q\. ' "$f" | grep -qF -- "$BAN_HEAD" || echo "review: 打回依据里没有禁用规则"
         grep -E '^2Q\. ' "$f" | grep -qF '判不通过' || echo "review: 违反禁用规则没写成判不通过"
         grep -E '^2R\. ' "$f" | grep -qF '判不通过' || echo "review: 打回依据里没有人称规则"
+        # 方案审查第 ⑦ 点：闭环勾选不算推给人的选择题，只查选得对不对（拆分该不该、有没有拆分计划）
+        grep -E '^2B\. ' "$f" | grep -qF '照模板原样写的「🔗 issue 闭环关系」勾选不算这里的选择题，也不按 2Q 查措辞，只查选得对不对' \
+            || echo "review: 方案审查第 ⑦ 点没把闭环勾选排除在选择题外"
+        grep -E '^2B\. ' "$f" | grep -qF '勾 B 却没有拆分计划' || echo "review: 闭环勾选的例外没保留「选得对不对」的检查"
     fi
 }
 
