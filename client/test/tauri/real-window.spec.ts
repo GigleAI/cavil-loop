@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveRecordingsAt, startFakeGitHub, type FakeGitHub } from '../fake-github/server';
-import { WebDriver, until } from './webdriver';
+import { KEY, WebDriver, until } from './webdriver';
 
 // GitHub#572 / #590: the recordings as of today, as the UI tests' bridge serves them. The real app keeps a
 // closed item only while it changed in the last 14 days, so as recorded (2026-11-05) the closed #138 every
@@ -49,6 +49,45 @@ const handedOnByPage = async (click: () => Promise<void>, url: string, via: 'fra
   await until(() => added().includes(`${via}-link ${url}`) && added().includes(url), what);
   await new Promise((r) => setTimeout(r, 1500));
   expect(added()).toEqual([`${via}-link ${url}`, url]);
+};
+/**
+ * GitHub#875: a click on `link` inside the iframe `frame`, made only after the point WebDriver will press
+ * (the link's middle) is known to be the frame's own at the window's top: WebKitWebDriver does not refuse a
+ * click on a covered element in a frame, the press just lands on whatever covers it, and the test then
+ * waited 20 s for an opening that could not come. A cover found is said at once (its `data-testid`s, from
+ * the innermost out); a point the check cannot place (outside the window) is left to the click and to the
+ * check after it, which is what decides whether the link really went to the browser.
+ */
+const clickInFrame = async (frame: string, link: string) => {
+  await wd.frame(frame);
+  const p = await wd.exec<{ x: number; y: number } | null>(
+    `const a = document.querySelector(arguments[0]);
+     if (!a) return null;
+     a.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+     const r = a.getBoundingClientRect();
+     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`,
+    [link],
+  );
+  await wd.frame(null);
+  if (p) {
+    const cover = await wd.exec<string | null>(
+      `const f = document.querySelector(arguments[0]);
+       const fr = f.getBoundingClientRect();
+       const hit = document.elementFromPoint(fr.left + f.clientLeft + arguments[1], fr.top + f.clientTop + arguments[2]);
+       if (!hit || hit === f) return null;
+       const ids = [];
+       for (let e = hit; e && ids.length < 3; e = e.parentElement) {
+         const id = e.getAttribute('data-testid');
+         if (id) ids.push(id);
+       }
+       return ids.length ? ids.join(' < ') : hit.tagName.toLowerCase();`,
+      [frame, p.x, p.y],
+    );
+    if (cover) throw new Error(`${link} in ${frame} is covered by ${cover}: the click would land there`);
+  }
+  await wd.frame(frame);
+  await wd.click(link);
+  await wd.frame(null);
 };
 const card = (n: number) => `[data-testid="card"][data-key="gigleai/cavil-loop#${n}"]`;
 
@@ -148,15 +187,16 @@ test('real app: sign in, sync, change a label, detail links and navigation go to
   await until(() => fake.log.slice(posted).some((l) => l.operation === 'CavilItemDetail' && l.variables?.number === 138 && l.status >= 200), 'the detail read again after the change');
   await wd.find('[data-testid="detail-refresh"][data-loading="no"]');
   expect(await wd.exec<string>('return document.querySelector(\'[data-testid="timeline-frame"]\').dataset.render')).toBe(drawn);
+  // GitHub#875: the picker stays open after a pick (GitHub#192) and, in the detail's head since GitHub#874,
+  // lies over the discussion's first comment; put it away as a person does (Esc), the detail staying open
+  await wd.chord(KEY.escape);
+  await until(async () => (await wd.count('[data-testid="label-picker"]')) === 0, 'the label picker put away by Esc');
+  expect(await wd.count('[data-testid="detail"][data-key="gigleai/cavil-loop#138"]')).toBe(1);
 
   // GitHub's HTML in the sandboxed frame: a link there is handed to the window by the frame's own script
   // (GitHub#590 — not through the webview's new-window request), the window itself stays where it is
   await handedOnByPage(
-    async () => {
-      await wd.frame('[data-testid="timeline-frame"]');
-      await wd.click('a[href="https://github.com/GigleAI/cavil-loop"]');
-      await wd.frame(null);
-    },
+    () => clickInFrame('[data-testid="timeline-frame"]', 'a[href="https://github.com/GigleAI/cavil-loop"]'),
     'https://github.com/GigleAI/cavil-loop',
     'frame',
     'frame link opened in the browser',
@@ -164,11 +204,7 @@ test('real app: sign in, sync, change a label, detail links and navigation go to
   expect(await wd.url()).toBe(appUrl);
   // GitHub#539: a link to another site in the discussion goes to the browser the same way
   await handedOnByPage(
-    async () => {
-      await wd.frame('[data-testid="timeline-frame"]');
-      await wd.click('a[href="https://example.com/docs?a=1"]');
-      await wd.frame(null);
-    },
+    () => clickInFrame('[data-testid="timeline-frame"]', 'a[href="https://example.com/docs?a=1"]'),
     'https://example.com/docs?a=1',
     'frame',
     'frame link to another site opened in the browser',
@@ -180,11 +216,7 @@ test('real app: sign in, sync, change a label, detail links and navigation go to
   await wd.click('[data-testid="reply-preview-toggle"]');
   await wd.find('[data-testid="reply-preview"]');
   await handedOnByPage(
-    async () => {
-      await wd.frame('[data-testid="reply-preview"]');
-      await wd.click('a[href="https://example.com/preview"]');
-      await wd.frame(null);
-    },
+    () => clickInFrame('[data-testid="reply-preview"]', 'a[href="https://example.com/preview"]'),
     'https://example.com/preview',
     'preview',
     'preview link opened in the browser',
