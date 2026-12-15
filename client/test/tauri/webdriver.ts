@@ -123,7 +123,7 @@ export class WebDriver {
 }
 
 /** WebDriver's codes for the modifier keys (W3C WebDriver, "keyboard actions") */
-export const KEY = { control: '\uE009', shift: '\uE008' } as const;
+export const KEY = { control: '\uE009', shift: '\uE008', escape: '\uE00C' } as const;
 
 /** Poll `fn` until it returns true. */
 export async function until(fn: () => Promise<boolean> | boolean, what: string, timeoutMs = 20_000): Promise<void> {
