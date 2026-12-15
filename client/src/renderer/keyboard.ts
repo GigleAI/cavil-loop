@@ -1,6 +1,6 @@
 // The React side of the shortcuts (GitHub#192): who handles a shortcut, and which layer is on top.
 // The decision itself is `resolve` in shortcuts.ts; the single keydown listener is `useKeyboard` (App).
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { findEscape, findEscapeFromFrame } from './findInPage';
 import { api } from './api';
 import { composing, frameAllowed, resolveKey, typingOf, zoomKey, type KeyLike, type KeySpec, type Layer, type Page, type ShortcutId, type Typing } from './shortcuts';
@@ -17,12 +17,19 @@ const handlers = new Map<ShortcutId, Handler[]>();
 /** the open layers, the last opened on top */
 const layers: { kind: Exclude<Layer, 'none'> }[] = [];
 
-/** Register handlers while the component is mounted (the latest closure is always used). */
+/**
+ * Register handlers while the component is mounted (the latest closure is always used).
+ * GitHub#873: in a layout effect, i.e. in the same commit that puts the component into the page, before the
+ * browser paints it. A passive effect (useEffect) runs only later, after the paint, so a picker that was already
+ * on screen did not have its Esc yet: a key pressed in that gap went to whatever was registered before (seen in
+ * WebKit, 5 of 30 runs of the 收件箱 label-cell test: Esc left the label picker open). Same for useLayer below.
+ * The order is unchanged: within one commit layout effects run in the same child-first order as passive ones.
+ */
 export function useShortcuts(map: Partial<Record<ShortcutId, Handler>>): void {
   const ref = useRef(map);
   ref.current = map;
   const ids = Object.keys(map).sort().join(',');
-  useEffect(() => {
+  useLayoutEffect(() => {
     const mine = new Map<ShortcutId, Handler>();
     for (const id of ids.split(',').filter(Boolean) as ShortcutId[]) {
       const h: Handler = (spec) => ref.current[id]?.(spec);
@@ -37,9 +44,9 @@ export function useShortcuts(map: Partial<Record<ShortcutId, Handler>>): void {
   }, [ids]);
 }
 
-/** Put a layer on top while the component is mounted: it takes every key until it closes. */
+/** Put a layer on top while the component is mounted: it takes every key until it closes (registered before the paint, see useShortcuts). */
 export function useLayer(kind: Exclude<Layer, 'none'>): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const me = { kind };
     layers.push(me);
     return () => {

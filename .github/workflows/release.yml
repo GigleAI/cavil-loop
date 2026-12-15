@@ -30,7 +30,8 @@ concurrency:
 # check as the Tests workflow — run against the one commit the tag will point at, before a tag is
 # cut. Any failure means no tag and no Release this run.
 #   plan  → which commit, and is there anything to release at all
-#   gate  → tests/run.sh --ci on 4 shards
+#   gate  → tests/run.sh --ci on 8 shards, -j 3 — the same split as tests.yml (GitHub#873: on 4 × -j 2
+#           one shard hit the 30-minute limit); tests/release-gate-shards.test.sh keeps the two equal
 #   gate-summary → green only when every unit passed exactly once and every gate job passed
 #   release → checks the gate again, then tags exactly the planned commit, notes, Release page
 #   client-plan → (GitHub#576) does the client get a release too: only on a run that releases the
@@ -101,7 +102,7 @@ jobs:
           echo "action=$action" >> "$GITHUB_OUTPUT"
 
   gate:
-    name: gate ${{ matrix.shard }}/4
+    name: gate ${{ matrix.shard }}/8
     needs: plan
     if: needs.plan.outputs.work == 'true'
     runs-on: ubuntu-latest
@@ -109,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       RUN_TEST_TIMEOUT: '900'
     steps:
@@ -125,8 +126,8 @@ jobs:
         run: |
           command -v tmux >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
           tmux -V
-      - name: Tests, shard ${{ matrix.shard }}/4
-        run: bash tests/run.sh --ci --shard ${{ matrix.shard }}/4 -j 2 --out "$RUNNER_TEMP/results"
+      - name: Tests, shard ${{ matrix.shard }}/8
+        run: bash tests/run.sh --ci --shard ${{ matrix.shard }}/8 -j 3 --out "$RUNNER_TEMP/results"
       - name: Upload results and logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -136,7 +137,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Green only when every expected test file passed exactly once across the four
+  # Green only when every expected test file passed exactly once across the eight
   # shards and every gate job passed: a shard that never ran fails it too.
   gate-summary:
     name: release gate

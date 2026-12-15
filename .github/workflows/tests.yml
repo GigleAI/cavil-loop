@@ -38,6 +38,7 @@ jobs:
       matrix:
         # 8 shards (GitHub#495): with 4, the slowest shard took ~17 minutes while the others idled.
         # The count is read from this line by tests/run.test.sh; --verify below needs no number.
+        # release.yml's gate uses the same count and -j (tests/release-gate-shards.test.sh checks it).
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       # Per-file limit.

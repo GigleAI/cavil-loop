@@ -352,3 +352,29 @@ test('GitHub#747: the iteration list — arrows only move, Enter writes once, a 
   await page.waitForTimeout(300);
   expect(writes().slice(w2)).toEqual([]);
 });
+
+// GitHub#873: a picker takes its Esc from the moment it is in the page. The label picker is put in only once the
+// repository's labels are read, by an update React draws in a task of its own; its Esc used to be registered after
+// the paint, so an Esc right then left it open (the 收件箱 label-cell test, WebKit: 5 of 30 runs red). Here the Esc is
+// sent at that very moment — from a MutationObserver, which runs right after the update put the picker in and
+// before anything React leaves for later — so the gap, if any, is hit every time, not once in a while.
+test('GitHub#873: Esc sent the moment the label picker enters the page puts it away', async () => {
+  const { page } = await launchApp(env);
+  await signedInTable(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__escSent = 0;
+    const ob = new MutationObserver(() => {
+      if (w.__escSent || !document.querySelector('[data-testid="cell-label-picker"]')) return;
+      w.__escSent = 1;
+      ob.disconnect();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    });
+    ob.observe(document.body, { childList: true, subtree: true });
+  });
+  // the first opening of a labels cell: the labels are read first (「读取标签…」), the picker comes after
+  await cell(page, 346, 'labels').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__escSent), { timeout: 10_000 }).toBe(1);
+  await expect(page.getByTestId('cell-label-picker')).toHaveCount(0);
+  await expect(page.locator('[data-cell-editor]')).toHaveCount(0);
+});

@@ -710,7 +710,7 @@ if os.environ.get("RF_KIND") == "client-nightly":
     names = ["client build mode", "client quick tests (Linux)", "client full tests (Linux)", "dmg (arm64)", "Windows installer (x64)",
              "download size (every dmg and installer built)", "publish development build"]
 else:
-    names = ["plan"] + [f"gate {k}/4" for k in range(1, 5)] + ["release gate", "release"]
+    names = ["plan"] + [f"gate {k}/8" for k in range(1, 9)] + ["release gate", "release"]
 over = {}
 for a in sys.argv[1:]:
     n, _, v = a.partition("=")
@@ -791,7 +791,7 @@ check "the display name the script leaves out of its job table" "$(grep '^name' 
 
 echo "-- several runs on one repo: create once, then only comments whatever the labels became, then a new one after close"
 rf_repo
-rf_jobs "gate 3/4=failure:Tests, shard 3/4" "release gate=failure:Every shell shard passed exactly once"
+rf_jobs "gate 3/8=failure:Tests, shard 3/8" "release gate=failure:Every shell shard passed exactly once"
 run_report "gate=failure gate-summary=failure release=skipped"
 check "run 1: green" "$RC" 0
 check "run 1: one issue" "$(n_issues)" 1
@@ -801,8 +801,8 @@ B="$(body_of 1)"
 has "<!-- cavil-release-failure -->" "$B" "run 1: body has the marker"
 has "$RUN_LINK" "$B" "run 1: body has the run link"
 has "$RF_SHA" "$B" "run 1: body has the tested commit"
-has "gate 3/4](" "$B" "run 1: names the failed job"
-has "「Tests, shard 3/4」" "$B" "run 1: names the failed step"
+has "gate 3/8](" "$B" "run 1: names the failed job"
+has "「Tests, shard 3/8」" "$B" "run 1: names the failed step"
 lacks "report failure" "$B" "run 1: leaves its own job out"
 check "run 1: GitHub had to make no label" "$(rf_q "$RF/repo_labels.json" 'len(d)')" 5
 k=0
@@ -819,7 +819,7 @@ for L in '[{"name":"doing/agent"}]' '[{"name":"pending/human"}]' '[{"name":"pend
     check "run $((k + 1)) ($before): re-read right before writing" "$(gets_of 1)" 1
 done
 has "$RUN_LINK" "$(last_comment 1)" "comment has the run link"
-has "gate 3/4](" "$(last_comment 1)" "comment names the failed job"
+has "gate 3/8](" "$(last_comment 1)" "comment names the failed job"
 set_issue 1 '{"state": "closed"}'
 run_report "release=failure"
 check "after close: a second issue" "$(n_issues)" 2
@@ -827,12 +827,12 @@ check "after close: it carries the dispatch label" "$(labels_of 2)" "pending/age
 check "after close: nothing written to the closed one" "$(n_comments 1)" 5
 
 echo "-- one run each: the body names what actually failed"
-rf_repo; rf_jobs "gate 2/4=failure:Tests, shard 2/4" "release gate=failure:Every shell shard passed exactly once"
+rf_repo; rf_jobs "gate 2/8=failure:Tests, shard 2/8" "release gate=failure:Every shell shard passed exactly once"
 mkdir -p "$RF/sum"
 printf '## ❌ 1 of 60 tests did not pass\n\n- ❌ run.test: fail\n\n| x |\n' > "$RF/sum/verify.md"
 RF_SUMMARY_DIR="$RF/sum" run_report "gate=failure gate-summary=failure release=skipped"
 B="$(body_of 1)"
-has "gate 2/4](" "$B" "shell only: names the shard"
+has "gate 2/8](" "$B" "shell only: names the shard"
 has "- ❌ run.test: fail" "$B" "shell only: lists the unit the summary did not pass"
 has "$RF_SHA" "$B" "shell only: tested commit"
 
@@ -842,7 +842,7 @@ B="$(body_of 1)"
 has "门禁已通过，发版在『Create GitHub Release』失败" "$B" "release only: gate passed, names the step"
 has "$RUN_LINK" "$B" "release only: run link"
 
-rf_repo; rf_jobs "plan=failure:Decide what this run does" "gate 1/4=skipped" "release=skipped"
+rf_repo; rf_jobs "plan=failure:Decide what this run does" "gate 1/8=skipped" "release=skipped"
 RF_PLAN_SHA="" run_report "plan=failure gate=skipped gate-summary=skipped release=skipped"
 B="$(body_of 1)"
 check "plan failed (no summary): still reported" "$(n_issues)" 1
@@ -857,12 +857,12 @@ has "手动发版" "$B" "manual release failed: says how it was started"
 has "『Cut tag (scheduled / manual)』" "$B" "manual release failed: names the step"
 lacks "诊断运行" "$B" "manual release: not called diagnostic"
 
-rf_repo; rf_jobs "gate 2/4=failure:Tests, shard 2/4" "release gate=failure:Every gate job passed" "release=skipped"
+rf_repo; rf_jobs "gate 2/8=failure:Tests, shard 2/8" "release gate=failure:Every gate job passed" "release=skipped"
 RF_EVENT=workflow_dispatch RF_GATE_ONLY=true run_report "gate=failure gate-summary=failure release=skipped"
 B="$(body_of 1)"
 has "手动只跑门禁" "$B" "gate-only failed: says how it was started"
 has "诊断运行" "$B" "gate-only failed: marked diagnostic"
-has "gate 2/4](" "$B" "gate-only failed: names the job"
+has "gate 2/8](" "$B" "gate-only failed: names the job"
 has "$RF_SHA" "$B" "gate-only failed: tested commit"
 
 rf_repo; RF_EVENT=push RF_REF_NAME=release/v2026.11.08.1 run_report "gate=failure gate-summary=failure release=skipped"
@@ -1041,7 +1041,7 @@ mkdir -p "$TMP/rf-old"; git -C "$REPO_DIR" archive "$RF_BASE" scripts | tar -x -
 rf_scene() {  # <scene> → the fake repo's issues, comments and the calls of one scene, for one script
     rf_repo
     case "$1" in
-        new) rf_jobs "gate 1/4=failure:Tests, shard 1/4"; run_report "gate=failure gate-summary=failure release=skipped" ;;
+        new) rf_jobs "gate 1/8=failure:Tests, shard 1/8"; run_report "gate=failure gate-summary=failure release=skipped" ;;
         again) rf_jobs "release=failure:Create GitHub Release"; run_report "release=failure"; run_report "release=failure" ;;
         nolabel) echo '["doing/agent"]' > "$RF/repo_labels.json"; RF_EVENT=workflow_dispatch RF_GATE_ONLY=true run_report "gate=failure" ;;
     esac
