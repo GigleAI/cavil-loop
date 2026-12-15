@@ -8,6 +8,14 @@
 # 文件复制到 $PLAYWRIGHT_JSON_OUTPUT_FILE，再以给定退出码结束」（写到哪由 yml 原文的 env 决定），构建 / 启动
 # 自检一步和 uses 步骤给定退出码；「The UI tests that failed」那一步原样跑真实的
 # `node scripts/full-tests.mjs failed`。所以 yml 里文件名对不上、条件写错、读错了那一份，这里都会红。
+# 真实应用那一步另有两例原样跑 yml 里的命令（`xvfb-run -a npm run test:tauri -- --reporter=list,json`，
+# 经 npm、scripts/with-tmp.mjs 到 playwright，复审第 1 轮问题 1）：只把最贵的两样换成 PATH 上的替身——
+# xvfb-run（去掉 -a 直接执行后面的命令）和 playwright（照 Playwright 的规则：命令行的 --reporter 取代配置里的
+# reporter，没给就用 -c 配置文件里写的；reporter 里有 json 才把一份夹具写到 $PLAYWRIGHT_JSON_OUTPUT_FILE，
+# 再以给定退出码结束）。所以删掉 --reporter=list,json 或换掉 -c 那份配置，这两例会红。网页版那一步要先
+# 构建界面（scripts/build.mjs 要装好的依赖），这里仍换掉命令。
+#
+# 用另一份工作流跑同样的断言（复核「改坏的工作流会红」时用）：CLIENT_E2E_WORKFLOW=<yml> bash tests/client-e2e-failed.test.sh
 #
 # 夹具 tests/fixtures/client-e2e-failed/{web,tauri}.json 是两份真实的 Playwright 1.64.1 JSON 结果：
 # 各一个临时 spec（web：e2e/app.spec.ts，一个过、describe 'graph' 里一个红；tauri：tauri/real-window.spec.ts，
@@ -20,7 +28,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib/report.sh"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 GHA="$REPO_DIR/tests/lib/gha_expr.py"
-WF="$REPO_DIR/.github/workflows/client.yml"
+WF="${CLIENT_E2E_WORKFLOW:-$REPO_DIR/.github/workflows/client.yml}"
 FIX="$REPO_DIR/tests/fixtures/client-e2e-failed"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -129,16 +137,49 @@ SMOKE='The app itself on Linux (Tauri window + IPC + back end) starts'
 TAURI='The real app over WebDriver (sign in, sync, a change, the shell'"'"'s link and navigation handlers)'
 FAILED=failed   # "The UI tests that failed": a step with an id is keyed by it
 UPLOAD='Upload screenshots'
-# play <ui cmd> <smoke exit> <tauri cmd> → $OUT (the run-job result), $RC
+# the stand-ins for the real-app step run as written (see the header)
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/xvfb-run" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = -a ] && shift
+exec "$@"
+SH
+cat > "$TMP/bin/playwright" <<'SH'
+#!/usr/bin/env bash
+# Playwright's rule: --reporter on the command line replaces the config's reporters
+printf '%s\n' "$PWD" "$@" > "$FAKE_PW_ARGS"
+conf= rep=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -c|--config) conf="$2"; shift ;;
+        --reporter=*) rep="${1#--reporter=}" ;;
+        --reporter) rep="$2"; shift ;;
+    esac
+    shift
+done
+[ -n "$rep" ] || rep="$(grep -o "\['[a-z]*'" "${conf:?no -c config}" | tr -d "['" | paste -sd, -)"
+case ",$rep," in *,json,*) cp "$FAKE_PW_REPORT" "${PLAYWRIGHT_JSON_OUTPUT_FILE:?json reporter without an output file}" ;; esac
+exit "${FAKE_PW_EXIT:-0}"
+SH
+chmod +x "$TMP/bin/xvfb-run" "$TMP/bin/playwright"
+# The job's checkout: a copy of the client files these steps use, without node_modules — `npm run` puts
+# client/node_modules/.bin ahead of PATH, so on a box with the client's packages installed the real
+# Playwright would run instead of the stand-in.
+WS="$TMP/checkout"
+mkdir -p "$WS/client/test"
+cp -r "$REPO_DIR/client/package.json" "$REPO_DIR/client/playwright.tauri.config.ts" "$REPO_DIR/client/scripts" "$WS/client/"
+cp -r "$REPO_DIR/client/test/support" "$WS/client/test/"
+# play <ui cmd> <smoke exit> <tauri cmd, or empty: run as written> → $OUT (the run-job result), $RC
 play() {
-    rm -rf "$TMP/rt"; mkdir -p "$TMP/rt"
-    jq -n --arg ws "$REPO_DIR" --arg temp "$TMP/rt" --arg ui "$1" --arg sn "$SMOKE" --argjson smoke "$2" --arg tauri "$3" \
+    rm -rf "$TMP/rt" "$TMP/sys" "$TMP/pw-args"; mkdir -p "$TMP/rt" "$TMP/sys"
+    jq -n --arg ws "$WS" --arg temp "$TMP/rt" --arg ui "$1" --arg sn "$SMOKE" --argjson smoke "$2" --arg tauri "$3" \
         '{github: {event_name: "schedule", ref: "refs/heads/main"}, inputs: {}, vars: {},
           needs: {mode: {result: "success", outputs: {sha: "0123"}}}, workspace: $ws, temp: $temp,
-          steps: {"actions/checkout@v4": {exit: 0}, "./.github/actions/client-setup": {exit: 0},
+          steps: ({"actions/checkout@v4": {exit: 0}, "./.github/actions/client-setup": {exit: 0},
                   "actions/upload-artifact@v4": {exit: 0},
-                  ui: {run: $ui}, ($sn): {exit: $smoke}, tauri: {run: $tauri}}}' > "$TMP/e2e.json"
-    OUT="$(python3 "$GHA" run-job "$WF" e2e "$TMP/e2e.json" 2>&1)"; RC=$?
+                  ui: {run: $ui}, ($sn): {exit: $smoke}} + (if $tauri == "" then {} else {tauri: {run: $tauri}} end))}' > "$TMP/e2e.json"
+    OUT="$(PATH="$TMP/bin:$PATH" TMPDIR="$TMP/sys" FAKE_PW_ARGS="$TMP/pw-args" FAKE_PW_REPORT="$FIX/tauri.json" \
+        python3 "$GHA" run-job "$WF" e2e "$TMP/e2e.json" 2>&1)"; RC=$?
 }
 k() { jq -r --arg s "$1" '.steps[$s].outcome' <<<"$OUT"; }
 out_failed() { jq -r '.outputs.failed' <<<"$OUT"; }
@@ -167,6 +208,16 @@ check "start-up check red: no failed tests handed on (the report says it got non
 play "$(rep web 0)" 0 'exit 1'
 check "real app red without a report: the failed-tests step ran" "$(k tauri),$(k "$FAILED")" "failure,success"
 check "real app red without a report: says the report is unreadable, never the web one's tests" "$(out_failed)" "$UNREADABLE"
+
+echo "-- the real-app step's own command, as written (npm → with-tmp.mjs → playwright; review round 1 problem 1)"
+FAKE_PW_EXIT=1 play "$(rep web 0)" 0 ""
+check "real app red, run as written: the test program was started with the tauri config" \
+    "$(sed -n 1p "$TMP/pw-args" 2>/dev/null | sed "s#^$WS/##"):$(grep -cx -- 'playwright.tauri.config.ts' "$TMP/pw-args" 2>/dev/null)" "client:1"
+check "real app red, run as written: step red, failed-tests step ran" "$(k tauri),$(k "$FAILED")" "failure,success"
+check "real app red, run as written: its own report written and its red test handed on" "$(out_failed)" "$TAURI_LINE"
+FAKE_PW_EXIT=0 play "$(rep web 0)" 0 ""
+check "real app green, run as written: step green, nothing handed on" "$(k tauri),$(k "$FAILED"),$(out_failed)" "success,skipped,"
+check "… its report was still written to its own file" "$(test -s "$TMP/rt/playwright-tauri.json" && echo yes)" yes
 
 if [ "$fail" -gt 0 ] && [ -n "$OUT" ]; then echo "last run-job output:"; jq -r '.steps | to_entries[] | "\(.key): \(.value.outcome)\n\(.value.log // "" | .[-800:])"' <<<"$OUT" 2>/dev/null || echo "$OUT"; fi
 report_counts "$pass" "$fail"
