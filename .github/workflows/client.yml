@@ -397,14 +397,9 @@ jobs:
       - name: UI tests (Playwright on WebKit, real window + real back end)
         id: ui
         env:
-          # the list in the log as before, plus a JSON report for the step below
+          # the list in the log as before, plus a JSON report for "The UI tests that failed" below
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright.json
         run: npm run test:e2e -- --reporter=list,json
-      # which tests were red, one line each: the job's output, which the nightly failure report quotes
-      - name: The UI tests that failed
-        id: failed
-        if: failure() && steps.ui.outcome == 'failure'
-        run: node scripts/full-tests.mjs failed "$RUNNER_TEMP/playwright.json"
       - name: The app itself on Linux (Tauri window + IPC + back end) starts
         run: |
           node scripts/build.mjs
@@ -413,7 +408,23 @@ jobs:
           echo "$out" | tail -5
           grep -q 'CAVIL_SMOKE_OK' <<<"$out"
       - name: The real app over WebDriver (sign in, sync, a change, the shell's link and navigation handlers)
-        run: xvfb-run -a npm run test:tauri
+        id: tauri
+        env:
+          # its own file: a web report left from the step above is never read as this step's (GitHub#877)
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright-tauri.json
+        run: xvfb-run -a npm run test:tauri -- --reporter=list,json
+      # which tests were red, one line each: the job's output, which the nightly failure report quotes.
+      # After both Playwright steps, from the report of the one that failed: a red web step skips the
+      # start-up check and the real app, so the two are never red together; a red start-up check is no
+      # Playwright run and names no test (GitHub#877; tests/client-e2e-failed.test.sh runs these steps).
+      - name: The UI tests that failed
+        id: failed
+        if: failure() && (steps.ui.outcome == 'failure' || steps.tauri.outcome == 'failure')
+        env:
+          UI: ${{ steps.ui.outcome }}
+        run: |
+          if [ "$UI" = failure ]; then report=playwright.json; else report=playwright-tauri.json; fi
+          node scripts/full-tests.mjs failed "$RUNNER_TEMP/$report"
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
