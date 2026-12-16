@@ -29,7 +29,8 @@ export interface FakeComment {
   url: string;
   createdAt: string;
   bodyHTML: string;
-  author: { login: string } | null;
+  /** GitHub#885: `__typename` absent = a User (Bot = a GitHub App) */
+  author: { login: string; __typename?: string } | null;
   /** markdown source (GitHub#193): when set, bodyHTML is rendered from it */
   body?: string;
   /** GitHub#429: the author's standing in the repository (GitHub's authorAssociation); absent = NONE. GitHub#434: the REST list's author_association too */
@@ -45,7 +46,7 @@ export interface FakeReview {
   submittedAt: string | null;
   createdAt: string;
   bodyHTML: string;
-  author: { login: string } | null;
+  author: { login: string; __typename?: string } | null;
   comments: { totalCount: number; nodes: (FakeComment & { path: string; line: number | null; originalLine: number | null })[] };
 }
 
@@ -452,12 +453,30 @@ export function viewerFields(store: Store, kind: string, repo: string, number: n
 }
 
 /**
+ * GitHub#885: the newest comment and (a pull request) the newest submitted review, as the client's
+ * aliased last-reply fields ask for them — computed from the comments and reviews the fake holds now,
+ * like GitHub. An author's `__typename` defaults to 'User'; a null author is a deleted account.
+ */
+export function lastReplyFields(store: Store, kind: string, repo: string, number: number): any {
+  const ikey = `${repo.toLowerCase()}#${number}`;
+  const who = (a: { login: string; __typename?: string } | null) => (a ? { __typename: a.__typename ?? 'User', login: a.login } : null);
+  const comments = store.w.comments.get(ikey) ?? [];
+  const last = comments[comments.length - 1];
+  const lastReplyComment = { nodes: last ? [{ createdAt: last.createdAt, author: who(last.author) }] : [] };
+  if (kind !== 'PullRequest') return { lastReplyComment };
+  // GitHub lists reviews in the order they were started; the read leaves PENDING ones out
+  const reviews = (store.w.reviews.get(ikey) ?? []).filter((r) => r.state !== 'PENDING');
+  const lr = reviews[reviews.length - 1];
+  return { lastReplyComment, lastReplyReview: { nodes: lr ? [{ submittedAt: lr.submittedAt, author: who(lr.author) }] : [] } };
+}
+
+/**
  * Content as a read answers it: an issue with its relations as they are now (GitHub#349), an
- * issue / pull request with how the signed-in account stands to it (GitHub#373).
+ * issue / pull request with how the signed-in account stands to it (GitHub#373) and its last reply (GitHub#885).
  */
 export function withRelationFields(store: Store, content: any): any {
   if (!content || (content.__typename !== 'Issue' && content.__typename !== 'PullRequest')) return content;
-  const viewer = viewerFields(store, content.__typename, content.repository.nameWithOwner, content.number);
+  const viewer = { ...viewerFields(store, content.__typename, content.repository.nameWithOwner, content.number), ...lastReplyFields(store, content.__typename, content.repository.nameWithOwner, content.number) };
   if (content.__typename !== 'Issue') return { ...content, ...viewer };
   return { ...content, ...viewer, ...relationFields(store, content.repository.nameWithOwner, content.number) };
 }
@@ -1130,8 +1149,9 @@ export function handleGraphql(store: Store, op: string | undefined, v: Record<st
     const nodes = (v.ids as string[]).map((id) => {
       const c = findByNodeId(store, id);
       if (!c) return null;
-      if (c.kind !== 'Issue') return { __typename: c.kind, id, ...viewerFields(store, c.kind, c.repo, c.number) };
-      return { __typename: 'Issue', id, ...viewerFields(store, c.kind, c.repo, c.number), ...relationFields(store, c.repo, c.number) };
+      const reply = lastReplyFields(store, c.kind, c.repo, c.number);
+      if (c.kind !== 'Issue') return { __typename: c.kind, id, ...viewerFields(store, c.kind, c.repo, c.number), ...reply };
+      return { __typename: 'Issue', id, ...viewerFields(store, c.kind, c.repo, c.number), ...reply, ...relationFields(store, c.repo, c.number) };
     });
     return { data: { nodes } };
   }

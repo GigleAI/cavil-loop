@@ -42,6 +42,7 @@ export function columnLabel(c: TableColumn): string {
     milestone: t('里程碑'),
     repo: t('仓库'),
     author: t('作者'),
+    lastReply: t('最后回复'),
   }[c];
 }
 
@@ -74,6 +75,34 @@ function updatedText(iso: string, now: number): string {
   const d = Math.floor(h / 24);
   if (d < 30) return t('{n} 天前', { n: d });
   return iso.slice(0, 10);
+}
+
+/**
+ * GitHub#885: who replied last and how long ago. Three states kept apart: read (who, when), read and
+ * nobody replied, not read (a closed item of a repository source, a cache from before) — never shown
+ * as "nobody".
+ */
+function LastReplyCell({ item, now }: { item: Item; now: number }) {
+  if (item.lastReply === undefined)
+    return (
+      <span className="last-reply none" data-testid="last-reply" data-state="unread" title={t('没有读这一条的最后回复：仓库来源里已关闭的条目不读，刚更新客户端时要等下一次同步')}>
+        —
+      </span>
+    );
+  if (item.lastReply === null)
+    return (
+      <span className="last-reply none" data-testid="last-reply" data-state="none">
+        {t('还没有回复')}
+      </span>
+    );
+  const r = item.lastReply;
+  return (
+    <span className="last-reply" data-testid="last-reply" data-state="read" title={r.at}>
+      <Person login={r.login} />
+      {r.bot && <span className="bot-mark">bot</span>}
+      <span className="when">{updatedText(r.at, now)}</span>
+    </span>
+  );
 }
 
 function open(url: string) {
@@ -181,6 +210,8 @@ function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item
       return <Verbatim from="github">{item.repo}</Verbatim>;
     case 'author':
       return <Person login={item.author} />;
+    case 'lastReply':
+      return <LastReplyCell item={item} now={now} />;
     case 'title':
       return null;
   }
@@ -190,7 +221,7 @@ function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item
 export const EDITABLE_COLUMNS: readonly TableColumn[] = ['labels', 'assignees', 'iteration', 'status', 'milestone'];
 
 /** A column's width when none was dragged (fixed layout only, once any column has been dragged). */
-const DEFAULT_WIDTH: Partial<Record<TableColumn, number>> = { title: 360, labels: 200, assignees: 120, linkedPrs: 120, author: 120 };
+const DEFAULT_WIDTH: Partial<Record<TableColumn, number>> = { title: 360, labels: 200, assignees: 120, linkedPrs: 120, author: 120, lastReply: 200 };
 /**
  * What a row says after its title (GitHub#275): just "#N" under a heading of
  * its own repository; the full "owner/repo #N" otherwise — also for a PR of

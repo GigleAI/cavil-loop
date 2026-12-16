@@ -173,6 +173,13 @@ export interface ReviewRequested {
 /** GitHub#373: which pending items remind — every one, or only the ones that concern the signed-in account. */
 export type NotifyScope = 'all' | 'mine';
 
+/** GitHub#885: one reply — who (null: a deleted account), a GitHub App or not, and when (GitHub's time) */
+export interface LastReply {
+  login: string | null;
+  bot: boolean;
+  at: string;
+}
+
 export interface Item {
   /** `owner/repo#N`, lower-cased owner/repo: the identity used for de-duplication. */
   key: string;
@@ -256,6 +263,14 @@ export interface Item {
    * two sources hold the item, this — never `updatedAt` — says whose answer is newer.
    */
   viewerAt?: number;
+  /**
+   * GitHub#885: the last reply (see data/lastReply.ts for what counts). null = read, nobody has
+   * replied; absent = not read (a cache written before #885, a closed item of a repository list,
+   * an answer in a shape this client does not know). Not read is never "nobody".
+   */
+  lastReply?: LastReply | null;
+  /** GitHub#885: epoch ms of the read that brought `lastReply` — when two sources hold the item, this says whose is newer */
+  lastReplyAt?: number;
   projects: ProjectMembership[];
   /** keys of the sources this item came from (filled when sources are merged) */
   sources: string[];
@@ -599,7 +614,8 @@ export type TableColumn =
   | 'status'
   | 'milestone'
   | 'repo'
-  | 'author';
+  | 'author'
+  | 'lastReply';
 
 export interface TableSettings {
   groupBy: GroupBy;
