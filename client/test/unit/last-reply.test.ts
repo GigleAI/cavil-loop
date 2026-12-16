@@ -190,6 +190,19 @@ describe('the readers bring the same last reply (the board, the repository list,
     for (const it of unread) expect('lastReply' in it).toBe(false);
   });
 
+  it('a closed repository item that still waits on a person (the pending label) is read, and shows its last reply', async () => {
+    // PR #886 review round 1 problem 1: "closed" alone does not mean "not read"
+    const LABEL = 'pending/human';
+    const target = fake.state.repos.get('gigleai/cavil-loop')!.find((i: any) => i.state === 'closed' && !i.pull_request)!;
+    expect(target).toBeTruthy();
+    target.labels = [...target.labels.filter((l: any) => (l.name ?? l) !== LABEL), { name: LABEL, color: 'ededed' }];
+    fake.state.w.comments.set(key(target.number), [comment(T2, { login: 'alice' })]);
+    const repo = await fetchRepo(client(), parseSource(REPO) as Extract<SourceConfig, { kind: 'repo' }>, 222, 100, '', LABEL);
+    const it = of(repo, target.number)!;
+    expect(it.state).not.toBe('open');
+    expect({ lastReply: it.lastReply, lastReplyAt: it.lastReplyAt }).toEqual({ lastReply: { login: 'alice', bot: false, at: T2 }, lastReplyAt: 222 });
+  });
+
   it('a GitHub answer in a shape this client does not know leaves the item not read — never "nobody"', async () => {
     const [n] = openIssues;
     // the fake's live answer, with the last-reply list broken afterwards

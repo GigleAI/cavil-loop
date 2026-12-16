@@ -265,7 +265,7 @@ export interface Item {
   viewerAt?: number;
   /**
    * GitHub#885: the last reply (see data/lastReply.ts for what counts). null = read, nobody has
-   * replied; absent = not read (a cache written before #885, a closed item of a repository list,
+   * replied; absent = not read (a cache written before #885, a closed repository item the batch does not read,
    * an answer in a shape this client does not know). Not read is never "nobody".
    */
   lastReply?: LastReply | null;

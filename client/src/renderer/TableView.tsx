@@ -79,13 +79,13 @@ function updatedText(iso: string, now: number): string {
 
 /**
  * GitHub#885: who replied last and how long ago. Three states kept apart: read (who, when), read and
- * nobody replied, not read (a closed item of a repository source, a cache from before) — never shown
+ * nobody replied, not read (a closed repository item the batch does not read, a cache from before, an answer this client cannot read) — never shown
  * as "nobody".
  */
 function LastReplyCell({ item, now }: { item: Item; now: number }) {
   if (item.lastReply === undefined)
     return (
-      <span className="last-reply none" data-testid="last-reply" data-state="unread" title={t('没有读这一条的最后回复：仓库来源里已关闭的条目不读，刚更新客户端时要等下一次同步')}>
+      <span className="last-reply none" data-testid="last-reply" data-state="unread" title={t('没有读到这一条的最后回复。可能的原因：仓库来源里的已关闭条目，没挂等人处理的标签、也没有父子或阻塞关系的不读这一项；客户端刚更新，还没重新读到；GitHub 的回答读不懂。')}>
         —
       </span>
     );

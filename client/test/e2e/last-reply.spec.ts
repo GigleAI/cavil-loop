@@ -116,7 +116,7 @@ test('GitHub#885: the 「最后回复」 column — off until ticked, then who a
   const unread = cell(page, UNREAD).getByTestId('last-reply');
   await expect(unread).toHaveAttribute('data-state', 'unread');
   await expect(unread).toHaveText('—');
-  await expect(unread).toHaveAttribute('title', /没有读这一条的最后回复/);
+  await expect(unread).toHaveAttribute('title', /没有读到这一条的最后回复/);
   await expect(unread).not.toContainText('carol');
   await page.screenshot({ path: join(screens, 'last-reply-column.png') });
   await app.close();

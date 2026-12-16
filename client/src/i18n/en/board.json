@@ -128,7 +128,7 @@
   "作者": "Author",
   "最后回复": "Last reply",
   "还没有回复": "No replies yet",
-  "没有读这一条的最后回复：仓库来源里已关闭的条目不读，刚更新客户端时要等下一次同步": "The last reply of this item was not read: closed items of a repository source are not read, and right after an update of the client it waits for the next sync",
+  "没有读到这一条的最后回复。可能的原因：仓库来源里的已关闭条目，没挂等人处理的标签、也没有父子或阻塞关系的不读这一项；客户端刚更新，还没重新读到；GitHub 的回答读不懂。": "The last reply of this item was not read. Possible reasons: a closed item of a repository source is not read for it unless it carries the pending label or has a parent, sub-issue or blocking relation; the client was just updated and has not read it again yet; GitHub answered in a form this client cannot read.",
   "此条目不符合筛选条件；因上层有命中的 issue 而显示": "This item does not match the filter; it is shown because an issue above it does",
   "仓库来源读不到关联 PR": "Linked PRs cannot be read from a repository source",
   "PR 开着（GitHub 关联）": "PR open (linked on GitHub)",
