@@ -41,6 +41,7 @@ export const TABLE_COLUMNS: readonly TableColumn[] = [
   'milestone',
   'repo',
   'author',
+  'lastReply',
 ];
 
 export const DEFAULT_TABLE: TableSettings = {

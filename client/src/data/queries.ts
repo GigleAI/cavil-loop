@@ -2,6 +2,7 @@
 // dispatches on the operation name, so keep the names stable.
 
 import { ITEM_LABELS_FIRST } from '../shared/ops';
+import { LAST_REPLY_ISSUE_FIELDS, LAST_REPLY_PR_FIELDS } from './lastReply';
 
 /**
  * GitHub#349: the other end of a relation, as read with the item that names it (no request to its repository).
@@ -44,6 +45,7 @@ const CONTENT_FIELDS = `
     milestone { number title dueOn }
     author { login }
     ${VIEWER_ISSUE_FIELDS}
+    ${LAST_REPLY_ISSUE_FIELDS}
 ${RELATION_FIELDS}
     subIssuesSummary { total completed }
     closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
@@ -58,6 +60,7 @@ ${RELATION_FIELDS}
     milestone { number title dueOn }
     author { login }
     ${VIEWER_PR_FIELDS}
+    ${LAST_REPLY_PR_FIELDS}
   }
   ... on DraftIssue { title }
 `;
@@ -194,8 +197,8 @@ export const ISSUE_RELATIONS_BATCH_QUERY = `
 query CavilIssueRelationsBatch($ids: [ID!]!) {
   nodes(ids: $ids) {
     __typename
-    ... on Issue { id ${VIEWER_ISSUE_FIELDS} ${RELATION_FIELDS} }
-    ... on PullRequest { id ${VIEWER_PR_FIELDS} }
+    ... on Issue { id ${VIEWER_ISSUE_FIELDS} ${LAST_REPLY_ISSUE_FIELDS} ${RELATION_FIELDS} }
+    ... on PullRequest { id ${VIEWER_PR_FIELDS} ${LAST_REPLY_PR_FIELDS} }
   }
 }
 `;

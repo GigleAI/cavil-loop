@@ -13,6 +13,7 @@ import { ISSUE_RELATIONS_BATCH_QUERY, PROJECT_ITEMS_QUERY } from './queries';
 import { bodyIssueRefs } from './prNest';
 import { completeRelations, fetchNodesBatch, noRelations, readRelations, RELATION_BATCH_SIZE, relationsKnown, type GqlRelationFields } from './relations';
 import { readViewerTies, type GqlViewerFields } from './viewerTies';
+import { readLastReply, type GqlLastReplyFields } from './lastReply';
 import { loopKnown, readLoopBlocked, type LabelFor } from './loopBlocked';
 import { hasLabel } from './pending';
 import { markOf, newerPart, type PartMark } from './landing';
@@ -70,7 +71,7 @@ export interface GqlFieldValue {
   name?: string;
   field?: { id?: string; name?: string };
 }
-export interface GqlContent extends GqlRelationFields, GqlViewerFields {
+export interface GqlContent extends GqlRelationFields, GqlViewerFields, GqlLastReplyFields {
   __typename: 'Issue' | 'PullRequest' | 'DraftIssue';
   number?: number;
   title?: string;
@@ -188,6 +189,8 @@ export function contentToItem(c: GqlContent, projects: ProjectMembership[], sour
   const relations = c.__typename === 'PullRequest' ? noRelations() : readRelations(c);
   // GitHub#373: taken only from a read that says when it went out (the time is what a merge goes by)
   const ties = readAt !== undefined ? readViewerTies(c, c.__typename === 'PullRequest' ? 'pr' : 'issue', readAt) : null;
+  // GitHub#885: the same — and the same reader as the repository batch
+  const reply = readAt !== undefined ? readLastReply(c, c.__typename === 'PullRequest' ? 'pr' : 'issue', readAt) : null;
   return {
     key: itemKey(repo, c.number),
     nodeId: c.id ?? '',
@@ -211,6 +214,7 @@ export function contentToItem(c: GqlContent, projects: ProjectMembership[], sour
     ...(c.__typename === 'PullRequest' ? { refIssues: bodyIssueRefs(c.body, repo, c.number) } : {}),
     ...(relations ? { relations, ...(readAt !== undefined ? { relationsAt: readAt } : {}) } : {}),
     ...(ties ?? {}),
+    ...(reply ?? {}),
     projects,
     sources,
   };
@@ -550,7 +554,8 @@ export async function fetchRepo(
 /**
  * GitHub#349 / #373 / #429 / #462: what a repository item needs beyond its REST list entry — its
  * relations (when the list says it has any), how the signed-in account stands to it (open items and
- * closed pending ones), the loop's registrations. Shared by the full read and the read of changes
+ * closed pending ones), the loop's registrations; GitHub#885: the last reply of every item the batch
+ * reads (a closed item it does not read has none: not read). Shared by the full read and the read of changes
  * (GitHub#545). `list` is completed in place; a failure throws (the source's read fails whole).
  */
 export async function completeRepoItems(
@@ -576,7 +581,7 @@ export async function completeRepoItems(
   const missingId = wanted.find((it) => !it.nodeId);
   if (missingId) throw new GitHubError('http', t('{item} 缺少读关系要用的 id', { item: `${repo}#${missingId.number}` }));
   // GitHub#807: one batch reads the relations and how the account stands to the item (subscription) alike
-  const nodes = await fetchNodesBatch<GqlRelationFields & GqlViewerFields>(client.tagged({ stage: 'relations' }), ISSUE_RELATIONS_BATCH_QUERY, wanted.map((it) => it.nodeId), batchSize);
+  const nodes = await fetchNodesBatch<GqlRelationFields & GqlViewerFields & GqlLastReplyFields>(client.tagged({ stage: 'relations' }), ISSUE_RELATIONS_BATCH_QUERY, wanted.map((it) => it.nodeId), batchSize);
   for (let i = 0; i < wanted.length; i++) {
     const it = wanted[i];
     const node = nodes[i];
@@ -587,6 +592,8 @@ export async function completeRepoItems(
       if (!rel) throw new GitHubError('graphql', t('{item} 的关系没有读全', { item: what }));
       it.relations = rel;
     }
+    // GitHub#885: every item this batch reads carries its last reply (an answer in another shape: not read)
+    Object.assign(it, readLastReply(node, it.kind, now) ?? {});
     if (todo(it)) {
       const ties = readViewerTies(node, it.kind, now);
       if (!ties) throw new GitHubError('graphql', t('{item} 的订阅状态没有读到', { item: what }));

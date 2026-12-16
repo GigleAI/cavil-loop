@@ -120,6 +120,28 @@ async function labelOnGitHub(n: number, label: string, at: number) {
   nodeOf(n).updatedAt = before;
 }
 
+/** GitHub#885: somebody comments on github.com: the comment is the item's newest, its own time moves (as `labelOnGitHub`) */
+async function commentOnGitHub(n: number, at: number) {
+  const before = nodeOf(n)?.updatedAt ?? nodeOf(n)?.content.updatedAt;
+  const r = await fetch(`${fake.api}/repos/${REPO}/issues/${n}/comments`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${FAKE_TOKEN}`, 'content-type': 'application/json', 'x-fake-now': String(at) },
+    body: JSON.stringify({ body: 'a reply' }),
+  });
+  expect(r.status).toBe(201);
+  const when = new Date(at).toISOString();
+  const list = fake.state.w.comments.get(K(n))!;
+  const mine = list[list.length - 1];
+  mine.createdAt = when;
+  mine.author = { login: 'replier' };
+  if (nodeOf(n)) {
+    nodeOf(n).content.updatedAt = when;
+    nodeOf(n).updatedAt = before;
+  }
+  for (const i of fake.state.repos.get('gigleai/cavil-loop')!) if (i.number === n) i.updated_at = when;
+  return when;
+}
+
 /** what a full read of the board gives right now, in the fields the board shows (not the read times) */
 let labels = { blocked: '', human: '' };
 async function fullReadNow(key: string, at: number): Promise<Record<string, unknown>[]> {
@@ -134,7 +156,8 @@ async function fullReadNow(key: string, at: number): Promise<Record<string, unkn
  */
 function comparable(items: Item[], ordered: boolean): Record<string, unknown>[] {
   const out = items.map((it) => {
-    const { seenAt: _s, relationsAt: _r, viewerAt: _v, ...rest } = it as any;
+    // read times differ between the two reads by design; what they read must not (GitHub#885: the last reply's too)
+    const { seenAt: _s, relationsAt: _r, viewerAt: _v, lastReplyAt: _l, ...rest } = it as any;
     return { ...rest, projects: rest.projects.map((m: any) => ({ ...m })) };
   });
   return ordered ? out : out.sort((a, b) => String(a.key).localeCompare(String(b.key)));
@@ -221,6 +244,19 @@ describe('a board: only the changed items are read again', () => {
     expect(boardFullReads(sent)).toBe(0);
     expect(idsAsked(sent)).toEqual([nodeOf(138).id]);
     expect(shown(c, 138)!.labels.map((l) => l.name)).toContain('bug');
+  });
+
+  it('GitHub#885: a new comment on github.com: read by id, the table shows the new last reply; the board equals a full read', async () => {
+    const { c, cache, clock } = await ready();
+    await round(c, clock);
+    const before = shown(c, 138)!.lastReply;
+    expect(before?.login).not.toBe('replier');
+    const when = await commentOnGitHub(138, clock.t + 30_000);
+    const sent = await round(c, clock);
+    expect(boardFullReads(sent)).toBe(0);
+    expect(idsAsked(sent)).toEqual([nodeOf(138).id]);
+    expect(shown(c, 138)!.lastReply).toEqual({ login: 'replier', bot: false, at: when });
+    expect(shownOf(cache, PROJECT_KEY)).toEqual(await fullReadNow(PROJECT_KEY, clock.t));
   });
 
   it('several rounds of different changes: each round reads exactly that round\'s items, never the last round\'s again', async () => {
@@ -357,6 +393,18 @@ describe('a repository: read by its changes, its whole history kept (GitHub#718)
     expect(repoFullReads(sent)).toBe(0);
     expect(sinceLists(sent)).toHaveLength(1);
     expect(shown(c, 138)!.labels.map((l) => l.name)).toContain('bug');
+    expect(shownOf(cache, REPO_KEY)).toEqual(await fullReadNow(REPO_KEY, clock.t));
+  });
+
+  it('GitHub#885: a new comment on github.com: the list since the last read finds it, the table shows the new last reply', async () => {
+    const { c, cache, clock } = await ready({ sources: [REPO] });
+    await round(c, clock);
+    expect(shown(c, 138)!.lastReply?.login).not.toBe('replier');
+    const when = await commentOnGitHub(138, clock.t + 30_000);
+    const sent = await round(c, clock);
+    expect(repoFullReads(sent)).toBe(0);
+    expect(sinceLists(sent)).toHaveLength(1);
+    expect(shown(c, 138)!.lastReply).toEqual({ login: 'replier', bot: false, at: when });
     expect(shownOf(cache, REPO_KEY)).toEqual(await fullReadNow(REPO_KEY, clock.t));
   });
 
