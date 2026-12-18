@@ -35,7 +35,8 @@ export function flowPatterns(text: string): string[] {
     .filter(Boolean);
 }
 
-function matches(label: string, pattern: string): boolean {
+/** a label against one pattern of `flowPatterns` (`*` at the end = prefix), any case — also the board's 「运行中」 column (GitHub#887) */
+export function matches(label: string, pattern: string): boolean {
   const l = label.toLowerCase();
   return pattern.endsWith('*') ? l.startsWith(pattern.slice(0, -1)) : l === pattern;
 }

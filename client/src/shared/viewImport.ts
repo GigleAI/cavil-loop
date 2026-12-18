@@ -111,7 +111,9 @@ export function importView(view: SavedView, project: ProjectMeta, current: ViewS
       if (got === 'iteration' || got === 'status' || got === 'milestone') mode = got;
       else
         notes.push(
-          mode === 'iteration'
+          mode === 'flow'
+            ? t('看板按「{field}」分列本客户端不支持，保留按流程分列', { field: col.name })
+            : mode === 'iteration'
             ? t('看板按「{field}」分列本客户端不支持，保留按迭代分列', { field: col.name })
             : mode === 'status'
               ? t('看板按「{field}」分列本客户端不支持，保留按状态分列', { field: col.name })

@@ -348,5 +348,14 @@
   "序号": "No.",
   "去掉 {repo}#{number} 的优先级": "Remove the priority of {repo}#{number}",
   "把 {repo}#{number} 的优先级改成 {label}": "Set the priority of {repo}#{number} to {label}",
-  "{repo} 没有标签 {label}（客户端不替仓库新建标签）": "{repo} has no label {label} (the client does not create labels for a repository)"
+  "{repo} 没有标签 {label}（客户端不替仓库新建标签）": "{repo} has no label {label} (the client does not create labels for a repository)",
+  "流程": "Flow",
+  "未开始": "Not started",
+  "挂着等人处理的标签，含已关闭的": "Carries the waiting-for-a-person label, closed ones too",
+  "轮到 agent：运行中、交给 agent、等前置及其他流程标签": "The agent's turn: running, handed to the agent, waiting on a prerequisite, or another flow label",
+  "开着，没有流程标签": "Open, no flow label",
+  "挂着暂缓的标签": "Carries the parked label",
+  "已关闭 / 已合并": "Closed / merged",
+  "按流程分列时不能拖动；用详情里的按钮交给 agent、等前置或稍后处理": "Cards cannot be dragged while the columns follow the flow; hand over, wait on a prerequisite or park from the buttons in the detail",
+  "看板按「{field}」分列本客户端不支持，保留按流程分列": "Board columns by \"{field}\" are not supported by this client; columns stay by flow"
 }

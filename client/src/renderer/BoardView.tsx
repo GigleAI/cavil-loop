@@ -6,7 +6,7 @@ import type { AppState, BoardData, ColumnMode, CreateJob, Layout } from '../shar
 import type { RepoOptions, WriteAction } from '../shared/actions';
 import { sourceLabel } from '../shared/sources';
 import { retryByHand, ago, headerStatus, hoverLines, offlineDataText, retryText } from './syncTimes';
-import { buildBoard, dropPlan, isOwnColumn, writesEnabled, type Card, type Column, type ColumnSub, type DropPlan } from '../data/board';
+import { buildBoard, columnSubText, dropPlan, isOwnColumn, NO_FLOW_DRAG, writesEnabled, type Card, type Column, type ColumnSub, type DropPlan, type FlowSetup } from '../data/board';
 import { api } from './api';
 import { labelStyle, useDarkMode } from './colors';
 import { Icon, itemIcon } from './Icons';
@@ -26,7 +26,8 @@ import { emptyGuideOf } from '../shared/emptyGuide';
 import { describeFailure, failureOf, hhmm } from '../shared/readFailure';
 import { CARRIED_TITLE, TableView } from './TableView';
 import { pinnedLabels } from '../shared/pickOrder';
-import { handBackFor } from '../shared/repoLabels';
+import { blockedLabelsFor, handBackFor } from '../shared/repoLabels';
+import { MODES } from '../shared/viewSettings';
 import { doneList, inboxList, inboxNotes, inboxParts, specialSlice } from '../data/inbox';
 import { DEFAULT_PENDING_LABEL } from '../data/pending';
 import type { TableLists } from './TableView';
@@ -62,12 +63,13 @@ function useNow(ms = 15_000) {
 
 /** GitHub#372: each layout button's shortcut (the same action, see App) */
 const LAYOUT_KEY: Record<Layout, ShortcutId> = { board: 'viewBoard', table: 'viewTable', graph: 'viewGraph' };
-const MODES: ColumnMode[] = ['iteration', 'status', 'milestone'];
-const modeLabel = (m: ColumnMode): string => ({ iteration: t('迭代'), status: t('状态'), milestone: t('里程碑') })[m];
+const modeLabel = (m: ColumnMode): string => ({ flow: t('流程'), iteration: t('迭代'), status: t('状态'), milestone: t('里程碑') })[m];
 const layoutLabel = (l: Layout): string => ({ board: t('看板'), table: t('表格'), graph: t('依赖图') })[l];
 
 interface CardOps {
   canWrite: boolean;
+  /** a card can be dragged / moved to another column: writes possible, and not 「流程」 (GitHub#887) */
+  canMove: boolean;
   open: (key: string) => void;
   act: (action: WriteAction, okText: string) => Promise<void>;
   /** repository labels, loaded on demand */
@@ -104,7 +106,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
   const labelEdit = ops.canWrite && !narrow;
   // GitHub#777: a finger held still on the card opens 「移到…」 (a finger cannot drag); the click that ends that press opens nothing
   const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
-  const movable = ops.canWrite && !card.carried;
+  const movable = ops.canMove && !card.carried;
   const pressEnd = () => {
     const p = press.current;
     if (p && !p.fired) {
@@ -130,8 +132,8 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
       data-under={card.under ?? undefined}
       data-carried={card.carried ? '' : undefined}
       // GitHub#622: an issue shown only because a matched PR goes under it — it did not match, so it does not drag
-      title={card.carried ? tKey(CARRIED_TITLE) : undefined}
-      draggable={ops.canWrite && !card.carried}
+      title={card.carried ? tKey(CARRIED_TITLE) : ops.canWrite && !ops.canMove ? tKey(NO_FLOW_DRAG) : undefined}
+      draggable={ops.canMove && !card.carried}
       onDragStart={(e) => {
         e.dataTransfer.setData('text/plain', it.key);
         e.dataTransfer.effectAllowed = 'move';
@@ -312,7 +314,7 @@ function ColumnView({ col, cards, mode, ops, onDrop }: { col: Column; cards: Car
       data-key={col.key}
       data-title={col.title}
       onDragOver={(e) => {
-        if (!ops.canWrite) return;
+        if (!ops.canMove) return;
         e.preventDefault();
         setOver(true);
       }}
@@ -335,7 +337,7 @@ function ColumnView({ col, cards, mode, ops, onDrop }: { col: Column; cards: Car
         {cards.map((c) => (
           <CardView key={c.id} card={c} mode={mode} col={col.key} ops={ops} />
         ))}
-        {cards.length === 0 && <div className="empty-note">{ops.canWrite ? t('没有条目 · 可把卡片拖到这里') : t('没有条目')}</div>}
+        {cards.length === 0 && <div className="empty-note">{ops.canMove ? t('没有条目 · 可把卡片拖到这里') : t('没有条目')}</div>}
       </div>
     </div>
   );
@@ -345,6 +347,7 @@ function ColumnView({ col, cards, mode, ops, onDrop }: { col: Column; cards: Car
 function ColumnSubLine({ sub }: { sub: ColumnSub }) {
   if (sub.kind === 'due') return <>{t('截止 {date}', { date: sub.date })}</>;
   if (sub.kind === 'noDue') return <>{t('无截止日期')}</>;
+  if (sub.kind === 'flow') return <>{columnSubText(sub)}</>;
   if (!sub.projects.length) return <>{t('{date} 起', { date: sub.date })}</>;
   return <>{tNode('{date} 起 · {projects}', { date: sub.date, projects: <Verbatim from="github">{sub.projects.join(t('、'))}</Verbatim> })}</>;
 }
@@ -629,10 +632,10 @@ export function BoardView({
   const litEntry = tally.find((e) => e.kind === lit) ?? null;
   // GitHub#464: the "显示已关闭" switch in effect (the lit number's, else the layout's); a search that
   // says open / closed / merged itself decides instead, and the switch is greyed out
-  const closedKey = showClosedKey(view.layout, lit);
+  const closedKey = showClosedKey(view.layout, lit, view.mode === 'flow');
   const statesInSearch = statesStated(parsed);
   // a number not switched yet starts as it counts (on for "等人处理", GitHub#462); a layout is always stored
-  const closedOn = view.showClosed[closedKey] ?? showClosedDefault(litEntry);
+  const closedOn = view.showClosed[closedKey] ?? showClosedDefault(litEntry, closedKey);
   const hideClosed = !statesInSearch && !closedOn;
   // GitHub#622: while the search box holds a condition (a lit number included), a matched PR whose issue did not
   // match brings that issue along, faded (board and table, with PRs under issues on — the builders check that)
@@ -670,12 +673,36 @@ export function BoardView({
     const kept = parked.size ? listed.filter((it) => !parked.has(it.key)) : listed;
     return { items: kept, parkedHidden: listed.length - kept.length };
   }, [pool, data.projects, parsed, state.viewer, today, hideClosed, litEntry, parked]);
+  // GitHub#887: 「流程」 — each repository's flow label names from the settings (its own, else the shared ones), and which
+  // of the two switchable columns stand while empty: only those whose items the switches have not left out of the list
+  const blockedLabels = state.blockedLabels;
+  const flowSetup = useMemo<FlowSetup | null>(
+    () =>
+      view.mode !== 'flow'
+        ? null
+        : {
+            names: (repo) => {
+              const hb = handBackFor({ handBack, repoLabels }, repo);
+              return {
+                human: hb.human.trim() || DEFAULT_PENDING_LABEL,
+                agent: hb.agent,
+                running: hb.running,
+                blocked: hb.blocked,
+                later: parkedOff ? '' : hb.later,
+                flow: blockedLabelsFor({ handBack, repoLabels, blockedLabels }, repo).flow,
+              };
+            },
+            later: !parkedOff && !hideParked,
+            done: !hideClosed,
+          },
+    [view.mode, handBack, repoLabels, blockedLabels, parkedOff, hideParked, hideClosed],
+  );
   // the column / group lines are worded when built: built again when the language changes
   const lang = getLang();
   const board = useMemo(
-    () => buildBoard(items, data.projects, view.mode, view.swimlanes, today, view.table.sort, view.prsUnderIssues, state.repoOrder, carrying ? related : null),
+    () => buildBoard(items, data.projects, view.mode, view.swimlanes, today, view.table.sort, view.prsUnderIssues, state.repoOrder, carrying ? related : null, flowSetup),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, data.projects, view.mode, view.swimlanes, today, view.table.sort, view.prsUnderIssues, state.repoOrder, lang, carrying, related],
+    [items, data.projects, view.mode, view.swimlanes, today, view.table.sort, view.prsUnderIssues, state.repoOrder, lang, carrying, related, flowSetup],
   );
   // GitHub#368: built once here, so the view bar's counts and the table come from the same result
   // GitHub#587: the repository sources shown on the board keep their place in the table when nothing of theirs is shown
@@ -860,9 +887,12 @@ export function BoardView({
     setBusy(false);
     if (!allHeld || warn.length) setNote(noteOf({ ok: true, error: null, warning: warn.join(t('；')) || null }, okText));
   };
+  // GitHub#887: 「流程」 columns are the loop's flow labels — a card is never dragged or moved between them
+  const canMove = canWrite && board.mode !== 'flow';
   const ops: CardOps = {
     // GitHub#229: a change shows on the card at once; the board does not wait for GitHub's answer
     canWrite,
+    canMove,
     open: openItem,
     act: (a, okText) => runAll([a], okText),
     labelsOf: (repo) => {
@@ -876,7 +906,7 @@ export function BoardView({
     },
     dragStart: (card, from) => (dragging.current = { card, from }),
     moveStart: (card, from) => {
-      if (canWrite && !card.carried) setMoving({ card, from });
+      if (canMove && !card.carried) setMoving({ card, from });
     },
     showProjects: pickedProjects >= 2,
     dark,
@@ -893,7 +923,7 @@ export function BoardView({
   };
   if (moveRef)
     moveRef.current =
-      view.layout === 'board' && canWrite
+      view.layout === 'board' && canMove
         ? {
             can: (key) => cardAt(key) !== null,
             start: (key) => {
@@ -914,12 +944,12 @@ export function BoardView({
     const m = moving;
     setMoving(null);
     const col = board.columns.find((c) => c.key === key);
-    if (m && col && canWrite) applyPlan(dropPlan(m.card, m.from, col, board.mode, data.projects));
+    if (m && col && canMove) applyPlan(dropPlan(m.card, m.from, col, board.mode, data.projects));
   };
   const onDrop = (col: Column) => {
     const d = dragging.current;
     dragging.current = null;
-    if (!d || !canWrite) return;
+    if (!d || !canMove) return;
     applyPlan(dropPlan(d.card, d.from, col, board.mode, data.projects));
   };
   /** what a drop decided, for a card on the board and a row in the table alike (GitHub#294) */
@@ -1177,7 +1207,7 @@ export function BoardView({
           title={
             statesInSearch
               ? t('搜索框已经指定了开 / 关状态（is:open、is:closed、is:merged），以搜索框为准')
-              : t('打开后连已关闭、已合并的条目一起显示。只限已读到的条目：仓库来源读全部开着的、近 14 天更新过的和挂着「等人处理的标签」的已关闭条目，Project 来源读看板上的全部条目。\n看板、表格、依赖图，以及顶栏每个数点亮时，各记一份。')
+              : t('打开后连已关闭、已合并的条目一起显示。只限已读到的条目：仓库来源读全部开着的、近 14 天更新过的和挂着「等人处理的标签」的已关闭条目，Project 来源读看板上的全部条目。\n看板、表格、依赖图，以及顶栏每个数点亮时，各记一份；看板按流程分列时另记一份，默认打开。')
           }
         >
           <input

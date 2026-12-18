@@ -7,7 +7,8 @@ import { onlyDoneHiders } from './filter';
 
 export { DEFAULT_QUERY };
 
-export const MODES: readonly ColumnMode[] = ['iteration', 'status', 'milestone'];
+/** GitHub#887: 'flow' first — the default for a view that never saved a mode; a saved valid mode is kept as it is */
+export const MODES: readonly ColumnMode[] = ['flow', 'iteration', 'status', 'milestone'];
 export const LAYOUTS: readonly Layout[] = ['board', 'table', 'graph'];
 export const GROUP_BYS: readonly GroupBy[] = ['iteration', 'status', 'milestone', 'priority', 'repo', 'none'];
 /** GitHub#840: what 「收件箱」 can be grouped by — its own two parts first (the default), then every grouping */
@@ -110,7 +111,7 @@ export function migrateQuery(query: string): string {
 }
 
 export const DEFAULT_VIEW: ViewSettings = {
-  mode: 'iteration',
+  mode: 'flow',
   swimlanes: false,
   selected: null,
   layout: 'board',
