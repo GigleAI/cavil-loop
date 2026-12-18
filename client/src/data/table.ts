@@ -24,6 +24,30 @@ import { inboxParts, SLICE_DONE, SLICE_INBOX, specialSlice, type Listed, type Sp
 
 export const GROUP_NONE_KEY = 'none';
 
+/**
+ * GitHub#889: a group's rows cut into blocks — an item with the rows nested under it (its PRs, its sub-issues
+ * and theirs). A block starts at every top-level row (and at a group's first row, whatever its depth); `alt` is
+ * every second block of the group (the first is not), so each group starts plain; `more` = the next row is in
+ * the same block. Derived from `depth` alone — the one record of what goes under what — never kept on a row.
+ * The wide table draws no line inside a block and a darker one between blocks, every second block shaded; the
+ * narrow (phone) layout joins a block's rows into one card.
+ */
+export interface RowBlock {
+  block: number;
+  start: boolean;
+  alt: boolean;
+  more: boolean;
+}
+export function rowBlocks(rows: readonly { depth: number }[]): RowBlock[] {
+  let block = -1;
+  return rows.map((r, i) => {
+    const start = i === 0 || r.depth === 0;
+    if (start) block++;
+    const next = rows[i + 1];
+    return { block, start, alt: block % 2 === 1, more: next !== undefined && next.depth !== 0 };
+  });
+}
+
 export interface Row {
   /** unique within the table: item key + group key */
   id: string;

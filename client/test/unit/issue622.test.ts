@@ -229,7 +229,7 @@ describe('GitHub#622 in the window', () => {
     const html = renderToStaticMarkup(createElement(TableView, { items: all, projects: [A, B], view, today: TODAY, now: Date.parse('2026-11-21T00:00:00Z'), onOpen: () => {}, table: t }));
     const tr = (n: number) => html.match(new RegExp(`<tr [^>]*data-key="o/a#${n}"[^>]*>`))![0];
     expect(tr(10)).toContain('data-carried=""');
-    expect(tr(10)).toContain('class="pulled"');
+    expect(tr(10)).toMatch(/ class="(?:[^"]* )?pulled(?: [^"]*)?"/); // GitHub#889: among the block classes
     expect(tr(10)).toContain(`title="${CARRIED_TITLE}"`);
     expect(tr(10)).not.toContain('data-pulled');
     expect(tr(349)).toContain('data-carried=""');

@@ -529,6 +529,119 @@ test('GitHub#773: a listed PR brings its issue along in 「收件箱」 — fade
   await app.close();
 });
 
+test('GitHub#889: an issue and the PR under it are one block — no line inside, a darker line between blocks, every second block shaded; short columns on one line; on a phone one card per block', async () => {
+  const pairs = prsWithIssues();
+  expect(pairs).toHaveLength(2);
+  const data = loadCavilProjectPages();
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    if (v.content?.__typename === 'PullRequest' && pairs.some((p) => p.pr === v.content.number) && v.content.labels) {
+      v.content.labels = { ...v.content.labels, nodes: [...v.content.labels.nodes, { name: 'pending/human', color: 'd93f0b' }] };
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+  env.fake.state.inbox.pollSecs = 1;
+  env.fake.state.inbox.threads = [];
+
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  const key = (n: number) => `${lc(REPO)}#${n}`;
+  await page.getByTestId('slice-inbox').click();
+  const G = '[data-testid="group"][data-key="flat:inbox:pending"]';
+  // the list is issue, its PR, issue, its PR (GitHub#773): two blocks of two rows
+  await expect.poll(async () => (await groupKeys(page, 'flat:inbox:pending')).length).toBe(4);
+  const keys = await groupKeys(page, 'flat:inbox:pending');
+  expect(new Set(keys)).toEqual(new Set(pairs.flatMap((p) => [key(p.issue), key(p.pr)])));
+  await page.mouse.move(1, 1);
+  const look = () =>
+    page.$$eval(`${G} [data-testid="row"]`, (rs) =>
+      rs.map((r) => {
+        const td = r.querySelector('[data-testid="title-cell"]')!;
+        return { block: r.getAttribute('data-block'), carried: r.hasAttribute('data-carried'), bg: getComputedStyle(r).backgroundColor, line: getComputedStyle(td).borderBottomColor };
+      }),
+    );
+  const NONE = 'rgba(0, 0, 0, 0)';
+  const ALT = 'rgb(246, 248, 250)'; // --row-alt
+  const BORDER = 'rgb(209, 217, 224)'; // --border, darker than the line the table draws elsewhere
+  expect(await look()).toEqual([
+    { block: '0', carried: true, bg: NONE, line: NONE },
+    { block: '0', carried: false, bg: NONE, line: BORDER },
+    { block: '1', carried: true, bg: ALT, line: NONE },
+    { block: '1', carried: false, bg: ALT, line: BORDER },
+  ]);
+  // the carried issue is faded, its block colour is not (the colour is on the row, the fading on its cells)
+  expect(Number(await page.locator(`${G} [data-testid="row"]`).nth(2).locator('td').first().evaluate((e) => getComputedStyle(e).opacity))).toBeLessThan(1);
+  // hover and the open row still paint over the shade
+  const third = page.locator(`${G} [data-testid="row"]`).nth(3);
+  await third.getByTestId('row-ref').hover();
+  await expect.poll(() => third.locator('td').first().evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(238, 241, 244)'); // --hover
+  await page.mouse.move(1, 1);
+  // the short columns stay on one line in a sized table, the hover text says the whole name
+  await page.evaluate(() => (window as any).cavil.setView({ table: { columns: ['title', 'author', 'assignees', 'labels', 'updated'], widths: { author: 60 } } }));
+  await expect(page.locator('table.items.sized')).toHaveCount(1);
+  const author = page.locator(`${G} [data-testid="row"]`).nth(1).locator('[data-testid="cell-author"]');
+  const login = (await items(page)).find((i) => i.key === keys[1])!.author!;
+  await expect(author).toHaveAttribute('title', login);
+  const tops = await author.locator('.person').evaluate((e) => [...new Set([...e.getClientRects()].map((r) => Math.round(r.top)))]);
+  expect(tops).toHaveLength(1);
+  await shot(page, '889-blocks-wide');
+  // dark: the shade is its own colour, apart from the surface, the hover and the open row
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(async () => (await look())[2].bg).toBe('rgb(26, 32, 41)'); // --row-alt, dark
+  const tokens = await page.evaluate(() => {
+    const st = getComputedStyle(document.documentElement);
+    return ['--surface', '--row-alt', '--hover', '--accent-subtle'].map((n) => st.getPropertyValue(n).trim());
+  });
+  expect(new Set(tokens).size).toBe(4);
+  await shot(page, '889-blocks-wide-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(async () => (await look())[2].bg).toBe(ALT);
+
+  // ---- a phone: a block is one card; blocks are cards 8 apart; no shading ----
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.getByTestId('app-root').getAttribute('data-layout')).toBe('narrow');
+  const cards = () =>
+    page.$$eval(`${G} [data-testid="row"]`, (rs) =>
+      rs.map((r) => {
+        const b = r.getBoundingClientRect();
+        const st = getComputedStyle(r);
+        const title = r.querySelector('[data-testid="row-title"]')!.getBoundingClientRect();
+        const cellLines = [...r.querySelectorAll('td')].filter((td) => getComputedStyle(td).display !== 'none' && getComputedStyle(td).boxShadow !== 'none').length;
+        return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, titleLeft: title.left, bg: st.backgroundColor, radiusTop: st.borderTopLeftRadius, radiusBottom: st.borderBottomLeftRadius, line: getComputedStyle(r, '::before').borderTopWidth, cellLines };
+      }),
+    );
+  const c = await cards();
+  for (const [a, b] of [[0, 1], [2, 3]]) {
+    expect(Math.abs(c[b].top - c[a].bottom)).toBeLessThan(0.5); // the PR's row touches its issue's
+    expect([c[b].left, c[b].right]).toEqual([c[a].left, c[a].right]); // same card edges
+    expect(c[b].titleLeft - c[a].titleLeft).toBeGreaterThan(31); // the PR sits 32 in, inside the card
+    expect(c[b].titleLeft - c[a].titleLeft).toBeLessThan(33);
+    expect(c[b].line).toBe('1px'); // a thin line between them
+    expect(c[a].radiusTop).toBe('8px');
+    expect(c[a].radiusBottom).toBe('0px');
+    expect(c[b].radiusTop).toBe('0px');
+    expect(c[b].radiusBottom).toBe('8px');
+  }
+  expect(Math.round(c[2].top - c[1].bottom)).toBe(8); // blocks stay 8 apart
+  expect(new Set(c.map((x) => x.bg)).size).toBe(1); // no shading on a phone
+  expect(c.map((x) => x.cellLines)).toEqual([0, 0, 0, 0]); // no line between a card's cells (the wide table's)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await shot(page, '889-blocks-phone');
+  // a block of one row is the card it always was: PRs alone at the top level
+  await page.evaluate(() => (window as any).cavil.setView({ prsUnderIssues: false }));
+  await expect.poll(async () => (await groupKeys(page, 'flat:inbox:pending')).length).toBe(2);
+  const solo = await cards();
+  for (const x of solo) expect([x.radiusTop, x.radiusBottom, x.line]).toEqual(['8px', '8px', '0px']);
+  expect(Math.round(solo[1].top - solo[0].bottom)).toBe(8);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await app.close();
+});
+
 test('GitHub#813: ⌘1 / ⌘2 / ⌘3 (Ctrl+1 / 2 / 3 elsewhere) go to 收件箱 / 最近完成 / 全部 from any page, the discussion included — not while the shortcut list is up; the buttons say their keys', async () => {
   const { page, close } = await launchApp(env);
   await ready(page);
