@@ -2,11 +2,11 @@
 
 > **English** · [中文](client.zh.md)
 
-The Cavil Loop client is a desktop app (macOS, Windows) for managing GitHub issues and pull requests. It puts several repositories and GitHub Project boards into one window: each issue sits together with its linked PRs, items are split into columns or groups by iteration / status / milestone, and the parent and blocking relations between issues are drawn as a dependency graph — across repositories too.
+The Cavil Loop client is a desktop app (macOS, Windows) for managing GitHub issues and pull requests. It puts several repositories and GitHub Project boards into one window: each issue sits together with its linked PRs, items are split into columns or groups by flow / iteration / status / milestone, and the parent and blocking relations between issues are drawn as a dependency graph — across repositories too.
 
 **It works on its own**: all it needs is a GitHub account. It does not need this repository's daemon, it does not need a GitHub Project, and it needs no command-line programs. When you want an AI to take on work, connect the repository to the daemon as described in [the last section](#optional-connect-the-daemon).
 
-![The board: columns by status, each PR under its linked issue](client-screens/board.png)
+![The board: columns by flow, each PR under its linked issue](client-screens/board.png)
 
 > This page covers what the app shows and does. The rules for changing its code, and how it is built, are in the developer notes [client/README.md](../client/README.md) (Chinese). **The interface is Chinese until you switch it**: Settings → "Language · 语言" turns it to English (see [Language](#language)). Button names below are given as the Chinese interface shows them, with their meaning in brackets; the English interface may word them a little differently.
 
@@ -53,7 +53,7 @@ Download the client from this repository's [Releases](https://github.com/GigleAI
 - **Windows**: the installer is not code-signed, so Windows shows "Windows protected your PC" (Microsoft Defender SmartScreen) the first time: click "More info", check that the app is "Cavil Loop" from this repository's Releases page, then "Run anyway". It installs for the current user only (no administrator needed) and adds a Start menu entry; updates later install themselves without this prompt.
 - **Sign-in**: this is the client's own sign-in; approve it on the browser page. The credential goes into the macOS keychain (on Windows: Windows Credential Manager).
 - **Picking a source**: instead of typing, click "从 GitHub 选…" (pick from GitHub) to choose among the repositories and Projects you can see.
-- **With repositories only, no Project**: iteration and status are stored in a Project, not in the repository, so with the default "columns by iteration" every card lands in one column. Switch to columns by milestone in "视图设置" (view settings), or use the table grouped by repository / milestone; once you create a Project, add it under sources too.
+- **With repositories only, no Project**: iteration and status are stored in a Project, not in the repository, so with columns by iteration or status every card lands in one column. The default "流程" (flow) columns go by labels and open / closed only and are not affected; you can also use columns by milestone, or the table grouped by repository / milestone; once you create a Project, add it under sources too.
 
 </details>
 
@@ -91,11 +91,12 @@ A source is a GitHub Project or a repository; add as many as you like under Sett
 
 ## Board
 
-The board puts items into columns by iteration (the default), status or milestone, with each PR under its linked issue. Dragging a card to another column changes that value.
+The board puts items into columns by flow (the default for a new install), iteration, status or milestone — switch with "分列" (columns) on the view bar — with each PR under its linked issue. By flow, the five columns are "等人处理 / 运行中 / 未开始 / 稍后处理 / 已完成" (waiting for a person / running / not started / later / done), so you see at a glance what waits for you and what an agent is doing; by iteration, status or milestone, dragging a card to another column changes that value.
 
 <details><summary>Details: columns, swimlanes, PRs under issues, what a card shows</summary>
 
-- **Columns**: by iteration, ended iterations are folded into the leftmost column (click to open it); items without an iteration go to "无迭代" (no iteration). Dragging a card to "no iteration" clears it.
+- **Columns by flow**: each card goes into one column, by the label names of the item's own repository (Settings → "流程标签", flow labels); the first that holds decides: the "等人处理" (waiting for a person) label, open or closed (the reminders' rule) → 等人处理; closed / merged → 已完成; the "暂缓" (parked) label → 稍后处理; the "运行中" (running), "交给 agent" (hand to the agent) or "等前置" (waiting on a prerequisite) label, or any of "其他流程标签" (other flow labels, default `pending/*, doing/*, Done`) → 运行中; any other open item → 未开始. The "运行中" column holds more than the top bar's "运行中" number: the number counts only the "运行中" label, the column everything that is the agent's turn. With PRs under issues, an issue goes into the first of the columns of itself and its open PRs (an issue with `pending/PR` whose PR has `pending/human`: both in 等人处理). Which items are listed is still up to the search box and the two switches; the columns only decide where each goes: "显示已关闭" (show closed) has a switch of its own here, on by default, and with it off there is no 已完成 column; with "显示稍后处理" (show later) off, or the "暂缓" field left empty, there is no 稍后处理 column; when the search box itself names the state or the parked label, both columns are there. 已完成 can be long (the client keeps every closed item it has read); it follows the view's sort and scrolls inside the column. Cards cannot be dragged or moved ("移到…") here — hand over, wait on a prerequisite or park from the buttons in the detail. A client that saved a column mode before keeps it; pick "流程" under "分列" once.
+- **Columns by iteration, status or milestone**: by iteration, ended iterations are folded into the leftmost column (click to open it); items without an iteration go to "无迭代" (no iteration). Dragging a card to "no iteration" clears it.
 - **Swimlanes per repository** ("按仓库分泳道"): one row per repository, each scrolling sideways and folding on its own; the button next to a repository's name opens it in the browser.
 - **PRs under their linked issue** (a switch in view settings, on by default): "linked" means GitHub's linked pull requests in the issue sidebar, plus any issue a PR body names with `Closes` / `Fixes` / `Resolves` / `Refs #N`. The PR is indented with "↳" and sits in the issue's column.
 - **On a card**: repository and number (the number in bold; when the card is narrow only the repository is cut short), title, labels, iteration, author and assignee avatars, and which board a Project value comes from.
@@ -159,7 +160,7 @@ The search box uses GitHub's web syntax and filters the synced data locally as y
 
 <details><summary>Details: the "显示已关闭" (show closed) switch</summary>
 
-- A new install starts with an empty search box. The switch left of "视图设置" (view settings) on the view bar lists only open issues / PRs while it is off; on, closed and merged ones are listed too. Each view keeps its own: the board, the table and the dependency graph one each (off by default); while a top-bar number is lit, that number's own (the switch says whose, e.g. "显示已关闭（等人处理）"), which starts the way the number counts — on for "等人处理" (waiting for a human), off for the others — and can be switched by itself afterwards. All of them are remembered across restarts.
+- A new install starts with an empty search box. The switch left of "视图设置" (view settings) on the view bar lists only open issues / PRs while it is off; on, closed and merged ones are listed too. Each view keeps its own: the board, the table and the dependency graph one each (off by default), plus one for the board by flow (on by default); while a top-bar number is lit, that number's own (the switch says whose, e.g. "显示已关闭（等人处理）"), which starts the way the number counts — on for "等人处理" (waiting for a human), off for the others — and can be switched by itself afterwards. All of them are remembered across restarts.
 - When the search box itself says `is:open` / `is:closed` / `is:merged`, the search box decides and the switch is greyed out.
 - In the dependency graph with the switch off, closed parents, blockers and sub-issues that open items need are still drawn, faded; closed items unrelated to any open one are left out.
 - The switch only covers items already read: a repository source reads every issue / PR of the repository, however long ago it was closed; a Project source reads every item on the board. A repository source reads its whole history at its first sync and then about once an hour; an old item deleted or moved to another repository on GitHub can take that long to leave the client.

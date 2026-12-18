@@ -1,17 +1,81 @@
 // Turn merged items into board columns. Pure: no Node, no Electron, no clock
 // (callers pass `today`), so the renderer and the tests run the same code.
 
-import type { ColumnMode, Item, Iteration, ProjectMeta, TableSettings } from '../shared/types';
+import { DEFAULT_HAND_BACK, type ColumnMode, type Item, type Iteration, type ProjectMeta, type TableSettings } from '../shared/types';
 import type { WriteAction } from '../shared/actions';
 import { itemSorter } from './sort';
 import { carryIssues, nestPrs, prFollow } from './prNest';
 import { repoComparator } from '../shared/repoOrder';
-import { t, zhKey } from '../shared/i18n';
+import { t, tKey, zhKey } from '../shared/i18n';
+import { hasLabel, isPending } from './pending';
+import { DEFAULT_BLOCKED_LABELS, flowPatterns, matches } from '../shared/blocked';
 
 export const COL_UNBOARDED = 'unboarded';
 export const COL_NO_ITERATION = 'iteration:none';
 export const COL_NO_STATUS = 'status:none';
 export const COL_NO_MILESTONE = 'milestone:none';
+
+/**
+ * GitHub#887: the 「流程」 columns, in their fixed order. Which items are listed stays the search's and the two
+ * switches' business (BoardView); this only decides the column of each listed item (`flowColumnOf`).
+ */
+export type FlowColumn = 'human' | 'running' | 'todo' | 'later' | 'done';
+export const FLOW_COLUMNS: readonly FlowColumn[] = ['human', 'running', 'todo', 'later', 'done'];
+const FLOW_TITLE: Record<FlowColumn, string> = {
+  human: zhKey('等人处理'),
+  running: zhKey('运行中'),
+  todo: zhKey('未开始'),
+  later: zhKey('稍后处理'),
+  done: zhKey('已完成'),
+};
+const FLOW_SUB: Record<FlowColumn, string> = {
+  human: zhKey('挂着等人处理的标签，含已关闭的'),
+  running: zhKey('轮到 agent：运行中、交给 agent、等前置及其他流程标签'),
+  todo: zhKey('开着，没有流程标签'),
+  later: zhKey('挂着暂缓的标签'),
+  done: zhKey('已关闭 / 已合并'),
+};
+export function flowColumnKey(f: FlowColumn): string {
+  return `flow:${f}`;
+}
+
+/** One repository's flow label names (its own, else the shared ones) — the settings' 「流程标签」, nothing new. */
+export interface FlowNames {
+  human: string;
+  agent: string;
+  running: string;
+  blocked: string;
+  /** '' = no parked label (the shared one left empty turns it off for every repository, as `parkedKeys` does) */
+  later: string;
+  /** 「其他流程标签」: comma-separated, `*` at the end = prefix */
+  flow: string;
+}
+
+/** What the board needs for 「流程」: each repository's names, and whether the two switchable columns stand while empty. */
+export interface FlowSetup {
+  names: (repo: string) => FlowNames;
+  /** 「稍后处理」 stands: the parked label is set and 「显示稍后处理」 (or a search naming it) lists parked items */
+  later: boolean;
+  /** 「已完成」 stands: closed items are listed (「显示已关闭」 on, or the search names the state) */
+  done: boolean;
+}
+
+/**
+ * The column of one item, by its own labels and state — the first that holds: the "等人处理" label, open or closed
+ * (`isPending`, the reminders' rule) → closed / merged → the parked label → any other flow label (运行中, 交给 agent,
+ * 等前置, or one matching 「其他流程标签」, the rule 「等前置…」 goes by) → 未开始.
+ */
+export function flowColumnOf(it: Item, n: FlowNames): FlowColumn {
+  if (isPending(it, n.human)) return 'human';
+  if (it.state !== 'open') return 'done';
+  if (hasLabel(it, n.later)) return 'later';
+  const pats = flowPatterns(n.flow);
+  if ([n.running, n.agent, n.blocked].some((l) => hasLabel(it, l)) || it.labels.some((l) => pats.some((p) => matches(l.name, p)))) return 'running';
+  return 'todo';
+}
+
+/** an issue with PRs under it goes to the most urgent column of itself and its open PRs (this order) */
+const FLOW_URGENCY: Record<FlowColumn, number> = { human: 0, running: 1, todo: 2, later: 3, done: 4 };
 
 export interface Card {
   /** unique within the board: item key + column key */
@@ -42,19 +106,20 @@ export interface Column {
 }
 
 /** the line under a column's title: when an iteration starts (and whose it is), a milestone's due date */
-export type ColumnSub = { kind: 'from'; date: string; projects: string[] } | { kind: 'due'; date: string } | { kind: 'noDue' };
+export type ColumnSub = { kind: 'from'; date: string; projects: string[] } | { kind: 'due'; date: string } | { kind: 'noDue' } | { kind: 'flow'; flow: FlowColumn };
 
 /** a column's own line as text (Project titles joined in), in the current language */
 export function columnSubText(sub: ColumnSub | null): string | null {
   if (!sub) return null;
   if (sub.kind === 'due') return t('截止 {date}', { date: sub.date });
   if (sub.kind === 'noDue') return t('无截止日期');
+  if (sub.kind === 'flow') return tKey(FLOW_SUB[sub.flow]);
   return sub.projects.length ? t('{date} 起 · {projects}', { date: sub.date, projects: sub.projects.join(t('、')) }) : t('{date} 起', { date: sub.date });
 }
 
 /** the columns the client names itself (their title is a zhKey); every other title is GitHub's (an iteration, a status option, a milestone) */
 export function isOwnColumn(key: string): boolean {
-  return key === COL_UNBOARDED || key === COL_NO_ITERATION || key === COL_NO_STATUS || key === COL_NO_MILESTONE;
+  return key === COL_UNBOARDED || key === COL_NO_ITERATION || key === COL_NO_STATUS || key === COL_NO_MILESTONE || key.startsWith('flow:');
 }
 
 export interface Board {
@@ -67,6 +132,15 @@ export interface Board {
   /** GitHub#622: distinct issues shown only because a matched PR goes under them */
   carriedCount: number;
 }
+
+/** GitHub#887: why a card does not move in 「流程」 (its tooltip, and a drop's refusal) */
+export const NO_FLOW_DRAG = zhKey('按流程分列时不能拖动；用详情里的按钮交给 agent、等前置或稍后处理');
+
+const DEFAULT_FLOW: FlowSetup = {
+  names: () => ({ ...DEFAULT_HAND_BACK, flow: DEFAULT_BLOCKED_LABELS.flow }),
+  later: true,
+  done: true,
+};
 
 export const NOTICE_NO_ITERATION_FIELD = zhKey('所选 Project 都没有迭代字段，已改按状态分列');
 
@@ -198,7 +272,7 @@ export function dragScope(
   selectedProjects: Map<string, ProjectMeta>,
   following: boolean,
 ): { projectKeys: string[]; projectTitles: string[] } {
-  if (mode === 'milestone') return { projectKeys: [], projectTitles: [] };
+  if (mode === 'milestone' || mode === 'flow') return { projectKeys: [], projectTitles: [] };
   const members = item.projects.filter((m) => selectedProjects.has(m.projectKey));
   const own = members.filter((m) => memberColumn(m, selectedProjects.get(m.projectKey)!, mode) === col);
   if (own.length || !following) return { projectKeys: own.map((m) => m.projectKey), projectTitles: own.map((m) => m.projectTitle) };
@@ -257,6 +331,8 @@ export function buildBoard(
    * is brought along (no search).
    */
   carryFrom: readonly Item[] | null = null,
+  /** GitHub#887: the 「流程」 columns' names and standing columns; null = the default label names, both columns standing */
+  flow: FlowSetup | null = null,
 ): Board {
   let mode = requested;
   let notice: string | null = null;
@@ -266,8 +342,8 @@ export function buildBoard(
   }
   const selectedProjects = new Map(projects.map((p) => [p.key, p]));
   const onBoard = (it: Item) => it.projects.some((m) => selectedProjects.has(m.projectKey));
-  // milestones belong to the repository, not to a board: any issue takes its PRs along
-  const canHost = mode === 'milestone' ? () => true : onBoard;
+  // milestones belong to the repository, not to a board (and 「流程」 to nothing but labels): any issue takes its PRs along
+  const canHost = mode === 'milestone' || mode === 'flow' ? () => true : onBoard;
   // the view's order over every item (a carried issue is not among the matched ones)
   const carryOrder = sort ? itemSorter(sort, projects, [...(carryFrom ?? matched)]) : BY_REPO_NUMBER;
   const carry =
@@ -289,15 +365,21 @@ export function buildBoard(
   };
   // columns that stand without a card (filled just before the items are placed)
   let standing = new Set<string>();
-  const settle = () => {
-    if (!nest.on) return;
-    // the existing rule over the matched items only — a carried issue never takes a PR that has a matched issue
+  // which issue each PR follows (with PRs under issues on): the existing rule over the matched items only — a carried
+  // issue never takes a PR that has a matched issue; worked out once, for 「流程」's issue columns and for `settle`
+  let followMemo: Map<string, string> | null = null;
+  const followOf = (): Map<string, string> => {
+    if (followMemo) return followMemo;
     const follow = prFollow([...matched].sort(cardOrder), canHost);
     for (const [pr, host] of carry?.hosts ?? []) follow.set(pr, host);
-    nest.follow = followIssues(items, follow, placements, selectedProjects, mode);
+    return (followMemo = follow);
+  };
+  const settle = () => {
+    if (!nest.on) return;
+    nest.follow = followIssues(items, followOf(), placements, selectedProjects, mode);
   };
   const hasUnboarded = items.some((it) => !it.projects.some((m) => selectedProjects.has(m.projectKey)));
-  if (mode !== 'milestone' && hasUnboarded) {
+  if (mode !== 'milestone' && mode !== 'flow' && hasUnboarded) {
     seed({ key: COL_UNBOARDED, title: zhKey('未加入看板'), sort: '', rank: RANK_UNBOARDED, ended: false });
   }
 
@@ -375,6 +457,27 @@ export function buildBoard(
     }
     settle();
     columns = finish(seeds, placements, cardOrder, () => null, nest);
+  } else if (mode === 'flow') {
+    const setup = flow ?? DEFAULT_FLOW;
+    FLOW_COLUMNS.forEach((f, i) => seed({ key: flowColumnKey(f), title: FLOW_TITLE[f], sort: String(i), rank: RANK_REGULAR, ended: false }));
+    // every column stands while empty, except the two whose items a switch has left out of the list altogether
+    standing = new Set(FLOW_COLUMNS.filter((f) => (f !== 'later' || setup.later) && (f !== 'done' || setup.done)).map(flowColumnKey));
+    const own = new Map(items.map((it) => [it.key, flowColumnOf(it, setup.names(it.repo))]));
+    // an issue with PRs under it: the most urgent column of itself and its open PRs, so a PR waiting for a
+    // person is never hidden under an issue in 「运行中」 (the PRs then follow the issue, `settle`)
+    const col = new Map(own);
+    if (nest.on) {
+      const byKey = new Map(items.map((it) => [it.key, it]));
+      for (const [pr, host] of followOf()) {
+        const p = byKey.get(pr);
+        const prCol = own.get(pr);
+        const cur = col.get(host);
+        if (p?.state === 'open' && prCol && cur && FLOW_URGENCY[prCol] < FLOW_URGENCY[cur]) col.set(host, prCol);
+      }
+    }
+    for (const it of items) place(placements, flowColumnKey(col.get(it.key)!), it, []);
+    settle();
+    columns = finish(seeds, placements, cardOrder, (s) => ({ kind: 'flow', flow: s.key.slice('flow:'.length) as FlowColumn }), nest);
   } else {
     // Milestones belong to repositories: same title across repositories = one column.
     seed({ key: COL_NO_MILESTONE, title: zhKey('无里程碑'), sort: '', rank: RANK_NONE, ended: false });
@@ -439,6 +542,8 @@ function iterationOfColumn(key: string): { title: string; startDate: string } | 
  */
 export function dropPlan(card: Pick<Card, 'item' | 'projectKeys' | 'projectTitles'>, from: string, to: Pick<Column, 'key'>, mode: ColumnMode, projects: ProjectMeta[]): DropPlan {
   if (from === to.key) return { kind: 'none' };
+  // GitHub#887: a drop would change the loop's flow labels for the daemon — not from the board
+  if (mode === 'flow') return { kind: 'refuse', reason: tKey(NO_FLOW_DRAG) };
   const it = card.item;
   const meta = (k: string) => projects.find((p) => p.key === k);
   if (to.key === COL_UNBOARDED) return { kind: 'refuse', reason: t('客户端不把条目移出看板；要移出请在网页上操作') };

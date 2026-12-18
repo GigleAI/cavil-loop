@@ -181,9 +181,13 @@ export function flowCondition(flow: TallyFlow, label: string): string | null {
  * GitHub#464: how a number's "显示已关闭" switch starts, until it is switched: on for a row following
  * "等人处理" (it counts closed items too, GitHub#462), off for every other number.
  */
-export function showClosedDefault(entry: Pick<TallyEntry, 'flow'> | null): boolean {
-  return entry?.flow === 'human';
+export function showClosedDefault(entry: Pick<TallyEntry, 'flow'> | null, key: ShowClosedKey | null = null): boolean {
+  // GitHub#887: the board in 「流程」 starts on — its 「已完成」 column would hold nothing otherwise
+  return key === FLOW_BOARD_CLOSED || entry?.flow === 'human';
 }
+
+/** GitHub#887: the board's own "显示已关闭" switch while it is laid out in 「流程」 (stored once switched; on until then) */
+export const FLOW_BOARD_CLOSED: ShowClosedKey = 'board:flow';
 
 /**
  * GitHub#708: the items the board leaves out while 「显示稍后处理」 is off (GitHub#741; before it, while the search box
@@ -404,8 +408,8 @@ export function tallyForget(saved: string | null, current: string, entries: Tall
  * GitHub#464: which "显示已关闭" switch is in effect — the lit number's own while one is lit (whatever
  * the layout), else the layout's. The view bar's switch and the list both ask this, nothing else.
  */
-export function showClosedKey(layout: Layout, lit: TallyKind | null): ShowClosedKey {
-  if (lit === null) return layout;
+export function showClosedKey(layout: Layout, lit: TallyKind | null, flowBoard = false): ShowClosedKey {
+  if (lit === null) return flowBoard && layout === 'board' ? FLOW_BOARD_CLOSED : layout;
   // a number's id never takes a layout's switch (ids made in Settings are `t-…`; this only guards a hand-edited one)
-  return (['board', 'table', 'graph'] as string[]).includes(lit) ? `tally:${lit}` : lit;
+  return (['board', 'table', 'graph', FLOW_BOARD_CLOSED] as string[]).includes(lit) ? `tally:${lit}` : lit;
 }

@@ -41,8 +41,8 @@ Cavil 是《太空堡垒卡拉狄加》（*Battlestar Galactica*）里那个说�
 
 | 看板 | 表格 | 依赖图 |
 |---|---|---|
-| ![看板：按状态分列，PR 跟在关联的 issue 下面](docs/client-screens/board.png) | ![表格：按分组列出条目，格子里直接改](docs/client-screens/table.png) | ![依赖图：父 issue 画成框，阻塞关系画成箭头](docs/client-screens/graph.png) |
-| issue 和关联的 PR 放在一起，按状态 / 迭代 / 里程碑分列 | 按仓库 / 迭代 / 状态分组，子 issue 缩进显示进度 | 父子关系画成框，阻塞关系画成箭头，可跨仓库 |
+| ![看板：按流程分列，PR 跟在关联的 issue 下面](docs/client-screens/board.png) | ![表格：按分组列出条目，格子里直接改](docs/client-screens/table.png) | ![依赖图：父 issue 画成框，阻塞关系画成箭头](docs/client-screens/graph.png) |
+| issue 和关联的 PR 放在一起，按流程（等人处理 / 运行中 / 未开始 / 稍后处理 / 已完成）/ 迭代 / 状态 / 里程碑分列 | 按仓库 / 迭代 / 状态分组，子 issue 缩进显示进度 | 父子关系画成框，阻塞关系画成箭头，可跨仓库 |
 
 三个前置认知：
 
@@ -301,7 +301,7 @@ Cavil Loop 桌面客户端（`client/`，macOS 和 Windows）是一个**可以�
 
 <details><summary>细节：能做什么</summary>
 
-- **看板**：按迭代 / 状态 / 里程碑分列，可按仓库分泳道；PR 跟在它关联的 issue 下面。
+- **看板**：按流程（默认）/ 迭代 / 状态 / 里程碑分列，可按仓库分泳道；PR 跟在它关联的 issue 下面。
 - **表格**：按仓库 / 迭代 / 状态 / 里程碑分组，子 issue 缩进在父 issue 下并显示完成进度，格子里直接改。
 - **依赖图**：父 issue 画成框、子 issue 在框里，阻塞关系画成箭头；关系另一头在别的仓库、不在当前来源里也照样画出来。
 - **搜索**沿用 GitHub 网页写法，可导入 Project 网页上存的视图，断网时照样能看上次同步的内容。

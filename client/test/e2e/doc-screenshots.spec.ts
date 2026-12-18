@@ -86,8 +86,8 @@ test('user-guide screenshots: board, table, detail, settings', async () => {
   );
   const { page, close } = await start(env, 'is:open', 'settings-sources');
   await layout(page, 'board');
-  // the recorded iterations have all ended by now: columns by status show the board as people use it
-  await page.getByTestId('mode').selectOption('status');
+  // GitHub#887: the columns a new install opens with — by flow (this test's client saved iteration, the former default)
+  await page.getByTestId('mode').selectOption('flow');
   await expect(page.locator('[data-testid="card"]').first()).toBeVisible();
   await shot(page, 'board');
 

@@ -590,7 +590,8 @@ export interface SourceRetry {
   limitedSaid?: boolean;
 }
 
-export type ColumnMode = 'iteration' | 'status' | 'milestone';
+/** GitHub#887: 'flow' = by the loop's flow labels (等人处理 / 运行中 / 未开始 / 稍后处理 / 已完成), the default */
+export type ColumnMode = 'flow' | 'iteration' | 'status' | 'milestone';
 /** GitHub#350: 'graph' = the dependency graph */
 export type Layout = 'board' | 'table' | 'graph';
 /** GitHub#840: 'priority' = the item's labels named `priority/…` (one group per such label) */

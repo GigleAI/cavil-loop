@@ -150,7 +150,7 @@ export const DEVICES: Record<Device, { width: number; height: number }> = { ipho
 /** what an iOS shell answers (src-tauri/crates/core/src/capabilities.rs, `for_os("ios")`, pinned by its own test) */
 export const PHONE_CAPABILITIES: Capabilities = { localDaemon: false, launchAtLogin: false, selfUpdate: false, backgroundRefresh: true, remoteDaemon: false, inboxBadge: true, zoomKeys: false };
 
-export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean; /** GitHub#777: the window is an iPhone's (390×844) or an iPad's (1180×820), with a touchscreen, and the fake shell says that device's capabilities */ device?: Device; /** GitHub#780: another screen for `device` (the App Store's screenshot sizes): points and pixels per point */ screen?: { width: number; height: number; scale: number }; /** GitHub#834: what the fake shell says this device can do (default: says nothing; `device` sets a phone's) */ capabilities?: Capabilities } = {}): Promise<RunningApp> {
+export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backendEnv?: Record<string, string>; /** GitHub#471: the system language the window sees (navigator.languages); default the engine's */ locale?: string; /** GitHub#572: the window's clock starts here (epoch ms) and runs on, installed before the page loads; default the real one */ clockAt?: number; /** GitHub#577: the system the fake shell names (default: none) */ system?: 'macos' | 'windows' | 'other'; /** GitHub#728: the window has a touchscreen, so `page.touchscreen` sends real touch input */ touch?: boolean; /** GitHub#733: the window watches its own syncing, as the app does (off by default: nothing starts by itself in a UI test) */ watch?: boolean; /** GitHub#777: the window is an iPhone's (390×844) or an iPad's (1180×820), with a touchscreen, and the fake shell says that device's capabilities */ device?: Device; /** GitHub#780: another screen for `device` (the App Store's screenshot sizes): points and pixels per point */ screen?: { width: number; height: number; scale: number }; /** GitHub#834: what the fake shell says this device can do (default: says nothing; `device` sets a phone's) */ capabilities?: Capabilities; /** GitHub#887: start with no view saved, as a new install (default: as a client that saved the board's former default, columns by iteration) */ freshView?: boolean } = {}): Promise<RunningApp> {
   const opened: string[] = [];
   // GitHub#733: calls held by the test (`holdCall`)
   const holds: { match: (cmd: string) => boolean; gate: Promise<void> }[] = [];
@@ -317,6 +317,13 @@ export async function launchApp(env: AppEnv, opts: { oldEngine?: boolean; backen
   // the window takes its clock when it starts: installing one after the page loaded changes nothing (GitHub#572)
   if (opts.clockAt !== undefined) await page.clock.install({ time: opts.clockAt });
   if (opts.watch) await context.addInitScript(() => ((globalThis as any).__cavilWatch = true));
+  // GitHub#887: a new install's board opens in 「流程」 columns. The UI tests written before that run as a client that
+  // saved the former default (columns by iteration) — the state every existing install is in; only a view nothing has
+  // been saved for yet gets it, so a relaunch on the same data keeps what the test set. `freshView` = a new install.
+  if (!opts.freshView) {
+    const init = await backend.call<{ settings: Record<string, unknown> }>('init');
+    if (!('view' in init.settings)) await backend.call('setSetting', { key: 'view', value: { mode: 'iteration' } });
+  }
   await page.goto(`${origin}/index.html`);
   await page.waitForSelector('[data-testid="app-root"]');
   return {

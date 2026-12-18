@@ -41,8 +41,8 @@ To see every item in one window, add the desktop client (it also works on its ow
 
 | Board | Table | Dependency graph |
 |---|---|---|
-| ![Board: columns by status, each PR under the issue it links to](docs/client-screens/board.png) | ![Table: items grouped, cells editable in place](docs/client-screens/table.png) | ![Dependency graph: parent issues as boxes, blocking as arrows](docs/client-screens/graph.png) |
-| Issues together with their linked PRs, in columns by status / iteration / milestone | Grouped by repository / iteration / status, sub-issues indented with their progress | Parent issues as boxes around their sub-issues, blocking as arrows, across repositories |
+| ![Board: columns by flow, each PR under the issue it links to](docs/client-screens/board.png) | ![Table: items grouped, cells editable in place](docs/client-screens/table.png) | ![Dependency graph: parent issues as boxes, blocking as arrows](docs/client-screens/graph.png) |
+| Issues together with their linked PRs, in columns by flow (waiting for a person / running / not started / later / done) / iteration / status / milestone | Grouped by repository / iteration / status, sub-issues indented with their progress | Parent issues as boxes around their sub-issues, blocking as arrows, across repositories |
 
 Three things you should know up front:
 
@@ -301,7 +301,7 @@ The Cavil Loop desktop client (`client/`, macOS and Windows) is a GitHub issue /
 
 <details><summary>Details: what it does</summary>
 
-- **Board** with columns by iteration / status / milestone, optional swimlanes per repository; each PR sits under the issue it links to.
+- **Board** with columns by flow (the default) / iteration / status / milestone, optional swimlanes per repository; each PR sits under the issue it links to.
 - **Table** grouped by repository / iteration / status / milestone, sub-issues indented under their parent with their progress, cells editable in place.
 - **Dependency graph**: parent issues drawn as boxes around their sub-issues, arrows from blocking to blocked issues, items from repositories outside your sources still drawn.
 - **Search** in GitHub's web syntax, saved web views imported from a Project, the last synced data readable offline.
