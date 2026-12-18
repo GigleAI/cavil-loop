@@ -1,9 +1,9 @@
 import { stateTone } from '../shared/stateTone';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { GroupBy, InboxGroupBy, Item, ProjectMeta, TableColumn, ViewSettings } from '../shared/types';
 import type { RepoAssignees, RepoOptions, WriteAction } from '../shared/actions';
 import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH } from '../shared/viewSettings';
-import { buildTable, canDragRows, columnSlot, foldRuns, foldTally, isOwnGroup, moveColumn, tableDropPlan, takesDrop, type Group, type Row, type Table } from '../data/table';
+import { buildTable, canDragRows, columnSlot, foldRuns, foldTally, isOwnGroup, moveColumn, rowBlocks, tableDropPlan, takesDrop, type Group, type Row, type Table } from '../data/table';
 import type { DropPlan } from '../data/board';
 import { issuePrLinks } from '../data/prNest';
 import { sameLabel } from '../data/pending';
@@ -131,6 +131,15 @@ export function fadedTitle(r: { pulled: boolean; carried: boolean }, inbox = fal
   return lines.length ? lines.join('\n') : undefined;
 }
 
+/** GitHub#889: a one-line cell's GitHub text, with the whole of it as the hover text (the cell may cut it short) */
+function Whole({ text }: { text: string }) {
+  return (
+    <Verbatim from="github" title={text || undefined}>
+      {text}
+    </Verbatim>
+  );
+}
+
 /** `hideLabel`: a label the labels cell leaves out (GitHub#841 / #850: the 收件箱 row is listed because of it); the editor still lists it */
 function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item: Item; all: Item[]; now: number; dark: boolean; hideLabel?: string }) {
   switch (col) {
@@ -200,16 +209,21 @@ function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item
       );
     case 'updated':
       return <span title={item.updatedAt}>{updatedText(item.updatedAt, now)}</span>;
+    // GitHub#889: these stay on one line (cut with "…" in a sized table); the hover text says it whole
     case 'iteration':
-      return <Verbatim from="github">{[...new Set(item.projects.filter((m) => m.iteration).map((m) => m.iteration!.title))].join(t('、'))}</Verbatim>;
+      return <Whole text={[...new Set(item.projects.filter((m) => m.iteration).map((m) => m.iteration!.title))].join(t('、'))} />;
     case 'status':
-      return <Verbatim from="github">{[...new Set(item.projects.filter((m) => m.status).map((m) => m.status!))].join(t('、'))}</Verbatim>;
+      return <Whole text={[...new Set(item.projects.filter((m) => m.status).map((m) => m.status!))].join(t('、'))} />;
     case 'milestone':
-      return <Verbatim from="github">{item.milestone?.title ?? ''}</Verbatim>;
+      return <Whole text={item.milestone?.title ?? ''} />;
     case 'repo':
-      return <Verbatim from="github">{item.repo}</Verbatim>;
+      return <Whole text={item.repo} />;
     case 'author':
-      return <Person login={item.author} />;
+      return (
+        <span title={item.author ?? undefined} data-testid="cell-author">
+          <Person login={item.author} />
+        </span>
+      );
     case 'lastReply':
       return <LastReplyCell item={item} now={now} />;
     case 'title':
@@ -1056,6 +1070,8 @@ export function TableView({
     // GitHub#765 / #773: a flat list's row numbers — its listed rows 1, 2, 3; an issue brought along with its PR gets none
     let listed = 0;
     const nos = g.rows.map((r) => (r.carried ? null : ++listed));
+    // GitHub#889: an item and the rows nested under it are one block (no line inside, every second block shaded)
+    const blocks = rowBlocks(g.rows);
     return (
     <tbody
       key={g.key}
@@ -1094,7 +1110,19 @@ export function TableView({
             data-pulled={r.pulled ? '' : undefined}
             data-carried={r.carried ? '' : undefined}
             data-open-item={openKey !== null && r.item.key === openKey ? 'yes' : undefined}
-            className={[dragRow === r.id ? 'dragging' : '', r.pulled || r.carried ? 'pulled' : '', openKey !== null && r.item.key === openKey ? 'open-item' : ''].filter(Boolean).join(' ') || undefined}
+            data-block={blocks[i].block}
+            // GitHub#889: how deep the row sits, for the narrow layout's indent inside its block's card
+            style={{ '--depth': r.depth } as CSSProperties}
+            className={[
+              dragRow === r.id ? 'dragging' : '',
+              r.pulled || r.carried ? 'pulled' : '',
+              openKey !== null && r.item.key === openKey ? 'open-item' : '',
+              blocks[i].start ? 'block-start' : '',
+              blocks[i].alt ? 'block-alt' : '',
+              blocks[i].more ? 'block-more' : '',
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined}
             // GitHub#368: a row shown only because an issue above it matched the search; GitHub#622: or because a PR below it did
             title={fadedTitle(r, flat === 'inbox')}
             // an open cell editor keeps its text box / dropdowns usable: that row does not drag; nor does a pulled row

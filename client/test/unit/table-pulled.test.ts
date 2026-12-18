@@ -160,7 +160,7 @@ describe('GitHub#368: sub-issues stay under a matched parent', () => {
     expect(tr[0]).not.toContain('data-pulled');
     for (const r of tr.slice(1)) {
       expect(r).toContain('data-pulled=""');
-      expect(r).toContain('class="pulled"');
+      expect(r).toMatch(/ class="(?:[^"]* )?pulled(?: [^"]*)?"/); // GitHub#889: among the block classes
       expect(r).toContain(`title="${PULLED_TITLE}"`);
     }
     expect(PULLED_TITLE).toBe('此条目不符合筛选条件；因上层有命中的 issue 而显示');

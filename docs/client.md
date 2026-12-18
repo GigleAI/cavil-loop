@@ -105,7 +105,7 @@ The board puts items into columns by flow (the default for a new install), itera
 
 ## Table
 
-The table lists items in groups (iteration, status, milestone, priority, repository or none), with PRs under their issue and sub-issues indented under their parent. Labels, assignees, iteration, status and milestone can be changed right in a cell. At the top of its left column, "收件箱" (inbox) and "最近完成" (recently done) each show a flat list of the items that concern you, newest update first.
+The table lists items in groups (iteration, status, milestone, priority, repository or none), with PRs under their issue and sub-issues indented under their parent. An item and the PRs and sub-issues under it form one block: no line inside a block, a darker line between blocks, and every second block shaded light grey; once column widths have been dragged, the author, repository, iteration, status and milestone columns keep to one line, ending in "…" when the text does not fit, with the whole text shown on hover. Labels, assignees, iteration, status and milestone can be changed right in a cell. At the top of its left column, "收件箱" (inbox) and "最近完成" (recently done) each show a flat list of the items that concern you, newest update first.
 
 ![The table: grouped by repository, then by iteration; PRs under their issue, sub-issues indented with their progress](client-screens/table.png)
 
@@ -247,7 +247,7 @@ Make the window narrower than 640 points and it switches to a phone-style layout
 | several columns side by side | one column at a time: swipe sideways, or tap a column's name in the row above the board |
 | the detail in a floating panel beside the board | the detail covers the window; 「‹」 goes back; the reply box stays at the bottom; the labels, milestone and board fields are one summary line until you tap it |
 | every button of the reply row, and the head's buttons for the GitHub page, the fields and refreshing | 交给 agent, 托管 and 发送 stay; preview, 等前置…, the GitHub page, showing or folding the fields, refreshing the item and closing the issue are under 「更多」 (more) |
-| the table's rows | each row a card of three lines: the title, the labels, then the linked PR, the time and the rest in small type; 收件箱 / 最近完成 / the repositories in a row you scroll sideways |
+| the table's rows | each row a card of three lines: the title, the labels, then the linked PR, the time and the rest in small type; an item and the PRs / sub-issues under it share one card, the lower rows set in and parted by a thin line; 收件箱 / 最近完成 / the repositories in a row you scroll sideways |
 | removing or adding a label right on a board card | the card's labels are only shown, small; change them in the detail |
 | up to three notices at the top, the rest behind 「还有 N 条」 (N more) | one notice, the rest behind 「还有 N 条」 |
 | settings with a contents list on the left | one column |
