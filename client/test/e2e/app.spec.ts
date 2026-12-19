@@ -4790,11 +4790,50 @@ test('GitHub#214: "+ new issue" under a table group — the dialog shows what it
   await expect(group('In progress').locator(`[data-testid="row"][data-key="gigleai/cavil-loop#${n1}"]`)).toBeVisible({ timeout: 15_000 });
   await page.getByTestId('detail-close').click();
 
-  // a folded group has no "+"
+  // GitHub#892: the "+" sits in the group's head, not in a row of its own under the group's rows
+  await expect(group('In progress').locator('[data-testid="group-head"] [data-testid="group-add"]')).toHaveCount(1);
+  await expect(page.locator('tr.group-add')).toHaveCount(0);
+  // a folded group keeps its "+": it opens the dialog for that group, and the group stays folded
   await group('In progress').getByTestId('group-toggle').click();
-  await expect(group('In progress').getByTestId('group-add')).toHaveCount(0);
+  await expect(group('In progress').getByTestId('row')).toHaveCount(0);
+  await group('In progress').getByTestId('group-add').click();
+  await expect(dialog).toContainText('加到「In progress」');
+  await page.getByTestId('confirm-cancel').click();
+  await expect(page.getByTestId('new-issue')).toHaveCount(0);
+  await expect(group('In progress').getByTestId('row')).toHaveCount(0);
   await group('In progress').getByTestId('group-toggle').click();
-  await expect(group('In progress').getByTestId('group-add')).toHaveCount(1);
+  await expect(group('In progress').getByTestId('row').first()).toBeVisible();
+
+  // GitHub#892: two folded groups next to each other are one line — a "+" after each name, each its own group's;
+  // a new issue made from the second lands in it, and neither group unfolds
+  const titles = await page.locator('[data-testid="group"]').evaluateAll((gs) => gs.map((g) => g.getAttribute('data-title')!));
+  const at = titles.indexOf('In progress');
+  const pair = at + 1 < titles.length ? [titles[at], titles[at + 1]] : [titles[at - 1], titles[at]];
+  const keys = await Promise.all(pair.map((t) => group(t).getAttribute('data-key')));
+  for (const t of pair) await group(t).getByTestId('group-toggle').click();
+  const run = page.getByTestId('fold-run');
+  await expect(run).toHaveAttribute('data-keys', keys.join(' '));
+  await expect(run.getByTestId('fold-run-add')).toHaveCount(2);
+  await run.getByTestId('fold-run-add').nth(0).click();
+  await expect(dialog).toContainText(`加到「${pair[0]}」`);
+  await page.getByTestId('confirm-cancel').click();
+  await expect(run).toHaveAttribute('data-keys', keys.join(' '));
+  await expect(run.getByTestId('fold-run-add').nth(1)).toHaveAttribute('data-key', keys[1]!);
+  await run.getByTestId('fold-run-add').nth(1).click();
+  await expect(dialog).toContainText(`加到「${pair[1]}」`);
+  await page.getByTestId('new-issue-title').fill('在收起的组里建的');
+  await shot(page, '892-folded-run-new-issue');
+  const n2 = nextNumber();
+  const statusWrites = writes().filter((w) => w[0] === 'CavilSetStatus').length;
+  await page.getByTestId('confirm-ok').click();
+  await expect(page.getByTestId('detail')).toHaveAttribute('data-key', `gigleai/cavil-loop#${n2}`);
+  expect(writes().filter((w) => w[0] === 'CavilSetStatus')).toHaveLength(statusWrites + 1);
+  await page.getByTestId('detail-close').click();
+  await expect(run).toHaveAttribute('data-keys', keys.join(' '));
+  await run.locator(`[data-testid="fold-run-group"]`).nth(1).click();
+  await expect(group(pair[1]).locator(`[data-testid="row"][data-key="gigleai/cavil-loop#${n2}"]`)).toBeVisible({ timeout: 15_000 });
+  await group(pair[0]).getByTestId('group-toggle').click();
+  await expect(group(pair[0]).getByTestId('row').first()).toBeVisible();
 
   // ---- 2. milestone group, A → B → A: the first read of A answers last and must not land ----
   await page.getByTestId('group-by').selectOption('milestone');
@@ -4851,6 +4890,7 @@ test('GitHub#214: "+ new issue" under a table group — the dialog shows what it
   await page.getByTestId('refresh').press('Enter');
   await expect(page.getByTestId('offline')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('group-add').first()).toBeDisabled();
+  await expect(page.getByTestId('group-add').first()).toHaveAttribute('title', '离线时不能修改');
   env.fake.state.offline = false;
   await app.close();
 });

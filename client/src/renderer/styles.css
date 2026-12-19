@@ -444,11 +444,12 @@ table.items td.row-no { color: var(--muted); font-size: 12px; font-variant-numer
 table.items tr:not(.group-head):not(.repo-head):hover td { background-color: var(--hover); }
 table.items .group-head td { background: var(--canvas); padding: 6px 12px; }
 table.items .group-head .link { color: var(--muted); }
-/* a group's "+ new issue" row (GitHub#214) */
-table.items tr.group-add td { padding: 2px 12px 6px; }
-table.items tr.group-add .link { color: var(--muted); width: 100%; text-align: left; padding: 4px 0; }
-table.items tr.group-add .link:hover:not(:disabled) { color: var(--fg); }
-table.items tr.group-add .link:disabled { opacity: 0.5; cursor: default; }
+/* a group's "+ new issue" (GitHub#214), on the right of its head (GitHub#892); in a folded run, a "+" after each name */
+table.items .group-head .group-add { float: right; margin-left: 12px; }
+table.items .group-head .group-add .link, table.items .group-head .fold-run-add { color: var(--muted); white-space: nowrap; }
+table.items .group-head .group-add .link:hover:not(:disabled), table.items .group-head .fold-run-add:hover:not(:disabled) { color: var(--fg); }
+table.items .group-head .group-add .link:disabled, table.items .group-head .fold-run-add:disabled { opacity: 0.5; cursor: default; }
+table.items .group-head .fold-run-add { margin: 0 12px 0 -8px; padding: 0 4px; }
 .form .preset { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 /* "all repositories": a repository heading above its groups (GitHub#213) */
 /* GitHub#275: the repository is the strongest heading and stays in view while its groups scroll under it */
@@ -458,7 +459,6 @@ table.items .repo-head td b { font-size: 16px; font-weight: 700; }
 table.items .repo-head .icon { vertical-align: -3px; color: var(--muted); }
 table.items .repo-head .link { color: var(--muted); }
 table.items tbody.in-repo .group-head td { padding-left: 32px; }
-table.items tbody.in-repo tr.group-add td { padding-left: 32px; }
 table.items .title-cell a { color: var(--fg); text-decoration: none; font-weight: 500; }
 /* the whole title cell opens the item (GitHub#257) */
 table.items .title-cell { cursor: pointer; }
@@ -785,11 +785,11 @@ table.items.sized { table-layout: fixed; }
 table.items th { z-index: 2; border-bottom: none; box-shadow: inset 0 -1px 0 var(--border-muted); } /* GitHub#275: a pinned cell's collapsed border lets rows show through */
 /* GitHub#747: a line between every two columns, so the width grip can be found: the heading's line is the grip
    itself (drawn inside the heading: a pinned heading's background would cover anything past its edge), the body's
-   a lighter one; rows that span the table (group, repository, "+ new issue") draw none */
+   a lighter one; rows that span the table (group, repository, an empty repository's line) draw none */
 table.items th .col-resize { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; z-index: 2; }
 table.items th .col-resize::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 1px; background: var(--border); }
 table.items th .col-resize:hover::after, table.items th .col-resize.on::after { width: 3px; background: var(--accent); }
-table.items tr:not(.group-head):not(.repo-head):not(.group-add):not(.repo-blank) > td + td { box-shadow: inset 1px 0 0 var(--border-muted); }
+table.items tr:not(.group-head):not(.repo-head):not(.repo-blank) > td + td { box-shadow: inset 1px 0 0 var(--border-muted); }
 /* GitHub#747: a heading moves by dragging it; the title column stays first */
 table.items th { user-select: none; -webkit-user-select: none; }
 table.items th.col-movable { cursor: grab; }
@@ -1462,6 +1462,8 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
   .app input:not([type='checkbox']):not([type='radio']), .app select, .app textarea { font-size: 16px !important; }
   /* the fold arrows (a table's groups and repositories, the board's repository lanes) big enough to see */
   .app table.items .group-head button.link, .app table.items .repo-head button.link, .app .lane-mark, .app .fold-run-mark { font-size: 20px; line-height: 1; }
+  /* (GitHub#892: not the head's "+ 新建 issue": words, kept at the head's size, in a 44 box like every button) */
+  .app table.items .group-head .group-add button.link { font-size: inherit; }
   /* no keyboard to press the keys shown next to the buttons */
   .app kbd { display: none; }
 }
