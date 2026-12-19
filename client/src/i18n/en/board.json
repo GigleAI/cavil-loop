@@ -176,6 +176,7 @@
     "other": "{n} groups collapsed · items: {rows}"
   },
   "展开「{group}」": "Expand \"{group}\"",
+  "在「{group}」新建 issue": "New issue in \"{group}\"",
   "全部展开": "Expand all",
   "点一下只看这个仓库；拖动调整仓库顺序": "Click to see only this repository; drag to reorder repositories",
   "不再用拖出来的顺序，仓库回到按名称排": "Drop the dragged order; repositories are sorted by name again",

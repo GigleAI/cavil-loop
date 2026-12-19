@@ -121,12 +121,20 @@ test('GitHub#587: a repository source with nothing to show keeps its place in th
   const group = page.locator('[data-testid="group"][data-key="repo:gigleai/second"]');
   await expect(group.getByTestId('group-count')).toHaveText('0');
   await expect(group.getByTestId('repo-blank')).toHaveCount(1);
-  // the group's own "+" row is not drawn twice
-  await expect(group.getByTestId('group-add')).toHaveCount(0);
-  await expect(page.locator('[data-testid="group"][data-key="repo:gigleai/third"]').getByTestId('group-count')).toHaveText('—');
+  // GitHub#892: the group's head has the "+"; its line says it is empty and does not offer a second one
+  await expect(group.getByTestId('group-add')).toHaveCount(1);
+  await expect(group.getByTestId('repo-blank-add')).toHaveCount(0);
+  const thirdGroup = page.locator('[data-testid="group"][data-key="repo:gigleai/third"]');
+  await expect(thirdGroup.getByTestId('group-count')).toHaveText('—');
+  // never read: no "+" on its head, nor on its line
+  await expect(thirdGroup.getByTestId('group-add')).toHaveCount(0);
+  await expect(thirdGroup.getByTestId('repo-blank-add')).toHaveCount(0);
   await group.scrollIntoViewIfNeeded();
   await shot(page, 'grouped-by-repository');
-  await opensWithSecond(page, group);
+  await group.getByTestId('group-add').click();
+  await expect(page.getByTestId('new-issue-repo')).toHaveValue('GigleAI/second');
+  await page.getByTestId('confirm-cancel').click();
+  await expect(page.getByTestId('new-issue')).toHaveCount(0);
 
   // ---- 3b. second and third folded together: the unknown count is never added in as 0 (PR #594 review round 1) ----
   await group.getByTestId('group-toggle').click();
@@ -136,16 +144,23 @@ test('GitHub#587: a repository source with nothing to show keeps its place in th
   await expect(run.getByTestId('fold-run-title')).toHaveText('已收起 2 组 · 已知 0 条，另有 1 组还没读到');
   await expect(run.locator('[data-testid="fold-run-group"][data-key="repo:gigleai/second"] [data-testid="fold-run-count"]')).toHaveText('0');
   await expect(run.locator('[data-testid="fold-run-group"][data-key="repo:gigleai/third"] [data-testid="fold-run-count"]')).toHaveText('—');
+  // GitHub#892: the read one's name has its "+" (it opens the dialog, nothing unfolds); the one never read has none
+  await expect(run.getByTestId('fold-run-add')).toHaveCount(1);
+  await expect(run.getByTestId('fold-run-add')).toHaveAttribute('data-key', 'repo:gigleai/second');
+  await run.getByTestId('fold-run-add').click();
+  await expect(page.getByTestId('new-issue-repo')).toHaveValue('GigleAI/second');
+  await page.getByTestId('confirm-cancel').click();
+  await expect(run).toHaveAttribute('data-keys', 'repo:gigleai/second repo:gigleai/third');
   await run.scrollIntoViewIfNeeded();
   await shot(page, 'folded-run');
   await run.getByTestId('fold-run-expand').click();
   await expect(group.getByTestId('repo-blank')).toHaveCount(1);
 
-  // ---- 4. offline: the line's "+" greys out, as every group's ----
+  // ---- 4. offline: the group's "+" greys out, as every group's ----
   env.fake.state.offline = true;
   await page.getByTestId('refresh').press('Enter');
   await expect(page.getByTestId('offline')).toBeVisible({ timeout: 15_000 });
-  const add = group.getByTestId('repo-blank-add');
+  const add = group.getByTestId('group-add');
   await expect(add).toBeDisabled();
   await expect(add).toHaveAttribute('title', '离线时不能修改');
   await expect(page.getByTestId('group-add').first()).toBeDisabled();

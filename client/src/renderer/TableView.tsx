@@ -1026,9 +1026,9 @@ export function TableView({
   /**
    * GitHub#587: the line a repository source with nothing to show gets — in its section, its group
    * (grouped by repository) or the table of the one picked repository — whatever the grouping, with
-   * its own "+" (the group's "+" row is not drawn without a grouping). Never read: said, no "+".
+   * its own "+" unless `headAdd` (GitHub#892: its group's head already has one). Never read: said, no "+".
    */
-  const blankLine = (repo: string, unread: boolean, named: boolean, pad: number) => (
+  const blankLine = (repo: string, unread: boolean, named: boolean, pad: number, headAdd = false) => (
     <tr className="repo-blank" data-testid="repo-blank" data-repo={repo} data-unread={unread ? 'yes' : undefined}>
       <td colSpan={span} style={{ paddingLeft: pad }}>
         {named && (
@@ -1048,7 +1048,7 @@ export function TableView({
               ? t('没有要显示的 issue / PR')
               : t('这个仓库没有要显示的 issue / PR')}
         </span>
-        {!unread && onNewInGroup && (
+        {!unread && !headAdd && onNewInGroup && (
           <>
             {' '}
             <button className="link" data-testid="repo-blank-add" disabled={!canCreate} title={createTitle} onClick={() => onNewInGroup(blankGroup(repo))}>
@@ -1061,6 +1061,12 @@ export function TableView({
   );
   /** the count a repository / its group shows: "—" when its source was never read (GitHub#587) */
   const countOf = (n: number, unread: boolean | undefined) => (unread ? <span title={t('还没读到，条目数未知')}>—</span> : n);
+  /**
+   * GitHub#892: whether a group's head carries "+ 新建 issue" — the one rule its own head and its name in a
+   * folded run both ask. No "+" in a flat list's groups, nor in a priority group (GitHub#840: a new issue is
+   * not given its labels), nor in a repository group never read (GitHub#587: unknown, not empty).
+   */
+  const canNewIn = (g: Group) => grouping !== 'none' && grouping !== 'priority' && !flat && onNewInGroup !== undefined && !g.unread;
   /** a group's rows as its head counts them: GitHub#773, a flat list leaves out an issue brought along with its PR */
   const rowCount = (g: Group) => (flat ? g.rows.filter((r) => !r.carried).length : g.rows.length);
 
@@ -1096,6 +1102,15 @@ export function TableView({
             {!g.countless && <span className="count" data-testid="group-count">{countOf(rowCount(g), g.unread)}</span>}
             {g.current && <span className="current" data-testid="group-current">{t('当前')}</span>}
             {g.subtitle && <span className="small muted"> {g.subtitle}</span>}
+            {canNewIn(g) && (
+              // GitHub#892: on the head's right, so it stays in view with the sticky head and works folded too;
+              // the head's click folds — this one stops here (a disabled button's click included)
+              <span className="group-add" onClick={(e) => e.stopPropagation()}>
+                <button className="link" data-testid="group-add" disabled={!canCreate} title={createTitle} onClick={() => onNewInGroup?.(g)}>
+                  {t('＋ 新建 issue')}
+                </button>
+              </span>
+            )}
           </td>
         </tr>
       )}
@@ -1222,17 +1237,7 @@ export function TableView({
             })}
           </tr>
         ))}
-      {!folded.has(g.key) && g.rows.length === 0 && g.preset.by === 'repo' && blankLine(g.preset.repo, Boolean(g.unread), false, inRepo ? REPO_ROW_BASE : ROW_BASE)}
-      {/* GitHub#840: no "+" in a flat list's groups, nor in a priority group (a new issue is not given its labels) */}
-      {grouping !== 'none' && grouping !== 'priority' && !flat && onNewInGroup && !folded.has(g.key) && g.rows.length > 0 && (
-        <tr className="group-add">
-          <td colSpan={span}>
-            <button className="link" data-testid="group-add" disabled={!canCreate} title={createTitle} onClick={() => onNewInGroup(g)}>
-              {t('＋ 新建 issue')}
-            </button>
-          </td>
-        </tr>
-      )}
+      {!folded.has(g.key) && g.rows.length === 0 && g.preset.by === 'repo' && blankLine(g.preset.repo, Boolean(g.unread), false, inRepo ? REPO_ROW_BASE : ROW_BASE, canNewIn(g))}
     </tbody>
   );
   };
@@ -1250,20 +1255,36 @@ export function TableView({
             {foldedSummary(groups)}
           </span>
           {groups.map((g) => (
-            <button
-              key={g.key}
-              className={`link fold-run-group${over === g.key ? ' drop-over' : ''}`}
-              data-testid="fold-run-group"
-              data-key={g.key}
-              data-drop-over={over === g.key ? 'yes' : undefined}
-              {...dropTarget(g)}
-              title={t('展开「{group}」', { group: isOwnGroup(g) ? tKey(g.title) : g.title })}
-              {...verbatimParts('github', [isOwnGroup(g) ? null : g.title])}
-              onClick={() => toggle(g.key)}
-            >
-              <GroupTitle g={g} /> <span className="count" data-testid="fold-run-count">{countOf(rowCount(g), g.unread)}</span>
-              {g.current && <span className="current">{t('当前')}</span>}
-            </button>
+            <Fragment key={g.key}>
+              <button
+                className={`link fold-run-group${over === g.key ? ' drop-over' : ''}`}
+                data-testid="fold-run-group"
+                data-key={g.key}
+                data-drop-over={over === g.key ? 'yes' : undefined}
+                {...dropTarget(g)}
+                title={t('展开「{group}」', { group: isOwnGroup(g) ? tKey(g.title) : g.title })}
+                {...verbatimParts('github', [isOwnGroup(g) ? null : g.title])}
+                onClick={() => toggle(g.key)}
+              >
+                <GroupTitle g={g} /> <span className="count" data-testid="fold-run-count">{countOf(rowCount(g), g.unread)}</span>
+                {g.current && <span className="current">{t('当前')}</span>}
+              </button>
+              {canNewIn(g) && (
+                // GitHub#892: the group's "+", right after its name: a new issue in that group, nothing unfolds
+                <button
+                  className="link fold-run-add"
+                  data-testid="fold-run-add"
+                  data-key={g.key}
+                  disabled={!canCreate}
+                  aria-label={t('在「{group}」新建 issue', { group: isOwnGroup(g) ? tKey(g.title) : g.title })}
+                  title={canCreate ? t('在「{group}」新建 issue', { group: isOwnGroup(g) ? tKey(g.title) : g.title }) : createTitle}
+                  {...(canCreate ? verbatimParts('github', [isOwnGroup(g) ? null : g.title]) : {})}
+                  onClick={() => onNewInGroup?.(g)}
+                >
+                  +
+                </button>
+              )}
+            </Fragment>
           ))}
           <button className="link fold-run-all" data-testid="fold-run-expand" onClick={() => groups.forEach((g) => toggle(g.key))}>
             {t('全部展开')}
