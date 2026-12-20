@@ -1665,6 +1665,10 @@ test('GitHub#582: the panel follows the window, leaving 15 characters of the boa
       return { left: Math.min(...cols.map(un)) + into, font };
     }, sel);
   const detail = page.getByTestId('detail');
+  // the width as the back end saved it, which is what a restart reads (GitHub#894): the window's own copy changes at
+  // once and its write reaches the back end a moment later — closing the app before then loses it, and the next start
+  // brings back the width from before (seen: after the double-click below, 1 run in 3 restarted 560 wide)
+  const savedWidth = async () => ((await app.backend.call<{ settings: { view?: { panelWidth?: number | null } } }>('init')).settings.view?.panelWidth ?? null);
   const panelLeft = async (d = detail) => Math.round((await d.boundingBox())!.x);
   const expectStrip = async (sel: string, d = detail) => {
     const t = await titles(sel);
@@ -1732,6 +1736,7 @@ test('GitHub#582: the panel follows the window, leaving 15 characters of the boa
   };
   await dragTo(560);
   await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.view.panelWidth))).toBe(560);
+  await expect.poll(savedWidth).toBe(560);
   await page.setViewportSize({ width: 1600, height: 800 });
   await expect(detail).toHaveAttribute('data-width', '560');
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1746,6 +1751,7 @@ test('GitHub#582: the panel follows the window, leaving 15 characters of the boa
   // ---- 4. double-click on the edge: back to following the window, also after a restart ----
   await page.getByTestId('detail-resize').dblclick();
   await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.view.panelWidth))).toBeNull();
+  await expect.poll(savedWidth).toBeNull();
   // (measured again: this board may lay its columns out differently from the first run's)
   await expectStrip('[data-testid="card-title"]', d2);
   await app.close();
