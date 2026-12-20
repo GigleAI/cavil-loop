@@ -3405,7 +3405,13 @@ test('GitHub#257: the whole title cell of a table row opens the detail — icon,
   await expect(unfold).toHaveCount(1);
   await unfold.click();
   await expect(unfold).toHaveAttribute('data-unfold', 'all');
-  await cellOf(c).click({ position: { x: (await cellOf(c).boundingBox())!.width - 4, y: 6 } });
+  // its right end, or just left of the open panel where the panel lies over the cell (a narrower window or wider
+  // fonts put the panel's resize edge on it — GitHub#894); the point is on this row's title cell and nothing else
+  const cc = (await cellOf(c).boundingBox())!;
+  const edge = (await page.getByTestId('detail-resize').boundingBox())!;
+  const again = { x: Math.min(cc.x + cc.width - 4, edge.x - 4), y: cc.y + 6 };
+  expect(await page.evaluate(({ x, y, k }) => document.elementFromPoint(x, y)?.closest('[data-testid="title-cell"]')?.closest('[data-testid="row"]')?.getAttribute('data-key') === k, { ...again, k: c })).toBe(true);
+  await page.mouse.click(again.x, again.y);
   await page.waitForTimeout(200);
   await expect(detail).toHaveAttribute('data-key', c);
   await expect(unfold).toHaveAttribute('data-unfold', 'all');
