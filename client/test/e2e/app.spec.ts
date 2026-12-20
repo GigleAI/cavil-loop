@@ -1665,6 +1665,10 @@ test('GitHub#582: the panel follows the window, leaving 15 characters of the boa
       return { left: Math.min(...cols.map(un)) + into, font };
     }, sel);
   const detail = page.getByTestId('detail');
+  // the width as the back end saved it, which is what a restart reads (GitHub#894): the window's own copy changes at
+  // once and its write reaches the back end a moment later — closing the app before then loses it, and the next start
+  // brings back the width from before (seen: after the double-click below, 1 run in 3 restarted 560 wide)
+  const savedWidth = async () => ((await app.backend.call<{ settings: { view?: { panelWidth?: number | null } } }>('init')).settings.view?.panelWidth ?? null);
   const panelLeft = async (d = detail) => Math.round((await d.boundingBox())!.x);
   const expectStrip = async (sel: string, d = detail) => {
     const t = await titles(sel);
@@ -1732,6 +1736,7 @@ test('GitHub#582: the panel follows the window, leaving 15 characters of the boa
   };
   await dragTo(560);
   await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.view.panelWidth))).toBe(560);
+  await expect.poll(savedWidth).toBe(560);
   await page.setViewportSize({ width: 1600, height: 800 });
   await expect(detail).toHaveAttribute('data-width', '560');
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1746,6 +1751,7 @@ test('GitHub#582: the panel follows the window, leaving 15 characters of the boa
   // ---- 4. double-click on the edge: back to following the window, also after a restart ----
   await page.getByTestId('detail-resize').dblclick();
   await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.view.panelWidth))).toBeNull();
+  await expect.poll(savedWidth).toBeNull();
   // (measured again: this board may lay its columns out differently from the first run's)
   await expectStrip('[data-testid="card-title"]', d2);
   await app.close();
@@ -3405,7 +3411,13 @@ test('GitHub#257: the whole title cell of a table row opens the detail — icon,
   await expect(unfold).toHaveCount(1);
   await unfold.click();
   await expect(unfold).toHaveAttribute('data-unfold', 'all');
-  await cellOf(c).click({ position: { x: (await cellOf(c).boundingBox())!.width - 4, y: 6 } });
+  // its right end, or just left of the open panel where the panel lies over the cell (a narrower window or wider
+  // fonts put the panel's resize edge on it — GitHub#894); the point is on this row's title cell and nothing else
+  const cc = (await cellOf(c).boundingBox())!;
+  const edge = (await page.getByTestId('detail-resize').boundingBox())!;
+  const again = { x: Math.min(cc.x + cc.width - 4, edge.x - 4), y: cc.y + 6 };
+  expect(await page.evaluate(({ x, y, k }) => document.elementFromPoint(x, y)?.closest('[data-testid="title-cell"]')?.closest('[data-testid="row"]')?.getAttribute('data-key') === k, { ...again, k: c })).toBe(true);
+  await page.mouse.click(again.x, again.y);
   await page.waitForTimeout(200);
   await expect(detail).toHaveAttribute('data-key', c);
   await expect(unfold).toHaveAttribute('data-unfold', 'all');
@@ -4986,16 +4998,21 @@ test('GitHub#229: gear; short detail head; label list retried; re-opened detail 
   await expect(detail.locator('[data-testid="edit-status"][data-field="milestone"]')).toHaveCount(0);
   await page.getByTestId('detail-close').click();
 
-  // ⑥ the table: a click anywhere on a group heading folds it; the arrow still toggles once
+  // ⑥ the table: a click anywhere on a group heading folds it; the arrow still toggles once.
+  // The blank just left of 「＋ 新建 issue」 (GitHub#892 put it at the heading's right end; it never folds — GitHub#894)
   await page.locator('[data-testid="layout"] button[data-value="table"]').click();
   const group = page.getByTestId('group').first();
   const rows = group.getByTestId('row');
   await expect(rows.first()).toBeVisible({ timeout: 15_000 });
   const headCell = group.getByTestId('group-head').locator('td');
   const box = (await headCell.boundingBox())!;
-  await page.mouse.click(box.x + box.width - 40, box.y + box.height / 2);
+  const add = (await group.getByTestId('group-add').boundingBox())!;
+  const blank = { x: add.x - 40, y: box.y + box.height / 2 };
+  // the point is on the heading and on no control of it
+  expect(await page.evaluate(({ x, y }) => { const at = document.elementFromPoint(x, y); return !!at?.closest('[data-testid="group-head"]') && !at.closest('button, input, select, a'); }, blank)).toBe(true);
+  await page.mouse.click(blank.x, blank.y);
   await expect(rows).toHaveCount(0);
-  await page.mouse.click(box.x + box.width - 40, box.y + box.height / 2);
+  await page.mouse.click(blank.x, blank.y);
   await expect(rows.first()).toBeVisible();
   await group.getByTestId('group-toggle').click();
   await expect(rows).toHaveCount(0);
