@@ -755,8 +755,10 @@ export function BoardView({
   );
   const ownSaved = useRef<string | null>(null);
   const saved = tallySaved ?? ownSaved;
-  // the box changed some other way and no longer shows a number's query: the remembered search is void
-  useEffect(() => {
+  // the box changed some other way and no longer shows a number's query: the remembered search is void.
+  // Run as the screen update commits, not some time after it (GitHub#894): a click between the two had its
+  // just-remembered search voided by this check of the update before, still seeing the old box.
+  useLayoutEffect(() => {
     saved.current = tallyForget(saved.current, query, tally, pick);
     // no number shown any more: the remembered pick is void too (a later text typed by hand starts from the first).
     // Asked with the pick: a number narrowed per repository is lit only through it (GitHub#569)

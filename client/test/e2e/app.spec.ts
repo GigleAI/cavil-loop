@@ -4986,16 +4986,21 @@ test('GitHub#229: gear; short detail head; label list retried; re-opened detail 
   await expect(detail.locator('[data-testid="edit-status"][data-field="milestone"]')).toHaveCount(0);
   await page.getByTestId('detail-close').click();
 
-  // ⑥ the table: a click anywhere on a group heading folds it; the arrow still toggles once
+  // ⑥ the table: a click anywhere on a group heading folds it; the arrow still toggles once.
+  // The blank just left of 「＋ 新建 issue」 (GitHub#892 put it at the heading's right end; it never folds — GitHub#894)
   await page.locator('[data-testid="layout"] button[data-value="table"]').click();
   const group = page.getByTestId('group').first();
   const rows = group.getByTestId('row');
   await expect(rows.first()).toBeVisible({ timeout: 15_000 });
   const headCell = group.getByTestId('group-head').locator('td');
   const box = (await headCell.boundingBox())!;
-  await page.mouse.click(box.x + box.width - 40, box.y + box.height / 2);
+  const add = (await group.getByTestId('group-add').boundingBox())!;
+  const blank = { x: add.x - 40, y: box.y + box.height / 2 };
+  // the point is on the heading and on no control of it
+  expect(await page.evaluate(({ x, y }) => { const at = document.elementFromPoint(x, y); return !!at?.closest('[data-testid="group-head"]') && !at.closest('button, input, select, a'); }, blank)).toBe(true);
+  await page.mouse.click(blank.x, blank.y);
   await expect(rows).toHaveCount(0);
-  await page.mouse.click(box.x + box.width - 40, box.y + box.height / 2);
+  await page.mouse.click(blank.x, blank.y);
   await expect(rows.first()).toBeVisible();
   await group.getByTestId('group-toggle').click();
   await expect(rows).toHaveCount(0);
