@@ -29,7 +29,7 @@ import { pinnedLabels } from '../shared/pickOrder';
 import { handBackFor } from '../shared/repoLabels';
 import { labelStyle, useDarkMode } from './colors';
 import { Icon } from './Icons';
-import { isImageOnlyPaste, newIssueOnWeb } from './pasteImage';
+import { copyImage, copyText, isImageOnlyPaste, pastedImage } from './pasteImage';
 import { IterationOptions, localToday } from './iterationOptions';
 import { currentIterationNames, foldSummary, iterationOptionLabel, iterationPickText, milestoneText } from '../data/newIssueFields';
 import { sortRepos } from '../shared/repoOrder';
@@ -38,6 +38,37 @@ import { LabelSetupBox } from './LabelSetupBox';
 
 /** GitHub#450: the two buttons that create the issue and hand it over at once */
 type HandOver = 'agent' | 'autopilot';
+
+/** GitHub#899: an image was pasted; what came of carrying on to the web page. The image stays in memory only. */
+interface Pasted {
+  image: Blob | null;
+  /** `opened`: the page is open with everything in it; `long`: open, the body did not fit; `failed`: not opened */
+  web: 'none' | 'opening' | 'opened' | 'long' | 'failed';
+  why?: string;
+  /** what the client fills in once the page was submitted, as it stood when the page opened */
+  fills?: 'iteration' | 'status' | 'both' | null;
+  /** the milestone could not be confirmed then, so it was left out */
+  noMilestone?: boolean;
+  copied?: { what: 'body' | 'image'; ok: boolean };
+}
+
+/** The notice's words for each step, one place. */
+function pastedText(p: Pasted): string {
+  const parts: string[] = [];
+  if (p.web === 'none' || p.web === 'opening') parts.push(t('客户端不能把图片上传到 GitHub，这张图没有贴进来。可以到网页上继续：标签、里程碑、看板会带过去，迭代在网页提交后由客户端补上。'));
+  if (p.web === 'failed') parts.push(t('没能打开网页（{why}）。写好的内容和截图都还在这里。', { why: p.why ?? '' }));
+  if (p.web === 'opened') parts.push(t('已在浏览器打开新建页，在那里贴图、提交。'));
+  if (p.web === 'long') parts.push(t('已在浏览器打开新建页。正文太长，没能带过去，仍保留在这里。客户端没有动过剪贴板：先到网页贴图，再回来点「复制正文」。复制正文会换掉剪贴板里的截图，需要时点「复制截图」取回。'));
+  if (p.web === 'opened' || p.web === 'long') {
+    if (p.noMilestone) parts.push(t('里程碑还没确认在不在这个仓库里，没有带过去，请在网页上选。'));
+    if (p.fills === 'iteration') parts.push(t('提交后客户端会自动补上迭代（24 小时内、客户端开着时）；正文末尾那行隐藏标记请留着，客户端靠它认出这条。'));
+    if (p.fills === 'status') parts.push(t('提交后客户端会自动补上状态（24 小时内、客户端开着时）；正文末尾那行隐藏标记请留着，客户端靠它认出这条。'));
+    if (p.fills === 'both') parts.push(t('提交后客户端会自动补上迭代和状态（24 小时内、客户端开着时）；正文末尾那行隐藏标记请留着，客户端靠它认出这条。'));
+  }
+  if (p.copied?.what === 'body') parts.push(p.copied.ok ? t('正文已复制。') : t('没能复制正文，请在上面的框里手动选中复制。'));
+  if (p.copied?.what === 'image') parts.push(p.copied.ok ? t('截图已复制。') : t('没能复制截图，请重新截一张。'));
+  return parts.join(' ');
+}
 
 /** Repositories a new issue can go to: the repository sources plus every repository seen on the board, in the saved repository order (GitHub#304). */
 export function knownRepos(state: AppState, data: BoardData): string[] {
@@ -52,6 +83,8 @@ export interface GroupSeed {
   preset: GroupPreset;
   title: string;
   items: Item[];
+  /** GitHub#899: the one repository the group is shown under (its section, or the one picked on the left); null = none */
+  section?: string | null;
 }
 
 export function NewIssueDialog({
@@ -69,7 +102,7 @@ export function NewIssueDialog({
   onClose: () => void;
 }) {
   const repos = useMemo(() => knownRepos(state, data), [state, data]);
-  const [repo, setRepo] = useState(() => (draft ? draft.repo : group ? defaultRepo(group.preset, group.items, repos) : (repos[0] ?? '')));
+  const [repo, setRepo] = useState(() => (draft ? draft.repo : defaultRepo(group?.preset ?? { by: 'none' }, group?.items ?? [], repos, { section: group?.section, last: state.lastIssueRepo })));
   const [title, setTitle] = useState(draft?.title ?? '');
   const [body, setBody] = useState(draft?.body ?? '');
   const [labels, setLabels] = useState<string[]>(draft?.labels ?? []);
@@ -101,7 +134,7 @@ export function NewIssueDialog({
   const projects = manual ?? defaults.ticked;
   // a board is "added" when it is a source, whether or not it was read completely yet
   const configured = allProjects.length > 0 || (data.boardRepos ?? []).length > 0;
-  const [pasted, setPasted] = useState<{ copied: boolean | null } | null>(null);
+  const [pasted, setPasted] = useState<Pasted | null>(null);
   // GitHub#405: labels, milestone and iteration sit in one fold, shut every time the dialog opens
   const [moreOpen, setMoreOpen] = useState(false);
   const isDark = useDarkMode();
@@ -223,6 +256,24 @@ export function NewIssueDialog({
     setNote(noteOf({ ok: false, error: r.error, warning: null }, ''));
     return false;
   };
+  // GitHub#899: GitHub's own new-issue form, filled with what is here (GitHub#450: the labels picked here only).
+  // It never waits for the milestones: one not known to be in the repository is left out and said so.
+  const toWeb = async (from: Pasted) => {
+    const plan = (preview.plan ? preview : previewCreateWith(preset, { iteration: showIt ? itPick : null, milestone: msPick }, ticked, repo, { state: 'ok', milestones: [] }, [], today)).plan;
+    const boards = (plan?.projects ?? []).filter((p) => ticked.some((x) => x.key === p.projectKey && x.viewerCanUpdate));
+    const [it, st] = [boards.some((p) => p.iterationId !== null), boards.some((p) => p.status !== null)];
+    setPasted({ ...from, web: 'opening' });
+    const r = await api().issueOnWeb({ repo, title, body, labels, milestone: preview.plan?.milestone?.title ?? null, projects: boards }).catch((e: unknown) => ({ ok: false as const, error: (e as Error)?.message ?? String(e) }));
+    // an image pasted (or the notice closed) while the page was opening is not undone by its answer
+    setPasted((now) => now && {
+      image: now.image,
+      ...(r.ok ? { web: r.long ? ('long' as const) : ('opened' as const), fills: it && st ? 'both' : it ? 'iteration' : st ? 'status' : null, noMilestone: !preview.plan && msNow.kind === 'set' } : { web: 'failed' as const, why: r.error }),
+    });
+  };
+  const copyBack = async (what: 'body' | 'image', copy: () => Promise<boolean>) => {
+    const ok = await copy();
+    setPasted((now) => now && { ...now, copied: { what, ok } });
+  };
   const press = (h: HandOver) => {
     if (asking || !canHand(h)) return;
     if (h === 'autopilot' && state.autopilotConfirm) {
@@ -320,20 +371,33 @@ export function NewIssueDialog({
             onPaste={(e) => {
               if (!isImageOnlyPaste(e.clipboardData)) return;
               e.preventDefault();
-              setPasted({ copied: null });
+              setPasted({ image: pastedImage(e.clipboardData), web: 'none' });
             }}
           />
         </label>
         {pasted && (
           <PasteImageNotice
-            copied={pasted.copied}
+            copied={null}
+            text={pastedText(pasted)}
             webLabel={t('到 GitHub 网页上继续新建')}
-            webBlocked=""
-            onWeb={() => {
-              // the web page's new-issue form, filled with what was typed here (GitHub#450: the labels picked here only)
-              void api().openExternal(newIssueOnWeb('https://github.com', repo, title, body, labels));
-              setPasted({ copied: null });
-            }}
+            webBlocked={pasted.web === 'opening' ? t('正在打开网页…') : ''}
+            onWeb={pasted.web === 'long' ? undefined : () => void toWeb(pasted)}
+            extra={
+              (pasted.web === 'long' || pasted.web === 'failed') && (
+                <>
+                  {body && (
+                    <button data-testid="paste-copy-body" onClick={() => void copyBack('body', () => copyText(body))}>
+                      {t('复制正文')}
+                    </button>
+                  )}
+                  {pasted.image && (
+                    <button data-testid="paste-copy-image" onClick={() => void copyBack('image', () => copyImage(pasted.image!))}>
+                      {t('复制截图')}
+                    </button>
+                  )}
+                </>
+              )
+            }
             onDismiss={() => setPasted(null)}
           />
         )}

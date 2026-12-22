@@ -712,6 +712,8 @@ export function handleRest(store: Store, method: string, path: string, body: any
       number,
       node_id: nodeIdOf('Issue', repo, number),
       title: body.title,
+      // GitHub#899: GitHub lists an issue with its body
+      body: String(body.body ?? ''),
       state: 'open',
       html_url: `https://github.com/${repo}/issues/${number}`,
       updated_at: w.clock(),

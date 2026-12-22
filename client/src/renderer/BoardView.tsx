@@ -1382,7 +1382,7 @@ export function BoardView({
           onNote={setNote}
           canCreate={canWrite}
           createTitle={writesEnabled(sync) ? (state.sources.length ? t('在这一组新建 issue，带上这一组的字段') : t('先添加数据来源')) : t('离线时不能修改')}
-          onNewInGroup={(g) => setNewIssue({ preset: g.preset, title: g.title, items: g.rows.map((r) => r.item) })}
+          onNewInGroup={(g) => setNewIssue({ preset: g.preset, title: g.title, items: g.rows.map((r) => r.item), section: table?.repos?.find((r) => r.key === g.section)?.title ?? table?.slice ?? null })}
           folds={state.tableFolds}
           onDropPlan={applyPlan}
           repoOrder={state.repoOrder}

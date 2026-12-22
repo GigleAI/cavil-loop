@@ -103,6 +103,6 @@ export function createActions(job: CreateJob): { retry: CreateRetry | null; fall
   if (job.status === 'running' || job.status === 'watching') return { retry: null, fallback: null, close: false };
   if (job.status === 'failed') return { retry: 'recreate', fallback: 'reopenDraft', close: true };
   if (job.status === 'unknown') return { retry: job.looking ? null : 'look', fallback: 'webList', close: true };
-  const missing = (job.boards ?? []).some((b) => b.state === 'missing');
+  const missing = (job.boards ?? []).some((b) => b.state === 'missing' || b.open);
   return { retry: missing && !job.retrying ? 'projects' : null, fallback: job.createdKey ? 'openItem' : null, close: true };
 }

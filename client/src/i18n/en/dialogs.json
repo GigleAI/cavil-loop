@@ -239,5 +239,22 @@
   "读取可指派的账号…": "Reading assignable accounts…",
   "设置负责人": "Set assignees",
   "（自己）": "(you)",
-  "GitHub 规定一条最多 {n} 个负责人，已经满了": "GitHub allows at most {n} assignees; this item already has them"
+  "GitHub 规定一条最多 {n} 个负责人，已经满了": "GitHub allows at most {n} assignees; this item already has them",
+  "客户端不能把图片上传到 GitHub，这张图没有贴进来。可以到网页上继续：标签、里程碑、看板会带过去，迭代在网页提交后由客户端补上。": "The client cannot upload images to GitHub, so this image was not pasted. You can carry on there: labels, milestone and boards go along, and the client sets the iteration once the page is submitted.",
+  "没能打开网页（{why}）。写好的内容和截图都还在这里。": "The page could not be opened ({why}). What you wrote and the screenshot are still here.",
+  "已在浏览器打开新建页，在那里贴图、提交。": "The new-issue page is open in the browser: paste the image and submit there.",
+  "已在浏览器打开新建页。正文太长，没能带过去，仍保留在这里。客户端没有动过剪贴板：先到网页贴图，再回来点「复制正文」。复制正文会换掉剪贴板里的截图，需要时点「复制截图」取回。": "The new-issue page is open in the browser. The description is too long to go along and is still here. The clipboard was not touched: paste the image there first, then come back and press \"Copy description\". Copying it replaces the screenshot on the clipboard; \"Copy screenshot\" brings it back.",
+  "里程碑还没确认在不在这个仓库里，没有带过去，请在网页上选。": "The milestone could not be confirmed in this repository yet and was left out; pick it on the page.",
+  "提交后客户端会自动补上迭代（24 小时内、客户端开着时）；正文末尾那行隐藏标记请留着，客户端靠它认出这条。": "After you submit, the client sets the iteration by itself (within 24 hours, while it is open). Keep the hidden line at the end of the description: the client recognises the issue by it.",
+  "提交后客户端会自动补上状态（24 小时内、客户端开着时）；正文末尾那行隐藏标记请留着，客户端靠它认出这条。": "After you submit, the client sets the status by itself (within 24 hours, while it is open). Keep the hidden line at the end of the description: the client recognises the issue by it.",
+  "提交后客户端会自动补上迭代和状态（24 小时内、客户端开着时）；正文末尾那行隐藏标记请留着，客户端靠它认出这条。": "After you submit, the client sets the iteration and status by itself (within 24 hours, while it is open). Keep the hidden line at the end of the description: the client recognises the issue by it.",
+  "正文已复制。": "Description copied.",
+  "没能复制正文，请在上面的框里手动选中复制。": "The description could not be copied; select and copy it in the box above.",
+  "截图已复制。": "Screenshot copied.",
+  "没能复制截图，请重新截一张。": "The screenshot could not be copied; take it again.",
+  "正在打开网页…": "Opening the page…",
+  "复制正文": "Copy description",
+  "复制截图": "Copy screenshot",
+  "标题或标签太长，GitHub 的网页地址装不下": "The title or the labels are too long for the address of GitHub's page",
+  "一直没能读到或写上它在这个看板上的值": "its values on this board could not be read or set in all that time"
 }

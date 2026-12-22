@@ -273,13 +273,17 @@ function watchEntries(preset: Extract<GroupPreset, { by: 'iteration' | 'status' 
 }
 
 /**
- * The repository the dialog starts on: the group's own for a repository group,
- * else the one most of the group's items are in (ties: the first in `repos`),
- * else the first of `repos`. Only repositories in `repos` are picked.
+ * The repository the dialog starts on, for every way in (the "新建" button = the `none` group with no
+ * items): the group's own for a repository group, or the one whose section the group sits in; else the
+ * repository of the last new issue (GitHub#899); else the one most of the group's items are in (ties:
+ * the first in `repos`); else the first of `repos`. Only repositories in `repos` are picked.
  */
-export function defaultRepo(preset: GroupPreset, items: Item[], repos: string[]): string {
+export function defaultRepo(preset: GroupPreset, items: Item[], repos: string[], opts: { section?: string | null; last?: string | null } = {}): string {
   const known = new Map(repos.map((r) => [r.toLowerCase(), r]));
-  if (preset.by === 'repo' && known.has(preset.repo.toLowerCase())) return known.get(preset.repo.toLowerCase())!;
+  for (const r of [preset.by === 'repo' ? preset.repo : null, opts.section, opts.last]) {
+    const hit = r ? known.get(r.toLowerCase()) : undefined;
+    if (hit) return hit;
+  }
   const counts = new Map<string, number>();
   const seen = new Set<string>();
   for (const it of items) {

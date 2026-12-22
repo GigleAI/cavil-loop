@@ -331,7 +331,7 @@ export function CreateBar({ job, onOpen, onDraft }: { job: CreateJob; onOpen: (k
           <b>{t('#{number} 已建好', { number: job.number ?? '' })}</b>
           {t('，')}
           {createdButRest(job.message, job.number)}{' '}
-          {(job.boards ?? []).some((b) => b.state === 'missing') && job.retrying && (
+          {(job.boards ?? []).some((b) => b.state === 'missing' || b.open) && job.retrying && (
             <span className="small muted" data-testid="create-retrying">
               {' '}
               {t('正在再试加入看板…')}
