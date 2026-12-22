@@ -108,6 +108,7 @@ tick() { : > "$CALLS"; env CODING_AGENT_CONFIG="$CONF" bash "$REPO_DIR/scripts/a
 labels_of() { jq -r --arg n "$1" '(.[$n] // []) | sort | join(",")' "$GD/labels.json"; }
 comments_of() { jq -r --arg n "$1" '[(.[$n] // [])[] | select(.body | contains("cavil-loop:merge-followup"))] | length' "$GD/comments.json"; }
 last_comment() { jq -r --arg n "$1" '[(.[$n] // [])[] | select(.body | contains("cavil-loop:merge-followup"))] | last | .body // ""' "$GD/comments.json"; }
+table_of() { printf '%s\n' "$1" | grep '^|'; }   # 评论里的表格行
 has() { printf '%s' "$1" | grep -qF -- "$2" && echo yes || echo no; }
 
 LIST=$'<!-- merge-followup:begin -->\n- 谁做：维护者 ｜ 做什么：在生产库执行 `migrate-x.sql` ｜ 怎么触发：部署完成后手动执行\n<!-- merge-followup:end -->'
@@ -122,6 +123,8 @@ tick
 c=$(last_comment 10)
 chk "issue 上一条清单评论" "$(comments_of 10)" 1
 chk "评论里列出了待办原文" "$(has "$c" '在生产库执行 `migrate-x.sql`')" yes
+chk "待办是一张四列表格，没有确认就没有「状态」列（GitHub#897）" "$(table_of "$c")" "$(printf '%s\n' \
+    '| 序号 | 谁做 | 做什么 | 怎么触发 |' '| --- | --- | --- | --- |' '| 1 | 维护者 | 在生产库执行 `migrate-x.sql` | 部署完成后手动执行 |')"
 chk "评论标题说还有待办" "$(has "$c" '还有 1 个 PR 的待办没确认做完')" yes
 chk "issue 挂 pending/human + Done、摘 pending/PR" "$(labels_of 10)" "Done,pending/human"
 chk "PR 打 Done、摘流程标签" "$(labels_of 11)" "Done"
@@ -620,6 +623,10 @@ jset comments.json '."381" = [{id:900, body:"已执行：`migration.sql`", user:
     html_url:"https://github.com/example/mf/pull/381#issuecomment-900"}]'
 tick
 c=$(last_comment 380)
+chk "有确认才多一列「状态」：确认的那行带动作，没确认的写待确认" "$(table_of "$c")" "$(printf '%s\n' \
+    '| 序号 | 谁做 | 做什么 | 怎么触发 | 状态 |' '| --- | --- | --- | --- | --- |' \
+    '| 1 | 维护者 | 执行 `migration.sql`，再执行 `verify.sql` 核验 | 合并后 | 维护者[确认执行](https://github.com/example/mf/pull/381#issuecomment-900)：`migration.sql`；仅确认此动作，其余步骤与核验仍待确认 |' \
+    '| 2 | 维护者 | 请用户验收并关闭 issue | 迁移后 | 待确认 |')"
 chk "执行确认及来源跟随清单" "$(has "$c" '确认执行](https://github.com/example/mf/pull/381#issuecomment-900)')" yes
 chk "不把执行当成核验通过" "$(has "$c" '仅确认此动作，其余步骤与核验仍待确认')" yes
 chk "用户验收仍列出、issue 未关闭" "$(has "$c" '请用户验收并关闭 issue')/$(jq -r '."380".state' "$GD/items.json")" yes/open
@@ -666,10 +673,16 @@ c["body"] = "已执行：`supabase/migrations/pr1985.sql`"
 found = mf.confirmations(d)
 assert list(found) == ["0"] and found["0"][0]["full"] is False
 section = mf._section(dict(rec, confirmations=found))
-assert "仅确认此动作，其余步骤与核验仍待确认" in section and accept in section
+assert "仅确认此动作，其余步骤与核验仍待确认" in section and "请用户刷新确认，然后关闭 issue | 上一项完成 | 待确认 |" in section
 assert "✅" not in section and c["html_url"] in section
 c["body"] = "已执行：" + mf._field(item, "做什么")
 assert mf.confirmations(d)["0"][0]["full"] is True
+assert "维护者[确认执行](%s)，结果待核实 |" % c["html_url"] in mf._section(dict(rec, confirmations=mf.confirmations(d)))
+# GitHub#897: an action with a shell pipe is confirmed by its full text too (the old split cut it at the pipe)
+piped = "谁做：维护者 ｜ 做什么：跑 `a.sh | jq .x`，看结果 ｜ 怎么触发：合并后"
+c["body"] = "已执行：跑 `a.sh | jq .x`，看结果"
+got = mf.confirmations(dict(d, record=dict(rec, items=[piped, accept])))
+assert list(got) == ["0"] and got["0"][0]["full"] is True, got
 c["body"] = "\n\n已执行：`supabase/migrations/pr1985.sql`\r\n"   # blank lines around a real reply are fine
 assert list(mf.confirmations(d)) == ["0"]
 for body in ("已执行", "> 已执行：" + mf._field(item, "做什么"),
@@ -692,7 +705,7 @@ conclusion = dict(target="1984", kind="issue", state="open", superseded=False,
                   newest="1985", labels=dict(human="pending/human", done="Done", agent="pending/agent"),
                   records=[dict(rec, confirmations=found)])
 a = mf.conclude(conclusion)
-assert a["followups"] and accept in a["comment"] and "关闭" in a["comment"]
+assert a["followups"] and "请用户刷新确认，然后关闭 issue" in a["comment"] and "关闭" in a["comment"]
 assert a["fp"] == mf.conclude(copy.deepcopy(conclusion))["fp"]
 b = mf.conclude(dict(conclusion, records=[rec]))
 assert a["fp"] != b["fp"]
@@ -723,6 +736,51 @@ tick
 c=$(last_comment 397)
 chk "示例与真实回复同在：只带真实回复、提示无需重做" \
     "$(has "$c" 'issuecomment-931')/$(has "$c" 'issuecomment-930')/$(has "$c" '无需重做')" yes/no/yes
+
+echo "㊶ 待办排成表格时一个字不丢（GitHub#897）：竖线、反斜杠、链接、提到标签名、标签前的文字、续行、没写分隔符；真实 poll"
+fresh
+mkissue 400 "pending/PR" open
+body=$(cat <<'MD'
+Refs #400
+
+<!-- merge-followup:begin -->
+- 谁做：维护者 ｜ 做什么：跑 `x.sh get | jq -c '.a | .b'`，再看 [说明](https://example.com/a) ｜ 怎么触发：部署后
+- 谁做：维护者 ｜ 做什么：跑 `grep "a\|b" f`，核对正文里「怎么触发：」那一栏 ｜ 怎么触发：上一项之后
+- （可选）谁做：运维 | 做什么：开开关 | 怎么触发：灰度后
+  先看监控
+- 谁做：提出者 做什么：验收 怎么触发：上线后
+- **谁做：** 维护者 ｜ **做什么：** 关 issue ｜ **怎么触发：** 全部做完
+<!-- merge-followup:end -->
+MD
+)
+mkmerged 401 feature/issue-400 "$body" 2026-03-01T10:00:00Z ""
+mkmerged 402 feature/issue-400 "Refs #400"$'\n\n'"$LIST2" 2026-03-02T10:00:00Z ""
+tick
+c=$(last_comment 400)
+want=$(cat <<'MD'
+| 序号 | 谁做 | 做什么 | 怎么触发 |
+| --- | --- | --- | --- |
+| 1 | 维护者 | 人工验收登录页 | 部署后打开页面 |
+| 序号 | 谁做 | 做什么 | 怎么触发 |
+| --- | --- | --- | --- |
+| 1 | 维护者 | 跑 `x.sh get \| jq -c '.a \| .b'`，再看 [说明](https://example.com/a) | 部署后 |
+| 2 | 维护者 | 跑 `grep "a\\|b" f`，核对正文里「怎么触发：」那一栏 | 上一项之后 |
+| 3 | 运维 | （可选） 开开关 | 灰度后 先看监控 |
+| 4 | 提出者 | 验收 | 上线后 |
+| 5 | 维护者 | 关 issue | 全部做完 |
+MD
+)
+chk "两个 PR 各一张表（新合并的在前），每格内容完整" "$(table_of "$c")" "$want"
+chk "表格前有空行（否则 GitHub 不当表格）" "$(printf '%s\n' "$c" | grep -B1 '^| 序号' | grep -c '^$')" 2
+chk "只发一条评论" "$(comments_of 400)" 1
+fu=$(jq -c '[.merge_followup.prs["402", "401"] | {pr: "0", s, items, raw, body, merged_at}]' "$STATE")
+chk "给机器人的结果评论用同一张表" \
+    "$(table_of "$(jq -n --argjson fu "$fu" '{pr:"402", title:"t", base:"main", sha:"abc", conc:{followups:true, fu:$fu}, own_s:"list"}' \
+        | python3 -B "$REPO_DIR/scripts/merge_followup.py" notice | jq -r .body)")" "$want"
+tick
+chk "下一轮不重发" "$(comments_of 400)" 1
+chk "标记之间写成表格 → 写法不对（登记仍只认列表）" \
+    "$(mfp '<!-- merge-followup:begin -->\n| 谁做 | 做什么 | 怎么触发 |\n|---|---|---|\n| 维护者 | a | b |\n<!-- merge-followup:end -->\n')" bad
 
 report_counts "$pass" "$fail"
 echo "正式版：$pass 通过 / $fail 失败"

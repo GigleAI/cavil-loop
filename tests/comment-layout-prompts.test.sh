@@ -101,8 +101,8 @@ WARN_REJECT_ACTION_ONLY='没有要人处理的事'
 OK_REJECT='✅ 撒在不需要人确认的普通描述上'
 REVIEW_OMIT='只放要人采取行动或会影响人判断的事；没有就整节省掉'
 HR_FOLD='这张表是自审证据，整张放进折叠块'
-# GitHub#649：流程复杂就配图（四份「交人评论怎么写」第 12 条 + 通用复审模板评论版式那一段）
-DIAGRAM_HEAD='**流程复杂就配图**'
+# GitHub#649 / #897：能用图就用图，能用表格就用表格（四份「交人评论怎么写」第 12 条 + 通用复审模板评论版式那一段）
+DIAGRAM_HEAD='**能用图就用图，能用表格就用表格**'
 # GitHub#678：描述问题用白话、先讲具体例子（四份第 13 条 + 通用复审模板评论版式那一段之后）
 PLAIN_HEAD='**描述问题用白话，先讲一个具体例子**'
 # GitHub#859：测试证据只写摘要，不贴整份日志、不单独发日志评论 / 附件（四份第 7 条 + 通用复审模板评论版式那一段；
@@ -226,27 +226,30 @@ check_prompts() {
         if [ -z "$ref_hr" ]; then ref_hr="$t"; elif [ "$t" != "$ref_hr" ]; then echo "$name: 硬规则折叠要求和 issue-comment 不一致"; fi
     done
 
-    # 7. GitHub#649：流程复杂就配图——四份成品都有、逐字一致，worker 和本项目 review 增量都在第 12 条；
+    # 7. GitHub#649 / #897：能用图就用图，能用表格就用表格——四份成品都有、逐字一致，worker 和本项目 review 增量都在第 12 条；
     #    没有项目增量的复审模板评论版式里也有同一句；没配出图地址时的退路也在
     local ref_dia=""
     for name in "${ALL[@]}"; do
         f="$TMP/composed-$name.md"; [ -s "$f" ] || continue
         t=$(texts "$DIAGRAM_HEAD" "$f" | sort -u)
-        if [ -z "$t" ]; then echo "$name: 没有「流程复杂就配图」"; continue; fi
-        [ "$(wc -l <<<"$t")" -eq 1 ] || { echo "$name: 「流程复杂就配图」有不同写法"; continue; }
-        grep -qF -- "12. $DIAGRAM_HEAD" "$f" || echo "$name: 「流程复杂就配图」不在交人评论那段的第 12 条"
-        grep -qF '本项目没配出图地址时，用表格、mermaid 或分步编号列表' <<<"$t" || echo "$name: 「流程复杂就配图」没写没出图地址时怎么办"
+        if [ -z "$t" ]; then echo "$name: 没有「能用图就用图」"; continue; fi
+        [ "$(wc -l <<<"$t")" -eq 1 ] || { echo "$name: 「能用图就用图」有不同写法"; continue; }
+        grep -qF -- "12. $DIAGRAM_HEAD" "$f" || echo "$name: 「能用图就用图」不在交人评论那段的第 12 条"
+        grep -qF '本项目没配出图地址时，用表格、mermaid 或分步编号列表' <<<"$t" || echo "$name: 「能用图就用图」没写没出图地址时怎么办"
         grep -qF 'Markdown 表格' <<<"$t" && grep -qF 'mermaid 流程图 / 时序图' <<<"$t" && grep -qF '用发布命令出的图片' <<<"$t" \
-            || echo "$name: 「流程复杂就配图」没列全表格 / mermaid / 图片三种形式"
-        grep -qF '结论和例子仍要写在文字里' <<<"$t" || echo "$name: 「流程复杂就配图」没写图只辅助"
-        if [ -z "$ref_dia" ]; then ref_dia="$t"; elif [ "$t" != "$ref_dia" ]; then echo "$name: 「流程复杂就配图」和 ${ALL[0]} 不一致"; fi
+            || echo "$name: 「能用图就用图」没列全表格 / mermaid / 图片三种形式"
+        grep -qF '结论和例子仍要写在文字里' <<<"$t" || echo "$name: 「能用图就用图」没写图只辅助"
+        # GitHub#897：先图、再表格、最后文字；固定格式的地方例外（登记待办写成表格会被 daemon 判为写法不对）
+        [[ "$t" == *'前一种合适就不用后一种'*'① 图：'*'② Markdown 表格：'*'③ 文字：'* ]] || echo "$name: 没写「图 → 表格 → 文字」的先后顺序"
+        [[ "$t" == *'有固定格式的地方照原格式写'*'勾选框'*'登记合并后待办的列表'* ]] || echo "$name: 没写固定格式的例外"
+        if [ -z "$ref_dia" ]; then ref_dia="$t"; elif [ "$t" != "$ref_dia" ]; then echo "$name: 「能用图就用图」和 ${ALL[0]} 不一致"; fi
     done
     f="$TMP/composed-review-bare.md"
     if [ -s "$f" ]; then
         t=$(texts "$DIAGRAM_HEAD" "$f" | sort -u)
-        if [ -z "$t" ]; then echo "review（无项目增量）: 评论版式没有「流程复杂就配图」"
-        elif [ -n "$ref_dia" ] && [ "$t" != "$ref_dia" ]; then echo "review（无项目增量）: 「流程复杂就配图」和 worker 不一致"; fi
-        texts "$REVIEW_HEAD" "$f" | grep -qF -- "$DIAGRAM_HEAD" || echo "review（无项目增量）: 「流程复杂就配图」不在第 3 步评论版式那一段"
+        if [ -z "$t" ]; then echo "review（无项目增量）: 评论版式没有「能用图就用图」"
+        elif [ -n "$ref_dia" ] && [ "$t" != "$ref_dia" ]; then echo "review（无项目增量）: 「能用图就用图」和 worker 不一致"; fi
+        texts "$REVIEW_HEAD" "$f" | grep -qF -- "$DIAGRAM_HEAD" || echo "review（无项目增量）: 「能用图就用图」不在第 3 步评论版式那一段"
     fi
 
     # 8. GitHub#678：描述问题用白话——四份成品第 13 条逐字一致；三要素、例子、自查句都在；
