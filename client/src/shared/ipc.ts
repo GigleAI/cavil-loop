@@ -3,7 +3,7 @@
 
 import type { AppKind, AppState, BoardData, GroupBy, HandBackLabels, NotifyScope, ProjectChoices, ShortcutKeyResult, ShortcutKeySpec, TallyDef } from './types';
 import type { ViewPatch } from './viewSettings';
-import type { DetailResult, ItemDetail, MergeMethod, RepoAssignees, RepoOptions, WriteAction, WriteResult } from './actions';
+import type { DetailResult, ItemDetail, MergeMethod, RepoAssignees, RepoOptions, WebIssueRequest, WebIssueResult, WriteAction, WriteResult } from './actions';
 import type { ImageResult } from './images';
 import type { Handoff } from './handoff';
 import type { LabelPermission, LabelRole } from './labelSetup';
@@ -131,6 +131,8 @@ export interface CavilApi {
   abandonEdit(id: string): Promise<void>;
   resendAllEdits(): Promise<WriteResult>;
   abandonAllEdits(): Promise<void>;
+  /** GitHub#899: open GitHub's new-issue page filled with this, and fill in the boards once that page was submitted */
+  issueOnWeb(req: WebIssueRequest): Promise<WebIssueResult>;
   /** GitHub#229: create in the background (the dialog closes); refused at once when it cannot go out at all */
   startCreate(action: Extract<WriteAction, { kind: 'createIssue' }>): Promise<{ ok: boolean; error: string | null; job?: number }>;
   dismissCreate(id: number): Promise<void>;

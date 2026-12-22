@@ -1,0 +1,389 @@
+// GitHub#899: the repository a new issue starts on, the repository icon, and carrying a new issue on to
+// GitHub's own page. First the pure rules, then the controller against the fake GitHub over real HTTP
+// with the real back end and a real SQLite file — "submitting the page" is an issue put straight into the
+// fake's store with the body the opened address carried, so it is never mistaken for a write of the client.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { join } from 'node:path';
+import { Controller } from '../../src/app/controller';
+import { createController } from '../support/controller';
+import { Cache } from '../support/cache';
+import { FileStore } from '../support/credentials';
+import { HarnessBackend } from '../support/harness';
+import { startFakeGitHub, FakeGitHub } from '../fake-github/server';
+import { handleGraphql, type Store } from '../fake-github/writes';
+import { FAKE_TOKEN, FIXTURE_NOW, tempDir, trustedList } from './helpers';
+import { waitUntil } from '../support/wait';
+import { defaultRepo } from '../../src/data/groupPreset';
+import { REPO_ICON_COLORS, repoColor, repoLetters } from '../../src/shared/repoIcon';
+import { WEB_DRAFT_MAX, WEB_DRAFT_MS, WEB_URL_MAX, issueOfToken, markerOf, newIssueOnWeb, normalizeRepoName, normalizeWebDrafts, projectParam, webDraftOver, type WebDraft } from '../../src/shared/webIssue';
+import type { Item } from '../../src/shared/types';
+import type { WebIssueRequest } from '../../src/shared/actions';
+
+const T1 = '1'.repeat(32);
+const T2 = '2'.repeat(32);
+
+describe('the repository a new issue starts on', () => {
+  const repos = ['a/one', 'b/Two', 'c/three'];
+  const item = (repo: string, n: number) => ({ key: `${repo}#${n}`, repo, number: n }) as Item;
+  it('group of a repository > its section > the last one > most items > the first', () => {
+    const items = [item('c/three', 1)];
+    expect(defaultRepo({ by: 'repo', repo: 'a/one' }, items, repos, { section: 'c/three', last: 'b/two' })).toBe('a/one');
+    expect(defaultRepo({ by: 'none' }, items, repos, { section: 'A/One', last: 'b/two' })).toBe('a/one');
+    expect(defaultRepo({ by: 'none' }, items, repos, { last: 'B/TWO' })).toBe('b/Two');
+    expect(defaultRepo({ by: 'none' }, items, repos)).toBe('c/three');
+    expect(defaultRepo({ by: 'none' }, [], repos)).toBe('a/one');
+  });
+  it('a last one no longer offered is passed over', () => {
+    expect(defaultRepo({ by: 'none' }, [item('c/three', 1)], repos, { last: 'gone/repo' })).toBe('c/three');
+    expect(defaultRepo({ by: 'none' }, [], [], { last: 'b/two' })).toBe('');
+  });
+  it('what was saved is read back only as owner/name', () => {
+    expect(normalizeRepoName('o/r')).toBe('o/r');
+    for (const bad of [null, 1, '', 'x', 'a/b/c', 'a b/c', {}]) expect(normalizeRepoName(bad)).toBeNull();
+  });
+});
+
+describe('the repository icon', () => {
+  it('letters', () => {
+    expect(repoLetters('GigleAI/cavil-loop')).toBe('CL');
+    expect(repoLetters('GigleAI/GigleTutor-Web')).toBe('GT');
+    expect(repoLetters('o/web')).toBe('WE');
+    expect(repoLetters('o/.github')).toBe('GI');
+    expect(repoLetters('o/a_b.c')).toBe('AB');
+    expect(repoLetters('o/x')).toBe('X');
+  });
+  it('one colour per repository whatever the case, white letters readable on every colour', () => {
+    expect(repoColor('GigleAI/Cavil-Loop')).toBe(repoColor('gigleai/cavil-loop'));
+    expect(new Set(['a/a', 'a/b', 'a/c', 'a/d'].map(repoColor)).size).toBe(4);
+    for (const c of REPO_ICON_COLORS) {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+      expect(1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05), c).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe("the address of GitHub's new-issue page", () => {
+  const base = { repo: 'o/r', title: '标题 & x', body: '正文\n第二行', labels: ['bug', 'a b'], milestone: 'v1, 二期', projects: ['Org/3', 'me/4'] };
+  const params = (u: string) => new URL(u).searchParams;
+  it('everything typed and picked, the hidden line last', () => {
+    const r = newIssueOnWeb('https://github.com', base, T1)!;
+    expect(r.long).toBe(false);
+    expect(r.url.startsWith('https://github.com/o/r/issues/new?')).toBe(true);
+    const q = params(r.url);
+    expect([...q.keys()]).toEqual(['title', 'body', 'labels', 'milestone', 'projects']);
+    expect(q.get('title')).toBe('标题 & x');
+    expect(q.get('body')).toBe(`正文\n第二行\n\n${markerOf(T1)}`);
+    expect(q.get('labels')).toBe('bug,a b');
+    expect(q.get('milestone')).toBe('v1, 二期');
+    expect(q.get('projects')).toBe('Org/3,me/4');
+  });
+  it('nothing picked: only the hidden line', () => {
+    const r = newIssueOnWeb('https://github.com', { repo: 'o/r', title: '', body: '', labels: [], milestone: null, projects: [] }, T1)!;
+    expect([...params(r.url).entries()]).toEqual([['body', markerOf(T1)]]);
+  });
+  it('the body goes along up to the very limit; one byte more and only the hidden line does', () => {
+    const at = (n: number) => newIssueOnWeb('https://github.com', { ...base, body: 'x'.repeat(n) }, T1)!;
+    const room = WEB_URL_MAX - at(1).url.length + 1;
+    expect(at(room).url.length).toBe(WEB_URL_MAX);
+    expect(at(room).long).toBe(false);
+    const over = at(room + 1);
+    expect(over.long).toBe(true);
+    expect(params(over.url).get('body')).toBe(markerOf(T1));
+    expect(params(over.url).get('milestone')).toBe('v1, 二期');
+    expect(newIssueOnWeb('https://github.com', { ...base, title: 'x'.repeat(WEB_URL_MAX) }, T1)).toBeNull();
+  });
+  it('a Project by its page', () => {
+    expect(projectParam('https://github.com/orgs/GigleAI/projects/11')).toBe('GigleAI/11');
+    expect(projectParam('https://github.com/users/me/projects/2/views/1')).toBe('me/2');
+    expect(projectParam('https://github.com/o/r')).toBeNull();
+  });
+});
+
+describe('the records of opened pages', () => {
+  const d: WebDraft = { token: T1, repo: 'o/r', openedAt: 1000, account: 'me', boards: [{ projectKey: 'p', iterationId: 'i', status: null }] };
+  it('read back whole or dropped', () => {
+    expect(normalizeWebDrafts([d, { ...d, token: T2, found: { number: 3, nodeId: 'N', title: 't' }, boards: [{ projectKey: 'p', iterationId: null, status: 's', added: true }] }])).toHaveLength(2);
+    for (const bad of [null, 'x', { ...d, token: 'x' }, { ...d, repo: 'x' }, { ...d, openedAt: '1' }, { ...d, account: null }, { ...d, boards: [{ projectKey: 'p' }] }, { ...d, boards: null }, { ...d, found: { number: 1 } }, { ...d, found: null }])
+      expect(normalizeWebDrafts([bad, { ...d, token: T2 }]).map((x) => x.token), JSON.stringify(bad)).toEqual([T2]);
+    expect(normalizeWebDrafts('x')).toEqual([]);
+  });
+  it('waited for 24 hours, a clock set back included', () => {
+    expect(webDraftOver(d, 1000 + WEB_DRAFT_MS - 1)).toBe(false);
+    expect(webDraftOver(d, 1000 + WEB_DRAFT_MS)).toBe(true);
+    expect(webDraftOver(d, 1000 - WEB_DRAFT_MS - 1)).toBe(true);
+  });
+  it('the issue is the one holding the token — the earliest of several, never a PR, never by title', () => {
+    const i = (number: number, body: string | null, extra = {}) => ({ number, node_id: `N${number}`, title: 'same', body, created_at: '2026-01-01T00:00:00Z', ...extra });
+    expect(issueOfToken([i(1, 'same'), i(2, null), i(3, markerOf(T2))], T1)).toBeNull();
+    expect(issueOfToken([i(9, `a ${markerOf(T1)}`), i(7, `edited\n${markerOf(T1)}\nmore`), i(5, markerOf(T1), { pull_request: {} })], T1)?.number).toBe(7);
+  });
+});
+
+// ---- the controller ----------------------------------------------------------------
+
+const PROJECT_URL = 'https://github.com/orgs/GigleAI/projects/11';
+const PROJECT_KEY = 'project:org/gigleai/11';
+const PROJECT_NODE = 'PVT_fixture_435fd6e043de';
+const REPO = 'GigleAI/cavil-loop';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 30_000 });
+
+let fake: FakeGitHub;
+let dir: string;
+let caches: Cache[] = [];
+let controllers: Controller[] = [];
+let backends: HarnessBackend[] = [];
+const clock = { t: FIXTURE_NOW };
+let openFails = false;
+
+async function open(first = true): Promise<Controller> {
+  const cache = new Cache(join(dir, 'cache.sqlite'));
+  caches.push(cache);
+  if (first) cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
+  const credentials = new FileStore(join(dir, 'cred'));
+  if (first) await credentials.set(FAKE_TOKEN);
+  const endpoints = { api: fake.api, web: fake.web };
+  const harness = new HarnessBackend({ db: join(dir, 'cache.sqlite'), endpoints, credentials, now: () => clock.t, sleep: async () => {} });
+  backends.push(harness);
+  const call = harness.call.bind(harness);
+  harness.call = (async (m: string, a?: Record<string, unknown>) => {
+    if (m !== 'openExternal') return call(m, a);
+    if (openFails) throw new Error('no browser');
+    opened.push(String(a?.url));
+    return null;
+  }) as typeof harness.call;
+  const c = await createController({ backend: harness, endpoints, now: () => clock.t, defaultClientId: '', followUpSyncMs: 60_000 });
+  controllers.push(c);
+  if (first) {
+    c.addSource(PROJECT_URL);
+    c.addSource(REPO);
+  }
+  await c.start();
+  await c.syncNow();
+  expect(c.getState().phase).toBe('ready');
+  return c;
+}
+async function restart(): Promise<Controller> {
+  for (const c of controllers) c.stopTimer();
+  await Promise.all(backends.map((b) => b.close()));
+  for (const c of caches) c.close();
+  [controllers, backends, caches] = [[], [], []];
+  return open(false);
+}
+let opened: string[] = [];
+
+const store = (): Store => ({ projects: fake.state.projects, repos: fake.state.repos, w: fake.state.w });
+const field = (name: string) => fake.state.projects.get('org/gigleai/11')![0].fields.nodes.find((f: any) => f.name === name) as any;
+const boardNode = (n: number) =>
+  fake.state.projects
+    .get('org/gigleai/11')!
+    .flatMap((p) => p.items.nodes)
+    .find((x: any) => x.content?.repository?.nameWithOwner?.toLowerCase() === 'gigleai/cavil-loop' && x.content.number === n) as any;
+const iterationOn = (n: number): string | null => boardNode(n)?.fieldValues.nodes.find((v: any) => v.field?.id === field('Iteration').id)?.iterationId ?? null;
+const statusOn = (n: number): string | null => boardNode(n)?.fieldValues.nodes.find((v: any) => v.field?.id === field('Status').id)?.name ?? null;
+const iterations = (): { id: string }[] => field('Iteration').configuration.iterations;
+const looks = () => fake.log.filter((e) => e.method === 'GET' && e.path.includes('sort=created') && e.path.includes('per_page=100')).length;
+const writes = (op: string) => fake.writes().filter((w) => w.operation === op).length;
+const created = () => fake.writes().filter((w) => w.method === 'POST' && /\/issues$/.test(w.path)).length;
+
+/** A person submitted a page on GitHub: a new issue there, outside the client. `join`: GitHub's page put it on the board. */
+function submit(body: string, opts: { title?: string; join?: boolean; iteration?: string } = {}): number {
+  const list = fake.state.repos.get('gigleai/cavil-loop')!;
+  const number = Math.max(...list.map((r: any) => r.number), 900) + 1;
+  const at = new Date(clock.t).toISOString();
+  list.push({ number, node_id: `I_web_${number}`, title: opts.title ?? '带图', body, state: 'open', html_url: `https://github.com/${REPO}/issues/${number}`, updated_at: at, created_at: at, user: { login: 'user-3' }, labels: [], assignees: [], milestone: null } as any);
+  if (opts.join) expect((handleGraphql(store(), 'CavilAddProjectItem', { projectId: PROJECT_NODE, contentId: `I_web_${number}` }) as any).errors).toBeUndefined();
+  if (opts.iteration) expect((handleGraphql(store(), 'CavilSetIteration', { projectId: PROJECT_NODE, itemId: boardNode(number).id, fieldId: field('Iteration').id, iterationId: opts.iteration }) as any).errors).toBeUndefined();
+  return number;
+}
+const bodyOf = (url: string) => new URL(url).searchParams.get('body')!;
+const request = (over: Partial<WebIssueRequest> = {}): WebIssueRequest => ({ repo: REPO, title: '带图', body: '看图', labels: ['bug'], milestone: null, projects: [{ projectKey: PROJECT_KEY, iterationId: iterations()[0].id, status: null }], ...over });
+/** the window comes to the front, and that look is over (a second round shows nothing more is on its way) */
+async function look(c: Controller) {
+  const before = looks();
+  c.onDesktopEvent({ kind: 'active' });
+  await waitUntil(() => looks() > before && !(c as any).webDraftsBusy, 'looked');
+}
+const saved = () => new Cache(join(dir, 'cache.sqlite'));
+const pending = (): WebDraft[] => {
+  const s = saved();
+  try {
+    return normalizeWebDrafts(s.getSetting('webIssueDrafts', []));
+  } finally {
+    s.close();
+  }
+};
+
+beforeEach(async () => {
+  fake = await startFakeGitHub();
+  dir = tempDir();
+  clock.t = FIXTURE_NOW;
+  opened = [];
+  openFails = false;
+});
+afterEach(async () => {
+  for (const c of controllers) c.stopTimer();
+  await Promise.all(backends.map((b) => b.close()));
+  for (const c of caches) c.close();
+  [controllers, backends, caches] = [[], [], []];
+  await fake.close();
+});
+
+describe('the last repository', () => {
+  it('kept once GitHub made the issue — not by a refused or an unanswered one — and across a restart', async () => {
+    const c = await open();
+    expect(c.getState().lastIssueRepo).toBeNull();
+    const make = async (repo: string, title: string) => {
+      expect((await c.startCreate({ kind: 'createIssue', repo, title, body: '', labels: [], projects: [] })).ok).toBe(true);
+    };
+    await make('nobody/none', 'refused');
+    await waitUntil(() => c.getState().creates.some((j) => j.status === 'failed' || j.status === 'unknown'), 'refused');
+    expect(c.getState().lastIssueRepo).toBeNull();
+    await make(REPO, 'made');
+    await waitUntil(() => c.getState().focus !== null, 'created');
+    expect(c.getState().lastIssueRepo).toBe(REPO);
+    expect((await restart()).getState().lastIssueRepo).toBe(REPO);
+  });
+});
+
+describe("carried on to GitHub's page", () => {
+  it('opens the page and creates nothing; once submitted, joins the board and sets the iteration, once', async () => {
+    const c = await open();
+    expect(await c.issueOnWeb(request())).toEqual({ ok: true, long: false });
+    expect(opened).toHaveLength(1);
+    const q = new URL(opened[0]).searchParams;
+    expect(q.get('projects')).toBe('GigleAI/11');
+    expect(q.get('labels')).toBe('bug');
+    expect(created()).toBe(0);
+    await look(c); // not submitted yet
+    expect(pending()).toHaveLength(1);
+    const twin = submit('看图', { join: true }); // same title, no hidden line
+    const n = submit(bodyOf(opened[0]));
+    await look(c);
+    expect(iterationOn(n)).toBe(iterations()[0].id);
+    expect(iterationOn(twin)).toBeNull();
+    expect([writes('CavilAddProjectItem'), writes('CavilSetIteration'), created()]).toEqual([1, 1, 0]);
+    expect(pending()).toEqual([]);
+    expect(c.getState().creates).toEqual([]);
+    expect(c.getState().lastIssueRepo).toBe(REPO);
+    // settled: nothing is looked for any more, and what a person clears stays cleared
+    const after = looks();
+    c.onDesktopEvent({ kind: 'active' });
+    await c.syncNow();
+    expect(looks()).toBe(after);
+    expect(writes('CavilSetIteration')).toBe(1);
+  });
+
+  it('GitHub put it on the board already: only the empty fields are set; an iteration picked there stays', async () => {
+    const c = await open();
+    const [mine, other] = iterations();
+    await c.issueOnWeb(request({ projects: [{ projectKey: PROJECT_KEY, iterationId: mine.id, status: 'In progress' }] }));
+    const n = submit(bodyOf(opened[0]), { join: true, iteration: other.id });
+    await look(c);
+    expect(iterationOn(n)).toBe(other.id);
+    expect(statusOn(n)).toBe('In progress');
+    expect([writes('CavilAddProjectItem'), writes('CavilSetIteration'), writes('CavilSetStatus')]).toEqual([0, 0, 1]);
+    expect(pending()).toEqual([]);
+  });
+
+  it('the list cannot be read: not "nothing submitted" — filled in by the next look, after a restart too', async () => {
+    let c = await open();
+    await c.issueOnWeb(request());
+    const n = submit(bodyOf(opened[0]));
+    fake.state.failRepoPage.set('gigleai/cavil-loop', 1);
+    await look(c);
+    expect(iterationOn(n)).toBeNull();
+    expect(pending()).toHaveLength(1);
+    fake.state.failRepoPage.clear();
+    c = await restart();
+    await waitUntil(() => iterationOn(n) !== null, 'filled after the restart');
+    expect(iterationOn(n)).toBe(iterations()[0].id);
+    expect(writes('CavilSetIteration')).toBe(1);
+  });
+
+  it('where it is on the board cannot be read: nothing is written blind; the next look goes on from there', async () => {
+    const c = await open();
+    await c.issueOnWeb(request());
+    const n = submit(bodyOf(opened[0]), { join: true });
+    fake.state.w.failCreatedBoards = 2;
+    await look(c);
+    expect(pending()[0].found?.number).toBe(n);
+    expect([writes('CavilAddProjectItem'), writes('CavilSetIteration')]).toEqual([0, 0]);
+    // the hidden line taken out of the body meanwhile: the issue is known by now
+    fake.state.repos.get('gigleai/cavil-loop')!.find((r: any) => r.number === n)!.body = 'edited';
+    c.onDesktopEvent({ kind: 'active' });
+    await waitUntil(() => pending().length === 0, 'settled');
+    expect(iterationOn(n)).toBe(iterations()[0].id);
+  });
+
+  it('GitHub refuses the board: the "created, but" notice with its retry — and the retry finishes it', async () => {
+    const c = await open();
+    await c.issueOnWeb(request());
+    const n = submit(bodyOf(opened[0]));
+    fake.state.w.readOnlyProjects.add('org/gigleai/11');
+    await look(c);
+    const job = c.getState().creates[0];
+    expect(job).toMatchObject({ status: 'partial', number: n, boards: [{ projectKey: PROJECT_KEY, state: 'missing', iterationId: iterations()[0].id }] });
+    expect(pending()).toEqual([]);
+    expect(boardNode(n)).toBeUndefined();
+    fake.state.w.readOnlyProjects.clear();
+    expect((await c.retryCreateProjects(job.id)).ok).toBe(true);
+    expect(iterationOn(n)).toBe(iterations()[0].id);
+    expect(c.getState().creates).toEqual([]);
+  });
+
+  it('a board no longer among the sources is left alone', async () => {
+    const c = await open();
+    await c.issueOnWeb(request());
+    c.removeSource(PROJECT_KEY);
+    const n = submit(bodyOf(opened[0]), { join: true });
+    await look(c);
+    expect(iterationOn(n)).toBeNull();
+    expect(pending()).toEqual([]);
+    expect(c.getState().lastIssueRepo).toBe(REPO); // it was found
+  });
+
+  it('24 hours without a submit: no longer looked for', async () => {
+    const c = await open();
+    await c.issueOnWeb(request());
+    clock.t += WEB_DRAFT_MS - 60_000;
+    await look(c); // still looked for
+    clock.t += 60_000;
+    const n = submit(bodyOf(opened[0]));
+    const before = looks();
+    c.onDesktopEvent({ kind: 'active' });
+    await waitUntil(() => pending().length === 0, 'given up');
+    expect(looks()).toBe(before);
+    expect(iterationOn(n)).toBeNull();
+  });
+
+  it('the browser did not open: said, and nothing is waited for', async () => {
+    const c = await open();
+    openFails = true;
+    expect(await c.issueOnWeb(request())).toEqual({ ok: false, error: 'no browser' });
+    await waitUntil(() => pending().length === 0, 'the record is gone');
+    openFails = false;
+    expect((await c.issueOnWeb(request())).ok).toBe(true);
+    expect(pending()).toHaveLength(1);
+  });
+
+  it('a board this account may not change is not in the address; signing out forgets the pages', async () => {
+    fake.state.w.readOnlyProjects.add('org/gigleai/11');
+    const c = await open();
+    await c.issueOnWeb(request());
+    expect(new URL(opened[0]).searchParams.has('projects')).toBe(false);
+    expect(pending()).toMatchObject([{ boards: [] }]);
+    await c.logout();
+    await waitUntil(() => pending().length === 0, 'forgotten');
+  });
+
+  it(`at most ${WEB_DRAFT_MAX} pages are waited for: the oldest goes`, async () => {
+    const c = await open();
+    for (let i = 0; i <= WEB_DRAFT_MAX; i++) await c.issueOnWeb(request({ title: `t${i}` }));
+    await waitUntil(() => pending().length === WEB_DRAFT_MAX, 'stored');
+    const tokens = pending().map((d) => markerOf(d.token));
+    expect(tokens).not.toContain(bodyOf(opened[0]).split('\n').at(-1));
+    expect(tokens).toContain(bodyOf(opened[WEB_DRAFT_MAX]).split('\n').at(-1));
+  });
+});

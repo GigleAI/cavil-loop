@@ -1188,7 +1188,7 @@ export function TableView({
                 <Verbatim from="github">{r.item.title}</Verbatim>
               </a>{' '}
               {/* under a repository heading the repository is already said (GitHub#275) */}
-              <ItemRef className="muted small" repo={rowRefRepo(r.item, repo)} number={r.item.number} testid="row-ref" />
+              <ItemRef className="muted small" repo={rowRefRepo(r.item, repo)} number={r.item.number} testid="row-ref" icon />
               {r.carried && (
                 <span className="carried-tag" data-testid="carried-tag">
                   {t('随 PR 显示')}

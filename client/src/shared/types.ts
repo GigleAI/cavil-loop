@@ -897,6 +897,8 @@ export interface AppState {
   theme: Theme;
   /** the repository order set by dragging (GitHub#304; lower-cased `owner/name`, kept on this machine); empty = alphabetical */
   repoOrder: string[];
+  /** GitHub#899: the repository of the last issue made from here (`owner/name`, kept on this machine); null = none yet */
+  lastIssueRepo: string | null;
   /** who a new issue is handed to, as last chosen in the new-issue dialog (GitHub#245; kept on this machine) */
   newIssueHandoff: Handoff;
   /** open items carrying the "waiting for a human" label (`handBack.human`) in every source read completely so far (not shown since GitHub#251) */

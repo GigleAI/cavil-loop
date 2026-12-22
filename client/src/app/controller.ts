@@ -8,7 +8,7 @@
 
 import { APP_KINDS, CAPABILITY_KEYS, DEFAULT_HAND_BACK, type AppKind, type Capabilities, type AppState, type BoardData, type CreateBoard, type CreateJob, type CreateWatch, type HandBackLabels, type Item, type ShortcutKeyResult, type ShortcutKeySpec, type ProjectChoices, type ProjectMeta, type SourceConfig, type SourceSnapshot, type SourceStatus, type SourceTimes, type SyncManual, type SyncStall, type SyncStep, type TallyDef, type ViewSettings } from '../shared/types';
 import { normalizeTallies, TALLIES_SETTING } from '../shared/tallies';
-import { ISSUE_CLOSE_REASONS, type DetailResult, type ItemDetail, type RepoAssignees, type RepoOptions, type WriteAction, type WriteResult } from '../shared/actions';
+import { ISSUE_CLOSE_REASONS, type DetailResult, type ItemDetail, type RepoAssignees, type RepoOptions, type WebIssueRequest, type WebIssueResult, type WriteAction, type WriteResult } from '../shared/actions';
 import { isValidView, normalizeView, type ViewPatch } from '../shared/viewSettings';
 import { normalizeMergePrefs, rememberMergeMethod } from '../shared/mergePrefs';
 import { DEFAULT_THEME_SETTING, THEME_SETTING, normalizeThemeSetting, resolveTheme, windowScheme, type SystemScheme, type ThemeSetting } from '../shared/theme';
@@ -20,6 +20,7 @@ import { handOffCommentFor, normalizeHandoff, type Handoff } from '../shared/han
 import { pickHandoffTicks } from '../data/handoffTicks';
 import { LABEL_EXISTS_CODE, labelJobOutcome, labelSpecs, permissionOf, pressBlocked, type LabelAttempt, type LabelJob, type LabelPermission, type LabelRole } from '../shared/labelSetup';
 import { importView, pickView } from '../shared/viewImport';
+import { WEB_DRAFT_MAX, WEB_DRAFT_SKEW_MS, issueOfToken, newIssueOnWeb, normalizeRepoName, normalizeWebDrafts, projectParam, webDraftOver, type ListedIssue, type WebDraft, type WebDraftBoard } from '../shared/webIssue';
 import { itemKey, parseSource, sourceLabel } from '../shared/sources';
 import { listedNow, moveTab, newestCopy, normalizeTabs, summarize, tabCheckDue, type StoredTab, type TabInfo, type TabSummary } from '../shared/tabs';
 import { countRepos, type BoardRepoCount } from '../data/newIssueBoards';
@@ -358,6 +359,12 @@ const DONE_DAYS = 'doneDays';
 const INBOX_OPENED = 'inboxOpened';
 const REPO_ORDER = 'repoOrder';
 const NEW_ISSUE_HANDOFF = 'newIssueHandoff';
+/** GitHub#899: the repository of the last issue made from here */
+const LAST_ISSUE_REPO = 'lastIssueRepo';
+/** GitHub#899: new-issue pages opened on GitHub and not settled yet (shared/webIssue.ts) */
+const WEB_DRAFTS = 'webIssueDrafts';
+/** GitHub#899: pages of a repository's newest issues one look goes through at most (100 each) */
+const WEB_DRAFT_PAGES = 10;
 /** GitHub#397: the open detail tabs (order, what each last showed) */
 const TABS = 'tabs';
 /** how many re-read items no source carries are kept for opening in a tab */
@@ -652,6 +659,9 @@ export class Controller {
   private editTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
   /** GitHub#258: the waits of the watched boards of new issues */
   private watchTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** GitHub#899: see WEB_DRAFTS */
+  private webDrafts: WebDraft[] = [];
+  private webDraftsBusy = false;
   /** details read in this run, newest last (re-opening shows the last one while the new read is on its way) */
   private detailCache = new Map<string, { detail: ItemDetail; read: number }>();
   /** every detail read takes the next number when it starts: a read that lands after a later-started one of its item is not kept */
@@ -805,6 +815,7 @@ export class Controller {
       uiTheme,
       theme,
       repoOrder: normalizeRepoOrder(this.cache.getSetting<unknown>(REPO_ORDER, null)),
+      lastIssueRepo: normalizeRepoName(this.cache.getSetting<unknown>(LAST_ISSUE_REPO, null)),
       newIssueHandoff: normalizeHandoff(this.cache.getSetting<unknown>(NEW_ISSUE_HANDOFF, 'none')),
       pendingCount: 0,
       unreadCount: 0,
@@ -827,6 +838,7 @@ export class Controller {
       renameWatches: [],
     };
     this.inboxOpened = normalizeInboxOpened(this.cache.getSetting<unknown>(INBOX_OPENED, null));
+    this.webDrafts = normalizeWebDrafts(this.cache.getSetting<unknown>(WEB_DRAFTS, null));
     for (const s of init.snapshots) {
       if (s.sourceKey === EDITS_KEY) this.loadEdits(s);
       else if (s.sourceKey === OPS_KEY) this.loadOps(s);
@@ -1306,6 +1318,8 @@ export class Controller {
       this.inboxOpened = {};
       this.cache.setSetting(INBOX_OPENED, {});
     }
+    // GitHub#899: pages opened as that account are not looked for as another
+    if (this.webDrafts.length) this.storeWebDrafts([]);
     this.unread.clear();
     this.state = { ...this.state, pendingCount: 0, unreadCount: 0, inboxThreads: [], inboxRead: false, sync: { ...this.state.sync, sources: [], dataFrom: null } };
     // what was queued for the shell belonged to that account: none of it goes out any more, and the
@@ -2011,6 +2025,8 @@ export class Controller {
         this.markRead();
         // GitHub#522: the detail in front is looked at again now that the window is
         if (this.shownItem) this.itemSeen(this.shownItem);
+        // GitHub#899: back from the browser: the issue may have been submitted there just now
+        void this.webDraftTick();
       }
       return;
     }
@@ -2943,6 +2959,8 @@ export class Controller {
       this.catchUpChecks(session);
       // GitHub#489: and what a reply's / an edit's
       this.catchUpSends(session);
+      // GitHub#899: and look for issues submitted on GitHub's own page
+      void this.webDraftTick();
     }
     if (round.authFailed) {
       // A GitHub App token can be refreshed once before the credential is declared dead —
@@ -4932,6 +4950,7 @@ export class Controller {
     if (r.ok && r.createdKey) {
       // GitHub#245: a hand-over picked by hand in the dialog is remembered once the issue exists — never a fallback, never a failed create
       if (action.handoffPicked === true && action.handoff) this.setNewIssueHandoff(action.handoff);
+      this.rememberIssueRepo(action.repo);
       const number = Number(r.createdKey.split('#')[1]);
       // GitHub#258: boards left unticked that may take it in by themselves
       const watch = nodeId ? this.watchEntries(action, epochs) : [];
@@ -5384,6 +5403,220 @@ export class Controller {
     return stillMissing.length ? { ok: false, error, warning } : { ok: true, error: null, warning };
   }
 
+
+  // ---- GitHub#899: a new issue carried on to GitHub's own page --------------------
+  //
+  // shared/webIssue.ts holds the rules (the address, the hidden token, which issue is the one). Nothing is
+  // created here: this part opens the page, keeps a record of it, looks for the token in the repository's
+  // new issues, and then fills in what the ticked boards still leave empty (data/autoJoin.ts judges a value).
+
+  private rememberIssueRepo(repo: string): void {
+    if (repo === this.state.lastIssueRepo || !normalizeRepoName(repo)) return;
+    this.cache.setSetting(LAST_ISSUE_REPO, repo);
+    this.set({ lastIssueRepo: repo });
+  }
+
+  private storeWebDrafts(list: WebDraft[]): void {
+    this.webDrafts = list;
+    this.cache.setSetting(WEB_DRAFTS, list);
+  }
+
+  /** The record as it is now, changed by `f` (null = settled). One dropped meanwhile stays dropped. */
+  private patchWebDraft(token: string, f: (d: WebDraft) => WebDraft | null): void {
+    if (!this.webDrafts.some((d) => d.token === token)) return;
+    this.storeWebDrafts(this.webDrafts.flatMap((d) => (d.token === token ? (f(d) ?? []) : [d])));
+  }
+
+  async issueOnWeb(req: WebIssueRequest): Promise<WebIssueResult> {
+    if (!this.signedIn || this.state.phase !== 'ready') return { ok: false, error: t('还没有登录') };
+    if (!normalizeRepoName(req.repo)) return { ok: false, error: t('请选择仓库') };
+    const session = this.session;
+    const known = this.allProjects();
+    const boards: WebDraftBoard[] = [];
+    const params: string[] = [];
+    for (const want of req.projects) {
+      const p = known.find((x) => x.key === want.projectKey);
+      // a board this account may not change: GitHub answers the whole page with 404
+      if (!p?.viewerCanUpdate) continue;
+      boards.push({ projectKey: p.key, iterationId: want.iterationId, status: want.status });
+      const param = projectParam(p.url);
+      if (param) params.push(param);
+    }
+    // not randomUUID: the oldest WebKit the app runs on has none
+    const token = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const page = newIssueOnWeb('https://github.com', { repo: req.repo, title: req.title, body: req.body, labels: req.labels, milestone: req.milestone, projects: params }, token);
+    if (!page) return { ok: false, error: t('标题或标签太长，GitHub 的网页地址装不下') };
+    // kept before the page opens: a client closed right after still knows it
+    this.storeWebDrafts([...this.webDrafts, { token, repo: req.repo, openedAt: this.now(), account: this.state.viewer ?? '', boards }].slice(-WEB_DRAFT_MAX));
+    await this.cache.flushed();
+    try {
+      await this.backend.call('openExternal', { url: page.url });
+    } catch (e) {
+      if (session === this.session) this.patchWebDraft(token, () => null);
+      return { ok: false, error: (e as Error)?.message ?? String(e) };
+    }
+    return { ok: true, long: page.long };
+  }
+
+  /** One look for every page still open: after a sync round, and when the window comes to the front. */
+  private async webDraftTick(): Promise<void> {
+    if (this.webDraftsBusy || !this.webDrafts.length) return;
+    this.webDraftsBusy = true;
+    try {
+      await this.webDraftLook(this.session);
+    } catch (e) {
+      // not known: every record stays for the next look
+      this.noteAuthFailure(e);
+    } finally {
+      this.webDraftsBusy = false;
+    }
+  }
+
+  private async webDraftLook(session: number): Promise<void> {
+    for (const d of this.webDrafts) {
+      const other = d.account !== '' && this.state.viewer !== null && d.account.toLowerCase() !== this.state.viewer.toLowerCase();
+      if (!other && !webDraftOver(d, this.now())) continue;
+      // found, but a board could not be settled in all that time: said, not dropped silently
+      if (!other && d.found) this.webDraftProblems(d, d.boards.map((b) => ({ b, state: 'fieldsFailed' as const, why: t('一直没能读到或写上它在这个看板上的值') })));
+      this.patchWebDraft(d.token, () => null);
+    }
+    if (!this.webDrafts.length) return;
+    const c = await this.clientForCall(false);
+    if ('error' in c || c.session !== session || session !== this.session) return;
+    const repos = new Map<string, WebDraft[]>();
+    for (const d of this.webDrafts) if (!d.found) repos.set(d.repo.toLowerCase(), [...(repos.get(d.repo.toLowerCase()) ?? []), d]);
+    for (const drafts of repos.values()) {
+      const since = Math.min(...drafts.map((d) => d.openedAt)) - WEB_DRAFT_SKEW_MS;
+      const [owner, name] = drafts[0].repo.split('/');
+      let list: ListedIssue[];
+      try {
+        // newest first, page by page until one older than the page's opening
+        list = await c.client.restList<ListedIssue>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues?state=all&sort=created&direction=desc&per_page=100`, async (page, n) =>
+          n >= WEB_DRAFT_PAGES || page.some((i) => Date.parse(i.created_at) < since) ? 'stop' : undefined,
+        );
+      } catch (e) {
+        // this repository could not be read: not "nothing submitted" — looked at again next time
+        this.noteAuthFailure(e);
+        continue;
+      }
+      if (session !== this.session) return;
+      for (const d of drafts) {
+        const hit = issueOfToken(list, d.token);
+        if (!hit) continue;
+        this.patchWebDraft(d.token, (x) => ({ ...x, found: { number: hit.number, nodeId: hit.node_id, title: hit.title } }));
+        this.rememberIssueRepo(d.repo);
+      }
+    }
+    for (const d of this.webDrafts.filter((x) => x.found)) {
+      if (session !== this.session) return;
+      await this.webDraftFill(d.token, session);
+    }
+  }
+
+  /**
+   * The issue is there: put it on the ticked boards it is not on, then set what is still empty there. Each value is
+   * judged on a read made just before its write; a value somebody chose on the page stays.
+   * What cannot be told yet (a read that failed or was cut short, offline) keeps its board in the record.
+   */
+  private async webDraftFill(token: string, session: number): Promise<void> {
+    const now = () => (session === this.session ? this.webDrafts.find((d) => d.token === token) : undefined);
+    const setBoard = (key: string, f: (b: WebDraftBoard) => WebDraftBoard | null) =>
+      this.patchWebDraft(token, (d) => ({ ...d, boards: d.boards.flatMap((b) => (b.projectKey === key ? (f(b) ?? []) : [b])) }));
+    // twice: a board joined in the first pass has its fields set in the second
+    for (let pass = 0; pass < 2; pass++) {
+      for (const key of (now()?.boards ?? []).map((b) => b.projectKey)) {
+        // its source was removed meanwhile: nothing is changed there any more
+        if (!this.state.sources.some((s) => s.key === key)) {
+          setBoard(key, () => null);
+          continue;
+        }
+        const p = this.allProjects().find((x) => x.key === key);
+        if (!p) continue;
+        const c = await this.clientForCall(true);
+        if ('error' in c || c.session !== session) return;
+        let d = now();
+        if (!d?.found) return;
+        const { nodeId } = d.found;
+        let seen: BoardSighting | undefined;
+        try {
+          seen = (await readCreatedBoards(c.client, nodeId, [p])).get(key);
+        } catch (e) {
+          this.noteAuthFailure(e);
+          continue;
+        }
+        d = now();
+        const b = d?.boards.find((x) => x.projectKey === key);
+        if (!d || !b || !seen || seen.state === 'unknown' || !this.state.sources.some((s) => s.key === key)) continue;
+        if (seen.state === 'absent') {
+          // put there by this client and gone again (or not listed yet): never added twice
+          if (b.added) continue;
+          try {
+            await joinCreatedIssue(c.client, p, nodeId, null, null);
+          } catch (e) {
+            if (!(e instanceof ActionRefused)) this.noteAuthFailure(e);
+            if (!now()) return;
+            // no clear answer: looked at again next time (it is added only if it still is not there)
+            if (!refusedForSure(e)) continue;
+            this.webDraftProblems(d, [{ b, state: 'missing', why: explainError(e, 'addToProject') }]);
+            setBoard(key, () => null);
+            continue;
+          }
+          setBoard(key, (x) => ({ ...x, added: true }));
+          continue;
+        }
+        const { itemId, membership } = seen;
+        const wants = [
+          { iterationId: b.iterationId, status: null },
+          { iterationId: null, status: b.status },
+        ].filter((w) => (w.iterationId ?? w.status) !== null && judgeWatch(w, membership) === 'write');
+        let unsure = false;
+        for (const w of wants) {
+          try {
+            await setCreatedField(c.client, p, itemId, w.iterationId, w.status);
+          } catch (e) {
+            if (!(e instanceof ActionRefused)) this.noteAuthFailure(e);
+            if (!now()) return;
+            // no clear answer: read again next time, and written only if it still is empty
+            if (!refusedForSure(e)) {
+              unsure = true;
+              continue;
+            }
+            this.webDraftProblems(d, [{ b: { ...b, ...w }, state: 'fieldsFailed', why: explainError(e, w.iterationId !== null ? 'setIteration' : 'setStatus') }]);
+          }
+          if (!now()) return;
+        }
+        if (!unsure) setBoard(key, () => null);
+      }
+    }
+    const end = now();
+    if (!end?.found || end.boards.length) return;
+    this.patchWebDraft(token, () => null);
+    // the boards carry it now: read it once so it shows there
+    const c = await this.clientForCall(false);
+    if (!('error' in c) && c.session === session) await this.refreshOne(c.client, session, end.repo, end.found.number);
+  }
+
+  /** What could not be done on a board, in the same notice (and with the same retry) as an issue created here. */
+  private webDraftProblems(d: WebDraft, list: { b: WebDraftBoard; state: CreateBoard['state']; why: string }[]): void {
+    const boards = list.flatMap(({ b, state, why }) => {
+      const p = this.allProjects().find((x) => x.key === b.projectKey);
+      return p ? [createBoard(p, state, why, b)] : [];
+    });
+    if (!d.found || !boards.length) return;
+    const { number, nodeId, title } = d.found;
+    this.settleCreate({
+      id: ++this.createSeq,
+      repo: d.repo,
+      title,
+      status: 'partial',
+      message: null,
+      createdKey: itemKey(d.repo, number),
+      number,
+      createdNodeId: nodeId,
+      boards,
+      draft: { repo: d.repo, title, body: '', labels: [], projects: d.boards.map((b) => b.projectKey) },
+    });
+  }
 
   // ---- GitHub#250: close / merge / autopilot / hand-back do not hold a dialog ------
   //

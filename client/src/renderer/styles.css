@@ -376,6 +376,8 @@ table.items .fold-run-group.drop-over { outline: 2px dashed var(--accent); outli
    a touch larger, figures of one width) and never shrinks; only the repository is cut short */
 .item-ref { display: inline-flex; align-items: baseline; gap: 0.3em; min-width: 0; max-width: 100%; white-space: nowrap; }
 .item-ref .ref-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* GitHub#899: the repository as an icon (its colour is set inline, repoIcon.ts); the letters are not part of what a selection copies */
+.repo-icon { flex: none; align-self: center; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: #fff; font-size: 9.5px; font-weight: 700; line-height: 1; letter-spacing: 0; user-select: none; }
 .item-ref .ref-num { flex: none; color: var(--fg); font-weight: 600; font-size: 1.08em; font-variant-numeric: tabular-nums; }
 .card-title { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--fg); text-decoration: none; font-weight: 600; font-size: 13.5px; line-height: 1.4; margin: 6px 0 8px; }
 .card-title:hover { color: var(--accent); }

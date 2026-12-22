@@ -4570,8 +4570,9 @@ test('GitHub#205: new issue — coloured label picker; boards ticked one by one,
   await expect(page.getByTestId('paste-image-note')).toContainText('客户端不能把图片上传到 GitHub');
   await expect(page.getByTestId('new-issue-body')).toHaveValue('看图');
   await page.getByTestId('paste-image-web').click();
-  await expect.poll(() => (existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '')).toContain(
-    'https://github.com/GigleAI/cavil-loop/issues/new?title=%E5%B8%A6%E5%9B%BE&body=%E7%9C%8B%E5%9B%BE\n',
+  await expect.poll(() => (existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '')).toMatch(
+    // GitHub#899: the hidden line ends the body; the ticked board goes along
+    /https:\/\/github\.com\/GigleAI\/cavil-loop\/issues\/new\?title=%E5%B8%A6%E5%9B%BE&body=%E7%9C%8B%E5%9B%BE%0A%0A%3C%21--\+cavil-loop-web-issue%3A[0-9a-f]{32}\+--%3E&projects=GigleAI%2F11\n/,
   );
   await app.close();
 });
@@ -5599,7 +5600,7 @@ test('GitHub#450: new issue — 交给 agent / 托管 are buttons that create at
   await pasteImage(page, '[data-testid="new-issue-body"]');
   await expect(page.getByTestId('paste-image-web')).toBeEnabled();
   await page.getByTestId('paste-image-web').click();
-  await expect.poll(() => (existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '')).toMatch(/title=%E7%AD%89%E6%A0%87%E7%AD%BE&body=%E7%9C%8B%E5%9B%BE\n/);
+  await expect.poll(() => (existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '')).toMatch(/title=%E7%AD%89%E6%A0%87%E7%AD%BE&body=%E7%9C%8B%E5%9B%BE%0A%0A%3C%21--\+cavil-loop-web-issue%3A[0-9a-f]{32}\+--%3E(&projects=GigleAI%2F11)?\n/);
   release();
   await expect(agentBtn).toBeEnabled();
   await agentBtn.click();

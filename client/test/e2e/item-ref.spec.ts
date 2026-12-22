@@ -108,8 +108,12 @@ test('GitHub#812: the number stands out (body colour, bold) on a card, a table r
   await card.getByTestId('card-title').click();
   const detail = page.getByTestId('detail');
   await expect(detail).toHaveAttribute('data-key', K(A));
-  l = await look(detail.locator('.detail-head .item-ref'));
-  expect(l.text).toBe(`${REPO} #${A}`);
+  // GitHub#899: here the repository is its icon; the whole name is in the hover text and for a screen reader
+  const headRef = detail.locator('.detail-head .item-ref');
+  l = await look(headRef);
+  expect(l.text).toBe(`CL #${A}`);
+  await expect(headRef).toHaveAttribute('title', `${REPO} #${A}`);
+  await expect(headRef.getByRole('img', { name: REPO })).toBeVisible();
   expect(l.numColor).toBe(l.fgColor);
   expect(l.numWeight).toBeGreaterThanOrEqual(600);
   expect(l.numWhole).toBe(true);
@@ -121,7 +125,7 @@ test('GitHub#812: the number stands out (body colour, bold) on a card, a table r
   const row = page.locator(`[data-testid="row"][data-key="${K(A)}"]`).first();
   await expect(row).toBeVisible({ timeout: 20_000 });
   l = await look(row.getByTestId('row-ref'));
-  expect(l.text === `#${A}` || l.text === `${REPO} #${A}`).toBe(true);
+  expect(l.text).toBe(`#${A}`);
   expect(l.num).toBe(`#${A}`);
   expect(l.numColor).toBe(l.fgColor);
   expect(l.numWeight).toBeGreaterThanOrEqual(600);
