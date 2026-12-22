@@ -783,8 +783,33 @@ chk "给机器人的结果评论用同一张表" \
         | python3 -B "$REPO_DIR/scripts/merge_followup.py" notice | jq -r .body)")" "$want"
 tick
 chk "下一轮不重发" "$(comments_of 400)" 1
-chk "字段里只有分隔符 = 没填 → 写法不对（中间一格、最后一格）" \
-    "$(mfp '<!-- merge-followup:begin -->\n- 谁做：甲 ｜ 做什么：｜ ｜ 怎么触发：乙\n<!-- merge-followup:end -->\n')/$(mfp '<!-- merge-followup:begin -->\n- 谁做：甲 ｜ 做什么：乙 ｜ 怎么触发： ｜\n<!-- merge-followup:end -->\n')" bad/bad
+echo "㊶-2 一格算不算填了：只有竖线和空白（普通空格、制表符、全角空格）= 没填，有别的字就原样保留"
+got=""; want=""
+for sp in " " $'\t' "　"; do
+    for v in "$sp" "|$sp|" "｜$sp｜" "$sp|$sp"; do
+        for it in "谁做：甲 ｜ 做什么：$v ｜ 怎么触发：乙" "谁做：甲 ｜ 做什么：乙 ｜ 怎么触发：$v"; do
+            got+="$(mfp "<!-- merge-followup:begin -->\n- $it\n<!-- merge-followup:end -->\n") "; want+="bad "
+        done
+    done
+done
+chk "没填的一格 → 写法不对（3 种空白 × 4 种写法 × 中间一格 / 最后一格）" "$got" "$want"
+got=$(python3 -B - "$REPO_DIR/scripts" 2>&1 <<'PY'
+import itertools, sys
+sys.path.insert(0, sys.argv[1])
+import merge_followup as mf
+ws, n = " \t\u3000", 0
+for k in range(5):
+    for v in map("".join, itertools.product(ws + "|｜x", repeat=k)):
+        want = v.strip() if "x" in v else ""     # 有正文：只去两头空白；没有正文：算没填
+        mid = mf._split("谁做：甲 ｜ 做什么：" + v + "｜怎么触发：乙")[1]
+        last = mf._split("谁做：甲 ｜ 做什么：乙 ｜ 怎么触发：" + v)[1]
+        assert mid == {"谁做": "甲", "做什么": want, "怎么触发": "乙"}, (v, mid)
+        assert last == {"谁做": "甲", "做什么": "乙", "怎么触发": want}, (v, last)
+        n += 1
+print(n)
+PY
+)
+chk "空白、竖线、正文的全部组合（最长 4 个字符）：有正文就逐字保留，没有就算没填" "$got" 1555
 chk "标记之间写成表格 → 写法不对（登记仍只认列表）" \
     "$(mfp '<!-- merge-followup:begin -->\n| 谁做 | 做什么 | 怎么触发 |\n|---|---|---|\n| 维护者 | a | b |\n<!-- merge-followup:end -->\n')" bad
 
