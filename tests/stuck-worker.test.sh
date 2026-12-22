@@ -82,6 +82,8 @@ bash "$TEST_DIR/lib/fake_gh_client.sh" install "$FAKEBIN/gh" python3 "$TEST_DIR/
 #   · 画面 = $CTL/screen.<工作目录名> 的内容，贴在窗格底部（真的界面也是把状态行画在底部；
 #     各 agent 的忙碌判据只看末尾几行）；文件变了才重画，免得抓画面时撞上清屏的那一帧
 #   · 每次启动往 $CTL/runs.<工作目录名> 记一行；收到的输入逐行记进 $CTL/got.<工作目录名>
+#   · 一行读到一半就到时限时，read 已把前半行取走：接到下一次读到的后面，不能丢（丢的若是催促的
+#     第一行，就成了「没催」——GitHub#897 的 CI 上红过一次）
 for a in claude codex; do
     cat > "$FAKEBIN/$a" <<SH
 #!/usr/bin/env bash
@@ -90,7 +92,7 @@ key=\$(basename "\$PWD")
 # $CTL/die.<工作目录名> 存在时一启动就退出（模拟 worker 秒退）
 [ -e "$CTL/die.\$key" ] && exit 1
 echo "$a \$\$" >> "$CTL/runs.\$key"
-last="__none__"
+last="__none__"; part=""
 while :; do
     cur=\$(cat "$CTL/screen.\$key" 2>/dev/null || echo "❯ ")
     if [ "\$cur" != "\$last" ]; then
@@ -99,7 +101,8 @@ while :; do
         printf '%s\\n' "\$cur"
         last="\$cur"
     fi
-    if IFS= read -r -t 0.2 line; then printf '%s\\n' "\$line" >> "$CTL/got.\$key"; fi
+    if IFS= read -r -t 0.2 line; then printf '%s\\n' "\$part\$line" >> "$CTL/got.\$key"; part=""
+    else part+="\$line"; fi
 done
 SH
 done
