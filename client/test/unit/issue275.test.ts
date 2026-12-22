@@ -420,18 +420,18 @@ describe('folded groups next to each other are one line (GitHub#275)', () => {
 });
 
 describe('what a row says after its title under a repository heading (GitHub#275, PR #278 review round 1)', () => {
-  it('rendered: "#N" for its own repository, the full name for a PR that followed its issue in from another', () => {
+  it('rendered: "#N" for its own repository, the icon too (GitHub#899) for a PR that followed its issue in from another', () => {
     const host = item('o/host', 10, { milestone: { title: 'M', dueOn: null } });
     const sameNo = item('o/host', 7, { milestone: { title: 'M', dueOn: null } });
     const guest = item('o/other', 7, { kind: 'pr', linkedPrs: [], refIssues: [host.key], milestone: { title: 'M', dueOn: null } });
     const view = { ...DEFAULT_VIEW, prsUnderIssues: true, table: { ...DEFAULT_TABLE, groupBy: 'milestone' as const, sliceByRepo: true, slice: null, hierarchy: false, columns: ['title' as const] } };
     const html = renderToStaticMarkup(createElement(TableView, { items: [host, guest, sameNo], projects: [P], view, today: TODAY, now: Date.parse('2026-11-03T00:00:00Z'), onOpen: () => {} }));
     // GitHub#812: the ref is two pieces (repository, number); compare its text with the tags taken out
-    const rows = [...html.matchAll(/data-testid="row" data-key="([^"]+)"[\s\S]*?data-testid="row-ref">([\s\S]*?<span class="ref-num">[^<]*<\/span>)/g)].map((m) => [m[1], m[2].replace(/<[^>]*>/g, '')]);
+    const rows = [...html.matchAll(/data-testid="row" data-key="([^"]+)"[\s\S]*?data-testid="row-ref"[^>]*>([\s\S]*?<span class="ref-num">[^<]*<\/span>)/g)].map((m) => [m[1], m[2].replace(/<[^>]*>/g, '')]);
     expect(rows.sort()).toEqual([
       ['o/host#10', '#10'],
       ['o/host#7', '#7'],
-      ['o/other#7', 'o/other #7'],
+      ['o/other#7', 'OT #7'],
     ]);
     // all three really are under the o/host heading (the guest followed its issue there)
     expect([...html.matchAll(/data-testid="repo-group" data-key="([^"]+)"/g)].map((m) => m[1])).toEqual(['repo:o/host']);

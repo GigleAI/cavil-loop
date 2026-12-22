@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_VIEW, isValidView, normalizeView, validWidths } from '../../src/shared/viewSettings';
-import { isImageOnlyPaste, newIssueOnWeb } from '../../src/renderer/pasteImage';
+import { isImageOnlyPaste } from '../../src/renderer/pasteImage';
 
 describe('table column widths', () => {
   it('kept per column; only known columns, finite, 60–2000 px', () => {
@@ -41,10 +41,5 @@ describe('pasting an image', () => {
     expect(isImageOnlyPaste(clip(['Files'], ['application/pdf']))).toBe(false);
     expect(isImageOnlyPaste(null)).toBe(false);
   });
-  it('the web page to carry on writing a new issue keeps what was typed', () => {
-    expect(newIssueOnWeb('https://github.com', 'GigleAI/cavil-loop', '标题 & x', '正文\n第二行', ['bug', 'pending/agent'])).toBe(
-      'https://github.com/GigleAI/cavil-loop/issues/new?title=%E6%A0%87%E9%A2%98+%26+x&body=%E6%AD%A3%E6%96%87%0A%E7%AC%AC%E4%BA%8C%E8%A1%8C&labels=bug%2Cpending%2Fagent',
-    );
-    expect(newIssueOnWeb('https://github.com', 'o/r', '', '', [])).toBe('https://github.com/o/r/issues/new');
-  });
+  // the address of GitHub's new-issue page: GitHub#899, see issue899.test.ts
 });

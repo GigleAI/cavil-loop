@@ -59,6 +59,7 @@ export function localApi(c: Controller, backend: Backend): CavilApi {
     abandonEdit: (id) => c.abandonEdit(String(id)),
     resendAllEdits: () => c.resendAllEdits(),
     abandonAllEdits: () => c.abandonAllEdits(),
+    issueOnWeb: (req) => c.issueOnWeb(req),
     startCreate: (action) => c.startCreate(action),
     dismissCreate: async (id) => c.dismissCreate(Number(id)),
     retryCreateProjects: (id) => c.retryCreateProjects(Number(id)),

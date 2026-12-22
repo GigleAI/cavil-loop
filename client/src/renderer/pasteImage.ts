@@ -15,14 +15,14 @@ export function isImageOnlyPaste(data: Pick<DataTransfer, 'items' | 'types'> | n
   return Array.from(data.items ?? []).some((i) => i.kind === 'file' && i.type.startsWith('image/'));
 }
 
-/** The web page for a new issue, with what was typed so far (GitHub reads title / body / labels from the address). */
-export function newIssueOnWeb(web: string, repo: string, title: string, body: string, labels: string[]): string {
-  const q = new URLSearchParams();
-  if (title) q.set('title', title);
-  if (body) q.set('body', body);
-  if (labels.length) q.set('labels', labels.join(','));
-  const s = q.toString();
-  return `${web}/${repo}/issues/new${s ? `?${s}` : ''}`;
+/** GitHub#899: the image of that paste, kept in memory while the notice is there (never written to disk or sent). */
+export function pastedImage(data: Pick<DataTransfer, 'items'> | null): Blob | null {
+  for (const i of Array.from(data?.items ?? [])) {
+    if (i.kind !== 'file' || !i.type.startsWith('image/')) continue;
+    const f = i.getAsFile();
+    if (f) return f;
+  }
+  return null;
 }
 
 export const pasteImageNote = (): string => t('客户端不能把图片上传到 GitHub（GitHub 没有给第三方程序的上传接口），这张图没有贴进来。');
@@ -31,6 +31,28 @@ export const pasteImageNote = (): string => t('客户端不能把图片上传到
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The clipboard takes PNG only: anything else is drawn once and kept as PNG. */
+async function toPng(image: Blob): Promise<Blob> {
+  if (image.type === 'image/png') return image;
+  const bitmap = await createImageBitmap(image);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+  return new Promise((done, fail) => canvas.toBlob((b) => (b ? done(b) : fail(new Error('no PNG'))), 'image/png'));
+}
+
+/** Put a pasted image back on the clipboard; false when the system (or this web engine) refused. */
+export async function copyImage(image: Blob): Promise<boolean> {
+  try {
+    // the promise goes in unawaited: WebKit takes the write only inside the click itself
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': toPng(image) })]);
     return true;
   } catch {
     return false;

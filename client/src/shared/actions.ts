@@ -123,6 +123,20 @@ export interface CreatePlan {
   watch?: { projectKey: string; iterationId: string | null; status: string | null; label: string }[];
 }
 
+/** GitHub#899: carrying what the new-issue dialog holds on to GitHub's own page (an image is pasted there). Creates nothing. */
+export interface WebIssueRequest {
+  repo: string;
+  title: string;
+  body: string;
+  labels: string[];
+  /** null = none, or not known yet */
+  milestone: string | null;
+  /** the ticked boards, each with what the issue is to carry there */
+  projects: { projectKey: string; iterationId: string | null; status: string | null }[];
+}
+/** `long`: the body did not fit in the address and was left out. Not ok: no page was opened, nothing is waited for. */
+export type WebIssueResult = { ok: true; long: boolean } | { ok: false; error: string };
+
 /** The close reasons the client offers (GitHub#180). "Duplicate" needs the issue it duplicates: web only. */
 export type IssueCloseReason = 'completed' | 'not_planned';
 export const ISSUE_CLOSE_REASONS: readonly IssueCloseReason[] = ['completed', 'not_planned'];

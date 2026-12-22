@@ -260,25 +260,35 @@ export function PasteImageNotice({
   onDismiss,
   webLabel = t('到 GitHub 网页上继续写'),
   webBlocked = '',
+  text,
+  extra,
 }: {
   copied: boolean | null;
-  onWeb: () => void;
+  /** absent: no way on to the web page in this state (`extra` holds what there is) */
+  onWeb?: () => void;
   onDismiss: () => void;
   webLabel?: string;
   /** why the web page cannot be opened yet ('' = it can) — GitHub#245: the hand-over labels are still being read */
   webBlocked?: string;
+  /** GitHub#899: the new-issue dialog words each step itself; absent = the plain "cannot upload" words */
+  text?: string;
+  /** GitHub#899: buttons between the web page's and 知道了 */
+  extra?: React.ReactNode;
 }) {
   return (
     <div className="banner warn paste-image" data-testid="paste-image-note">
       <Icon name="warn" />
       <span className="banner-text">
-        {pasteImageNote()}
+        {text ?? pasteImageNote()}
         {copied === true && ` ${t('你写的文字已复制，在网页上粘贴后再贴图。')}`}
         {copied === false && ` ${t('没能复制你写的文字，请先手动复制。')}`}
       </span>
-      <button data-testid="paste-image-web" onClick={onWeb} disabled={Boolean(webBlocked)} title={webBlocked || undefined}>
-        {webLabel}
-      </button>
+      {onWeb && (
+        <button data-testid="paste-image-web" onClick={onWeb} disabled={Boolean(webBlocked)} title={webBlocked || undefined}>
+          {webLabel}
+        </button>
+      )}
+      {extra}
       <button className="ghost" data-testid="paste-image-dismiss" onClick={onDismiss}>
         {t('知道了')}
       </button>
@@ -1884,7 +1894,7 @@ export function DetailPanel({
         {/* a detail shown from this run's memory (GitHub#229) is older than the board: the board's draft mark wins until it is read again */}
         <span className="head-info">
         <KindBadge kind={item.kind} state={item.state} reason={item.stateReason} isDraft={detail?.pr && fromCache === null ? detail.pr.isDraft : (item.isDraft ?? detail?.pr?.isDraft ?? null)} />
-        <ItemRef className="ref" repo={item.repo} number={item.number} />
+        <ItemRef className="ref" repo={item.repo} number={item.number} icon />
         {/* GitHub#229: author and assignees moved up from the field rows, to keep the head short */}
         <span className="head-people" data-testid="detail-people">
           <span className="sep">·</span>

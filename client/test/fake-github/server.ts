@@ -995,7 +995,8 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
         .filter((i) => st === 'all' || i.state === st)
         .filter((i) => !since || i.updated_at >= since)
         .filter((i) => wantLabels.every((w) => i.labels.some((l: { name: string } | string) => (typeof l === 'string' ? l : l.name).toLowerCase() === w)))
-        .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+        // GitHub#899: `sort=created`, as GitHub does it (the default order here: last updated)
+        .sort(url.searchParams.get('sort') === 'created' ? (a, b) => (a.created_at === b.created_at ? b.number - a.number : a.created_at < b.created_at ? 1 : -1) : (a, b) => (a.updated_at < b.updated_at ? 1 : -1));
       const slice = all.slice((page - 1) * per, page * per);
       const headers: Record<string, string> = {};
       if (page * per < all.length) {
