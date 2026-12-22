@@ -4,7 +4,7 @@
 // reads a throw as "could not read", never as "nothing there"). The rules are shared/blocked.ts.
 
 import type { BlockedRead, MarkComment, Pick, Ref, RestEvent } from '../shared/blocked';
-import { roundMarks, roundOf } from '../shared/blocked';
+import { noticeVerdict, roundMarks, roundOf } from '../shared/blocked';
 import { GitHubClient, GitHubError } from './github';
 import { t } from '../shared/i18n';
 
@@ -83,9 +83,9 @@ export async function readOpenCandidates(client: GitHubClient, repo: string): Pr
 
 /**
  * GitHub#434: everything "等前置…" decides on, read now in full. `blocked`: the waiting label's name
- * (its events make the current wait). Throws when any part could not be read whole.
+ * (its events make the current wait); `human` (GitHub#904): the "等人处理" label, to say whether it is a notice. Throws when any part could not be read whole.
  */
-export async function readBlocked(client: GitHubClient, repo: string, number: number, blocked: string): Promise<BlockedRead> {
+export async function readBlocked(client: GitHubClient, repo: string, number: number, blocked: string, human = ''): Promise<BlockedRead> {
   const base = `${repoPath(repo)}/issues/${number}`;
   const [item, events, comments, deps] = await Promise.all([
     client.rest<RestIssue>('GET', base),
@@ -108,6 +108,14 @@ export async function readBlocked(client: GitHubClient, repo: string, number: nu
     state: stateOf(item),
     isPr: !!item.pull_request,
     labels,
+    notice:
+      human && labels.includes(human) && labels.includes(blocked)
+        ? noticeVerdict(
+            events.filter((e) => (e.event === 'labeled' || e.event === 'unlabeled') && e.label?.name === human).map((e) => ({ event: e.event as 'labeled' | 'unlabeled', id: e.node_id ?? '' })),
+            comments.map(markCommentOf),
+            round.since,
+          )
+        : null,
     round,
     marks: roundMarks(comments.map(markCommentOf), round, repo),
     native,

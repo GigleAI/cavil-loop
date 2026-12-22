@@ -77,6 +77,8 @@ function jq(program: string, args: Record<string, string>, input: unknown): any 
 function daemonRead(events: RestEvent[], comments: RestComment[]) {
   const ep = jq(ROUND_JQ, { L: 'pending/blocked' }, [events]);
   const mark = jq(MARK_JQ, { M: '<!-- agent-blocked-by:', me: 'the-loop-account-nobody-uses', self: SELF, since: ep.since }, [comments]);
+  // the notice ids (GitHub#904) have their own shared cases: test/unit/blocked-notice.test.ts
+  delete mark.notices;
   return { ep, mark };
 }
 

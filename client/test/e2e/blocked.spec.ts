@@ -122,7 +122,8 @@ async function openItem(page: Page, n: number) {
     );
   });
   const box = await card.boundingBox();
-  await card.click();
+  // the title, not the card's middle: that can be the blank part of the label row, which opens nothing (GitHub#904 made waiting cards taller)
+  await card.getByTestId('card-title').click();
   const detail = page.getByTestId('detail');
   try {
     await expect(detail).toHaveAttribute('data-key', key);

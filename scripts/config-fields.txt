@@ -100,6 +100,7 @@ BLOCKED_RECHECK_SECS | 等人期间 | int:60:86400 | 300 | edit | 等前置时�
 BLOCKED_MAX_TRIES | 等人期间 | int:1:100 | 10 | edit | 等前置：写 GitHub 连续失败几次后放弃 | 放弃后条目留在等前置标签上，只记日志 | | more
 AUTO_CLEANUP_ON_MERGE | 等人期间 | bool:true:false | true | edit | 合并后自动清理工作目录 | 清掉这条 issue 的工作目录和终端会话；分支、对话记录、日志都保留 | | main
 LABEL_PENDING_BLOCKED | 等人期间 | label | pending/blocked;empty= | show | 等前置 | 配置里没写这一行 = 开；写成空值 = 关 | 标签要先在仓库里建好 | main
+LOOP_ACCOUNT_DEDICATED | 等人期间 | bool:true:false | false | edit | loop 的 GitHub 账号只有 loop 在用 | 确认没有人（也没有别的程序）用这个账号打标签才打开：打开后 agent 等前置时可以同时挂等人标签告知人，条件满足后照常自动继续；关着时等前置期间出现等人标签一律当成叫停 | | main
 LABEL_PENDING_LATER | 等人期间 | label | pending/later;empty= | show | 暂缓 | 配置里没写这一行 = 开；写成空值 = 关 | 标签要先在仓库里建好 | main
 LABEL_PENDING_REQUESTER_BOT | 外部需求机器人 | label |  | show | 等外部需求机器人回话 | 关 = 没接外部需求机器人 | 标签要先在仓库里建好，还要配好机器人的账号等几项（那几项不在这里显示） | advanced
 REQUESTER_BOT_REPORT_FIRST | 外部需求机器人 | bool:true:false | false | edit | 做完先给机器人汇报 | 机器人提的需求做完后先交机器人认可，再交维护者；没接机器人时不用 | | advanced

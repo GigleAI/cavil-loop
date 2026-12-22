@@ -359,5 +359,13 @@
   "挂着暂缓的标签": "Carries the parked label",
   "已关闭 / 已合并": "Closed / merged",
   "按流程分列时不能拖动；用详情里的按钮交给 agent、等前置或稍后处理": "Cards cannot be dragged while the columns follow the flow; hand over, wait on a prerequisite or park from the buttons in the detail",
-  "看板按「{field}」分列本客户端不支持，保留按流程分列": "Board columns by \"{field}\" are not supported by this client; columns stay by flow"
+  "看板按「{field}」分列本客户端不支持，保留按流程分列": "Board columns by \"{field}\" are not supported by this client; columns stay by flow",
+  "{list} 等 {n} 个": "{list} and more, {n} in all",
+  "有事要看，看完去掉「{label}」；等到后会自动继续": "Something to read: take \"{label}\" off when done; it goes on by itself once the wait is over",
+  "已叫停，等到后也不会自动继续": "Stopped: it will not go on by itself when the wait is over",
+  "有「{label}」，没能确认会不会自动继续": "Carries \"{label}\"; could not tell whether it will go on by itself",
+  "在等 {list}，且不早于 {time}": "Waiting for {list}, and not before {time}",
+  "在等 {list}": "Waiting for {list}",
+  "在等到 {time}": "Waiting until {time}",
+  "在等前置": "Waiting for prerequisites"
 }

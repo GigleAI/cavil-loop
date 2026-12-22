@@ -4,7 +4,7 @@
 // failed re-read changes nothing (the next sync round reads it anyway).
 
 import type { Item, LoopBlocked, ProjectMeta, SourceSnapshot } from '../shared/types';
-import { readLoopBlocked } from './loopBlocked';
+import { readLoopBlocked, type LabelFor } from './loopBlocked';
 import { GitHubClient, GitHubError } from './github';
 import { t } from '../shared/i18n';
 import { contentToItem, readMembership, withRelations, type GqlContent, type GqlFieldValue } from './fetchSources';
@@ -26,7 +26,7 @@ export interface FreshItem {
   loopBlocked?: LoopBlocked;
 }
 
-export async function fetchItem(client: GitHubClient, repo: string, number: number, now: number = Date.now(), loopLabel: string = ''): Promise<FreshItem> {
+export async function fetchItem(client: GitHubClient, repo: string, number: number, now: number = Date.now(), loopLabel: LabelFor = ''): Promise<FreshItem> {
   // GitHub#807: the log's stage and item
   client = client.tagged({ stage: 'item-refresh', item: `${repo}#${number}` });
   const [owner, name] = repo.split('/');

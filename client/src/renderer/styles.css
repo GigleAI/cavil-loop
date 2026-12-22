@@ -364,6 +364,10 @@ table.items .fold-run-group.drop-over { outline: 2px dashed var(--accent); outli
 .card.nested { margin-left: 14px; position: relative; }
 /* GitHub#622: an issue that did not match, shown only because a matched PR goes under it */
 .card.carried { opacity: 0.55; border-style: dashed; box-shadow: none; }
+/* GitHub#904: what a card on the waiting label waits for; a notice stands out, the rest is quiet */
+.wait-note { margin-top: 6px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.wait-notice { color: var(--fg); }
+.wait-notice.notice { font-weight: 600; }
 .card.carried .carried-note { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
 /* GitHub#522: the card the floating detail shows */
 .card.open-item { scroll-margin: 16px; }

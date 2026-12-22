@@ -2,7 +2,8 @@ import { badgeText, stateTone } from '../shared/stateTone';
 import { UpdateInstalledBar, UpdateReadyBar } from './UpdateViews';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { AppState, BoardData, ColumnMode, CreateJob, Layout } from '../shared/types';
+import type { AppState, BoardData, ColumnMode, CreateJob, Item, Layout } from '../shared/types';
+import { waitCard, type WaitCard } from '../data/waitCard';
 import type { RepoOptions, WriteAction } from '../shared/actions';
 import { sourceLabel } from '../shared/sources';
 import { retryByHand, ago, headerStatus, hoverLines, offlineDataText, retryText } from './syncTimes';
@@ -82,6 +83,34 @@ interface CardOps {
   dark: boolean;
   /** GitHub#522: the item the floating detail shows: its card is marked */
   openKey: string | null;
+  /** GitHub#904: what an item on the waiting label waits for (null = not on it), and its "等人处理" label's name */
+  waitOf: (it: Item) => { wait: WaitCard | null; human: string };
+}
+
+/** GitHub#904: a time on this machine's clock, `2026-12-23 09:00` */
+const localTime = (ms: number) => {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+function WaitNote({ wait, human }: { wait: WaitCard; human: string }) {
+  const list = wait.total > wait.refs.length ? t('{list} 等 {n} 个', { list: wait.refs.join(t('、')), n: wait.total }) : wait.refs.join(t('、'));
+  const time = wait.notBefore === null ? '' : localTime(wait.notBefore);
+  return (
+    <div className="wait-note" data-testid="card-wait">
+      {wait.notice && (
+        <div className={`wait-notice ${wait.notice}`} data-testid="card-wait-notice" data-verdict={wait.notice}>
+          {wait.notice === 'notice'
+            ? tNode('有事要看，看完去掉「{label}」；等到后会自动继续', { label: <Verbatim from="user">{human}</Verbatim> })
+            : wait.notice === 'stop'
+              ? t('已叫停，等到后也不会自动继续')
+              : tNode('有「{label}」，没能确认会不会自动继续', { label: <Verbatim from="user">{human}</Verbatim> })}
+        </div>
+      )}
+      <div data-testid="card-wait-for">{list && time ? t('在等 {list}，且不早于 {time}', { list, time }) : list ? t('在等 {list}', { list }) : time ? t('在等到 {time}', { time }) : t('在等前置')}</div>
+    </div>
+  );
 }
 
 /** GitHub#777: how long a finger rests on a card before 「移到…」 opens, and how far it may wander meanwhile (CSS px) */
@@ -122,6 +151,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
     e.stopPropagation();
     return true;
   };
+  const { wait, human: humanLabel } = ops.waitOf(it);
   return (
     <div
       className={`card${card.under ? ' nested' : ''}${card.carried ? ' carried' : ''}${ops.openKey === it.key ? ' open-item' : ''}`}
@@ -243,6 +273,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
             </button>
           ))}
       </div>
+      {wait && <WaitNote wait={wait} human={humanLabel} />}
       {card.carried && (
         <div className="carried-note" data-testid="carried-note">
           {t('随 PR 显示 · 不在筛选结果里')}
@@ -913,6 +944,11 @@ export function BoardView({
     showProjects: pickedProjects >= 2,
     dark,
     openKey: floatKey,
+    waitOf: (it) => {
+      const s = { handBack: sharedHand, repoLabels, blockedLabels };
+      const hand = handBackFor(s, it.repo);
+      return { wait: waitCard(it, hand, blockedLabelsFor(s, it.repo), Date.now()), human: hand.human };
+    },
   };
   // GitHub#777: 「移到…」 — the card and the column it is in; picking a column is a drop there
   const [moving, setMoving] = useState<{ card: Card; from: string } | null>(null);

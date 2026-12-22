@@ -33,6 +33,7 @@ case "$0" in
     */pr-body-lint.sh) relative="scripts/pr-body-lint.sh" ;;      # 发 PR 正文前的版式检查（GitHub#644）
     */feedback-fingerprint.sh) relative="scripts/feedback-fingerprint.sh" ;;   # 纯提问的答复记录（GitHub#614）
     */round-log.sh) relative="scripts/round-log.sh" ;;            # 往返记录的写入 / 读取（GitHub#610）
+    */blocked-notice.sh) relative="scripts/blocked-notice.sh" ;;  # 等前置、同时告知人：挂标签 + 登记（GitHub#904）
     */publish-asset.sh) relative="scripts/publish-asset.sh" ;;    # 评论配图 / 周报的发布命令（GitHub#613）
     */notify-relay.sh) relative="scripts/notify-relay.sh" ;;   # 同上的早期入口名，转发到新脚本
     *) echo "unknown managed entrypoint: $0" >&2; exit 2 ;;

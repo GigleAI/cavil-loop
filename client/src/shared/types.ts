@@ -145,6 +145,13 @@ export interface LoopBlocked {
   label: string;
   /** the prerequisites; empty = none (no registration, or the issue does not wait) */
   ends: RelatedIssue[];
+  /** GitHub#904: the registration's earliest start (`not-before=`), Unix seconds; absent = none, not readable, or a cache from before */
+  notBefore?: number;
+  /**
+   * GitHub#904: only when the item carries the "等人处理" label too — whether that is a notice or a stop, and
+   * the name of that label when it was read. Absent = not on then (or a cache from before).
+   */
+  notice?: { human: string; verdict: 'notice' | 'stop' | 'unknown' };
 }
 
 /**

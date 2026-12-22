@@ -14,12 +14,12 @@
 
 import { parseStateReason } from '../shared/stateTone';
 import { itemKey } from '../shared/sources';
-import type { Item, RelatedIssue } from '../shared/types';
+import type { Item, LoopBlocked, RelatedIssue } from '../shared/types';
 import { GitHubClient, GitHubError } from './github';
 import { t } from '../shared/i18n';
-import { LOOP_BLOCKED_BATCH_QUERY, LOOP_BLOCKED_MORE_QUERY, LOOP_END_QUERY } from './queries';
+import { LOOP_BLOCKED_BATCH_QUERY, LOOP_BLOCKED_MORE_QUERY, LOOP_END_QUERY, LOOP_NOTICE_QUERY } from './queries';
 import { fetchNodesBatch } from './relations';
-import { countingMarks, parseMark, type MarkComment, type MarkEnd } from '../shared/blocked';
+import { countingMarks, noticeVerdict, parseMark, type LabelTurn, type MarkComment, type MarkEnd, type NoticeVerdict } from '../shared/blocked';
 
 /** pages (100 each) of one issue's comments / label removals before giving up */
 const MAX_PAGES = 50;
@@ -66,7 +66,7 @@ const whole = <T,>(p: GqlPage<T> | null | undefined, what: string): GqlPage<T> =
 };
 
 /** One issue's registration, from the first (newest) pages the batch brought; older pages read as needed. */
-async function readOne(client: GitHubClient, it: Item, node: GqlLoopNode, label: string): Promise<MarkEnd[]> {
+async function readOne(client: GitHubClient, it: Item, node: GqlLoopNode, label: string): Promise<{ comments: MarkComment[]; since: string }> {
   // the item, as the messages below name it
   const what = `${it.repo}#${it.number}`;
   // 1. when the waiting label was last removed: newest page first, walking back until found
@@ -100,7 +100,31 @@ async function readOne(client: GitHubClient, it: Item, node: GqlLoopNode, label:
     const more = await client.graphql<{ node: GqlLoopNode | null }>(LOOP_BLOCKED_MORE_QUERY, { id: it.nodeId, comments: true, commentsBefore: page.pageInfo.startCursor, events: false, eventsBefore: null });
     page = whole(more.node?.comments, what);
   }
-  return pickLoopMark(all, from, it.repo.toLowerCase());
+  return { comments: all, since: from };
+}
+
+/**
+ * GitHub#904: notice or stop, for an item carrying both labels. Unlike the registration itself, a failure
+ * here does not fail the source: the card then says it could not tell, which is the truth.
+ */
+async function readNotice(client: GitHubClient, it: Item, human: string, comments: MarkComment[], since: string): Promise<NoticeVerdict> {
+  const what = `${it.repo}#${it.number}`;
+  const turns: LabelTurn[] = [];
+  try {
+    let before: string | null = null;
+    for (let n = 0; n < MAX_PAGES; n++) {
+      const got: { node: { timelineItems?: GqlPage<GqlUnlabeled & { id?: string }> | null } | null } = await client.graphql(LOOP_NOTICE_QUERY, { id: it.nodeId, before });
+      const page = whole(got.node?.timelineItems, what);
+      const here = page.nodes.filter((e) => e?.label?.name === human).map((e): LabelTurn => ({ event: e!.__typename === 'LabeledEvent' ? 'labeled' : 'unlabeled', id: e!.id ?? '' }));
+      turns.unshift(...here);
+      // only the label's latest change matters
+      if (turns.length || !page.pageInfo.hasPreviousPage) return noticeVerdict(turns, comments, since);
+      before = page.pageInfo.startCursor;
+    }
+  } catch (e) {
+    if (!(e instanceof GitHubError)) throw e;
+  }
+  return 'unknown';
 }
 
 interface GqlEnd {
@@ -157,8 +181,20 @@ const asRelated = (x: Item): RelatedIssue => ({
  * GitHub#569: the waiting label setting — one name for every repository, or the name for each repository
  * (shared/repoLabels.ts `handBackFor(…).blocked`): the items of one read can come from several repositories.
  */
-export type LabelFor = string | ((repo: string) => string);
-export const labelAt = (l: LabelFor, repo: string): string => (typeof l === 'string' ? l : l(repo));
+export type LabelFor = string | LoopNames | ((repo: string) => string | LoopNames);
+/** GitHub#904: the waiting label together with the "等人处理" one; a bare name = the second is not asked about */
+export interface LoopNames {
+  blocked: string;
+  human: string;
+}
+export const namesAt = (l: LabelFor, repo: string): LoopNames => {
+  const x = typeof l === 'function' ? l(repo) : l;
+  return typeof x === 'string' ? { blocked: x, human: '' } : x;
+};
+export const labelAt = (l: LabelFor, repo: string): string => namesAt(l, repo).blocked;
+
+/** GitHub#904: does `it` wait and carry the "等人处理" label too? (what its notice is read for) */
+const noticeCandidate = (it: Item, n: LoopNames): boolean => n.human !== '' && loopCandidate(it, n.blocked) && it.labels.some((l) => l.name === n.human);
 
 /** Does `it` get its registration read under this setting? (open issue or pull request carrying the label; GitHub#526: PRs too) */
 export function loopCandidate(it: Item, label: string): boolean {
@@ -190,12 +226,16 @@ export async function readLoopBlocked(
   const nodes = wanted.length ? await fetchNodesBatch<GqlLoopNode>(client, LOOP_BLOCKED_BATCH_QUERY, wanted.map((it) => it.nodeId)) : [];
   const known = new Map([...context, ...items].map((it) => [it.key, it]));
   const ends = new Map<string, RelatedIssue | null>();
-  const result = new Map<string, RelatedIssue[]>();
+  const result = new Map<string, Omit<LoopBlocked, 'label'>>();
   for (let i = 0; i < wanted.length; i++) {
     const it = wanted[i];
     const node = nodes[i];
     if (!node || node.__typename !== nodeType(it)) throw new GitHubError('graphql', t('{item} 的前置登记没有读到', { item: `${it.repo}#${it.number}` }));
-    const marks = await readOne(client, it, node, labelAt(label, it.repo));
+    const names = namesAt(label, it.repo);
+    const { comments, since } = await readOne(client, it, node, names.blocked);
+    const marks = pickLoopMark(comments, since, it.repo.toLowerCase());
+    const newest = countingMarks(comments, since).pop();
+    const nb = newest ? parseMark(newest.body, it.repo).notBefore : null;
     const out: RelatedIssue[] = [];
     for (const m of marks) {
       const repo = m.r === '' ? it.repo : m.r;
@@ -208,12 +248,16 @@ export async function readLoopBlocked(
       const end = ends.get(key);
       if (end) out.push(end);
     }
-    result.set(it.key, out);
+    result.set(it.key, {
+      ends: out,
+      ...(nb && 'at' in nb ? { notBefore: nb.at } : {}),
+      ...(noticeCandidate(it, names) ? { notice: { human: names.human, verdict: await readNotice(client, it, names.human, comments, since) } } : {}),
+    });
   }
   // only once everything is in: nothing half-read lands on the items
   for (const it of items) {
     const l = labelAt(label, it.repo);
-    if (l !== '') it.loopBlocked = { label: l, ends: result.get(it.key) ?? [] };
+    if (l !== '') it.loopBlocked = { label: l, ...(result.get(it.key) ?? { ends: [] }) };
   }
 }
 
@@ -223,7 +267,8 @@ export async function readLoopBlocked(
  */
 export function loopKnown(items: Item[], label: LabelFor): boolean {
   return items.every((it) => {
-    const l = labelAt(label, it.repo);
-    return !l || it.loopBlocked?.label === l;
+    const n = namesAt(label, it.repo);
+    // GitHub#904: one with both labels needs its notice read too (a cache from before has none: read in full once)
+    return !n.blocked || (it.loopBlocked?.label === n.blocked && (!noticeCandidate(it, n) || it.loopBlocked.notice?.human === n.human));
   });
 }
