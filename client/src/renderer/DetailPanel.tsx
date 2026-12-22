@@ -1916,7 +1916,7 @@ export function DetailPanel({
         {/* GitHub#229: author and assignees moved up from the field rows, to keep the head short */}
         <span className="head-people" data-testid="detail-people">
           <span className="sep">·</span>
-          <Person login={item.author} size={16} />
+          <Person login={item.author} size={16} bot={item.authorBot} />
           {item.assignees.length > 0 && <span className="muted small">{t('负责人')}</span>}
           {(item.assignees.length > 0 || removingAssignees.length > 0) && (
             <span className="people" data-testid="detail-assignees" title={t('负责人 {who}', { who: item.assignees.join(t('、')) })} {...verbatimParts('github', item.assignees)}>

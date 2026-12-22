@@ -201,6 +201,8 @@ export interface Item {
   milestone: Milestone | null;
   /** login of whoever opened it (null: unknown / deleted account) */
   author: string | null;
+  /** GitHub#903: it is a GitHub App, named without `[bot]` (GraphQL); absent = not one, or not read (a REST login says it itself) */
+  authorBot?: true;
   /** key (`owner/repo#N`) of the parent issue; null = none */
   parent: string | null;
   /** sub-issue progress; null = no sub-issues */

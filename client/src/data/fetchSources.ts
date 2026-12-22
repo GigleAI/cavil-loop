@@ -85,7 +85,7 @@ export interface GqlContent extends GqlRelationFields, GqlViewerFields, GqlLastR
   labels?: { nodes: { name: string; color: string }[] };
   assignees?: { nodes: { login: string }[] };
   milestone?: { number: number; title: string; dueOn: string | null } | null;
-  author?: { login: string } | null;
+  author?: { __typename?: string; login: string } | null;
   subIssuesSummary?: { total: number; completed: number } | null;
   /** pull requests only: the description (GitHub#275: which issues it names) */
   body?: string | null;
@@ -207,6 +207,7 @@ export function contentToItem(c: GqlContent, projects: ProjectMembership[], sour
     assignees: c.assignees?.nodes.map((a) => a.login) ?? [],
     milestone: c.milestone ? { title: c.milestone.title, dueOn: c.milestone.dueOn } : null,
     author: c.author?.login ?? null,
+    ...(c.author?.__typename === 'Bot' ? { authorBot: true as const } : {}),
     parent: c.parent ? itemKey(c.parent.repository.nameWithOwner, c.parent.number) : null,
     subIssues: subIssues(c.subIssuesSummary),
     // a pull request has no "linked pull requests" of its own: known-empty, not unknown

@@ -109,7 +109,8 @@ const REVIEW_STATE: Record<string, string> = {
   DISMISSED: zhKey('已撤销的评审'),
 };
 
-function when(iso: string): string {
+/** a time as the client writes it out: local, to the minute */
+export function when(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const p = (n: number) => String(n).padStart(2, '0');

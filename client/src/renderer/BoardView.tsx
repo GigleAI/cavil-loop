@@ -183,7 +183,7 @@ function CardView({ card, mode, col, ops }: { card: Card; mode: ColumnMode; col:
           </span>
         )}
         <span className="card-author" data-testid="card-author" title={it.author ? t('作者 {who}', { who: it.author }) : t('作者 {who}', { who: t('（已删除的账号）') })} {...verbatimParts('github', [it.author])}>
-          <Avatar login={it.author} size={20} />
+          <Avatar login={it.author} size={20} bot={it.authorBot} />
         </span>
       </div>
       <a

@@ -29,9 +29,14 @@ export const GITHUB_IMAGE_HOSTS = [
   'https://raw.githubusercontent.com',
 ];
 
-/** Avatar of a GitHub login, `px` CSS pixels square (fetched at twice that for sharp screens). */
-export function avatarUrl(login: string, px: number): string {
-  return `${AVATAR_HOST}/${encodeURIComponent(login)}?s=${Math.round(px * 2)}`;
+/**
+ * Avatar of a GitHub login, `px` CSS pixels square (fetched at twice that for sharp screens).
+ * `bot`: a GitHub App. GraphQL names it without the `[bot]` REST gives it, and the avatar host answers
+ * the bare name with the one picture it has for every unknown name (200, so no fallback) — GitHub#903.
+ */
+export function avatarUrl(login: string, px: number, bot = false): string {
+  const name = bot && !login.endsWith('[bot]') ? `${login}[bot]` : login;
+  return `${AVATAR_HOST}/${encodeURIComponent(name)}?s=${Math.round(px * 2)}`;
 }
 
 /** What stands in for a missing avatar (deleted account, image not loaded): the first letter. */

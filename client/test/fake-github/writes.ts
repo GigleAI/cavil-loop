@@ -474,8 +474,11 @@ export function lastReplyFields(store: Store, kind: string, repo: string, number
  * Content as a read answers it: an issue with its relations as they are now (GitHub#349), an
  * issue / pull request with how the signed-in account stands to it (GitHub#373) and its last reply (GitHub#885).
  */
-export function withRelationFields(store: Store, content: any): any {
-  if (!content || (content.__typename !== 'Issue' && content.__typename !== 'PullRequest')) return content;
+export function withRelationFields(store: Store, item: any, query: string): any {
+  if (!item || (item.__typename !== 'Issue' && item.__typename !== 'PullRequest')) return item;
+  // GitHub#903: the author's type only when the read asks for the item's own author's (the last reply's is a field of its own)
+  const asksType = query.split('\n').some((l) => l.trim() === 'author { __typename login }');
+  const content = item.author && asksType ? { ...item, author: { __typename: 'User', ...item.author } } : item.author ? { ...item, author: { login: item.author.login } } : item;
   const viewer = { ...viewerFields(store, content.__typename, content.repository.nameWithOwner, content.number), ...lastReplyFields(store, content.__typename, content.repository.nameWithOwner, content.number) };
   if (content.__typename !== 'Issue') return { ...content, ...viewer };
   return { ...content, ...viewer, ...relationFields(store, content.repository.nameWithOwner, content.number) };
@@ -892,7 +895,7 @@ function projectByNodeId(store: Store, id: string): { key: string; pages: Projec
 type GqlAnswer = { data?: unknown; errors?: { message: string; type?: string }[]; httpStatus?: number };
 
 /** GraphQL operations of #138 (mutations, one-item re-read, detail). Returns null when `op` is not one of them. */
-export function handleGraphql(store: Store, op: string | undefined, v: Record<string, any>): GqlAnswer | null {
+export function handleGraphql(store: Store, op: string | undefined, v: Record<string, any>, query = ''): GqlAnswer | null {
   const w = store.w;
   const err = (message: string, type?: string): GqlAnswer => ({ errors: [{ message, ...(type ? { type } : {}) }] });
   const writable = (key: string) => !w.readOnlyProjects.has(key);
@@ -1172,7 +1175,7 @@ export function handleGraphql(store: Store, op: string | undefined, v: Record<st
               projectItems.push({ id: n.id, isArchived: n.isArchived, project: { id: p.id }, fieldValues: n.fieldValues });
       // like GitHub: the first ITEM_LABELS_FIRST labels the query asks for (PR #365 code review round 1)
       const asked = { ...content, ...(content.labels ? { labels: { ...content.labels, nodes: content.labels.nodes.slice(0, 50) } } : {}) };
-      return { data: { repository: { issueOrPullRequest: { ...withRelationFields(store, asked), projectItems: { nodes: projectItems } } } } };
+      return { data: { repository: { issueOrPullRequest: { ...withRelationFields(store, asked, query), projectItems: { nodes: projectItems } } } } };
     }
     if (w.failDetail.has(ikey)) return { httpStatus: 502 };
     const size = w.detailPageSize;

@@ -43,7 +43,7 @@ const CONTENT_FIELDS = `
     labels(first: ${ITEM_LABELS_FIRST}) { nodes { name color } }
     assignees(first: 20) { nodes { login } }
     milestone { number title dueOn }
-    author { login }
+    author { __typename login }
     ${VIEWER_ISSUE_FIELDS}
     ${LAST_REPLY_ISSUE_FIELDS}
 ${RELATION_FIELDS}
@@ -58,7 +58,7 @@ ${RELATION_FIELDS}
     labels(first: ${ITEM_LABELS_FIRST}) { nodes { name color } }
     assignees(first: 20) { nodes { login } }
     milestone { number title dueOn }
-    author { login }
+    author { __typename login }
     ${VIEWER_PR_FIELDS}
     ${LAST_REPLY_PR_FIELDS}
   }

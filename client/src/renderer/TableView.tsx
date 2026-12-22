@@ -9,7 +9,8 @@ import { issuePrLinks } from '../data/prNest';
 import { sameLabel } from '../data/pending';
 import { DONE_DAYS_CHOICES, DONE_DAYS_MAX, DONE_DAYS_MIN, SLICE_DONE, SLICE_INBOX, validDoneDays, type SpecialSlice } from '../data/inbox';
 import { api } from './api';
-import { Person } from './Avatar';
+import { Avatar } from './Avatar';
+import { when } from './detailHtml';
 import { CELL_EDITOR, MOVE_SLOP, OPENS_ITEM } from './outsideClick';
 import { useLayer, useShortcuts } from './keyboard';
 import { labelStyle, useDarkMode } from './colors';
@@ -77,8 +78,11 @@ function updatedText(iso: string, now: number): string {
   return iso.slice(0, 10);
 }
 
+/** GitHub#903: a person in a cell is the avatar alone, the name on hover. */
+const CELL_AVATAR = 20;
+
 /**
- * GitHub#885: who replied last and how long ago. Three states kept apart: read (who, when), read and
+ * GitHub#885: who replied last — how long ago is on hover only (GitHub#903). Three states kept apart: read (who, when), read and
  * nobody replied, not read (a closed repository item the batch does not read, a cache from before, an answer this client cannot read) — never shown
  * as "nobody".
  */
@@ -96,11 +100,10 @@ function LastReplyCell({ item, now }: { item: Item; now: number }) {
       </span>
     );
   const r = item.lastReply;
+  const who = r.login ?? t('已删除的账号');
   return (
-    <span className="last-reply" data-testid="last-reply" data-state="read" title={r.at}>
-      <Person login={r.login} />
-      {r.bot && <span className="bot-mark">bot</span>}
-      <span className="when">{updatedText(r.at, now)}</span>
+    <span className="last-reply" data-testid="last-reply" data-state="read">
+      <Avatar login={r.login} size={CELL_AVATAR} bot={r.bot} label={[r.bot ? t('{who}（bot）', { who }) : who, updatedText(r.at, now), when(r.at)].join(' · ')} />
     </span>
   );
 }
@@ -148,7 +151,7 @@ function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item
         <span className="people">
           {item.assignees.map((a) => (
             <span key={a} className={item.edits?.some((m) => m.field === 'assignee' && m.login !== undefined && sameLogin(m.login, a) && ['saving', 'verifying', 'observing'].includes(m.status)) ? 'pending' : undefined} data-testid="cell-assignee" data-login={a}>
-              <Person login={a} />
+              <Avatar login={a} size={CELL_AVATAR} label={a} />
             </span>
           ))}
         </span>
@@ -220,8 +223,8 @@ function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item
       return <Whole text={item.repo} />;
     case 'author':
       return (
-        <span title={item.author ?? undefined} data-testid="cell-author">
-          <Person login={item.author} />
+        <span data-testid="cell-author">
+          <Avatar login={item.author} size={CELL_AVATAR} bot={item.authorBot} label={item.author ?? t('已删除的账号')} />
         </span>
       );
     case 'lastReply':
@@ -235,7 +238,7 @@ function Cell({ col, item, all, now, dark, hideLabel }: { col: TableColumn; item
 export const EDITABLE_COLUMNS: readonly TableColumn[] = ['labels', 'assignees', 'iteration', 'status', 'milestone'];
 
 /** A column's width when none was dragged (fixed layout only, once any column has been dragged). */
-const DEFAULT_WIDTH: Partial<Record<TableColumn, number>> = { title: 360, labels: 200, assignees: 120, linkedPrs: 120, author: 120, lastReply: 200 };
+const DEFAULT_WIDTH: Partial<Record<TableColumn, number>> = { title: 360, labels: 200, assignees: 100, linkedPrs: 120, author: 64, lastReply: 90 };
 /**
  * What a row says after its title (GitHub#275): just "#N" under a heading of
  * its own repository; the full "owner/repo #N" otherwise — also for a PR of
