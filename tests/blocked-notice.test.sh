@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kind: e2e
-# parts: 3
+# parts: 5
 # 等前置时同时告知人（GitHub#904）：条件满足后照样自动继续，人亲手叫停仍然有效。
 #
-# 跑法：bash tests/blocked-notice.test.sh（TEST_PART=K/3 只跑一份）
+# 跑法：bash tests/blocked-notice.test.sh（TEST_PART=K/5 只跑一份）
 # 依赖：bash、jq、python3、git。不碰网络：有状态的假 GitHub（tests/lib/fake_github.py；放了 events_cap，事件才带
 # 真格式的全局编号）+ 假 tmux，HOME 在临时目录。登记走真实的 scripts/blocked-notice.sh，轮询每轮真的起 agent-poll.sh。
 #
@@ -11,6 +11,7 @@
 #   第 1 份：共享样例（和客户端同一份）+ 登记脚本的每个失败点
 #   第 2 份：登记之后的整个生命周期（恢复、叫停、人摘掉、交人、读失败）
 #   第 3 份：恢复的每个写入步骤失败 / 结果未知、写入之间人插手、等人 PR 的冲突检查、派工说明
+#   第 4、5 份：登记、恢复的每一次写之前，条目在最后一次查询期间变了（关闭、交接、PR 换了提交……）→ 后面零写入
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -97,6 +98,28 @@ last_human_id() { "$SANDBOX/bin/gh" api "$R/issues/10/events" | jq -r '[.[] | se
 ready() { fresh "${1-$DED}" "${@:2}"; mkissue 10 doing/agent; mkissue 11 ""; }   # 派工手里的条目 10，等 11
 noticed() { ready "$DED" "$@"; NR=$(reg); [ "$NR" = "0/noticed" ] || chk "布置：登记成告知" "$NR" 0/noticed; }
 
+# 查询期间条目变了（PR #906 复审）：钩子直接改假 GitHub 的数据，并记下那一刻的调用日志行数；之后不许再有写入。
+# 不产生标签记录，所以测到的是「写之前重读条目」，不是「从标签记录里看出来」
+mkpr10() { jset items.json '.["10"] += {kind:"pr", merged:false, draft:false, head:{sha:("1" * 40), ref:"feature/issue-10", repo:{full_name:"example/ap"}}, base:{ref:"main"}}'; }
+change_snip() {   # <变化>
+    local f=items.json e
+    case "$1" in
+        关闭) e='.["10"].state = "closed"' ;;
+        交人) f=labels.json; e='.["10"] = ((.["10"] - ["doing/agent"]) + ["pending/human"] | unique)' ;;
+        暂缓) f=labels.json; e='.["10"] += ["pending/later"]' ;;
+        新提交) e='.["10"].head.sha = ("2" * 40)' ;;
+        换目标分支) e='.["10"].base.ref = "dev"' ;;
+        换来源) e='.["10"].head.repo.full_name = "fork/ap"' ;;
+        读不到) printf 'touch %q\n' "$GD/F_issues_10" ;;
+    esac
+    [ -z "${e:-}" ] || printf 'jq %q %q > %q && mv %q %q\n' "$e" "$GD/$f" "$GD/x" "$GD/x" "$GD/$f"
+    printf 'wc -l < %q > %q\n' "$CALLS" "$GD/changed_at"
+}
+writes_after() {   # 变化之后的写入次数；钩子没跑过 = 「没变过」
+    [ -s "$GD/changed_at" ] || { echo 没变过; return; }
+    tail -n "+$(($(cat "$GD/changed_at") + 1))" "$CALLS" | grep -cE '^gh api -X (POST|PUT|DELETE|PATCH) ' || true
+}
+
 if part_on 1; then
 echo "【1】共享样例：告知 / 叫停 / 分不清"
 fresh ""
@@ -147,11 +170,10 @@ finish11; tick $T0
 chk "条件满足后零写入" "$(writes)" 0
 chk "到达性 · 那一轮读了 #10 的评论" "$(yes_if_pos "$(n_calls "$R/issues/10/comments")")" yes
 race4 "" loop-bot
-chk "共用账号（没声明）、人先成功 → 只挂等前置标签的登记" "$(reg)" 0/waiting
-chk "人的 pending/human 还在、没有编号" "$(cwith notice=)/$(labels_of)" 0/pending/blocked,pending/human
+chk "共用账号（没声明）、人先成功 → 读回多了人的标签，停止登记" "$(reg)" 6/failed
+chk "人的 pending/human 还在、没发登记" "$(cwith agent-blocked-by)/$(labels_of)" 0/doing/agent,pending/blocked,pending/human
 finish11; tick $T0
 chk "共用账号：条件满足后零写入、不派工" "$(writes)/$(queued)" 0/0
-chk "到达性 · 同一布置里人摘掉 pending/human 后，前置确实已完成、会继续" "$(drop maint pending/human; tick $((T0 + 10)); labels_of)" pending/agent
 
 echo "【5】登记的每个失败点：不写错编号；人随后打 pending/human 不会自动继续"
 after_stop() {   # <名字>：人用自己的账号重新打一次，条件满足，daemon 不动
@@ -164,14 +186,14 @@ chk "加标签失败：没发评论、标签没动" "$(cwith agent-blocked-by)/$
 ready; : > "$GD/Flost_post_labels"; chk "加标签已生效、回音丢了 → 记录证明得了，仍是 noticed" "$(reg)" 0/noticed
 chk "编号正确" "$(notice_id)" "$(last_human_id)"; rm "${GD:?}/Flost_post_labels"; after_stop 加标签回音丢失
 ready; echo "touch $GD/F_issues_10_events" | hook hook_after_POST_issues_10_labels_1
-chk "加完读不到标签记录 → stopped" "$(reg)" 5/stopped
-chk "没有编号、原因写明" "$(cwith notice=)/$(grep -c '^WHY=标签记录读不到' "$W/out")" 0/1; rm "${GD:?}/F_issues_10_events"; after_stop 记录读不到
+chk "加完一直读不到标签记录 → 核对不了归属，不发登记" "$(reg)" 6/failed
+chk "没发登记、标签没再动" "$(cwith agent-blocked-by)/$(labels_of)" 0/doing/agent,pending/blocked,pending/human; rm "${GD:?}/F_issues_10_events"; after_stop 记录读不到
 ready; { gh_snip maint "$S_DROP"; gh_snip maint "$S_PUT"; } | hook hook_after_POST_issues_10_labels_1
 chk "期间多出一次事件 → stopped" "$(reg)/$(cwith notice=)" 5/stopped/0; after_stop 多出一次事件
 ready; gh_snip maint "$S_DROP" | hook hook_after_POST_issues_10_labels_1
-chk "期间人摘掉了 pending/human → stopped，补回去停住" "$(reg)/$(labels_of)" "5/stopped/pending/blocked,pending/human"
+chk "期间人摘掉了 pending/human → 停止登记，不替人改回去" "$(reg)/$(cwith agent-blocked-by)/$(labels_of)" "6/failed/0/doing/agent,pending/blocked"
 ready; gh_snip loop-bot "api -X DELETE $R/issues/10/labels/doing%2Fagent" | hook hook_after_POST_issues_10_labels_1
-chk "期间 doing/agent 被摘（daemon 交人）→ 没有编号" "$(reg)/$(cwith notice=)" 5/stopped/0; after_stop 正在处理标签被摘
+chk "期间 doing/agent 被摘（daemon 交人）→ 不再发登记" "$(reg)/$(cwith agent-blocked-by)" 6/failed/0; after_stop 正在处理标签被摘
 ready; : > "$GD/F_post_comment"; chk "评论失败 → failed" "$(reg)" 6/failed
 chk "评论失败：doing/agent 留着" "$(labels_of)" doing/agent,pending/blocked,pending/human; rm "${GD:?}/F_post_comment"; after_stop 评论失败
 ready; : > "$GD/F_post_comment_lost"; chk "评论已发、回音丢了 → noticed" "$(reg)" 0/noticed
@@ -273,7 +295,7 @@ chk "人加了别的流程标签 → 不加恢复标签" "$(labels_of)" pending/
 noticed; finish11; { gh_snip maint "$S_DROP"; gh_snip maint "$S_PUT"; } | hook hook_issues_10_comments_2; tick $T0
 # 那一轮的两次写入都是上面模拟的人（摘一次、打一次）；登记脚本读过 1 次评论，daemon 两次判定各 1 次
 chk "两次判定之间人重新打 → daemon 零写入、没有自动继续评论" "$(( $(writes) - 2 ))/$(cwith 'v=resume')/$(labels_of)" 0/0/pending/blocked,pending/human
-chk "到达性 · 第二次判定确实发生" "$(cat "$GD/count_issues_10_comments")" 3
+chk "到达性 · 留言之前的重新判定确实发生" "$(cat "$GD/count_issues_10_comments")" 4
 
 echo "【13】等人 PR 的冲突检查不碰还在等前置的条目"
 busy() { CODING_AGENT_CONFIG="$CONF" bash -c 'source "$1/scripts/_lib.sh" >/dev/null 2>&1; pr_conflict_labels_busy "$2" && echo busy || echo free' _ "$REPO_DIR" "$1"; }
@@ -285,6 +307,51 @@ fresh ""; off=$(sect); fresh "$DED"; on=$(sect)
 chk "没声明：不叫 agent 挂两个标签、没有登记命令" "$(grep -c 'blocked-notice.sh' <<<"$off")/$(grep -c '也\*\*不要\*\*同时挂它' <<<"$off")" 0/1
 chk "声明了：给出登记命令和两个标签" "$(grep -c "blocked-notice.sh' --config" <<<"$on")/$(grep -c '`pending/blocked` + `pending/human`' <<<"$on")" 1/1
 chk "两份都有判断表、没有没换掉的占位" "$(grep -c '剩下的事在等什么' <<<"$off$on")/$(grep -c '@@' <<<"$off$on")" 2/0
+fi
+
+if part_on 4; then
+echo "【15】登记期间条目变了：每次写之前都看得出来，后面零写入"
+# 三个时点都是那一次写入之前最后一次可能很慢的查询
+for at in "issues_10_events_2|加标签之前" "issues_10_comments_1|发登记之前" "issues_10_events_6|摘 doing 之前"; do
+    for c in 关闭 交人 暂缓 读不到 新提交 换目标分支 换来源; do
+        ready; case "$c" in 新提交|换*) mkpr10 ;; esac
+        : > "$CALLS"; change_snip "$c" | hook "hook_${at%%|*}"; r=$(reg)
+        case "$at/$c" in issues_10_events_2*/读不到) w=4/unknown ;; issues_10_events_2*) w=3/refused ;; *) w=6/failed ;; esac
+        chk "${at#*|} $c" "$r/$(writes_after)" "$w/0"
+    done
+done
+ready; mkpr10; chk "对照 · PR 没变化 → noticed" "$(reg)/$(labels_of)" 0/noticed/pending/blocked,pending/human
+ready; put maint priority/x; printf 'jq %q %q > %q && mv %q %q\n' '.["10"] += ["priority/p1"]' "$GD/labels.json" "$GD/x" "$GD/x" "$GD/labels.json" | hook hook_issues_10_comments_1
+chk "期间只加了和流程无关的标签 → 照常登记完" "$(reg)" 0/noticed
+ready; { gh_snip loop-bot "api -X DELETE $R/issues/10/labels/doing%2Fagent"; gh_snip loop-bot "api -X POST $R/issues/10/labels -f 'labels[]=doing/agent'"; change_snip 无; } | hook hook_issues_10_comments_1
+chk "期间 doing/agent 摘了又打（换了一次派工）→ 后面零写入" "$(reg)/$(writes_after)" 6/failed/0
+for f in F_post_labels F_delete_labels; do   # 第一次写失败、重试之前条目被关 → 不再重试
+    ready; : > "$GD/$f"; : > "$CALLS"
+    case $f in F_post_labels) m=POST ;; *) m=DELETE ;; esac
+    change_snip 关闭 | hook "hook_${m}_issues_10_labels_1"
+    chk "$f：失败后条目被关 → 不重试" "$(reg)/$(n_calls "^gh api -X $m .*issues/10/labels")" 6/failed/1
+done
+
+fi
+
+if part_on 5; then
+echo "【16】恢复期间条目变了：每次写之前都看得出来，后面零写入"
+# 登记用掉第 1 次加标签和第 1 次读评论。查前置是每次判定的最后一次查询：第 1 次是首次判定，之后依次是留言、
+# 摘 pending/human、加恢复标签之前；最后一个时点在加恢复标签刚生效时，后面只剩摘 pending/blocked
+for at in "issues_10_comments_3|查是否留过言" "issues_11_2|留言之前" "issues_11_3|摘 pending/human 之前" "issues_11_4|加恢复标签之前" "after_POST_issues_10_labels_2|摘 pending/blocked 之前"; do
+    for c in 关闭 暂缓 读不到 新提交 换目标分支 换来源; do
+        noticed; case "$c" in 新提交|换*) mkpr10 ;; esac
+        finish11; change_snip "$c" | hook "hook_${at%%|*}"; tick $T0
+        chk "${at#*|} $c" "$(writes_after)" 0
+    done
+done
+noticed; mkpr10; finish11; tick $T0; chk "对照 · PR 没变化 → 继续" "$(labels_of)" pending/agent
+noticed; finish11; change_snip 读不到 | hook hook_issues_11_3; tick $T0
+rm "${GD:?}/F_issues_10"; tick $((T0 + 60)); chk "读不到的那一轮停下，恢复后续完、留言不重复" "$(labels_of)/$(cwith 'v=resume')" pending/agent/1
+# 要补回叫停时条目已经关了 → 不补
+noticed; finish11; { gh_snip maint "$S_DROP"; gh_snip maint "$S_PUT"; } | hook hook_DELETE_issues_10_labels_2
+change_snip 关闭 | hook hook_issues_10_events_9; tick $T0; r=$(writes_after)
+chk "补回叫停之前条目被关 → 零写入" "$r" 0
 fi
 
 echo

@@ -11,10 +11,12 @@
 # 这次才加上的，给已有的标签再加一次也不留记录。所以：
 #   1. 开始前读条目（打开、挂着正在处理标签、两个等待标签都不在）和标签记录
 #   2. 一次请求同时加两个标签
-#   3. 重读记录：和开始前相比，两个标签都恰好多出一次「打上」、没有「摘掉」、操作者都是写入账号，正在处理标签
-#      没被动过、三个标签都还在 → 等人标签那条事件的全局编号就是「告知编号」。任何一项不符、读不到 → 没有编号
+#   3. 重读记录：和开始前相比，两个标签都恰好多出一次「打上」、没有「摘掉」、操作者都是写入账号
+#      → 等人标签那条事件的全局编号就是「告知编号」。任何一项不符、读不到 → 没有编号
 #   4. 发登记评论：有编号就写进标记（notice=<编号>）；没有就原样发，daemon 把两个标签都在当成叫停
 #   5. 摘正在处理标签，读回
+# 第 2、4、5 步的每一次写（重试也算）之前都重新核对归属（permit）：条目关了、交接了、流程标签变了、PR 有了新提交或
+# 换了目标分支 / 来源 → 停止后续写入，不替人改回去。
 # 操作者相同不等于操作的是 agent，所以前提是人声明过账号专用；没声明、值不是 true、查不到写入账号是谁：
 # 只挂等前置标签、发不带编号的登记，照常自动继续。第 2～5 步期间正在处理标签一直在，daemon 不会动这条等待。
 # daemon 怎么用这个编号：scripts/_lib.sh blocked_human_verdict 上方。
@@ -69,42 +71,108 @@ printf '%s' "$parsed" | jq -e '.nb.bad == null' >/dev/null || usage "登记里�
 printf '%s' "$parsed" | jq -e '(.set | length > 0) or .nb != null' >/dev/null || usage "登记里既没有前置编号也没有时间"
 
 # ── 1. 开始前的条目和标签记录 ──
-read_labels() {   # → LABELS（逗号串）、STATE；return 1 = 读不到
-    local j
-    j=$(gh api "repos/$REPO/issues/$NUM" 2>/dev/null \
-        | jq -c 'if (.state | type) == "string" and (.labels | type) == "array" then {s: .state, l: ([.labels[].name] | join(","))} else error("bad") end' 2>/dev/null) \
-        && [ -n "$j" ] || return 1
-    STATE=$(printf '%s' "$j" | jq -r .s); LABELS=$(printf '%s' "$j" | jq -r .l)
+# 条目只比和流程有关的：状态、PR 的合并 / 提交 / 目标分支 / 来源、流程标签和挡工标签。优先级之类的标签期间有人加，
+# 不影响这次登记（daemon 那边比全部标签，因为它下一轮可以重来，这里不能）。
+FLOW=$({ greedy_skip_label_list; trigger_labels_array; printf '%s\n' "${TRIGGER_LABELS_ALL[@]}"; } | jq -R . | jq -cs 'map(select(. != "")) | unique')
+read_doc() {   # → DOC；return 1 = 读不到
+    DOC=$(dispatch_item_doc "$NUM" | jq -c --argjson f "$FLOW" '.labels |= map(select(. as $l | $f | index($l)))' 2>/dev/null) && [ -n "$DOC" ]
 }
+has() { printf '%s' "$DOC" | jq -e --arg l "$1" '.labels | index($l) != null' >/dev/null; }
+with() { printf '%s' "$1" | jq -c --argjson a "$2" --argjson r "$3" '.labels = ((.labels + $a - $r) | unique)'; }   # <条目> <加的> <摘的>
 retry() { local i; for ((i = 1; i <= TRIES; i++)); do "$@" && return 0; [ "$i" = "$TRIES" ] || sleep "$NAP"; done; return 1; }
-has() { case ",$LABELS," in *",$1,"*) return 0 ;; esac; return 1; }
 read_events() { item_events "$REPO" "$NUM" labeled unlabeled > "$1" 2>/dev/null && [ -s "$1" ]; }   # <文件>
 
-retry read_labels || finish 4 unknown "读不到条目"
-[ "$STATE" = open ] || finish 3 refused "条目已关闭"
+retry read_doc || finish 4 unknown "读不到条目"
+printf '%s' "$DOC" | jq -e '.state == "open" and (.merged | not)' >/dev/null || finish 3 refused "条目已关闭"
 has "$LABEL_AGENT_DOING" || finish 3 refused "条目上没有 ${LABEL_AGENT_DOING}，已不在这次派工手里"
 for l in "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN"; do
     if has "$l"; then finish 3 refused "条目上已经挂着 $l"; fi
 done
+BASE="$DOC"
 me=$(write_identity_login)
-if loop_account_dedicated && [ -n "$me" ]; then
-    NOTIFY=1
-    retry read_events "$TMPD/before" || finish 4 unknown "读不到标签记录"
-else
-    NOTIFY=0
-fi
+if loop_account_dedicated && [ -n "$me" ]; then NOTIFY=1; else NOTIFY=0; fi
+retry read_events "$TMPD/before" || finish 4 unknown "读不到标签记录"
 
-# ── 2. 加标签。响应丢了也可能已经加上：成没成只看读回 ──
-add_labels() {   # <标签…>
-    local l a=()
-    for l in "$@"; do a+=(-f "labels[]=$l"); done
-    run_gh "告知登记：#$NUM 加 $*" gh_write api -X POST "repos/$REPO/issues/$NUM/labels" "${a[@]}" >/dev/null
+# ── 写入许可：每一次写（重试也算）之前都过这一道（PR #906 复审）──
+# 先看标签记录：正在处理标签从开始到现在没被动过（摘了又打 = 换了一次派工，只看标签看不出来）；最后才读条目，
+# 必须和期望的一样，读完立刻写，中间不再有别的查询。变了 → 停止后续写入；读不到 → 可以再试。
+WROTE=0
+stop_changed() { if [ "$WROTE" = 0 ]; then finish 3 refused "$1"; else finish 6 failed "$1"; fi; }
+stop_unread() { if [ "$WROTE" = 0 ]; then finish 4 unknown "$1"; else finish 6 failed "$1"; fi; }
+doing_untouched() {   # 0 没动过 / 1 动过 / 2 读不到
+    local n
+    read_events "$TMPD/now" || return 2
+    n=$(jq -n --slurpfile a "$TMPD/before" --slurpfile b "$TMPD/now" --arg D "$LABEL_AGENT_DOING" '
+        ($a[0] | map({key: (.id | tostring), value: 1}) | from_entries) as $old
+        | [ $b[0][] | select(($old[.id | tostring] | not) and (.label.name // "") == $D) ] | length' 2>/dev/null) || return 2
+    [ "$n" = 0 ]
 }
-remove_doing() {
-    gh_write api -X DELETE "repos/$REPO/issues/$NUM/labels/$(printf '%s' "$LABEL_AGENT_DOING" | jq -sRr @uri)" >/dev/null 2>&1
-    read_labels && ! has "$LABEL_AGENT_DOING"
+permit() {   # <期望的条目> [已经写成的样子] → 0 可以写 / 1 读不到 / 3 已经是写成的样子；变了直接结束
+    local rc=0
+    doing_untouched || rc=$?
+    # 已经写成的那一步（摘正在处理标签）自己就会留下记录，所以先看是不是已经写成
+    read_doc || return 1
+    if [ -n "${2:-}" ] && dispatch_doc_eq "$DOC" "$2"; then return 3; fi
+    dispatch_doc_eq "$DOC" "$1" || stop_changed "期间条目被改过（关闭、交接、标签或 PR 变了）"
+    [ "$rc" != 1 ] || stop_changed "期间 $LABEL_AGENT_DOING 被动过，已不在这次派工手里"
+    [ "$rc" = 0 ]
 }
-# 发评论：每次先看是不是已经发上去了（上一次的回音可能丢了），正文一字不差才算
+# 改一步标签：写完读回，恰好是期望的样子才算成。响应丢了也可能已经生效，所以成没成只看读回
+label_step() {   # <写之前的样子> <写成的样子> <说明> <命令…>
+    local from="$1" to="" done_doc="$2" what="$3" i rc; shift 3   # to：发过请求之后才认「已经写成」，之前就是那样 = 别人改的
+    for ((i = 0; i <= TRIES; i++)); do
+        rc=0; permit "$from" "$to" || rc=$?
+        [ "$rc" != 3 ] || return 0
+        [ "$i" -lt "$TRIES" ] || break   # 最后一圈只读回
+        if [ "$rc" = 0 ]; then
+            WROTE=1; to="$done_doc"
+            if run_gh "告知登记：#$NUM $what" "$@" >/dev/null; then continue; fi
+        fi
+        sleep "$NAP"
+    done
+    [ "$rc" = 0 ] || stop_unread "${what}：核对不了条目"
+    finish 6 failed "$what 没有生效"
+}
+
+# ── 2. 加标签 ──
+if [ "$NOTIFY" = 0 ]; then want=("$LABEL_PENDING_BLOCKED"); else want=("$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN"); fi
+args=(); for l in "${want[@]}"; do args+=(-f "labels[]=$l"); done
+HELD=$(with "$BASE" "$(printf '%s\n' "${want[@]}" | jq -R . | jq -cs .)" '[]')
+label_step "$BASE" "$HELD" "加 ${want[*]}" gh_write api -X POST "repos/$REPO/issues/$NUM/labels" "${args[@]}"
+
+# ── 3. 这一次是不是 agent 打的 ──
+ID=""; WHY=""
+prove() {   # → ID；return 1 = 还看不出来（读不到、记录还没更新），可以再读
+    local out
+    read_events "$TMPD/after" || { WHY="标签记录读不到"; return 1; }
+    out=$(jq -nr --slurpfile a "$TMPD/before" --slurpfile b "$TMPD/after" --arg me "$me" \
+        --arg B "$LABEL_PENDING_BLOCKED" --arg H "$LABEL_PENDING_HUMAN" '
+        ($a[0] | map({key: (.id | tostring), value: 1}) | from_entries) as $old
+        | [ $b[0][] | select($old[.id | tostring] | not) ] as $new
+        | def of($l): [ $new[] | select((.label.name // "") == $l) ];
+          def mine: length == 1 and .[0].event == "labeled" and ((.[0].actor.login // "") | ascii_downcase) == ($me | ascii_downcase);
+          if (of($B) | length) == 0 or (of($H) | length) == 0 then "wait 标签记录里还没有这次加标签"
+          elif (of($B) | mine | not) or (of($H) | mine | not) then "no 期间有别人动过这两个标签"
+          elif (of($H)[0].node_id // "") == "" then "no 标签记录缺编号"
+          else "id " + of($H)[0].node_id end' 2>/dev/null) || { WHY="标签记录读不懂"; return 1; }
+    WHY="${out#* }"
+    case "$out" in
+        "id "*) ID="${out#id }"; WHY="" ;;
+        "no "*) ;;
+        *) return 1 ;;
+    esac
+}
+if [ "$NOTIFY" = 1 ]; then retry prove; fi
+
+# ── 4. 登记评论。每次先看是不是已经发上去了（上一次的回音可能丢了），正文一字不差才算 ──
+if [ -n "$ID" ]; then
+    # 正文里只有这一个标记；编号是 GitHub 的全局编号（字母、数字、_ - = + /）
+    [[ "$ID" =~ ^[A-Za-z0-9_=+/-]+$ ]] || finish 6 failed "告知编号的写法不认识"
+    sed -E "s|(${BLOCKED_MARK}[^>]*[^ >]) *-->|\\1 notice=${ID} -->|" "$BODY_F" > "$TMPD/body"
+    grep -q " notice=${ID} -->" "$TMPD/body" || finish 6 failed "告知编号没能写进登记"
+else
+    cat "$BODY_F" > "$TMPD/body"
+fi
 find_comment() {   # → 0 已有 / 1 没有 / 2 读不到
     local n
     n=$(gh api --paginate --slurp "repos/$REPO/issues/$NUM/comments" 2>/dev/null | jq --arg me "$me" --rawfile b "$1" '
@@ -119,72 +187,15 @@ post_comment() {   # <文件>
     find_comment "$1" || rc=$?
     [ "$rc" != 0 ] || return 0
     [ "$rc" = 1 ] || return 1
+    permit "$HELD" || return 1   # 查完评论之后才核对，核对完立刻发
     run_gh "告知登记：#$NUM 发登记评论" gh_write api -X POST "repos/$REPO/issues/$NUM/comments" -F "body=@$1" >/dev/null && return 0
     find_comment "$1"
 }
-
-if [ "$NOTIFY" = 0 ]; then
-    want=("$LABEL_PENDING_BLOCKED")
-else
-    want=("$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_HUMAN")
-fi
-retry add_labels "${want[@]}"
-
-# ── 3. 这一次是不是 agent 打的 ──
-ID=""; WHY=""
-prove() {   # → ID；return 1 = 还看不出来（读不到、记录还没更新），可以再读
-    local out
-    read_events "$TMPD/after" || { WHY="标签记录读不到"; return 1; }
-    read_labels || { WHY="条目读不到"; return 1; }
-    out=$(jq -nr --slurpfile a "$TMPD/before" --slurpfile b "$TMPD/after" --arg me "$me" \
-        --arg B "$LABEL_PENDING_BLOCKED" --arg H "$LABEL_PENDING_HUMAN" --arg D "$LABEL_AGENT_DOING" '
-        ($a[0] | map({key: (.id | tostring), value: 1}) | from_entries) as $old
-        | [ $b[0][] | select($old[.id | tostring] | not) ] as $new
-        | def of($l): [ $new[] | select((.label.name // "") == $l) ];
-          def mine: length == 1 and .[0].event == "labeled" and ((.[0].actor.login // "") | ascii_downcase) == ($me | ascii_downcase);
-          if (of($D) | length) > 0 then "no 期间正在处理标签被动过"
-          elif (of($B) | length) == 0 or (of($H) | length) == 0 then "wait 标签记录里还没有这次加标签"
-          elif (of($B) | mine | not) or (of($H) | mine | not) then "no 期间有别人动过这两个标签"
-          elif (of($H)[0].node_id // "") == "" then "no 标签记录缺编号"
-          else "id " + of($H)[0].node_id end' 2>/dev/null) || { WHY="标签记录读不懂"; return 1; }
-    WHY="${out#* }"
-    case "$out" in
-        "id "*) ;;
-        "no "*) return 0 ;;
-        *) return 1 ;;
-    esac
-    if [ "$STATE" != open ] || ! has "$LABEL_AGENT_DOING" || ! has "$LABEL_PENDING_BLOCKED" || ! has "$LABEL_PENDING_HUMAN"; then
-        WHY="期间条目的状态或标签变了"; return 0
-    fi
-    ID="${out#id }"; WHY=""
-}
-if [ "$NOTIFY" = 1 ]; then retry prove; fi
-
-retry read_labels || finish 6 failed "加标签之后读不到条目"
-[ "$STATE" = open ] || finish 6 failed "期间条目被关闭"
-if [ "$NOTIFY" = 1 ] && [ -z "$ID" ] && ! has "$LABEL_PENDING_HUMAN"; then
-    # 没有编号就一定要停住等人：等人标签不在的话 daemon 会当成普通等待继续
-    retry add_labels "$LABEL_PENDING_HUMAN"
-    retry read_labels || finish 6 failed "加标签之后读不到条目"
-fi
-for l in "${want[@]}"; do
-    has "$l" || finish 6 failed "$l 没有加上"
-done
-
-# ── 4. 登记评论 ──
-if [ -n "$ID" ]; then
-    # 正文里只有这一个标记；编号是 GitHub 的全局编号（字母、数字、_ - = + /）
-    [[ "$ID" =~ ^[A-Za-z0-9_=+/-]+$ ]] || finish 6 failed "告知编号的写法不认识"
-    sed -E "s|(${BLOCKED_MARK}[^>]*[^ >]) *-->|\\1 notice=${ID} -->|" "$BODY_F" > "$TMPD/body"
-    grep -q " notice=${ID} -->" "$TMPD/body" || finish 6 failed "告知编号没能写进登记"
-else
-    cat "$BODY_F" > "$TMPD/body"
-fi
 retry post_comment "$TMPD/body" || finish 6 failed "登记评论没有发上去"
 
 # ── 5. 交出 ──
-retry remove_doing || finish 6 failed "$LABEL_AGENT_DOING 没能摘掉"
-has "$LABEL_PENDING_BLOCKED" || finish 6 failed "$LABEL_PENDING_BLOCKED 已经不在"
+label_step "$HELD" "$(with "$HELD" '[]' "$(jq -cn --arg l "$LABEL_AGENT_DOING" '[$l]')")" "摘 $LABEL_AGENT_DOING" \
+    gh_write api -X DELETE "repos/$REPO/issues/$NUM/labels/$(printf '%s' "$LABEL_AGENT_DOING" | jq -sRr @uri)"
 if [ "$NOTIFY" = 0 ]; then finish 0 waiting "没有声明写入账号专用（或查不到写入账号），只挂了 $LABEL_PENDING_BLOCKED"; fi
 [ -n "$ID" ] || finish 5 stopped "$WHY"
 finish 0 noticed

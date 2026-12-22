@@ -450,10 +450,11 @@ LOOP_ACCOUNT_DEDICATED=true
 
 <details><summary>写之前的复核与重试</summary>
 
-写之前全部重读、再判一次；有任何不同（新前置、标签摘了又挂、加了 `pending/human`、前置被重开）本轮就不写。
+每一次写（留言、加标签、摘标签）之前都全部重读、再判一次；有任何不同（条目关了或已合并、标签变了、新前置、前置被重开、
+PR 有了新提交或换了目标分支 / 来源）就停在那里，后面的不写，下一轮从头再判。
 进度记在 `state.json` 的 `blocked_resume`（只在功能开启时写），翻标签失败后重试不会重复评论；连续失败
 `BLOCKED_MAX_TRIES` 次就放弃、记日志，条目留在 `pending/blocked` 上等人处理。发评论前先看这一轮等待是不是已经发过
-「自动继续」，发过就不再发。有告知时先摘 `pending/human`，重读确认没有人插手，再加恢复标签、摘 `pending/blocked`；
+「自动继续」，发过就不再发。有告知时先摘 `pending/human`，再加恢复标签、摘 `pending/blocked`；
 摘的那一刻人刚好重新打上了它，daemon 会补回去并停下。
 
 等人的 PR 自动处理冲突时，跳过还挂着 `pending/blocked` 的 PR。

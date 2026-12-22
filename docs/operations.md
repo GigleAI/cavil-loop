@@ -514,14 +514,14 @@ To lift the second kind of stop, remove `pending/human`. When a prerequisite fai
 
 <details><summary>Before writing, and retries</summary>
 
-Before writing the daemon reads everything again and decides a second time; if anything differs
-(a new prerequisite, the label removed and put back, `pending/human` added, a prerequisite
-reopened) it writes nothing this round. Progress is kept in `state.json` → `blocked_resume` (only
+Before every single write (comment, adding a label, removing a label) the daemon reads everything again and
+decides again; if anything differs (the item was closed or merged, its labels changed, a new prerequisite, a
+prerequisite reopened, the PR has a new commit or another target branch or source) it stops there, writes
+nothing more and starts over in the next round. Progress is kept in `state.json` → `blocked_resume` (only
 while the feature is on) so a retry after a failed label write does not post the comment twice;
 after `BLOCKED_MAX_TRIES` failed attempts it gives up, logs, and leaves the item on
 `pending/blocked` for a human. Before posting it looks whether this wait already has its "resumes"
-comment and does not post a second one. With a notice it removes `pending/human` first, reads again
-to make sure nobody stepped in, then adds the resume label and removes `pending/blocked`; if a person
+comment and does not post a second one. With a notice it removes `pending/human` first, then adds the resume label and removes `pending/blocked`; if a person
 put `pending/human` back on at that very moment, the daemon restores it and stops.
 
 The automatic conflict handling of PRs waiting for a person skips a PR that still carries
