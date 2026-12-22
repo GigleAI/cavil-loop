@@ -60,9 +60,11 @@ ITEM_RE = re.compile(r"^(?:[-*]|\d+\.)\s+(.*)$")
 
 
 def _split(item):
-    """the one split of an item → (text before the first label, {field: its whole text}), nothing dropped: a field runs from its label to
-    the next label, so a `|` inside it (a shell pipe) stays. A label at the start or after ｜ / | wins over
-    the same words inside another field's text; with no such place, its first occurrence counts."""
+    """the one split of an item → (text before the first label, {field: its whole text}), nothing dropped:
+    a field runs from its label to the next label, so a `|` inside it (a shell pipe) stays. Only the one
+    ｜ / | right before the next label is a separator; any other, at the end of the text too, is content.
+    A field of nothing but separators is empty. A label at the start or after ｜ / | wins over the same
+    words inside another field's text; with no such place, its first occurrence counts."""
     found = []
     for f in FIELDS:
         label = r"(?:\*\*%s\s*[：:]\s*\*\*|%s\s*[：:])" % (f, f)
@@ -72,8 +74,11 @@ def _split(item):
     found.sort()
     out = {}
     for i, (_, end, f) in enumerate(found):
-        stop = found[i + 1][0] if i + 1 < len(found) else len(item)
-        out[f] = re.sub(r"[\s｜|]+$", "", item[end:stop]).strip()
+        if i + 1 < len(found):
+            text = re.sub(r"[｜|]?\s*$", "", item[end:found[i + 1][0]], count=1).strip()
+        else:
+            text = item[end:].strip()
+        out[f] = text if text.strip(" ｜|") else ""
     return (item[:found[0][0]].strip() if found else ""), out
 
 

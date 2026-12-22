@@ -750,6 +750,8 @@ Refs #400
   先看监控
 - 谁做：提出者 做什么：验收 怎么触发：上线后
 - **谁做：** 维护者 ｜ **做什么：** 关 issue ｜ **怎么触发：** 全部做完
+- 谁做：维护者 ｜ 做什么：把导出文件的分隔符设为 | ｜ 怎么触发：看到表头里是 |
+- 谁做：维护者|做什么：把标题的分隔符设为｜｜怎么触发：上一项之后
 <!-- merge-followup:end -->
 MD
 )
@@ -768,6 +770,8 @@ want=$(cat <<'MD'
 | 3 | 运维 | （可选） 开开关 | 灰度后 先看监控 |
 | 4 | 提出者 | 验收 | 上线后 |
 | 5 | 维护者 | 关 issue | 全部做完 |
+| 6 | 维护者 | 把导出文件的分隔符设为 \| | 看到表头里是 \| |
+| 7 | 维护者 | 把标题的分隔符设为｜ | 上一项之后 |
 MD
 )
 chk "两个 PR 各一张表（新合并的在前），每格内容完整" "$(table_of "$c")" "$want"
@@ -779,6 +783,8 @@ chk "给机器人的结果评论用同一张表" \
         | python3 -B "$REPO_DIR/scripts/merge_followup.py" notice | jq -r .body)")" "$want"
 tick
 chk "下一轮不重发" "$(comments_of 400)" 1
+chk "字段里只有分隔符 = 没填 → 写法不对（中间一格、最后一格）" \
+    "$(mfp '<!-- merge-followup:begin -->\n- 谁做：甲 ｜ 做什么：｜ ｜ 怎么触发：乙\n<!-- merge-followup:end -->\n')/$(mfp '<!-- merge-followup:begin -->\n- 谁做：甲 ｜ 做什么：乙 ｜ 怎么触发： ｜\n<!-- merge-followup:end -->\n')" bad/bad
 chk "标记之间写成表格 → 写法不对（登记仍只认列表）" \
     "$(mfp '<!-- merge-followup:begin -->\n| 谁做 | 做什么 | 怎么触发 |\n|---|---|---|\n| 维护者 | a | b |\n<!-- merge-followup:end -->\n')" bad
 
