@@ -61,6 +61,8 @@ export interface ActionContext {
   handBack: HandBackLabels;
   /** Projects a new issue joins (the ones ticked in the view) */
   createInProjects: ProjectMeta[];
+  /** GitHub#899: may a new issue still be put on this board (its source not removed since the create was pressed)? Asked before every write there */
+  boardLive?: (projectKey: string) => boolean;
   /** every item the cache holds (all configured sources): a merged / closed PR's issues are re-read only when cached */
   cached: Item[];
 }
@@ -287,12 +289,12 @@ function checkFieldValues(p: ProjectMeta, iterationId: string | null, status: st
  * A refused add throws; a field that could not be set after the add is returned
  * (the item stays on the Project), null = all set. One path for "add to board" and a new issue.
  */
-async function joinProject(client: GitHubClient, p: ProjectMeta, contentId: string, iterationId: string | null, status: string | null): Promise<unknown | null> {
+async function joinProject(client: GitHubClient, p: ProjectMeta, contentId: string, iterationId: string | null, status: string | null, live = () => true): Promise<unknown | null> {
   const r = await client.graphql<{ addProjectV2ItemById: { item: { id: string } } }>(ADD_PROJECT_ITEM_MUTATION, { projectId: p.projectId, contentId });
   const itemId = r.addProjectV2ItemById.item.id;
   try {
-    if (iterationId !== null) await setField(client, p, itemId, 'iteration', iterationId);
-    if (status !== null) await setField(client, p, itemId, 'status', status);
+    if (iterationId !== null && live()) await setField(client, p, itemId, 'iteration', iterationId);
+    if (status !== null && live()) await setField(client, p, itemId, 'status', status);
   } catch (e) {
     return e;
   }
@@ -747,15 +749,18 @@ export async function performAction(client: GitHubClient, action: WriteAction, c
       const fields: string[] = [];
       const boards: CreateBoard[] = [];
       for (const p of ctx.createInProjects) {
+        const live = () => ctx.boardLive?.(p.key) ?? true;
+        if (!live()) continue;
         const entry = plan?.projects.find((x) => x.projectKey === p.key);
         try {
           if (!p.viewerCanUpdate) throw new ActionRefused(t('这个账号不能修改它'));
-          const fieldError = await joinProject(client, p, created.node_id, entry?.iterationId ?? null, entry?.status ?? null);
-          if (fieldError !== null) {
+          const fieldError = await joinProject(client, p, created.node_id, entry?.iterationId ?? null, entry?.status ?? null, live);
+          if (fieldError !== null && live()) {
             fields.push(t('「{board}」（{why}）', { board: p.title, why: explainError(fieldError, 'addToProject') }));
             boards.push(createBoard(p, 'fieldsFailed', explainError(fieldError, 'addToProject'), entry));
           }
         } catch (e) {
+          if (!live()) continue;
           failed.push(t('「{board}」（{why}）', { board: p.title, why: explainError(e, 'addToProject') }));
           boards.push(createBoard(p, 'missing', explainError(e, 'addToProject'), entry));
         }

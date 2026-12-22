@@ -458,6 +458,125 @@ describe("carried on to GitHub's page", () => {
     expect(c.getState().creates).toEqual([]);
   });
 
+  // code review round 2: several boards, one after the other — a board still waiting its turn belongs to its source as
+  // it was when the whole thing was asked for. Every way a new issue's boards are written × what happens to the
+  // second board's source while the first board's write is on its way.
+  const B = 'project:org/gigleai/12';
+  const B_URL = 'https://github.com/orgs/GigleAI/projects/12';
+  const B_NODE = 'PVT_fixture_second';
+  const writesOn = (node: string) => fake.writes().filter((w) => (w.variables as any)?.projectId === node).map((w) => w.operation);
+  async function openTwo(): Promise<Controller> {
+    const pages = JSON.parse(JSON.stringify(fake.state.projects.get('org/gigleai/11')));
+    for (const p of pages) Object.assign(p, { id: B_NODE, title: 'second board', url: B_URL });
+    fake.state.projects.set('org/gigleai/12', pages);
+    const c = await open();
+    c.addSource(B_URL);
+    await c.syncNow();
+    return c;
+  }
+  const plan = () => [PROJECT_KEY, B].map((projectKey) => ({ projectKey, iterationId: iterations()[0].id, status: 'In progress' }));
+  const create = async (c: Controller) => {
+    expect((await c.startCreate({ kind: 'createIssue', repo: REPO, title: 'two boards', body: '', labels: [], projects: [PROJECT_KEY, B], plan: { milestone: null, projects: plan() } })).ok).toBe(true);
+  };
+  const deny = (on: boolean) => {
+    for (const k of ['org/gigleai/11', 'org/gigleai/12']) fake.state.w.readOnlyProjects[on ? 'add' : 'delete'](k);
+  };
+  /** Starts one of the three ways; the answer resolves when it is over. */
+  const ways: Record<string, (c: Controller) => Promise<() => Promise<unknown>>> = {
+    'the create itself': async (c) => async () => {
+      await create(c);
+      return () => waitUntil(() => c.getState().focus !== null, 'created');
+    },
+    'the retry in the notice': async (c) => {
+      deny(true);
+      await create(c);
+      await waitUntil(() => c.getState().creates[0]?.status === 'partial', 'both refused');
+      expect(c.getState().creates[0].boards?.map((b) => b.state)).toEqual(['missing', 'missing']);
+      deny(false);
+      return async () => {
+        const p = c.retryCreateProjects(c.getState().creates[0].id);
+        return () => p;
+      };
+    },
+    'a page submitted on GitHub': async (c) => {
+      await c.issueOnWeb(request({ projects: plan() }));
+      submit(bodyOf(opened[0]));
+      return async () => {
+        c.onDesktopEvent({ kind: 'active' });
+        return () => waitUntil(() => !(c as any).webDraftsBusy, 'over');
+      };
+    },
+  };
+  const all = ['CavilAddProjectItem', 'CavilSetIteration', 'CavilSetStatus'];
+  for (const [way, prepare] of Object.entries(ways))
+    for (const what of ['left alone', 'removed', 'removed and added again'] as const)
+      it(`two boards, ${way}: the waiting board's source ${what}`, async () => {
+        const c = await openTwo();
+        const start = await prepare(c);
+        const [a0, b0] = [writesOn(PROJECT_NODE).length, writesOn(B_NODE).length];
+        const release = fake.holdWhen((e) => e.operation === 'CavilSetIteration' && (e.variables as any)?.projectId === PROJECT_NODE);
+        const over = (await start()) as () => Promise<unknown>;
+        await waitUntil(() => writesOn(PROJECT_NODE).includes('CavilSetIteration'), 'the first board is being written');
+        if (what !== 'left alone') c.removeSource(B);
+        if (what === 'removed and added again') {
+          c.addSource(B_URL);
+          await waitUntil(() => c.getState().sync.sources.some((s) => s.sourceKey === B && s.ok), 'read again');
+        }
+        release();
+        await over();
+        await (c as any).cache.flushed();
+        // the first board got everything, the second only when nothing happened to its source
+        expect(writesOn(PROJECT_NODE).slice(a0)).toEqual(all);
+        expect(writesOn(B_NODE).slice(b0)).toEqual(what === 'left alone' ? all : []);
+        expect(c.getState().creates).toEqual([]);
+        expect(pending()).toEqual([]);
+      });
+
+  it('a notice about a board goes with its source: added again, there is no old plan left to retry', async () => {
+    const c = await openTwo();
+    await ways['the retry in the notice'](c);
+    const id = c.getState().creates[0].id;
+    c.removeSource(B);
+    expect(c.getState().creates[0].boards?.map((b) => b.projectKey)).toEqual([PROJECT_KEY]);
+    expect(c.getState().creates[0].message).not.toContain('second board');
+    c.addSource(B_URL);
+    await c.syncNow();
+    const [a0, b0] = [writesOn(PROJECT_NODE).length, writesOn(B_NODE).length];
+    expect((await c.retryCreateProjects(id)).ok).toBe(true);
+    expect([writesOn(PROJECT_NODE).slice(a0), writesOn(B_NODE).slice(b0)]).toEqual([all, []]);
+    expect(c.getState().creates).toEqual([]);
+  });
+
+  it('the source removed while its board is being refused: no notice brings the old plan back', async () => {
+    const c = await openTwo();
+    await c.issueOnWeb(request({ projects: plan() }));
+    submit(bodyOf(opened[0]));
+    fake.state.w.readOnlyProjects.add('org/gigleai/12');
+    const release = fake.holdWhen((e) => e.operation === 'CavilAddProjectItem' && (e.variables as any)?.projectId === B_NODE);
+    c.onDesktopEvent({ kind: 'active' });
+    await waitUntil(() => writesOn(B_NODE).length === 1, 'the refused join went out');
+    c.removeSource(B);
+    c.addSource(B_URL);
+    await waitUntil(() => c.getState().sync.sources.some((x) => x.sourceKey === B && x.ok), 'read again');
+    release();
+    await waitUntil(() => !(c as any).webDraftsBusy, 'over');
+    expect(writesOn(PROJECT_NODE)).toEqual(all);
+    expect(c.getState().creates).toEqual([]);
+  });
+
+  it('removed and added again before the page is submitted, the client restarted: only the other board is filled in', async () => {
+    let c = await openTwo();
+    await c.issueOnWeb(request({ projects: plan() }));
+    c.removeSource(B);
+    c.addSource(B_URL);
+    await c.syncNow();
+    submit(bodyOf(opened[0]));
+    await (c as any).cache.flushed();
+    c = await restart();
+    await waitUntil(() => pending().length === 0, 'settled');
+    expect([writesOn(PROJECT_NODE), writesOn(B_NODE)]).toEqual([all, []]);
+  });
+
   it('24 hours without a submit: no longer looked for', async () => {
     const c = await open();
     await c.issueOnWeb(request());

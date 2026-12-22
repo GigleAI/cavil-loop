@@ -292,12 +292,12 @@ export function mergeRetry(boards: CreateBoard[], results: Map<string, CreateBoa
 /** GitHub#899: what a created issue is to carry on one board (null = nothing to set) */
 type BoardWant = { iterationId: string | null; status: string | null };
 /**
- * What came of finishing it there. `gone`: no longer asked for (another account, the source removed); `unsure`: no
+ * What came of finishing it there. `gone`: its claim ended (another account, the source removed); `unsure`: no
  * clear answer — `on` says whether it is known to be on the board, `want` what is still open.
  */
 type FillResult =
   | { state: 'done' }
-  | { state: 'gone'; on: boolean }
+  | { state: 'gone' }
   | { state: 'missing'; why: string }
   | { state: 'fieldsFailed'; why: string; want: BoardWant }
   | { state: 'unsure'; on: boolean; why: string; want: BoardWant };
@@ -2291,6 +2291,18 @@ export class Controller {
   }
 
   /**
+   * GitHub#899: what is to be written on a new issue's boards belongs to the sources as they are when it is asked for.
+   * Taken there, before the first wait and for all the boards at once; the answer is asked before every write: false
+   * once the session is another one or that source was removed — added again it is another source.
+   */
+  private boardClaims(keys: string[]): (key: string) => boolean {
+    const session = this.session;
+    const is = (k: string) => (this.state.sources.some((s) => s.key === k) ? (this.epochs.get(k) ?? 0) : null);
+    const at = new Map(keys.map((k) => [k, is(k)]));
+    return (k) => session === this.session && typeof at.get(k) === 'number' && at.get(k) === is(k);
+  }
+
+  /**
    * Which kind of GitHub application the next sign-in uses. It never touches
    * the current sign-in: a token is refreshed with the app it came from.
    */
@@ -2364,7 +2376,9 @@ export class Controller {
     this.bumpEpoch(key);
     // GitHub#258: its watches and their buttons end with it (adding it again does not bring them back)
     for (const j of this.state.creates) if (j.watch?.some((w) => w.projectKey === key)) this.patchWatch(j.id, key, () => null);
-    // GitHub#899: and so does what is still to be filled in there for a page opened on GitHub
+    // GitHub#899: and so does everything still to be done there for a new issue — what a notice would retry, …
+    for (const j of this.state.creates) if (j.boards?.some((b) => b.projectKey === key)) this.settleCreate({ ...j, boards: j.boards.filter((b) => b.projectKey !== key) });
+    // … and what is still to be filled in for a page opened on GitHub. Work already on its way holds a claim (`boardClaims`)
     if (this.webDrafts.some((d) => d.boards.some((b) => b.projectKey === key))) this.storeWebDrafts(this.webDrafts.map((d) => ({ ...d, boards: d.boards.filter((b) => b.projectKey !== key) })));
     this.cache.setSetting('sources', sources);
     this.cache.deleteSnapshot(key);
@@ -4303,7 +4317,7 @@ export class Controller {
     }
   }
 
-  private async actNow(action: WriteAction, onOutcome?: (o: { boards?: CreateBoard[]; createdNodeId?: string; labelsNote?: string }) => void, onError?: (e: unknown) => void): Promise<WriteResult> {
+  private async actNow(action: WriteAction, onOutcome?: (o: { boards?: CreateBoard[]; createdNodeId?: string; labelsNote?: string }) => void, onError?: (e: unknown) => void, boardLive?: (key: string) => boolean): Promise<WriteResult> {
     const c = await this.clientForCall(true);
     if ('error' in c) return { ok: false, error: c.error, warning: null };
     const data = this.getBoardData();
@@ -4317,7 +4331,7 @@ export class Controller {
     if (createInProjects.some((p) => !p)) return { ok: false, error: t('勾选的看板不在当前来源里（可能刚被删掉），没有新建；请重新打开对话框'), warning: null };
     let outcome;
     try {
-      outcome = await performAction(c.client, action, { item, projects: data.projects, handBack: this.hb(item?.repo ?? (action.kind === 'createIssue' ? action.repo : null)), createInProjects: createInProjects as ProjectMeta[], cached: this.cachedItems() });
+      outcome = await performAction(c.client, action, { item, projects: data.projects, handBack: this.hb(item?.repo ?? (action.kind === 'createIssue' ? action.repo : null)), createInProjects: createInProjects as ProjectMeta[], ...(boardLive ? { boardLive } : {}), cached: this.cachedItems() });
     } catch (e) {
       if (!(e instanceof ActionRefused)) this.noteAuthFailure(e);
       onError?.(e);
@@ -4940,6 +4954,7 @@ export class Controller {
     // GitHub#258 (code review round 2): which addition of each source the watches belong to, taken
     // before anything is sent — a source removed / added again while the create is on its way is another one
     const epochs = new Map((action.plan?.watch ?? []).map((w) => [w.projectKey, this.epochs.get(w.projectKey) ?? 0]));
+    const claimed = this.boardClaims(Array.isArray(action.projects) ? action.projects : []);
     const job = () => this.state.creates.find((j) => j.id === id);
     const sentAt = new Date(this.now() - 60_000).toISOString();
     let r: WriteResult;
@@ -4956,6 +4971,7 @@ export class Controller {
           labelsNote = o.labelsNote ?? '';
         },
         (e) => (unanswered = e instanceof CreateUnanswered ? e.reason : null),
+        claimed,
       );
     } catch (e) {
       r = { ok: false, error: (e as Error).message, warning: null };
@@ -4969,9 +4985,11 @@ export class Controller {
       const number = Number(r.createdKey.split('#')[1]);
       // GitHub#258: boards left unticked that may take it in by themselves
       const watch = nodeId ? this.watchEntries(action, epochs) : [];
-      const done: CreateJob = { ...cur, createdKey: r.createdKey, number, boards, createdNodeId: nodeId, ...(labelsNote ? { labelsNote } : {}), ...(watch.length ? { watch } : {}) };
+      // GitHub#899: a source removed since: nothing left to do there, nor to say
+      const kept = boards.filter((b) => claimed(b.projectKey));
+      const done: CreateJob = { ...cur, createdKey: r.createdKey, number, boards: kept, createdNodeId: nodeId, ...(labelsNote ? { labelsNote } : {}), ...(watch.length ? { watch } : {}) };
       // the boards' state words it when there is any; another warning (the re-read failed) is said as it came
-      this.settleCreate(done, r.warning);
+      this.settleCreate(done, kept.length === boards.length ? r.warning : null);
       this.set({ focus: { key: r.createdKey, seq: ++this.focusSeq } });
       if (watch.length) void this.runWatch(id, session, nodeId).catch(() => {});
       return;
@@ -5378,12 +5396,15 @@ export class Controller {
       this.patchCreate(id, { retrying: false, retryError: error });
       return { ok: false, error, warning: null };
     };
+    const claimed = this.boardClaims((cur.boards ?? []).map((b) => b.projectKey));
     const c = await this.clientForCall(true);
     if ('error' in c) return fail(c.error);
     const results = new Map<string, CreateBoard | null>();
     for (const b of cur.boards ?? []) {
       if (b.state !== 'missing' && !b.open) continue;
-      const r = await this.fillCreatedBoard(c.session, b.projectKey, cur.createdNodeId ?? '', b);
+      const r = await this.fillCreatedBoard(() => claimed(b.projectKey), b.projectKey, cur.createdNodeId ?? '', b);
+      // the source removed meanwhile took the board off the notice (removeSource)
+      if (r.state === 'gone') continue;
       const left = (joined: boolean, reason: string, more: Partial<CreateBoard> = {}): CreateBoard => {
         const { open: _, ...rest } = b;
         return { ...rest, ...more, state: joined ? 'fieldsFailed' : 'missing', reason, retryFailed: true };
@@ -5391,7 +5412,6 @@ export class Controller {
       results.set(
         b.projectKey,
         r.state === 'done' ? null
-        : r.state === 'gone' ? left(r.on, t('这个看板已不在来源里'))
         : r.state === 'missing' ? left(false, r.why)
         : r.state === 'fieldsFailed' ? left(true, r.why, r.want)
         : left(r.on, r.why, { ...r.want, ...(r.on ? { open: true } : {}) }),
@@ -5425,13 +5445,11 @@ export class Controller {
   /**
    * GitHub#899: finish a created issue (`nodeId`) on one board — the one way, for the retry in the notice and for an
    * issue submitted on GitHub's page: put it there when it is not, then set what is still empty of `want`. One write
-   * per read: before every write the session, the source (removed and added again is another one), `wanted` (is it
-   * still asked for) and the board's values are looked at anew, so a value somebody chose meanwhile stays.
+   * per read: before every write `live` (the claim taken when this was asked for, see `boardClaims`) and the board's
+   * values are looked at anew, so a value somebody chose meanwhile stays.
    * `added`: this client put it there before, so it is not added again; `onAdded` is told when it does so now.
    */
-  private async fillCreatedBoard(session: number, key: string, nodeId: string, want: BoardWant, opts: { added?: boolean; wanted?: () => boolean; onAdded?: () => void } = {}): Promise<FillResult> {
-    const epoch = this.epochs.get(key) ?? 0;
-    const live = () => session === this.session && this.state.sources.some((s) => s.key === key) && (this.epochs.get(key) ?? 0) === epoch && (opts.wanted?.() ?? true);
+  private async fillCreatedBoard(live: () => boolean, key: string, nodeId: string, want: BoardWant, opts: { added?: boolean; onAdded?: () => void } = {}): Promise<FillResult> {
     const only = (field: 'iterationId' | 'status'): BoardWant => ({ iterationId: null, status: null, [field]: want[field] });
     let left = (['iterationId', 'status'] as const).filter((f) => want[f] !== null);
     const failed: { field: 'iterationId' | 'status'; why: string }[] = [];
@@ -5443,12 +5461,11 @@ export class Controller {
     // not known: nothing more is written; what was refused before is part of what is left
     const unsure = (why: string): FillResult => ({ state: 'unsure', on, why, want: wantOf([...failed.map((f) => f.field), ...left]) });
     for (;;) {
-      if (!live()) return { state: 'gone', on };
+      if (!live()) return { state: 'gone' };
       if (on && !left.length) return failed.length ? { state: 'fieldsFailed', why: [...new Set(failed.map((f) => f.why))].join(t('；')), want: wantOf(failed.map((f) => f.field)) } : { state: 'done' };
       const c = await this.clientForCall(true);
-      if (!live()) return { state: 'gone', on };
+      if (!live()) return { state: 'gone' };
       if ('error' in c) return unsure(c.error);
-      if (c.session !== session) return { state: 'gone', on };
       const before = this.allProjects().find((x) => x.key === key);
       if (!before) return unsure(t('这个看板还没有读到'));
       let seen: BoardSighting | undefined;
@@ -5459,7 +5476,7 @@ export class Controller {
         this.noteAuthFailure(e);
         return unsure(explainError(e, 'addToProject'));
       }
-      if (!live()) return { state: 'gone', on };
+      if (!live()) return { state: 'gone' };
       // no wait from here to the write
       const p = this.allProjects().find((x) => x.key === key);
       if (!p || p.projectId !== before.projectId || !seen || seen.state === 'unknown') return unsure(t('GitHub 的回应没有列全这条所在的看板'));
@@ -5617,17 +5634,19 @@ export class Controller {
     const boardNow = (key: string) => now()?.boards.find((b) => b.projectKey === key);
     const setBoard = (key: string, f: (b: WebDraftBoard) => WebDraftBoard | null) =>
       this.patchWebDraft(token, (d) => ({ ...d, boards: d.boards.flatMap((b) => (b.projectKey === key ? (f(b) ?? []) : [b])) }));
-    for (const key of (now()?.boards ?? []).map((b) => b.projectKey)) {
+    const keys = (now()?.boards ?? []).map((b) => b.projectKey);
+    const claimed = this.boardClaims(keys);
+    for (const key of keys) {
       const d = now();
       const b = boardNow(key);
       if (!d?.found || !b) continue;
-      const r = await this.fillCreatedBoard(session, key, d.found.nodeId, b, {
+      const r = await this.fillCreatedBoard(() => claimed(key), key, d.found.nodeId, b, {
         added: b.added === true,
-        wanted: () => boardNow(key) !== undefined,
         onAdded: () => setBoard(key, (x) => ({ ...x, added: true })),
       });
       if (!now()) return;
-      if (r.state === 'unsure') continue;
+      // removed meanwhile: gone from the record too, and nothing is said of it
+      if (r.state === 'unsure' || !boardNow(key)) continue;
       if (r.state === 'missing') this.webDraftProblems(d, [{ b, state: 'missing', why: r.why }]);
       if (r.state === 'fieldsFailed') this.webDraftProblems(d, [{ b: { ...b, ...r.want }, state: 'fieldsFailed', why: r.why }]);
       setBoard(key, () => null);
