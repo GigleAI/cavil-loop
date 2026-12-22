@@ -27,7 +27,7 @@ import { pinnedLabels } from '../shared/pickOrder';
 import { blockedLabelsFor, handBackFor } from '../shared/repoLabels';
 import { renameLockOf, renameLockText } from '../shared/labelRename';
 import { ZOOM_FRAME_KEYS, frameForward, isMac, keyText } from './shortcuts';
-import { useNarrow } from './narrow';
+import { fingerInput, useNarrow } from './narrow';
 import { copyText, isImageOnlyPaste, pasteImageNote } from './pasteImage';
 import { freshMark, sameDetail, shouldAutoRefresh } from './autoRefresh';
 import { IterationOptions, localToday } from './iterationOptions';
@@ -54,8 +54,8 @@ const CLOSE_REASON: Record<IssueCloseReason, { name: string; hint: string }> = {
 };
 /** GitHub#322: clicks on these in the reply card do their own thing; a click anywhere else there goes to the reply box */
 const CARD_OWN_CLICK = 'button, select, a, input, textarea, label, summary, iframe, [tabindex], [contenteditable]';
-/** the reply box's least height: about four lines (also in styles.css, .reply textarea) */
-const REPLY_MIN_PX = 96;
+/** GitHub#898: how far the reply box may always grow with its text, about four lines, however little room the window has (its least height, one line, is the stylesheet's) */
+const REPLY_GROW_PX = 96;
 /** the floating panel's own "put it away" button: not "关闭", which on an issue / PR means closing it on GitHub (GitHub#180) */
 const hideLabel = () => t('收起 ›');
 const hideTitle = () => t('收起（或点面板以外的地方、按 Esc；回复框里有没发出的文字时都不收起；点过讨论后，先点一下讨论以外的地方再按 Esc）');
@@ -1272,7 +1272,8 @@ export function DetailPanel({
   // release leaves it at another height — is kept, as the least it shrinks back to.
   // GitHub#804: the reply card stays at the bottom over the discussion (`.detail > .reply`, GitHub#800), so it
   // also grows only into the room the discussion can give up while keeping its least height (`.timeline`
-  // min-height in styles.css, read from there); never below REPLY_MIN_PX — when even that does not fit, the
+  // min-height in styles.css, read from there); the limit is never below REPLY_GROW_PX (a phone with its
+  // keyboard up has no room to spare, and the text must still show) — when even that does not fit, the
   // panel scrolls and the discussion comes out from under the card.
   const replyAuto = useRef<{ set: number; dragged: number }>({ set: 0, dragged: 0 });
   const fitReply = () => {
@@ -1280,30 +1281,47 @@ export function DetailPanel({
     if (!el) return;
     const a = replyAuto.current;
     const panel = panelRef.current;
-    let max = Math.max(REPLY_MIN_PX, Math.round((panel?.clientHeight ?? 0) * 0.4));
+    const px = (v: string) => parseFloat(v) || 0;
+    const least = px(getComputedStyle(el).minHeight);
+    let max = Math.max(REPLY_GROW_PX, Math.round((panel?.clientHeight ?? 0) * 0.4));
     const tl = panel?.querySelector<HTMLElement>(':scope > .timeline');
     const card = el.closest<HTMLElement>('.reply');
     if (panel && tl && card && panel.contains(card)) {
       // measured with the box at its least height: where the discussion starts, where the panel's visible
       // content ends, and what the card holds besides the box
-      el.style.height = `${REPLY_MIN_PX}px`;
+      el.style.height = `${least}px`;
       const ps = getComputedStyle(panel);
       const cs = getComputedStyle(card);
-      const px = (v: string) => parseFloat(v) || 0;
       const top = tl.getBoundingClientRect().top + panel.scrollTop;
       const bottom =
         panel.getBoundingClientRect().top + panel.clientTop + panel.scrollTop + panel.clientHeight - px(ps.paddingBottom);
       const room =
         bottom - top - px(getComputedStyle(tl).minHeight) - px(cs.marginTop) - px(cs.marginBottom) - (card.offsetHeight - el.offsetHeight);
-      max = Math.max(REPLY_MIN_PX, Math.min(max, Math.floor(room)));
+      max = Math.max(REPLY_GROW_PX, Math.min(max, Math.floor(room)));
     }
     el.style.height = 'auto';
-    const want = Math.min(Math.max(el.scrollHeight, a.dragged, REPLY_MIN_PX), Math.max(max, a.dragged));
+    const want = Math.min(Math.max(el.scrollHeight, a.dragged, least), Math.max(max, a.dragged));
     el.style.height = `${want}px`;
     a.set = el.offsetHeight;
   };
+  // GitHub#898: the key caps on the buttons under the box go when a button would move to a second line with them
+  // (the keys still work and stay in the tooltips). Asked of the row itself, not of a width: what it needs
+  // depends on the words (language, "评论并…"), the keys chosen and ⌘⇧X against Ctrl+Shift+X (900 to 1420 px).
+  const buttonRow = useRef<HTMLDivElement>(null);
+  const fitCaps = () => {
+    const row = buttonRow.current;
+    if (!row) return;
+    row.classList.remove('no-caps');
+    const tops = Array.from(row.querySelectorAll('button'), (b) => b.getBoundingClientRect().top);
+    if (tops.length && Math.max(...tops) - Math.min(...tops) > 4) row.classList.add('no-caps');
+  };
+  // every render may change a button's words; before the box is fitted, whose room depends on this row's height
+  useLayoutEffect(fitCaps);
   const fitRef = useRef(fitReply);
-  fitRef.current = fitReply;
+  fitRef.current = () => {
+    fitCaps();
+    fitReply();
+  };
   useLayoutEffect(fitReply, [reply, item?.key]);
   useEffect(() => {
     const panel = panelRef.current;
@@ -1789,7 +1807,7 @@ export function DetailPanel({
       )}
       <span className="picker-anchor">
         <button
-          className={`label-plus${narrow ? '' : ' compact'}`}
+          className={`label-plus${narrow ? ' words' : ' compact'}`}
           data-testid="label-add"
           disabled={pickBlocked}
           aria-label={narrow ? undefined : opts ? t('加标签') : t('读取标签…')}
@@ -1916,7 +1934,7 @@ export function DetailPanel({
               </span>
             )}
             <button
-              className="label-plus assignee-edit"
+              className="label-plus words assignee-edit"
               data-testid="assignee-edit"
               disabled={assignBlocked}
               title={offlineWhy ?? t('候选是 {repo} 可指派的账号；一次加上或去掉一个（{key}）', { repo: item.repo, key: keyText('assignees') })}
@@ -2246,9 +2264,12 @@ export function DetailPanel({
           data-testid="reply-input"
           data-keys="reply"
           ref={replyBox}
+          // GitHub#898: a text box is two lines tall unless told so, whatever its min-height
+          rows={1}
           onMouseDown={replyPress}
           value={reply}
-          placeholder={canWrite ? t('回复（支持 markdown）· 按 {key} 随时跳到这里', { key: keyText('reply') }) : t('离线时不能回复')}
+          // GitHub#898: no key to press on a touchscreen
+          placeholder={!canWrite ? t('离线时不能回复') : fingerInput() ? t('回复（支持 markdown）') : t('回复（支持 markdown）· 按 {key} 随时跳到这里', { key: keyText('reply') })}
           disabled={!canWrite || busy}
           onChange={(e) => changeReply(e.target.value)}
           onPaste={(e) => {
@@ -2374,7 +2395,7 @@ export function DetailPanel({
             {prOpen && pr.mergeMethods.length === 0 && <div className="small err pr-note">{t('这个仓库没有开启任何合并方式')}</div>}
           </div>
         )}
-        <div className="row end">
+        <div className="row end" data-testid="reply-buttons" ref={buttonRow}>
           {!narrow && closeIssueBtn}
           {!narrow && reopenIssueBtn}
           <div className="spacer" />

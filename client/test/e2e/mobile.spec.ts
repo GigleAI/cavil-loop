@@ -480,6 +480,37 @@ async function refusedClose(page: Page, n: number, viaMore: boolean) {
   env.fake.state.w.readOnlyRepos.delete('gigleai/cavil-loop');
 }
 
+/**
+ * GitHub#898: on a touchscreen the empty reply box is one line and names no key, grows with its text and comes back;
+ * the dashed pill of a button with words goes around all of them (it was drawn through "+ 指派").
+ */
+async function touchReplyBox(detail: Locator) {
+  const box = detail.getByTestId('reply-input');
+  const height = () => box.evaluate((el) => el.getBoundingClientRect().height);
+  await expect(box).toHaveAttribute('placeholder', '回复（支持 markdown）');
+  const empty = await height();
+  // one 16-point line and the padding: a second line would not fit
+  const { line, pad } = await box.evaluate((el) => ({ line: parseFloat(getComputedStyle(el).fontSize), pad: parseFloat(getComputedStyle(el).paddingTop) * 2 }));
+  expect(empty).toBeGreaterThanOrEqual(line + pad);
+  expect(empty).toBeLessThan(2 * line + pad);
+  await box.fill('一\n二\n三');
+  expect(await height()).toBeGreaterThan(empty + line * 1.5);
+  expect(await box.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  await box.fill('');
+  expect(await height()).toBe(empty);
+}
+const pillAroundWords = (button: Locator) =>
+  button.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const p = getComputedStyle(b, '::before');
+    const range = document.createRange();
+    range.selectNodeContents(b.firstChild!);
+    const words = range.getBoundingClientRect();
+    const left = r.left + parseFloat(p.left);
+    const right = r.right - parseFloat(p.right);
+    return { text: b.firstChild!.textContent, drawn: p.borderTopStyle, around: left < words.left && right > words.right };
+  });
+
 test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways scroll, 16-point text boxes, a one-line detail head and folded fields, one notice, the reply buttons always on screen', async () => {
   const app = await launchApp(env, { device: 'iphone' });
   const page = app.page;
@@ -549,6 +580,8 @@ test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways
   expect(await smallButtons(page)).toEqual([]);
   expect(await hitConflicts(page)).toEqual([]);
   await shot(page, 'mobile-800-02-iphone-detail');
+  await touchReplyBox(detail);
+  expect(await pillAroundWords(detail.getByTestId('assignee-edit'))).toEqual({ text: expect.stringMatching(/指派|负责人/), drawn: 'dashed', around: true });
   // the three buttons from the head are in 「更多」
   await detail.getByTestId('detail-more').tap();
   const sheet = page.getByTestId('detail-more-sheet');
@@ -564,6 +597,7 @@ test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways
   const fields = detail.getByTestId('detail-fields');
   await expect(fields).toBeVisible();
   await expect(detail.getByTestId('fields-summary')).toHaveCount(0);
+  await expect.poll(() => pillAroundWords(fields.getByTestId('label-add'))).toEqual({ text: '+ 加标签', drawn: 'dashed', around: true });
   expect(await smallButtons(page)).toEqual([]);
   expect(await hitConflicts(page)).toEqual([]);
   let from = writes().length;
@@ -592,6 +626,8 @@ test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways
   for (const id of ['reply-send', 'hand-back']) await expect.poll(() => onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
   expect(await noSideScroll(page)).toBe(true);
   await shot(page, 'mobile-800-03-iphone-notice-keyboard');
+  // GitHub#898: with the keyboard up there is no room to spare, and typed lines still show
+  await touchReplyBox(detail);
   // and a tap there does its work on GitHub
   from = writes().length;
   await detail.getByTestId('hand-back').tap();
@@ -626,6 +662,8 @@ test('GitHub#800 iPad: a notice above the detail leaves its reply buttons on scr
   await expect(detail.getByTestId('detail-fields')).toBeVisible();
   for (const id of ['reply-send', 'hand-back', 'close-issue']) expect(await onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
   await expect(detail.locator('kbd:visible')).toHaveCount(0);
+  await touchReplyBox(detail);
+  expect(await pillAroundWords(detail.getByTestId('assignee-edit'))).toEqual({ text: expect.stringMatching(/指派|负责人/), drawn: 'dashed', around: true });
   // GitHub refuses a close: a notice above the page; the buttons are still on screen
   await refusedClose(page, PENDING[0], false);
   await expect(page.getByTestId('notice-area').getByTestId('op-notice')).toHaveCount(1);

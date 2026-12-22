@@ -24,3 +24,11 @@ export function useWindowNarrow(): boolean {
   }, []);
   return narrow;
 }
+
+/**
+ * GitHub#898: whether input is a finger, for words the stylesheet cannot change (a placeholder that names a key).
+ * The same media query as the stylesheet's touch rules (see layout.ts) — never the system or the device.
+ */
+export function fingerInput(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+}

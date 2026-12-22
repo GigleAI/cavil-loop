@@ -242,6 +242,7 @@
   "全部收起": "Fold all",
   "评论": "Comments",
   "正在从 GitHub 读取…": "Reading from GitHub…",
+  "回复（支持 markdown）": "Reply (markdown supported)",
   "回复（支持 markdown）· 按 {key} 随时跳到这里": "Reply (markdown supported) · press {key} to jump here at any time",
   "离线时不能回复": "Cannot reply while offline",
   "回复框里还有没发出的文字，按 Esc 不会收起面板（免得文字丢掉）。发出去、清空，或点右上角「收起 ›」（文字会丢）。": "The reply box still holds unsent text, so Esc does not hide the panel (so the text is not lost). Send it, clear it, or click \"Hide ›\" at the top right (the text is lost).",
