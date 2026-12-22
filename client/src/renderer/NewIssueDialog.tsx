@@ -510,7 +510,7 @@ export function NewIssueDialog({
                       </span>
                     ))}
                     <span className="picker-anchor">
-                      <button className="label-plus" data-testid="new-issue-label-add" disabled={!opts || Boolean(opts.error)} onClick={() => setPicking(!picking)}>
+                      <button className="label-plus words" data-testid="new-issue-label-add" disabled={!opts || Boolean(opts.error)} onClick={() => setPicking(!picking)}>
                         {opts ? t('+ 加标签') : t('读取标签…')}
                       </button>
                       {picking && opts && (

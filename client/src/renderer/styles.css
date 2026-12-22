@@ -578,7 +578,7 @@ table.items th, table.items td.col-updated, table.items td.col-subIssues, table.
 .pr-dot.tone-pending, .pr-dot.tone-none { color: var(--muted); }
 .pr-bar .branch { font: 12px var(--mono); color: var(--muted); white-space: nowrap; cursor: default; }
 .pr-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
-.pr-actions select { max-width: 170px; }
+.pr-actions select { max-width: 210px; }
 .pr-bar .pr-note { padding: 0 10px 8px; }
 .pr-bar.mergeable { box-shadow: inset 3px 0 0 var(--state-open-fg); }
 .timeline-tools { display: flex; align-items: center; gap: 8px; margin: 14px 16px 6px; }
@@ -592,10 +592,12 @@ table.items th, table.items td.col-updated, table.items td.col-subIssues, table.
 .detail > .reply { position: sticky; bottom: 0; z-index: 4; }
 .reply:has(> textarea:focus) { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-subtle); }
 .reply button, .reply select, .reply a, .reply [tabindex] { cursor: revert; }
-/* about four lines (REPLY_MIN_PX in DetailPanel.tsx); the height follows the text from there; long words wrap, never a sideways scroll */
-.reply textarea { display: block; width: 100%; min-height: 96px; font: inherit; padding: 10px 12px; border: none; background: var(--surface); color: var(--fg); resize: vertical; outline: none; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word; }
+/* GitHub#898: one line; the height follows the text from there (`fitReply` in DetailPanel.tsx reads this min-height); long words wrap, never a sideways scroll */
+.reply textarea { display: block; width: 100%; min-height: 40px; font: inherit; padding: 10px 12px; border: none; background: var(--surface); color: var(--fg); resize: vertical; outline: none; overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word; }
 .reply iframe.preview { display: block; width: 100%; height: 140px; border: none; border-top: 1px dashed var(--border); }
 .reply .row.end { margin: 0; padding: 8px 10px; border-top: 1px solid var(--border-muted); background: var(--canvas); }
+/* GitHub#898: no room for the key caps on one line (`fitCaps` in DetailPanel.tsx) */
+.reply .row.end.no-caps kbd { display: none; }
 
 /* ---- dialogs ---- */
 .modal-back { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; z-index: 10; }
@@ -603,7 +605,7 @@ table.items th, table.items td.col-updated, table.items td.col-subIssues, table.
 .modal.wide { width: 600px; }
 /* GitHub#450: a dialog with more buttons than 取消 / 确认 (新建 issue): 取消 on the left, the rest on the right, in one row */
 .dialog-actions { flex-wrap: nowrap; margin-top: 14px; }
-.dialog-actions .quick-actions { flex-wrap: nowrap; }
+.dialog-actions .quick-actions { flex-wrap: nowrap; padding-right: 6px; margin-right: 2px; border-right: 1px solid var(--border-muted); }
 .dialog-footnote { text-align: right; }
 .modal h3 { margin: 0 0 12px; font-size: 16px; }
 /* GitHub#451: the comment "评论并托管" sends first, quoted as typed */
@@ -755,7 +757,7 @@ button.primary > kbd { background: transparent; color: #fff; border-color: rgba(
 /* GitHub#205 */
 .pr-bar.conflict { box-shadow: inset 3px 0 0 var(--err-fg); }
 .pr-bar .banner[data-testid='pr-conflict'] { margin: 0; border-radius: 0; border-width: 0 0 1px; }
-.quick-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding-right: 6px; margin-right: 2px; border-right: 1px solid var(--border-muted); }
+.quick-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .reply .banner.paste-image, .modal .banner.paste-image { margin: 6px 10px; align-items: center; }
 .modal input.title-box { width: 100%; box-sizing: border-box; font-size: 14px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); }
 .modal textarea.edit-box { width: 100%; min-height: 220px; font: 13px/1.5 var(--mono); padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); resize: vertical; }
@@ -1406,6 +1408,9 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 /* the reply box (kept at the bottom by `.detail > .reply`) runs edge to edge, under the home indicator */
 .app[data-layout='narrow'] .reply { margin: 8px 0 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
 .app[data-layout='narrow'] .reply textarea { min-height: 44px; max-height: 30vh; }
+/* the merge method takes the room the two buttons leave */
+.app[data-layout='narrow'] .reply .pr-actions { flex: 1 1 100%; margin-left: 0; }
+.app[data-layout='narrow'] .reply .pr-actions select { flex: 1 1 0; min-width: 0; max-width: none; }
 .app[data-layout='narrow'] .reply .row.end { flex-wrap: wrap; gap: 6px; }
 .app[data-layout='narrow'] .reply .row.end > .spacer { display: none; }
 .app[data-layout='narrow'] .reply .quick-actions { flex: 1 1 100%; display: flex; gap: 6px; }
@@ -1448,6 +1453,9 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
      small dashed pill is drawn inside it */
   .app button.label-plus { position: relative; border: 0; border-radius: 0; background: transparent; }
   .app button.label-plus::before { content: ''; position: absolute; inset: 12px 10px; border: 1px dashed var(--border); border-radius: 999px; pointer-events: none; }
+  /* GitHub#898: words, not a lone ＋: the pill goes around all of them */
+  .app button.label-plus.words { padding-inline: 10px; }
+  .app button.label-plus.words::before { inset: 10px 0; }
   /* a table group's head grows with its 44 fold button instead of letting it reach into the first row */
   .app table.items .group-head td { height: auto; }
   /* GitHub#800: a repository's head is exactly its 44 fold button tall, and a group under it sticks just below it

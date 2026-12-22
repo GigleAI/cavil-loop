@@ -9,7 +9,8 @@
 //
 // Whether input is a finger or a mouse is a third, separate question, answered by the CSS media
 // queries `(pointer: coarse)` / `(hover: none)` where the stylesheet needs it (bigger hit areas,
-// buttons shown without hovering) — also never by the device.
+// buttons shown without hovering) and by the same query for the few words that name a key (`fingerInput` in
+// src/renderer/narrow.ts) — also never by the device.
 
 /** CSS px: a window narrower than this shows the narrow (phone) layout */
 export const NARROW_BELOW = 640;

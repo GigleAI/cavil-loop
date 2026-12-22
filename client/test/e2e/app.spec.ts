@@ -7394,6 +7394,91 @@ test('GitHub#323 (PR #327 review round 1) → GitHub#488: a field change made in
   await app.close();
 });
 
+/** how many lines of its own text a text box has room for, and whether an empty line already scrolls in it */
+const oneLine = (box: Locator) =>
+  box.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const probe = document.createElement('div');
+    probe.style.cssText = `position:absolute;visibility:hidden;font:${cs.font}`;
+    probe.textContent = '字';
+    document.body.append(probe);
+    const line = probe.getBoundingClientRect().height;
+    probe.remove();
+    return { lines: Math.floor((el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) + 1) / line), scrolls: el.scrollHeight > el.clientHeight + 1 };
+  });
+
+// ---- GitHub#898: the buttons under the reply box keep to one line in the floating panel: the key caps go first,
+// come back with the room, and the keys work all along; the merge method shows its whole name ----
+test('GitHub#898: the reply buttons stay on one line — key caps go when there is no room and come back with it, the keys still work; the merge method is not cut', async () => {
+  const store = { projects: env.fake.state.projects, repos: env.fake.state.repos, w: env.fake.state.w };
+  const node = env.fake.state.projects.get('org/gigleai/11')!.flatMap((p) => p.items.nodes).find((n: any) => n.content?.__typename === 'PullRequest')!;
+  const prN = node.content.number as number;
+  const c = findCopies(store, 'GigleAI/cavil-loop', prN)!;
+  for (const g of c.gql) Object.assign(g, { state: 'OPEN', merged: false });
+  for (const r of c.rest) Object.assign(r, { state: 'open', pull_request: { ...(r.pull_request ?? {}), merged_at: null } });
+  Object.assign(pullOf(store, c), { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', checks: 'SUCCESS', reviewDecision: null });
+  const { app, page } = await launch(env);
+  await signInWithSources(page);
+  const detail = page.getByTestId('detail');
+  const row = detail.getByTestId('reply-buttons');
+  const size0 = page.viewportSize()!;
+  const look = () =>
+    row.evaluate((el) => {
+      const shown = [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+      return {
+        buttons: shown.length,
+        lines: new Set(shown.map((r) => Math.round(r.top))).size,
+        caps: [...el.querySelectorAll('kbd')].filter((k) => k.getBoundingClientRect().width > 0).length,
+        inside: shown.every((r) => r.right <= el.getBoundingClientRect().right),
+      };
+    });
+  // an issue has 关闭 issue / 预览 / 等前置 / 交给 agent / 托管 / 发送, a pull request all but the first
+  for (const [n, buttons] of [[137, 6], [prN, 5]] as const) {
+    await card(page, n).getByTestId('card-title').click();
+    await expect(detail).toHaveAttribute('data-key', `gigleai/cavil-loop#${n}`);
+    await expect(detail.getByTestId('quick-actions')).toBeVisible({ timeout: 15_000 });
+    for (const text of ['', '看过了，方案可以。']) {
+      await detail.getByTestId('reply-input').fill(text);
+      // whether the caps fit depends on the words; it is all of them or none, and never a second line
+      const what = `#${n} ${text ? 'with' : 'without'} text`;
+      await expect.poll(look, { message: what }).toMatchObject({ buttons, lines: 1, inside: true });
+      expect([0, buttons], what).toContain((await look()).caps);
+    }
+    // a window with room for them (typed text makes the longest row): every cap is back, still one line
+    await page.setViewportSize({ width: 2600, height: size0.height });
+    await expect.poll(look).toEqual({ buttons, lines: 1, caps: buttons, inside: true });
+    // and one without: every cap goes
+    await page.setViewportSize({ width: 1000, height: size0.height });
+    await expect.poll(look).toEqual({ buttons, lines: 1, caps: 0, inside: true });
+    if (n === prN) {
+      // the method's whole name fits: the list is as wide as it would be without a limit
+      const sel = await detail.getByTestId('merge-method').evaluate((el: HTMLSelectElement) => {
+        const now = el.getBoundingClientRect().width;
+        const free = el.cloneNode(true) as HTMLSelectElement;
+        free.style.maxWidth = 'none';
+        el.after(free);
+        free.value = el.value;
+        const whole = free.getBoundingClientRect().width;
+        free.remove();
+        return { name: el.selectedOptions[0].textContent, cut: whole - now > 1.5 };
+      });
+      expect(sel).toEqual({ name: '合并提交（merge commit）', cut: false });
+    } else {
+      // no cap on the button, the key still does the button's work
+      await page.keyboard.press('Control+Shift+X');
+      await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('confirm-dialog')).toHaveCount(0);
+      await expect(detail.getByTestId('close-issue')).toHaveAttribute('title', /Ctrl\+Shift\+X/);
+    }
+    await page.setViewportSize(size0);
+    await detail.getByTestId('reply-input').fill('');
+    await page.getByTestId('detail-close').click();
+    await expect(detail).toHaveCount(0);
+  }
+  await app.close();
+});
+
 // ---- GitHub#322: the reply card is easy to hit — a click on its free space goes into the box; R works
 // after a click in the discussion too (only R: every other key stays in the isolated frame, PR #171) ----
 test('GitHub#322: a click on the reply card\'s free space types into the box; R from inside the discussion; the box grows with its text; buttons, selections, dialogs and offline keep their own way', async () => {
@@ -7422,9 +7507,9 @@ test('GitHub#322: a click on the reply card\'s free space types into the box; R 
     await page.mouse.click(space.x + space.width / 2, space.y + space.height / 2);
   };
 
-  // ---- 1. the box says how to get there; about four lines tall ----
+  // ---- 1. the box says how to get there; exactly one line tall (GitHub#898) ----
   await expect(reply).toHaveAttribute('placeholder', '回复（支持 markdown）· 按 R 随时跳到这里');
-  expect(await reply.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(96);
+  await expect.poll(() => oneLine(reply)).toEqual({ lines: 1, scrolls: false });
 
   // ---- 2. free space of the PR line and of the button row: into the box, the card lights up ----
   await blur(page);
@@ -7507,6 +7592,9 @@ test('GitHub#322: a click on the reply card\'s free space types into the box; R 
   const height = () => reply.evaluate((el) => Math.round(el.getBoundingClientRect().height));
   const allShows = () => reply.evaluate((el) => el.scrollHeight <= el.clientHeight + 1);
   const h0 = await height();
+  // one line typed: still the empty box's height (GitHub#898)
+  await reply.fill('一行');
+  expect(await height()).toBe(h0);
   await reply.fill(Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 行`).join('\n'));
   const panelH = await detail.evaluate((el) => el.clientHeight);
   const hMax = await height();
@@ -7540,7 +7628,7 @@ test('GitHub#322: a click on the reply card\'s free space types into the box; R 
   await page.setViewportSize({ width: size0.width, height: 500 });
   await expect.poll(async () => (await height()) <= (await cap()) + 1).toBe(true);
   expect(await height()).toBeLessThan(tall);
-  expect(await height()).toBeGreaterThanOrEqual(96);
+  expect(await height()).toBeGreaterThanOrEqual(96); // no room to spare: still about four lines of the text
   await page.setViewportSize(size0);
   await expect.poll(height).toBe(tall); // and back up with the window
   // a narrower panel wraps more lines: the height is worked out again without typing. The text is short

@@ -294,8 +294,8 @@ test('GitHub#804: a long quote never puts the reply box over the discussion — 
         fields: !!document.querySelector('[data-testid="detail-fields"]'),
         covered: Math.round(f.bottom - r.top) > 0,
         scrolls: d.scrollHeight - d.clientHeight > 1,
-        // the box really grew (more than its least height, REPLY_MIN_PX) and holds the rest by scrolling
-        grown: box.offsetHeight > 96,
+        // the box really grew (more than its least height, one line) and holds the rest by scrolling
+        grown: box.offsetHeight > 2 * parseFloat(getComputedStyle(box).minHeight),
       };
     });
   const clear = (fields: boolean) => ({ fields, covered: false, scrolls: false, grown: true });
