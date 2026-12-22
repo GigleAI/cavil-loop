@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 91 -->
+<!-- next-id: 93 -->
 
 ## 硬规则
 
@@ -17,28 +17,28 @@
 - 规则：复审对同一根因连续指出第 3 个变体时，停止逐点修补：枚举这段逻辑的全部输入、读、写与入队环节一次收口，配跨轮测试；仍收不住，就把「是否换设计」作为选择题交人。
 - 适用：返工轮次里，复审指出的问题与前几轮同源时。
 - 为什么：数值合法性、失败重试、会话归属、配置解析都曾返工 5 轮以上，每轮只补一个变体。
-- 这样做是对的：PR #170 第 1 轮返工把开关开 / 关 × 时间文件 × 标记列成转移表一次重写，并补跨轮用例，第 3 轮复审通过（https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676666474）。PR #620 在自写链接识别被连续指出 4 轮后，把「换不换成熟解析器」做成选择题交维护者，选定后整段替换（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054420883）。PR #623 第 3 轮后把项目清单与配置读法各收成一处，并用同一组配置跨手动切换、自动切换、核验、周报对拍（https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055799292）。PR #695 在第 2 轮代码复审点出空值变体后，把读进来的列表、条目、PR 详情、写后读回、进度文件列成一张字段表，由共用校验统一执行，下一轮复审通过（https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7152040937）。PR #900 在字段边界第 2 次返工时就枚举空白、分隔符与正文组合，下一轮通过（https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938204218）。
-- Seen 13×: #33 https://github.com/GigleAI/cavil-loop/pull/33#issuecomment-6050467714 · #39 https://github.com/GigleAI/cavil-loop/pull/39#issuecomment-5774726460 · #44 https://github.com/GigleAI/cavil-loop/pull/44#issuecomment-5882615439 · #57 https://github.com/GigleAI/cavil-loop/pull/57#issuecomment-6052366557 · #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356247734 · #110 https://github.com/GigleAI/cavil-loop/pull/110#issuecomment-6568519638 · #134 https://github.com/GigleAI/cavil-loop/issues/133#issuecomment-6630889716 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539118408 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676039125 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055506707 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055774446
+- 这样做是对的：PR #170 把状态组合列成转移表一次重写并补跨轮用例（https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676666474）。PR #620 连续被指出后把「换不换成熟解析器」交维护者选定（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054420883）。PR #623 把清单与配置读法各收成一处并跨入口对拍（https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055799292）。PR #695 列字段表由共用校验执行（https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7152040937）。PR #900 第 2 次返工就枚举字段边界组合（https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938204218）。PR #902 列出全部写入入口一次收口，还查出原有首次新建的同类缺口（https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7938314862）。
+- Seen 14×: #33 https://github.com/GigleAI/cavil-loop/pull/33#issuecomment-6050467714 · #39 https://github.com/GigleAI/cavil-loop/pull/39#issuecomment-5774726460 · #44 https://github.com/GigleAI/cavil-loop/pull/44#issuecomment-5882615439 · #57 https://github.com/GigleAI/cavil-loop/pull/57#issuecomment-6052366557 · #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356247734 · #110 https://github.com/GigleAI/cavil-loop/pull/110#issuecomment-6568519638 · #134 https://github.com/GigleAI/cavil-loop/issues/133#issuecomment-6630889716 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539118408 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676039125 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055506707 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055774446 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7938314862
 
 ### L3
 - 规则：同一条规则有多个实现或调用点（生产者与消费者、jq 与 Python、汇总与明细、多个交付入口）时，复用同一个函数、同一份文字或同一份中间结果；做不到就用同一份输入对拍全部输出，每个调用点都要被测到。
 - 适用：计价、计数、去重、判断「是否已有值」，以及要求同时写进多份 prompt 模板时。
 - 为什么：计价去重、会话判断、开关位置、取值规则、正文读取等，都出过两份实现或漏改调用点。
-- 这样做是对的：PR #64 把同一段文字写进三份指令，测试走真实拼装函数对拍成品，并对 7 个写入点逐个负对照。PR #620 链接解析和外部文档清单只有一份模块，客户端说明测试与全仓库检查共用（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694）。PR #692 改计数行格式时仍只在一处写、一处读，并用真实运行器断言汇总与核验合计一致。
-- Seen 17×: #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013473233 · #50 https://github.com/GigleAI/cavil-loop/pull/50#issuecomment-6049612213 · #55 https://github.com/GigleAI/cavil-loop/pull/55#issuecomment-6050704401 · #59 https://github.com/GigleAI/cavil-loop/pull/59#issuecomment-6052446031 · #72 https://github.com/GigleAI/cavil-loop/pull/72#issuecomment-6283696025 · #73 https://github.com/GigleAI/cavil-loop/pull/73#issuecomment-6284402396 · #115 https://github.com/GigleAI/cavil-loop/pull/115#issuecomment-6576908182 · #134 https://github.com/GigleAI/cavil-loop/pull/134#issuecomment-6634119400 · #104 https://github.com/GigleAI/cavil-loop/pull/104#issuecomment-6551273717 · #150 https://github.com/GigleAI/cavil-loop/pull/150#issuecomment-6662760973 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6538530030 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677855164 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055235776 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030
+- 这样做是对的：PR #64 同一段文字写进三份指令，测试走真实拼装函数并逐写入点负对照。PR #620 解析与文档清单只有一份模块（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694）。PR #692 计数行一处写、一处读，用真实运行器断言合计一致。
+- Seen 18×: #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013473233 · #50 https://github.com/GigleAI/cavil-loop/pull/50#issuecomment-6049612213 · #55 https://github.com/GigleAI/cavil-loop/pull/55#issuecomment-6050704401 · #59 https://github.com/GigleAI/cavil-loop/pull/59#issuecomment-6052446031 · #72 https://github.com/GigleAI/cavil-loop/pull/72#issuecomment-6283696025 · #73 https://github.com/GigleAI/cavil-loop/pull/73#issuecomment-6284402396 · #115 https://github.com/GigleAI/cavil-loop/pull/115#issuecomment-6576908182 · #134 https://github.com/GigleAI/cavil-loop/pull/134#issuecomment-6634119400 · #104 https://github.com/GigleAI/cavil-loop/pull/104#issuecomment-6551273717 · #150 https://github.com/GigleAI/cavil-loop/pull/150#issuecomment-6662760973 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6538530030 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677855164 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055235776 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7937875317
 
 ### L4
 - 规则：测试走真实执行路径和真实形状——真实子进程边界、仓库自带的多行模板与真实日志结构、真实目录布局（如 git worktree）——并断言行为，不断言源码文本。
 - 适用：新增或修改测试。
-- 为什么：只匹配源码的测试在 bug 存在时仍全绿；单行夹具绕过多行 prompt 缺陷；普通临时目录测不出 worktree 差异；PR #98 的安装兼容测试抽取脚本三行再 eval，没跑真实入口；PR #624 首版三态矩阵直接调拼装函数、子 issue 手工拼接，且新用例继承了外部派工模式变量。
-- 这样做是对的：PR #64 读仓库真实多行模板、调用派工真正使用的拼装函数断言成品。PR #170 用 `env -i` 跑真实入口与真实 bare origin，恢复步骤按文档原文逐字执行。PR #623 用真服务、真切换命令、真起停进程的假 systemctl 和真 HTTP 请求，新用例换回上一提交的代码即变红（https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056197641）。PR #624 返工后六个入口全经真实派工脚本，并清掉继承的派工环境变量，评论接口设为必失败来断言没发评论请求。
+- 为什么：只匹配源码、单行夹具、普通临时目录、绕过真实入口的测试，都曾在缺陷存在时全绿。
+- 这样做是对的：PR #64 读仓库真实多行模板、调用真正的拼装函数。PR #170 用 `env -i` 跑真实入口与真实 bare origin。PR #623 用真服务、真切换命令和真 HTTP，换回旧代码即红（https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056197641）。PR #624 返工后六个入口全经真实派工脚本并清掉继承的环境变量。
 - Seen 8×: #30 https://github.com/GigleAI/cavil-loop/pull/30#issuecomment-5709274794 · #33 https://github.com/GigleAI/cavil-loop/pull/33#issuecomment-6050298312 · #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013196195 · #57 https://github.com/GigleAI/cavil-loop/pull/57#issuecomment-6051560673 · #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #143 https://github.com/GigleAI/cavil-loop/pull/143#issuecomment-6658681202 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030
 
 ### L34
 - 规则：PR 正文里的实测数字（尤其是新测试套到旧版本的通过/失败/未拦下个数）写明命令与口径，交付前复跑核对；独立复审复跑得出不同数字时，以复跑为准并在正文更正。
 - 适用：PR 正文或交人评论引用对拍或测试计数时。
 - 为什么：数字缺命令或口径、与复审复跑不符、命令原样执行不了、不标对应提交，曾在多个 PR 反复出现。
-- 这样做是对的：PR #83、#85、#87、#131、#163、#121、#170、#695 正文计数经复审复跑一致；#171 把子集与全量口径分开；#620、#692、#693 返工后写明范围与完整命令，复审复跑一致；#702 补齐环境变量、受测提交号与撤回步骤后可按同一命令复现；#900 附固定样本、旧提交、整段命令与原始输出，复审复跑一致（https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938204218）。
+- 这样做是对的：PR #83、#85、#87、#131、#163、#121、#170、#695 计数经复审复跑一致；#171 分开子集与全量口径；#702 补齐环境变量与提交号后可复现；#900 附固定样本、旧提交、命令与原始输出（https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938204218）。
 - Seen 11×: #78 https://github.com/GigleAI/cavil-loop/pull/78#issuecomment-6355389753 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6619558657 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677419671 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056728022 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #692 https://github.com/GigleAI/cavil-loop/pull/692#issuecomment-7150442236 · #693 https://github.com/GigleAI/cavil-loop/pull/693#issuecomment-7150650408 · #702 https://github.com/GigleAI/cavil-loop/issues/694#issuecomment-7151516161 · #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937470988
 
 ### L41
@@ -46,20 +46,20 @@
 - 适用：先判定、后对外写入，且两步之间有时间间隔的自动化。
 - 为什么：PR #87 首版写前重读只核对提交与标签，改投分支或已合并关闭的 PR 仍被发评论并派工；PR #132 的阈值交人路径写前只保留标签，PR 已关闭仍加标签、留言并记完成；PR #98 的重试只重读旧 PR 状态，未重查是否有新 PR，也未核对写身份允许名单；PR #695 首版写前只看普通条目的打开状态，PR 详情已显示关闭仍写入指派并记完成。
 - 这样做是对的：PR #87 返工时一次列全写前依赖字段，补跨快照测试和去掉核对的负对照。PR #132 最终让交人待办在动手前用同一个接手判断现读重判。PR #98 返工后每次尝试发送前都现读完整资格并过账号名单。
-- Seen 4×: #87 https://github.com/GigleAI/cavil-loop/pull/87#issuecomment-6392752532 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6621606711 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #695 https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7151168169
+- Seen 5×: #87 https://github.com/GigleAI/cavil-loop/pull/87#issuecomment-6392752532 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6621606711 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #695 https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7151168169 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7937875317
 
 ### L36
 - 规则：读取外部服务状态时区分「明确的否」与「查不到」：只认已知状态词，空输出或连接失败一律算未知，未知时不记录原状、不确认停止、不收尾，保留旧状态留待下一轮。
 - 适用：脚本依赖 systemctl 等状态查询来决定迁移、停止或删除时。
 - 为什么：把「查不到」当「否」曾导致收走旧登记、误发关闭通知、永久跳过任务、撤掉已有署名。
-- 这样做是对的：PR #79 返工后列出全部 4 处读状态点，各自做反例并配对旧提交的负对照。PR #98 返工后列表读失败判未知、留队，恢复后再判。PR #170 返工后先确认分支能解析成提交再读目录树，失败算未知、任务字节不变。PR #695 返工后缺字段、空串、不认识的值、编号对不上一律留未决，只有字段表列明的合法空值才记确定结果，并配恢复后补指派的跨轮用例。PR #701 返工后在函数开头列出每个输入何时算判不了 / 不合格 / 合格，账号类型只认四种已知值、不补默认值，配 10 条保留旧值与 3 条明确撤回的跨轮对照。
+- 这样做是对的：PR #79 列出全部读状态点各做反例。PR #98 列表读失败判未知、留队。PR #170 先确认分支能解析再读目录树。PR #695 缺字段与不认识的值一律留未决。PR #701 列出每个输入何时判不了 / 不合格 / 合格，配跨轮对照。
 - Seen 7×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6355975783 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676039125 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056244723 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7056160102 · #695 https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7151168169 · #701 https://github.com/GigleAI/cavil-loop/pull/701#issuecomment-7152653352
 
 ### L38
 - 规则：写给人照做的恢复或运维步骤，要在干净环境按文档字面逐条执行验证，覆盖进入、操作、退出、检查到回退的完整生命周期，且不由夹具额外导出变量；文档承诺的回退条件必须在回退时点仍成立。
 - 适用：文档里新增人工处理步骤或恢复命令时。
-- 为什么：PR #79 初版文档的端口变量传不进持锁子 shell，且承诺的「旧入口仍保留」在最后一个冲突处理后已不成立；PR #105 的对接文档与流程表对机器人回复位置的要求冲突，按字面操作会重新派发 issue；PR #170 的恢复步骤先是备份失败仍继续删除重启，后又承诺「时间文件未变」而重启失败时文件已被删；PR #620 的强制刷新命令按字面在分开安装的环境里退出 2，且文档对脏工作区的构建来源描述与真实执行不符；PR #623 的手动回退命令块在备份失败时仍继续改配置并重启，且只看服务 active 不核对严格模式已关。
-- 这样做是对的：PR #170 返工后每步以失败门控结尾，输出区分「未重置」与「已重置但轮询未恢复」，并逐字执行加逐步注入失败。PR #620 返工后在只有 HOME/PATH 的环境按字面跑真实刷新脚本，覆盖干净、有未提交改动、别的分支三种情况，并核对产物与记下的提交。
+- 为什么：PR #79、#105、#170、#620、#623 的文档步骤按字面执行时，出过变量传不进、重复派发、备份失败仍继续、命令直接报错等问题。
+- 这样做是对的：PR #170 返工后每步以失败门控结尾，逐字执行加逐步注入失败。PR #620 返工后在只有 HOME/PATH 的环境按字面跑真实刷新脚本并核对产物。
 - Seen 5×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #105 https://github.com/GigleAI/cavil-loop/pull/105#issuecomment-6551408884 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676403154 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055027968
 
 ## 待确认
@@ -87,7 +87,7 @@
 ### L11
 - 规则：测试全绿、复审「实测通过」、PR 合并、生产已实际执行分别声明，不互相代替；「实测过的 / 没跑过的」分栏披露。改到复审/派工自己运行时依赖的脚本或模板时，同时声明「合并部署前仍用旧版」的验证滞后。
 - 适用：交人评论、复审结论、复盘里提到验证或上线状态。
-- 这样做是对的：PR #64 起的多个 PR 均单列「还没验证的」，复审区分自报与独立复跑，例如 PR #101 把自报 1124 更正为独立复跑的 1125（https://github.com/GigleAI/cavil-loop/pull/101#issuecomment-6544324626），PR #96 单列真实 GitHub/grokbot 未跑、部署前仍是旧版。PR #198 明写“文档写对不等于机器人已照做”。PR #620 复审通过评论写明 CI 未跑完、生产未部署、折叠渲染归 #617（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7055424862）。
+- 这样做是对的：PR #64 起多个 PR 单列「还没验证的」，复审区分自报与独立复跑（https://github.com/GigleAI/cavil-loop/pull/101#issuecomment-6544324626）。PR #620 写明 CI 未跑完、生产未部署（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7055424862）。PR #902 正文写明真实网页与跨平台剪贴板未实测，并登记合并后人工验收（https://github.com/GigleAI/cavil-loop/pull/902）。
 - Seen 1×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052
 
 ### L29
@@ -165,8 +165,8 @@
 ### L44
 - 规则：测试自身的准备或夹具步骤失败（例如夹具找不到要改的原文）必须传到父进程并让整套测试非零退出，不能被子 shell 或命令替换吞掉；加一个故意准备失败的自检证明整套会红。
 - 适用：含动态夹具的测试脚本。
-- 为什么：PR #110 一项负对照在子 shell 里准备失败，失败计数传不回父进程，整套仍报「通过 146，失败 0」；PR #98 同样因命令替换吞掉准备失败，整套报绿却漏跑一项负对照。
-- 这样做是对的：PR #104 保留 `REQUESTER_BOT_TEST_BAD_MUT=1` 自检：唯一失败是故意制造的准备失败。PR #94 在交付前自查发现 comment-footer 测试经管道送进计数、失败进不了退出码，改为进程替换后两者一致（https://github.com/GigleAI/cavil-loop/pull/94）。PR #98 返工后准备失败写入父进程可读记录，自检开关使整套退出码为 1。
+- 为什么：PR #110、#98 的负对照在子 shell 或命令替换里准备失败，整套仍报绿。
+- 这样做是对的：PR #104 保留 `REQUESTER_BOT_TEST_BAD_MUT=1` 自检。PR #94 交付前自查出管道吞掉失败计数并改掉（https://github.com/GigleAI/cavil-loop/pull/94）。PR #98 返工后准备失败写入父进程可读记录。
 - Seen 2×: #110 https://github.com/GigleAI/cavil-loop/pull/110#issuecomment-6568519638 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282
 
 ### L45
@@ -326,6 +326,20 @@
 - 为什么：PR #900 首版对拍比较前先去掉了竖线，末尾竖线被删的缺陷查不出来，却声称文字一个不少。
 - 这样做是对的：返工后把表格拼回登记格式，与原文逐字比较。
 - Seen 1×: #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937646499
+
+### L91
+- 规则：会改变对外写入时机或提前公开内容的做法，不能靠「不勾就按默认项」放行：改用不需要该改变的做法，或停下等人明确选择。
+- 适用：托管或带默认项的方案给选择题定默认值时。
+- 为什么：PR #902 方案首版默认先建 issue 再打开网页贴图，人放弃提交时 issue 也已公开存在，被方案复审打回。
+- 这样做是对的：修订版保留原提交时机，网页提交后再补空字段，需求照做且不需要人拍板。
+- Seen 1×: #902 https://github.com/GigleAI/cavil-loop/issues/899#issuecomment-7936793265
+
+### L92
+- 规则：设计超限或失败的备用路径时，逐项列出正常路径保住的用户内容，备用路径不得自动覆盖或丢弃任何一项；验收含该内容与备用条件同时出现、备用操作失败两种情形。
+- 适用：方案里出现降级、改道、超长处理等备用流程时。
+- 为什么：PR #902 方案第 2 版在地址过长时自动把正文写进剪贴板，顶掉了待贴的截图。
+- 这样做是对的：修订版不自动写剪贴板，正文与截图由人分别点按钮复制，失败照实提示。
+- Seen 1×: #902 https://github.com/GigleAI/cavil-loop/issues/899#issuecomment-7936793265
 
 ## 目录经验
 
