@@ -39,7 +39,9 @@
 #     whose body could not be read is "unconfirmed" and listed as such; an "ended: unknown" list is listed
 #     with "无法确认之后维护者是否亲手关闭过"
 #   * the comment lists every open follow-up record of the target, newest merge first, one section each
-#   * the fingerprint is over everything the comment and the labels depend on; a new fingerprint is a
+#   * a valid list is shown as a table, one row per item (`_table`, GitHub#897); the PR body keeps the list
+#     format. A bad / unreadable body stays text. The bot notice uses the same section
+#   * the fingerprint is over everything the comment and the labels depend on (the items, not how they are laid out); a new fingerprint is a
 #     new version, versions only grow
 #
 # Bot notice rules (`notice`, table 2): row 0 (the basis does not hold) is decided by the shell (it
@@ -57,10 +59,31 @@ FIELDS = ("谁做", "做什么", "怎么触发")
 ITEM_RE = re.compile(r"^(?:[-*]|\d+\.)\s+(.*)$")
 
 
+def _split(item):
+    """the one split of an item → (text before the first label, {field: its whole text}), nothing dropped:
+    a field runs from its label to the next label, so a `|` inside it (a shell pipe) stays. Only the one
+    ｜ / | right before the next label is a separator; any other, at the end of the text too, is content.
+    A field of nothing but separators and whitespace (tab, full-width space…) is empty. A label at the start or after ｜ / | wins over the same
+    words inside another field's text; with no such place, its first occurrence counts."""
+    found = []
+    for f in FIELDS:
+        label = r"(?:\*\*%s\s*[：:]\s*\*\*|%s\s*[：:])" % (f, f)
+        m = re.search(r"(?:^|[｜|])\s*(%s)" % label, item) or re.search("(%s)" % label, item)
+        if m:
+            found.append((m.start(1), m.end(1), f))
+    found.sort()
+    out = {}
+    for i, (_, end, f) in enumerate(found):
+        if i + 1 < len(found):
+            text = re.sub(r"[｜|]?\s*$", "", item[end:found[i + 1][0]], count=1).strip()
+        else:
+            text = item[end:].strip()
+        out[f] = "" if re.fullmatch(r"[\s｜|]*", text) else text
+    return (item[:found[0][0]].strip() if found else ""), out
+
+
 def _field(item, name):
-    others = "|".join(re.escape(f) for f in FIELDS if f != name)
-    m = re.search(re.escape(name) + r"\s*[：:]\s*(.*?)\s*(?=[｜|]|(?:%s)\s*[：:]|$)" % others, item)
-    return m.group(1).strip() if m else ""
+    return _split(item)[1].get(name, "")
 
 
 def _items(section):
@@ -195,6 +218,29 @@ def confirmations(d):
     return result
 
 
+def _cell(text):
+    """one table cell: a bare `|` would start a new column, in inline code too"""
+    return re.sub(r"[\r\n]+", " ", text).replace("|", "\\|")
+
+
+def _table(items, confirmed):
+    """the follow-ups as a table (GitHub#897); 状态 only when a maintainer confirmed something before the merge"""
+    head = ("序号",) + FIELDS + (("状态",) if confirmed else ())
+    rows = [head, ("---",) * len(head)]
+    for i, it in enumerate(items):
+        lead, cells = _split(it)
+        if lead:   # text written before the first label is part of the item: keep it, in front of what to do
+            cells["做什么"] = lead + " " + cells["做什么"]
+        row = [str(i + 1)] + [_cell(cells[f]) for f in FIELDS]
+        if confirmed:
+            row.append("<br>".join(
+                "维护者[确认执行](%s)%s" % (e["url"], "，结果待核实" if e["full"] else
+                                       "：%s；仅确认此动作，其余步骤与核验仍待确认" % _cell(e["action"]))
+                for e in confirmed.get(str(i), [])) or "待确认")
+        rows.append(row)
+    return "\n".join("| %s |" % " | ".join(r) for r in rows)
+
+
 def _section(rec):
     """one PR's section of the checklist comment"""
     pr = rec["pr"]
@@ -209,15 +255,7 @@ def _section(rec):
     if rec.get("body") == "pending":
         text = "正文读不到，有没有待办无法确认。完整正文见 PR #%s，请核对。" % pr
     elif rec["s"] == "list":
-        parts = []
-        for i, it in enumerate(rec["items"]):
-            evidence = (rec.get("confirmations") or {}).get(str(i), [])
-            full = any(e["full"] for e in evidence)
-            parts.append("%d. %s%s" % (i + 1, "执行已确认（结果待核实）：" if full else "", it))
-            for e in evidence:
-                parts.append("   - 维护者[确认执行](%s)：%s%s" % (
-                    e["url"], e["action"], "" if e["full"] else "；仅确认此动作，其余步骤与核验仍待确认"))
-        text = "\n".join(parts)
+        text = _table(rec["items"], rec.get("confirmations") or {})
     else:
         text = ("⚠️ 待办的写法不对，下面照搬正文里相关的原文，请人核实：\n\n```text\n%s\n```\n\n"
                 "完整正文见 PR #%s，请核对是否还有未列出的待办。") % (rec.get("raw", "").replace("```", "ˋˋˋ"), pr)
