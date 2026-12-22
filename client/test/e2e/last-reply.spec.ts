@@ -22,7 +22,7 @@ const REPO = 'GigleAI/cavil-loop';
 const K = (n: number) => `gigleai/cavil-loop#${n}`;
 const raw = loadCavilRepoIssues();
 const openIssues = raw.filter((i: any) => i.state === 'open' && !i.pull_request).map((i: any) => i.number as number);
-const [REPLIED, BOT, NOBODY] = openIssues;
+const [REPLIED, BOT, NOBODY, GONE] = openIssues;
 
 let env: AppEnv;
 test.beforeEach(async () => {
@@ -76,6 +76,7 @@ test('GitHub#885: the 「最后回复」 column — off until ticked, then who a
   const w = env.fake.state.w;
   w.comments.set(K(REPLIED), [{ id: 'IC_a', url: '', createdAt: at, bodyHTML: '<p>a reply</p>', author: { login: 'alice' } }]);
   w.comments.set(K(BOT), [{ id: 'IC_b', url: '', createdAt: at, bodyHTML: '<p>done</p>', author: { login: 'loop-app', __typename: 'Bot' } }]);
+  w.comments.set(K(GONE), [{ id: 'IC_g', url: '', createdAt: at, bodyHTML: '<p>bye</p>', author: null }]);
   // every closed issue has a comment: an unread one's column says "not read", not who wrote it
   for (const i of raw) if (i.state === 'closed' && !i.pull_request) w.comments.set(K(i.number), [{ id: `IC_${i.number}`, url: '', createdAt: at, bodyHTML: '<p>late</p>', author: { login: 'carol' } }]);
 
@@ -94,16 +95,28 @@ test('GitHub#885: the 「最后回复」 column — off until ticked, then who a
   await expect(box).toBeChecked();
   await expect(page.locator('th', { hasText: '最后回复' })).toBeVisible();
 
-  // ---- read: who and how long ago, the exact time on hover; a GitHub App is marked ----
+  // ---- read: who, on hover the name and when; a GitHub App is marked ----
   const replied = cell(page, REPLIED).getByTestId('last-reply');
   await expect(replied).toHaveAttribute('data-state', 'read');
-  await expect(replied).toContainText('alice');
-  await expect(replied).toContainText('2 小时前');
-  await expect(replied).toHaveAttribute('title', at);
-  await expect(replied.locator('.bot-mark')).toHaveCount(0);
+  // GitHub#903: the cell is the avatar alone; the name and the time are its hover text
+  const when = await page.evaluate((iso) => {
+    const d = new Date(iso);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }, at);
+  await expect(replied).toHaveText('');
+  await expect(replied.getByTestId('avatar')).toBeVisible();
+  await expect(replied.getByTestId('avatar')).toHaveAttribute('title', `alice · 2 小时前 · ${when}`);
+  await expect(replied.getByTestId('avatar')).toHaveAttribute('alt', `alice · 2 小时前 · ${when}`);
+  await expect(replied.getByTestId('avatar')).toHaveAttribute('src', 'https://avatars.githubusercontent.com/alice?s=40');
   const bot = cell(page, BOT).getByTestId('last-reply');
-  await expect(bot).toContainText('loop-app');
-  await expect(bot.locator('.bot-mark')).toHaveText('bot');
+  await expect(bot).toHaveText('');
+  await expect(bot.getByTestId('avatar')).toHaveAttribute('title', `loop-app（bot） · 2 小时前 · ${when}`);
+  // an App's own picture, not the one the host has for every unknown name
+  await expect(bot.getByTestId('avatar')).toHaveAttribute('src', 'https://avatars.githubusercontent.com/loop-app%5Bbot%5D?s=40');
+  const gone = cell(page, GONE).getByTestId('last-reply');
+  await expect(gone).toHaveText('?');
+  await expect(gone.getByTestId('avatar')).toHaveAttribute('title', `已删除的账号 · 2 小时前 · ${when}`);
 
   // ---- read, nobody has replied ----
   const nobody = cell(page, NOBODY).getByTestId('last-reply');
@@ -119,5 +132,58 @@ test('GitHub#885: the 「最后回复」 column — off until ticked, then who a
   await expect(unread).toHaveAttribute('title', /没有读到这一条的最后回复/);
   await expect(unread).not.toContainText('carol');
   await page.screenshot({ path: join(screens, 'last-reply-column.png') });
+  await app.close();
+});
+
+test('GitHub#903: 作者 / 负责人 cells are avatars alone, each with its own name on hover', async () => {
+  const list = env.fake.state.repos.get('gigleai/cavil-loop')!;
+  const of = (n: number) => list.find((i: any) => i.number === n)!;
+  of(REPLIED).user = { login: 'alice' };
+  of(REPLIED).assignees = [{ login: 'bob' }, { login: 'carol' }, { login: 'dave' }];
+  of(BOT).user = { login: 'dependabot[bot]' }; // REST names an App with its [bot]
+  of(NOBODY).user = null;
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  await page.evaluate(() => (window as any).cavil.setView({ table: { columns: ['title', 'author', 'assignees', 'updated'] } }));
+  const at = (n: number, col: string) => page.locator(`[data-testid="row"][data-key="${K(n)}"] [data-testid="cell"][data-col="${col}"]`).first();
+
+  const author = at(REPLIED, 'author');
+  await expect(author.getByTestId('avatar')).toBeVisible();
+  await expect(author.getByTestId('avatar')).toHaveAttribute('title', 'alice');
+  await expect(author).toHaveText('');
+  await expect(at(BOT, 'author').getByTestId('avatar')).toHaveAttribute('src', 'https://avatars.githubusercontent.com/dependabot%5Bbot%5D?s=40');
+  await expect(at(NOBODY, 'author').getByTestId('avatar')).toHaveAttribute('title', '已删除的账号');
+
+  // several assignees: side by side on one line, each with its own name
+  const people = at(REPLIED, 'assignees').getByTestId('avatar');
+  await expect(people).toHaveCount(3);
+  await expect(at(REPLIED, 'assignees')).toHaveText('');
+  expect(await people.evaluateAll((els) => els.map((e) => (e as HTMLElement).title))).toEqual(['bob', 'carol', 'dave']);
+  await page.evaluate(() => (window as any).cavil.setView({ table: { columns: ['title', 'author', 'assignees', 'updated'], widths: { title: 500 } } }));
+  await expect(page.locator('table.items.sized')).toHaveCount(1);
+  expect(new Set(await people.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)))).size).toBe(1);
+  await page.screenshot({ path: join(screens, '903-people-wide.png') });
+
+  // the cell still opens the picker, which names everybody
+  await people.first().click();
+  await expect(page.getByTestId('cell-assignee-picker')).toContainText('bob');
+  await page.keyboard.press('Escape');
+
+  // an avatar that does not load shows the first letter, the name still on hover
+  await page.route('https://avatars.githubusercontent.com/zed?**', (r) => r.abort());
+  of(REPLIED).user = { login: 'zed' };
+  of(REPLIED).updated_at = new Date().toISOString();
+  await page.reload();
+  await expect(at(REPLIED, 'author').getByTestId('avatar')).toHaveAttribute('data-fallback', 'yes', { timeout: 15_000 });
+  await expect(at(REPLIED, 'author')).toHaveText('Z');
+  await expect(at(REPLIED, 'author').getByTestId('avatar')).toHaveAttribute('title', 'zed');
+
+  // a phone: the same avatars in the card
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.getByTestId('app-root').getAttribute('data-layout')).toBe('narrow');
+  await expect(people).toHaveCount(3);
+  await expect(at(REPLIED, 'assignees')).toHaveText('');
+  await page.screenshot({ path: join(screens, '903-people-narrow.png') });
   await app.close();
 });

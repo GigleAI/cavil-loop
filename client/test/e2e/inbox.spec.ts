@@ -581,14 +581,13 @@ test('GitHub#889: an issue and the PR under it are one block — no line inside,
   await third.getByTestId('row-ref').hover();
   await expect.poll(() => third.locator('td').first().evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(238, 241, 244)'); // --hover
   await page.mouse.move(1, 1);
-  // the short columns stay on one line in a sized table, the hover text says the whole name
+  // the short columns stay on one line in a sized table, the author is an avatar with the name on hover (GitHub#903)
   await page.evaluate(() => (window as any).cavil.setView({ table: { columns: ['title', 'author', 'assignees', 'labels', 'updated'], widths: { author: 60 } } }));
   await expect(page.locator('table.items.sized')).toHaveCount(1);
   const author = page.locator(`${G} [data-testid="row"]`).nth(1).locator('[data-testid="cell-author"]');
   const login = (await items(page)).find((i) => i.key === keys[1])!.author!;
-  await expect(author).toHaveAttribute('title', login);
-  const tops = await author.locator('.person').evaluate((e) => [...new Set([...e.getClientRects()].map((r) => Math.round(r.top)))]);
-  expect(tops).toHaveLength(1);
+  await expect(author.getByTestId('avatar')).toHaveAttribute('title', login);
+  await expect(author).toHaveText('');
   await shot(page, '889-blocks-wide');
   // dark: the shade is its own colour, apart from the surface, the hover and the open row
   await page.emulateMedia({ colorScheme: 'dark' });

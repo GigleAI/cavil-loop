@@ -598,7 +598,7 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
       }
       let live: ReturnType<typeof handleGraphql>;
       try {
-        live = handleGraphql(store, op, body.variables ?? {});
+        live = handleGraphql(store, op, body.variables ?? {}, body.query);
       } catch (e) {
         // variables the fake cannot work with: answered as GitHub would, with an error (not left hanging)
         return send(200, { errors: [{ message: `fake: ${(e as Error).message}` }] });
@@ -649,7 +649,7 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
           for (const pages of state.projects.values()) {
             for (const p of pages) {
               const n = p.items.nodes.find((x: any) => x.id === id);
-              if (n) return { __typename: 'ProjectV2Item', ...n, updatedAt: n.updatedAt ?? n.content?.updatedAt, project: { id: (pages[0] as any).id }, content: withRelationFields(store, n.content) };
+              if (n) return { __typename: 'ProjectV2Item', ...n, updatedAt: n.updatedAt ?? n.content?.updatedAt, project: { id: (pages[0] as any).id }, content: withRelationFields(store, n.content, body.query) };
             }
           }
           return null;
@@ -681,7 +681,7 @@ export async function startFakeGitHub(init: Partial<FakeState> = {}): Promise<Fa
             nodes: pages[idx].items.nodes.map((n: any) => {
               const { updatedAt: own, ...rest } = n;
               // GitHub#545: the item's own updatedAt only when the fake is told to carry it
-              return { ...rest, ...(state.itemTimes ? { updatedAt: own ?? n.content?.updatedAt } : {}), content: withRelationFields(store, n.content) };
+              return { ...rest, ...(state.itemTimes ? { updatedAt: own ?? n.content?.updatedAt } : {}), content: withRelationFields(store, n.content, body.query) };
             }),
           },
         };

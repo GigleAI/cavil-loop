@@ -401,11 +401,9 @@ table.items .fold-run-group.drop-over { outline: 2px dashed var(--accent); outli
 .avatar { display: inline-block; flex: none; border-radius: 50%; vertical-align: middle; object-fit: cover; background: var(--border); }
 .avatar.initial { display: inline-flex; align-items: center; justify-content: center; color: var(--fg); font-weight: 600; line-height: 1; }
 .person { display: inline-flex; align-items: center; gap: 6px; margin-right: 8px; }
-.last-reply { display: inline-flex; align-items: center; white-space: nowrap; }
+.last-reply { display: inline-flex; align-items: center; vertical-align: middle; white-space: nowrap; }
 .last-reply.none { color: var(--muted); }
-.last-reply .bot-mark { font-size: 11px; border: 1px solid var(--border); border-radius: 10px; padding: 0 5px; color: var(--muted); margin-right: 6px; }
-.last-reply .when { color: var(--muted); font-size: 12px; }
-.people { display: inline-flex; flex-wrap: wrap; align-items: center; }
+.people { display: inline-flex; flex-wrap: wrap; align-items: center; vertical-align: middle; }
 .card-author { display: inline-flex; flex: none; }
 
 /* ---- view settings panel ---- */
@@ -801,12 +799,10 @@ table.items th.col-moving { background: var(--accent-subtle); color: var(--accen
 .col-drop-line { position: fixed; width: 3px; border-radius: 2px; background: var(--accent); z-index: 20; pointer-events: none; }
 .col-drag-ghost { position: fixed; z-index: 21; pointer-events: none; padding: 5px 12px; background: var(--raised); border: 1px solid var(--accent); border-radius: 6px; box-shadow: var(--shadow-lg); font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; cursor: grabbing; }
 table.items.sized td { overflow: hidden; text-overflow: ellipsis; }
-/* GitHub#889: the short columns stay on one line, cut with "…" (the hover text says it whole); each assignee's
-   name stays whole (several still go one under another) */
+/* GitHub#889: the short columns stay on one line, cut with "…" (the hover text says it whole) */
 table.items.sized td:is(.col-author, .col-repo, .col-iteration, .col-status, .col-milestone) { white-space: nowrap; }
-table.items.sized td.col-author .person { display: inline; }
-table.items.sized td.col-author .avatar { margin-right: 6px; }
-table.items td.col-assignees .person { white-space: nowrap; }
+/* GitHub#903: assignees are avatars side by side */
+table.items td.col-assignees .people { gap: 4px; }
 table.items td.editable { cursor: pointer; position: relative; }
 table.items td.editable:hover { box-shadow: inset 0 0 0 1px var(--border); }
 table.items td .cell-select { max-width: 100%; font: inherit; font-size: 12px; }
