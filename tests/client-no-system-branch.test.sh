@@ -4,7 +4,7 @@
 # 客户端窗口代码不自己认系统、认设备（GitHub#777）。
 #
 # 一套界面跑在 Mac / Windows / Linux 的桌面窗口、iPhone 和 iPad 上：用哪种布局只看窗口宽度
-# （client/src/shared/layout.ts），是手指还是鼠标只看 CSS 的 (pointer: coarse) / (hover: none)，
+# （client/src/shared/layout.ts），是手指还是鼠标只看媒体查询 (pointer: coarse) / (hover: none)（样式表和 narrow.ts 的 fingerInput 问同一句），
 # 这台设备有没有本机 daemon、能不能自我更新等只听外壳给的能力清单（crates/core/src/capabilities.rs）。
 # 窗口代码里一旦按 navigator.userAgent / platform 之类分支，同一处改动在不同设备上就会走不同的路，
 # 「一次修改多端可用」就破了，而且桌面上的测试看不出来。
