@@ -10,6 +10,7 @@
 # doc-links and orchestration-docs (GitHub#615) likewise.
 # worktree-git-identity (GitHub#699) likewise.
 # auto-assign-human (GitHub#839) likewise.
+# blocked-notice (GitHub#904) likewise.
 agent-trust-paths 69
 auto-assign-human:1/2 65
 auto-assign-human:2/2 120
@@ -32,6 +33,11 @@ autopilot:2/3 201
 autopilot:3/3 210
 bash-multibyte-vars 2
 blocked-label 118
+blocked-notice:1/5 23
+blocked-notice:2/5 40
+blocked-notice:3/5 61
+blocked-notice:4/5 12
+blocked-notice:5/5 73
 blocked-mark-parse 1
 branch-holder 13
 cavil-names 11

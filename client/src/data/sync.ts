@@ -6,7 +6,7 @@ import { fetchSource, repoHistoryDue, type SourcePage } from './fetchSources';
 import { BOARD_FULL_READ_EVERY_MS, boardCounts, checkSource, FULL_READ_EVERY_MS, type CheckResult, type SourceCheck } from './changeCheck';
 import { deltaReady, readBoardChanges, readRepoChanges, unstableItems } from './delta';
 import { relationsKnown } from './relations';
-import { labelAt, loopKnown, type LabelFor } from './loopBlocked';
+import { labelAt, loopKnown, namesAt, type LabelFor } from './loopBlocked';
 
 export interface SyncRound {
   /** snapshot per source key: fresh where the read completed, previous otherwise */
@@ -227,7 +227,7 @@ export async function syncRound(
     const prev = previous.get(src.key);
     // GitHub#569: a repository is read under its own names; a board's items under each one's repository's
     const pendingLabel = src.kind === 'repo' ? labelAt(pendingFor, `${src.owner}/${src.name}`) : '';
-    const loopLabel: LabelFor = src.kind === 'repo' ? labelAt(loopFor, `${src.owner}/${src.name}`) : loopFor;
+    const loopLabel: LabelFor = src.kind === 'repo' ? namesAt(loopFor, `${src.owner}/${src.name}`) : loopFor;
     const old = recorded.get(src.key);
     // a record vouches only for the very snapshot it was taken for — and never for one whose
     // relations are unknown (GitHub#349: cached before they were read): "nothing changed" must

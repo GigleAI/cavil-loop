@@ -100,6 +100,7 @@ The board puts items into columns by flow (the default for a new install), itera
 - **Swimlanes per repository** ("按仓库分泳道"): one row per repository, each scrolling sideways and folding on its own; the button next to a repository's name opens it in the browser.
 - **PRs under their linked issue** (a switch in view settings, on by default): "linked" means GitHub's linked pull requests in the issue sidebar, plus any issue a PR body names with `Closes` / `Fixes` / `Resolves` / `Refs #N`. The PR is indented with "↳" and sits in the issue's column.
 - **On a card**: repository and number (the number in bold; when the card is narrow only the repository is cut short), title, labels, iteration, author and assignee avatars, and which board a Project value comes from.
+- **A card that waits**: an item with the "等前置" (waiting on a prerequisite) label says under its labels which issues / PRs it still waits for (unfinished ones only, three at most, then how many in all; from the prerequisite registration for the daemon and the sidebar's "Blocked by"), and the earliest start in this computer's time zone when one is registered. With the "等人处理" (waiting for a person) label on too, one more line: "有事要看，看完去掉 `pending/human`；等到后会自动继续" (something to read; it goes on by itself) is the agent telling you something; "已叫停，等到后也不会自动继续" (stopped) is a person's stop; "有 `pending/human`，没能确认会不会自动继续" (could not tell) means the record was not read in full, or the registration is by an account the client cannot confirm: look on GitHub.
 
 </details>
 

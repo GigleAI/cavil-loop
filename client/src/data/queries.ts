@@ -479,6 +479,10 @@ const LOOP_COMMENTS = (args: string, directive = '') =>
 const LOOP_EVENTS = (args: string, directive = '') =>
   `timelineItems(itemTypes: [UNLABELED_EVENT], ${args})${directive} { pageInfo { hasPreviousPage startCursor } nodes { __typename ... on UnlabeledEvent { createdAt label { name } } } }`;
 
+function loopTurns(): string {
+  return 'timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100, before: $before) { pageInfo { hasPreviousPage startCursor } nodes { __typename ... on LabeledEvent { id label { name } } ... on UnlabeledEvent { id label { name } } } }';
+}
+
 export const LOOP_BLOCKED_BATCH_QUERY = `
 query CavilLoopBlocked($ids: [ID!]!) {
   nodes(ids: $ids) {
@@ -501,6 +505,17 @@ query CavilLoopBlockedMore($id: ID!, $comments: Boolean!, $commentsBefore: Strin
       ${LOOP_COMMENTS('last: 100, before: $commentsBefore', ' @include(if: $comments)')}
       ${LOOP_EVENTS('last: 100, before: $eventsBefore', ' @include(if: $events)')}
     }
+  }
+}
+`;
+
+/** GitHub#904: an item's newest label changes with their global ids — asked only for one that carries both the waiting and the "等人处理" label. */
+export const LOOP_NOTICE_QUERY = `
+query CavilLoopNotice($id: ID!, $before: String) {
+  node(id: $id) {
+    __typename
+    ... on Issue { ${loopTurns()} }
+    ... on PullRequest { ${loopTurns()} }
   }
 }
 `;

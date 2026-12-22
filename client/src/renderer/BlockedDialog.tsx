@@ -188,7 +188,8 @@ export function BlockedDialog({ item, state, items, onClose }: { item: Item; sta
   // one rule with the controller: something new, or a registration stopped half way to finish
   const blockWhy = view?.ok && plan ? confirmBlock({ picks: picks.length, restore: restoreRefs.length, current: view.current.length, plan }) : null;
   const lines = plan && !blockWhy ? planLines(plan, item.repo, { human: handBackFor(state, item.repo).human, blocked: blockedLabelsFor(state, item.repo).blocked }) : [];
-  const paused = view?.ok && view.entry.kind === 'paused';
+  // GitHub#904: an agent's notice carries both labels too, and is not a pause
+  const paused = view?.ok && view.entry.kind === 'paused' && !view.notice;
 
   const confirm = async () => {
     if (!view?.ok || busy || submitting.current) return;

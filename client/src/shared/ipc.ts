@@ -44,6 +44,8 @@ export type BlockedView =
       number: number;
       isPr: boolean;
       entry: EntryState;
+      /** GitHub#904: both labels are on because the agent tells people something while it waits — not a pause */
+      notice: boolean;
       /** the prerequisites the daemon counts now: the newest registration of this wait, and the native "Blocked by" */
       current: BlockedRefInfo[];
       /** prerequisites of earlier registrations of this wait the newest one lost (open or not readable: ticked by default) */

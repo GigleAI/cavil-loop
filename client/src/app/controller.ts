@@ -2868,7 +2868,7 @@ export class Controller {
         progress();
       },
       // GitHub#569: each repository under its own names
-      (repo: string) => this.hb(repo).blocked,
+      (repo: string) => ({ blocked: this.hb(repo).blocked, human: this.hb(repo).human }),
       // GitHub#462: a repository's closed items carrying the pending label are read too
       (repo: string) => this.hb(repo).human,
       {
@@ -4385,7 +4385,7 @@ export class Controller {
     };
     let fresh;
     try {
-      fresh = await fetchItem(client, repo, number, this.now(), this.hb(repo).blocked);
+      fresh = await fetchItem(client, repo, number, this.now(), { blocked: this.hb(repo).blocked, human: this.hb(repo).human });
     } catch (e) {
       return failed((e as Error).message);
     }
@@ -5891,7 +5891,7 @@ export class Controller {
     if ('error' in c) return { ok: false, error: c.error };
     let read: BlockedRead;
     try {
-      read = await readBlocked(c.client, item.repo, item.number, bl.blocked);
+      read = await readBlocked(c.client, item.repo, item.number, bl.blocked, this.blockedNames(item.repo).human);
     } catch (e) {
       return { ok: false, error: t('没能完整读到这一条现在的状态，不能登记（{why}）', { why: (e as Error)?.message ?? String(e) }) };
     }
@@ -5950,7 +5950,7 @@ export class Controller {
         }
       }
     }
-    return { ok: true, key: item.key, repo: item.repo, number: item.number, isPr: read.isPr, entry, current, lost, latest: latestRefs(read), native: read.native, notBefore: latestNotBefore(read), fingerprint: fingerprint(facts), refuse, ...(missingLabels ? { missingLabels } : {}) };
+    return { ok: true, key: item.key, repo: item.repo, number: item.number, isPr: read.isPr, entry, notice: read.notice === 'notice', current, lost, latest: latestRefs(read), native: read.native, notBefore: latestNotBefore(read), fingerprint: fingerprint(facts), refuse, ...(missingLabels ? { missingLabels } : {}) };
   }
 
   /**

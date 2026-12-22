@@ -162,6 +162,8 @@ export interface WritableState {
   failLoop: Set<string>;
   /** GitHub#429: answer only the older pages of those reads with HTTP 502 */
   failLoopPages: boolean;
+  /** GitHub#904: items (`owner/repo#N`) whose label changes cannot be read */
+  failNotice: Set<string>;
   /** GitHub#429: `owner/repo#n` lower-cased -> answer the prerequisite read as GitHub does for an issue this account cannot see */
   hiddenEnds: Set<string>;
   /** GitHub#258: Project key (`org/owner/n`) -> its workflows; a Project not listed answers the read with an error */
@@ -264,6 +266,7 @@ export function defaultWritable(): WritableState {
     loopPage: 0,
     failLoop: new Set(),
     failLoopPages: false,
+    failNotice: new Set(),
     hiddenEnds: new Set(),
     workflows: new Map(),
     failCreatedBoards: 0,
@@ -685,7 +688,7 @@ export function handleRest(store: Store, method: string, path: string, body: any
     const gk = `${key}#${gc.number}`;
     if (gm[2] === 'events') {
       if (w.failEvents) return send(502, { message: 'Server Error' }), true;
-      return send(200, w.labelEvents.get(gk) ?? []), true;
+      return send(200, (w.labelEvents.get(gk) ?? []).map((e) => ({ node_id: `LE_${gk}_${e.id}`, ...e }))), true;
     }
     if (w.failCommentList) return send(502, { message: 'Server Error' }), true;
     return send(200, (w.comments.get(gk) ?? []).map((x, i) => ({ id: i + 1, node_id: x.id, body: x.body ?? '', created_at: x.createdAt, user: x.author ? { login: x.author.login } : null, author_association: x.authorAssociation ?? 'NONE' }))), true;
@@ -1129,6 +1132,18 @@ export function handleGraphql(store: Store, op: string | undefined, v: Record<st
       if ((e as any).http) return { httpStatus: (e as any).http };
       throw e;
     }
+  }
+  // GitHub#904: label changes with their global ids (the same ids as the REST list's node_id)
+  if (op === 'CavilLoopNotice') {
+    const c = findByNodeId(store, v.id);
+    if (!c) return { data: { node: null } };
+    const ikey = `${c.repo.toLowerCase()}#${c.number}`;
+    if (w.failNotice.has(ikey)) return { httpStatus: 502 };
+    const all = (w.labelEvents.get(ikey) ?? []).map((e) => ({ __typename: e.event === 'labeled' ? 'LabeledEvent' : 'UnlabeledEvent', id: `LE_${ikey}_${e.id}`, label: e.label }));
+    const size = w.loopPage || 100;
+    const end = v.before ? Number(String(v.before).replace('ln:', '')) : all.length;
+    const from = Math.max(0, end - size);
+    return { data: { node: { __typename: c.kind, timelineItems: { pageInfo: { hasPreviousPage: from > 0, startCursor: from > 0 ? `ln:${from}` : null }, nodes: all.slice(from, end) } } } };
   }
   if (op === 'CavilLoopEnd') {
     const c = findCopies(store, `${v.owner}/${v.name}`, v.number);

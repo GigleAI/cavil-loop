@@ -467,21 +467,65 @@ when the time could not be read, a new marker with the time written correctly),
 **remove `pending/human`**, put `pending/blocked` back. While `pending/human` is still on, the
 daemon treats the item as stopped and never resumes it.
 
-**Stopping it**: add `pending/human` (or any flow label — `doing/agent`, `pending/PR`,
+**Stopping it**: add `pending/human` (when it is already on as a notice, see the next section; or any flow label — `doing/agent`, `pending/PR`,
 `pending/review`, a trigger label…) and the daemon leaves the item alone. Putting a trigger label
 on by hand dispatches it as usual and the dispatch removes `pending/blocked`. Greedy dispatch,
 self-heal and autopilot's "label only" pickup all skip items carrying it.
 
 </details>
 
+<details><summary>Waiting, with something to tell people: both labels at once (<code>LOOP_ACCOUNT_DEDICATED</code>, off by default)</summary>
+
+Example: an agent has written up a conclusion it wants a person to read, and still has to wait for another issue to
+ship before it can go on. With this setting on it puts on `pending/blocked` + `pending/human`: the item shows up among
+those waiting for a person and, read or not, still resumes by itself when the wait is over — both labels are removed and
+the "resumes" comment links to the notice. With it off the agent only puts on `pending/blocked` and @-mentions people in
+its comment.
+
+**Confirm this before turning it on**: nobody signs in with the account the loop writes to GitHub with (that of
+`WRITE_GH_TOKEN`, or of `GH_TOKEN` when there is none) to change labels, and no other program changes labels with it on a
+person's behalf. GitHub's record only says which account put a label on, not whether a person or the loop was behind it,
+so only a person can confirm it; do not turn it on for a shared account. Then write in the project's
+`cavil-loop.config` (or switch on "loop 的 GitHub 账号只有 loop 在用" in the desktop client's project settings):
+
+```
+LOOP_ACCOUNT_DEDICATED=true
+```
+
+It takes effect from the next dispatch. Only `true` counts as on; a missing line, an empty or any other value is off, and
+so is a write account that cannot be looked up. Turning it off again only affects later registrations: a wait already
+registered runs its course.
+
+**How a notice is told from a stop**: when registering, the agent writes the id of the very event in which it put
+`pending/human` on into the marker (`notice=`, filled in by `scripts/blocked-notice.sh`; never write it by hand). The
+daemon compares one thing: is the latest time `pending/human` was put on the one a registration names? Yes → a notice;
+no, or no registration names any → a stop; label record not readable → it writes nothing this round. Taking the label off
+and putting it back changes the id, whoever does it.
+
+**Done reading**: remove `pending/human`; the wait goes on. **To stop it**, either:
+
+- remove `pending/blocked` and leave `pending/human`; or
+- remove `pending/human` and put it back on.
+
+To lift the second kind of stop, remove `pending/human`. When a prerequisite fails, or anything else needs a person, only
+`pending/blocked` is removed and `pending/human` stays.
+
+</details>
+
 <details><summary>Before writing, and retries</summary>
 
-Before writing the daemon reads everything again and decides a second time; if anything differs
-(a new prerequisite, the label removed and put back, `pending/human` added, a prerequisite
-reopened) it writes nothing this round. Progress is kept in `state.json` → `blocked_resume` (only
+Before every single write (comment, adding a label, removing a label) the daemon reads everything again and
+decides again; if anything differs (the item was closed or merged, its labels changed, a new prerequisite, a
+prerequisite reopened, the PR has a new commit or another target branch or source) it stops there, writes
+nothing more and starts over in the next round. Progress is kept in `state.json` → `blocked_resume` (only
 while the feature is on) so a retry after a failed label write does not post the comment twice;
 after `BLOCKED_MAX_TRIES` failed attempts it gives up, logs, and leaves the item on
-`pending/blocked` for a human.
+`pending/blocked` for a human. Before posting it looks whether this wait already has its "resumes"
+comment and does not post a second one. With a notice it removes `pending/human` first, then adds the resume label and removes `pending/blocked`; if a person
+put `pending/human` back on at that very moment, the daemon restores it and stops.
+
+The automatic conflict handling of PRs waiting for a person skips a PR that still carries
+`pending/blocked`.
 
 </details>
 

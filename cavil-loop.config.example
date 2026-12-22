@@ -318,6 +318,18 @@ TRUSTED_REPOS=""
 # 逐字节一样（不多发调用、不写 state.json、提示词不变）。setup.sh 会按这个名字建标签；仓库里还没有这个标签也能用——
 # 第一次挂上时 GitHub 会自动建出（灰色、无说明）。
 LABEL_PENDING_BLOCKED="pending/blocked"
+# true = you confirm that the loop's GitHub account (WRITE_GH_TOKEN, else GH_TOKEN) is used by the loop alone: no
+# person signs in with it to change labels, no other program does so for a person. GitHub only says which account
+# put a label on, so nobody but you can answer this. Then an agent that is waiting AND has something to tell people
+# puts on pending/blocked + pending/human: the item shows up among those waiting for a person and still continues by
+# itself when the wait is over (both labels are taken off). A person's pending/human still stops it. Missing line or
+# any other value = off: the agent only @-mentions people in its comment, and any pending/human during a wait stops it.
+#
+# true = 人确认 loop 的 GitHub 账号（WRITE_GH_TOKEN，没配用 GH_TOKEN）只有 loop 在用：没有人登录它改标签，也没有别的
+# 程序替人用它改。GitHub 只说得出标签是哪个账号打的，所以这件事只能由人回答。打开后，agent 在等、同时有事告知人时挂
+# pending/blocked + pending/human：条目出现在等人的列表里，等的条件满足后照常自动继续、两个标签都摘掉；人自己打的
+# pending/human 仍是叫停。不写这一行或写成别的值 = 关：agent 只在评论里 @ 人，等待期间出现 pending/human 一律是叫停。
+LOOP_ACCOUNT_DEDICATED=false
 # 同一个等待条目两次细查的最短间隔，也是「有条目在等」时轮询间隔的上限（秒）
 BLOCKED_RECHECK_SECS=300
 # 判定已定、写 GitHub 连续失败多少次就放弃（留在等前置标签上、记日志，要人处理）

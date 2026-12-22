@@ -70,11 +70,14 @@ echo "① 对外服务：只放行图片 / 视频"
 PUBLIC_ASSETS_ROOT="$ROOT" PUBLIC_ASSETS_PORT=0 node "$REPO_DIR/scripts/public-assets/serve.mjs" 2> "$TMP/serve.log" &
 SERVER_PID=$!
 PORT=""
-for _ in $(seq 1 50); do
+# 最多等 30 秒、进程退出就不等了（和 public-assets-strict 一样）：CI 机器忙时 node 起得慢，等 5 秒曾经不够（PR #906）
+for _ in $(seq 1 300); do
     PORT="$(sed -nE 's/^public-assets: 127\.0\.0\.1:([0-9]+) .*/\1/p' "$TMP/serve.log" 2>/dev/null | head -1)"
     [ -n "$PORT" ] && break
+    kill -0 "$SERVER_PID" 2>/dev/null || break
     sleep 0.1
 done
+[ -n "$PORT" ] || { echo "  服务没有报出端口，它的输出："; tail -20 "$TMP/serve.log" | sed 's/^/    /'; }
 chk "服务起来了，只绑本机回环" "$([ -n "$PORT" ] && echo up)" "up"
 B="http://127.0.0.1:$PORT"
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
@@ -236,9 +239,10 @@ chk "副本落在被 git 忽略的目录里：工作区是干净的" "$(cd "$PJ"
 ( cd "$PJ" && REVIEW_SHOT_TEST_HOLD=1 FAKE_PW_LOG="$TMP/pw.json" exec node "$REPO_DIR/scripts/review-screenshot.mjs" --port 4321 --rev r2 --pages '/=home' --out "$TMP/shots" --auth "$AUTH" ) > "$TMP/hold.out" 2>&1 &
 HOLD_PID=$!
 held=""
-for _ in $(seq 1 50); do
+for _ in $(seq 1 300); do
     held="$(sed -n 's/^hold: //p' "$TMP/hold.out" 2>/dev/null | head -1)"
     [ -n "$held" ] && break
+    kill -0 "$HOLD_PID" 2>/dev/null || break
     sleep 0.1
 done
 chk "运行中：副本在登录状态目录里" "$([ -n "$held" ] && [ -f "$held" ] && dirname "$held")" "$(cd "$PJ/e2e/.auth" && pwd -P)"

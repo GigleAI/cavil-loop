@@ -492,7 +492,7 @@ $(printf '%s' "$tpl" | sed -e 's/#编号/#11/' -e "s/2026-12-17T00:00+08:00/$NB/
     on; waiting; mkissue 11 "" closed completed
     NOW=$T0 tick
     chk "对照 · 没有变化 → 写了" "$(labels_of 10)" "pending/agent"
-    chk "对照 · 判了两次（#10 读了两遍）" "$(n_calls "^gh api $R/issues/10\$")" 2
+    chk "对照 · 判了三次：第一次、留言之前、加标签之前" "$(read_deps 10)" 3
     fi
 
     # ── 【7】人叫停 / 在别的流程里 → 不动 ──

@@ -1126,6 +1126,12 @@ case "$BLOCKED_MAX_TRIES" in ''|*[!0-9]*) BLOCKED_MAX_TRIES=10 ;; esac
 BLOCKED_DISPATCH_CLEAR=()
 [ -z "$LABEL_PENDING_BLOCKED" ] || BLOCKED_DISPATCH_CLEAR=("$LABEL_PENDING_BLOCKED")
 blocked_enabled() { [ -n "$LABEL_PENDING_BLOCKED" ]; }
+# 写入账号是不是只有 loop 在用（GitHub#904）。GitHub 只说得出标签是哪个账号打的，说不出背后是人还是程序，所以只能由人声明；
+# 是一句声明、不是从现有配置能推出来的事，所以单独一项。只有写 true 算声明，其余（没写、空、别的值）都是「没声明」：
+# agent 不会为了告知人而挂等人标签，等前置期间出现的等人标签一律是叫停。
+LOOP_ACCOUNT_DEDICATED="${LOOP_ACCOUNT_DEDICATED:-false}"
+loop_account_dedicated() { [ "${LOOP_ACCOUNT_DEDICATED:-}" = true ]; }
+labels_have_human() { case ",${1}," in *",$LABEL_PENDING_HUMAN,"*) return 0 ;; esac; return 1; }   # <labels_csv>
 labels_have_blocked() {   # <labels_csv>
     [ -n "$LABEL_PENDING_BLOCKED" ] || return 1
     case ",${1}," in *",$LABEL_PENDING_BLOCKED,"*) return 0 ;; esac
@@ -4511,7 +4517,7 @@ BLOCKED_MARK='<!-- agent-blocked-by:'
 # 从一组评论里挑出这一轮等待算数的那条前置登记，解析出前置（GitHub#429 抽出，供 daemon 和客户端对拍）。
 # stdin：评论列表，REST 形状（user.login / author_association / body / created_at / id），可以是
 # --paginate --slurp 的「页的数组」。参数：<loop 写入账号> <本仓库 owner/repo 小写> <最近一次摘掉等前置标签的时间，空 = 从没摘过>
-# stdout：{set:[{r,n}], resume, nb}；r 空 = 本仓库。客户端（client/src/shared/blocked.ts parseMark）照同一套规则实现，
+# stdout：{set:[{r,n}], resume, nb, notices:[{e,c}]}；r 空 = 本仓库。客户端（client/src/shared/blocked.ts parseMark）照同一套规则实现，
 # 两边用 tests/fixtures/blocked-marks.json 对拍（tests/blocked-mark-parse.test.sh、client 单元测试）——改这里要两边一起改。
 #
 # nb = 登记里的最早开工时间（GitHub#868，`not-before=`，一条标记里写了几个只认第一个）：
@@ -4519,6 +4525,9 @@ BLOCKED_MARK='<!-- agent-blocked-by:'
 #   nozone（日期时刻都对，只是没带时区）/ range（格式对，但日期或时刻不存在，或早于 1970 年）/ format（其余）。
 # 只认一种写法：YYYY-MM-DDTHH:MM[:SS[.小数]] 加 Z 或 ±HH:MM（大写 T、Z，时区带冒号），小数秒舍去。
 # 只认一种，是为了 daemon（jq）和客户端（TypeScript）能对同一份样例给出一模一样的结果。
+#
+# notices = 这一轮**每一条**有效登记里写的告知编号（GitHub#904，`notice=`，一条标记里写了几个只认第一个）和那条评论的编号，
+# 旧的在前：后来补发了不带 notice 的登记时，之前那条的编号仍然有效。编号怎么来、怎么用见 blocked_human_verdict 上方。
 blocked_mark_pick() {   # <me> <self> <since>
     jq -c --arg M "$BLOCKED_MARK" --arg me "$1" --arg self "$2" --arg since "$3" '
         [ .[][]? | select((.body // "") | contains($M))
@@ -4526,8 +4535,11 @@ blocked_mark_pick() {   # <me> <self> <since>
                    or ((.author_association // "") as $a | ["OWNER","MEMBER","COLLABORATOR"] | index($a)))
           | select((.body | contains("<!-- agent-blocked-resolved")) | not)
           | select($since == "" or (.created_at // "") > $since) ]
-        | sort_by(.created_at // "", .id // 0) | last
-        | if . == null then {set: [], resume: "", nb: null} else
+        | sort_by(.created_at // "", .id // 0)
+        | [ .[] | (.id // 0) as $c | ([ .body | match("<!-- agent-blocked-by:([^>]*)-->"; "g") ] | last | .captures[0].string // "")
+            | first(capture("(^| )notice=(?<e>[^ ]+)") | .e) // empty | {e: ., c: $c} ] as $notices
+        | last
+        | if . == null then {set: [], resume: "", nb: null, notices: []} else
             (.body | [ match("<!-- agent-blocked-by:([^>]*)-->"; "g") ] | last | .captures[0].string // "") as $m
             | { set: ([ $m | scan("(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9-]*/\\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*)?#([0-9]+)")
                           | {r: ((.[0] // "") | ascii_downcase | if . == $self then "" else . end), n: (.[1] | tonumber)} ] | unique),
@@ -4546,7 +4558,42 @@ blocked_mark_pick() {   # <me> <self> <since>
                                   or $t[3] > 23 or $t[4] > 59 or $t[5] > 59 then {raw: $raw, bad: "range"}
                                else ([$t[0], $t[1] - 1, $t[2], $t[3], $t[4], $t[5], 0, 0] | mktime) as $u
                                  | if ($u | gmtime | .[0:3] | map(floor)) != [$t[0], $t[1] - 1, $t[2]] then {raw: $raw, bad: "range"}
-                                   else {raw: $raw, at: ($u - $off)} end end end end) } end'
+                                   else {raw: $raw, at: ($u - $off)} end end end end),
+                notices: $notices } end'
+}
+
+# ── 「告知」还是「叫停」（GitHub#904）；改之前先读 ──
+# 等前置的条目上同时挂着等人标签，有两种意思：agent 有事告知人（等的条件满足后照常自动继续），或有人叫停。
+# 区分只比一件事：等人标签**最近一次打上**那条事件的全局编号，是不是这一轮某条有效登记写的 `notice=`。
+#   · 相等 = 告知；不等、没有一条登记写编号 = 叫停；记录读不到或和标签对不上 = 判不了，本轮不写。
+#   · 摘掉再打、换谁来打，编号都会变，所以这里不看账号也不看时间。账号归属由写编号的那一方负责
+#     （scripts/blocked-notice.sh：人声明了写入账号专用、且那一次确实是写入账号打的，才写编号）。
+#   · 只看「是谁打的」不够：daemon 自己交人用的也是写入账号。
+# 客户端看板用同一条规则（client/src/shared/blocked.ts noticeVerdict），两边跑同一份样例
+# tests/fixtures/blocked-notices.json——改这里要两边一起改。
+#
+# 第三种结论 restop：等人标签现在不在，但最近一次打上的不是登记的那次、而且是写入账号在本轮等待开始之后摘掉的——
+# 说明 daemon 摘告知标签的那一刻，摘掉的其实是人刚打的叫停（两次请求之间人摘了又打）。要把它补回去。只从 GitHub 的
+# 记录就看得出来，所以轮询中途被杀掉、下一轮照样会补。只在有登记写了编号时才看，没写编号的等待不受影响。
+#
+# stdin：事件（`--slurp` 的「页的数组」）。参数：<登记里的 notices JSON> <等人标签现在在不在 yes|no> <等人标签名>
+#   <本轮等待的事件编号> <写入账号>
+# stdout 一行 JSON：{h: none|notice|stop|unknown|restop[, e, c]}
+blocked_human_verdict() {
+    jq -c --argjson N "$1" --arg on "$2" --arg L "$3" --argjson round "$4" --arg me "$5" '
+        [ .[][]? | select((.event == "labeled" or .event == "unlabeled") and ((.label.name // "") == $L)) ] as $ev
+        | ($ev | last | .event // "") as $last
+        | ([ $ev[] | select(.event == "labeled") ] | last) as $put
+        | (first($N[] | select(.e == ($put.node_id // null))) // null) as $hit
+        | if ($N | length) == 0 then {h: (if $on == "yes" then "stop" else "none" end)}
+          elif $on == "yes" then
+            if $last != "labeled" or ($put.node_id // "") == "" then {h: "unknown"}
+            elif $hit != null then {h: "notice", e: $hit.e, c: $hit.c} else {h: "stop"} end
+          elif $last == "" then {h: "none"}
+          elif $last != "unlabeled" then {h: "unknown"}
+          elif $put != null and $hit == null and ($ev | last | .id // 0) > $round
+               and (($ev | last | .actor.login // "") | ascii_downcase) == ($me | ascii_downcase) then {h: "restop"}
+          else {h: "none"} end'
 }
 
 # 挂着就说明这条活不归「等前置」管：人叫停了，或已经在别的流程里
@@ -4557,9 +4604,11 @@ blocked_stop_labels() {
         "${TRIGGER_LABELS_ALL[@]}" | awk 'NF && !seen[$0]++'
 }
 
-blocked_stop_reason() {   # <labels_csv> → stdout 挡住它的标签；return 1 = 没挡
+# 等人标签单独传 no-human 跳过：它是告知还是叫停要看登记（blocked_human_verdict）
+blocked_stop_reason() {   # <labels_csv> [no-human] → stdout 挡住它的标签；return 1 = 没挡
     local l
     while IFS= read -r l; do
+        [ "${2:-}" != no-human ] || [ "$l" != "$LABEL_PENDING_HUMAN" ] || continue
         case ",${1}," in *",$l,"*) printf '%s' "$l"; return 0 ;; esac
     done < <(blocked_stop_labels)
     return 1
@@ -4609,6 +4658,8 @@ blocked_trusted_json() {
 #   v = resume（全部完成，登记了最早开工时间的还要已到点）/ failed（有前置失败收场）/ none（读全了却没有前置、也没写时间）
 #       / foreign（有不在互通名单里的别的仓库的前置）/ wait（还有没完成的，或时间没到）
 #       / badtime（登记的最早开工时间读不懂，why = 原因）/ skip（不归这里管：关了、标签没了、人叫停或在别的流程里）
+#       / restop（摘告知标签时摘掉了人刚打的叫停，要补回去，见 blocked_human_verdict）
+#   hn = {e, c} 只在同时挂着等人标签、而且它是告知时才有（GitHub#904）：那次打标签的编号和告知评论的编号
 #   nb 只在登记里写了 `not-before=` 时才有（GitHub#868，形状见 blocked_mark_pick）：没写时间的登记，
 #   判定结果、评论、日志都和以前一字不差。时间只在「全部读成功」之后才参与判断，读失败照旧判不了；
 #   「现在」取 pace_now（测试用 POLL_FAKE_NOW 固定）。时间只往前走，第一次判「已到点」，写前重读的
@@ -4630,7 +4681,7 @@ blocked_decide() {   # <编号>
     if ! labels_have_blocked "$labels_csv"; then
         jq -cn '{v:"skip", event:null, set:[], resume:"", pre:[], why:"no-label"}'; return 0
     fi
-    if stop=$(blocked_stop_reason "$labels_csv"); then
+    if stop=$(blocked_stop_reason "$labels_csv" no-human); then
         jq -cn --arg s "$stop" '{v:"skip", event:null, set:[], resume:"", pre:[], why:("stopped:" + $s)}'; return 0
     fi
 
@@ -4658,6 +4709,16 @@ blocked_decide() {   # <编号>
     if ! mark=$(printf '%s' "$comments" | blocked_mark_pick "$me" "$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')" "$(printf '%s' "$ep" | jq -r .since)" 2>/dev/null) || [ -z "$mark" ]; then
         _bfail "读不懂 #$num 评论里的前置标记"; return 2
     fi
+    local hv hon=no
+    if labels_have_human "$labels_csv"; then hon=yes; fi
+    if ! hv=$(printf '%s' "$ev" | blocked_human_verdict "$(printf '%s' "$mark" | jq -c .notices)" "$hon" "$LABEL_PENDING_HUMAN" "$(printf '%s' "$ep" | jq .id)" "$me" 2>/dev/null) || [ -z "$hv" ]; then
+        _bfail "读不懂 #$num 的标签记录"; return 2
+    fi
+    case "$(printf '%s' "$hv" | jq -r .h)" in
+        stop) jq -cn --arg s "$LABEL_PENDING_HUMAN" '{v:"skip", event:null, set:[], resume:"", pre:[], why:("stopped:" + $s)}'; return 0 ;;
+        restop) jq -cn --argjson e "$(printf '%s' "$ep" | jq .id)" '{v:"restop", event:$e, set:[], resume:"", pre:[], why:""}'; return 0 ;;
+        unknown) _bfail "#$num 的标签记录和当前标签对不上（分不清 $LABEL_PENDING_HUMAN 是告知还是叫停）"; return 2 ;;
+    esac
     if ! deps=$(gh api --paginate --slurp "repos/$REPO/issues/$num/dependencies/blocked_by" 2>/dev/null) || [ -z "$deps" ]; then
         _bfail "读不到 #$num 的「Blocked by」关系"; return 2
     fi
@@ -4678,12 +4739,13 @@ blocked_decide() {   # <编号>
     [ -n "$ok" ] || resume="$LABEL_PENDING_AGENT_DEFAULT"
 
     local base
-    base=$(jq -cn --argjson e "$(printf '%s' "$ep" | jq .id)" --argjson a "$mark" --argjson b "$self_set" --arg r "$resume" --argjson me "$num" \
+    base=$(jq -cn --argjson e "$(printf '%s' "$ep" | jq .id)" --argjson a "$mark" --argjson b "$self_set" --arg r "$resume" --argjson me "$num" --argjson h "$hv" \
         '{event: $e, set: (($a.set + $b) | unique | map(select(.r != "" or .n != $me))), resume: $r}
-         + (if ($a.nb // null) == null then {} else {nb: $a.nb} end)')
+         + (if ($a.nb // null) == null then {} else {nb: $a.nb} end)
+         + (if $h.h == "notice" then {hn: {e: $h.e, c: $h.c}} else {} end)')
     # 登记的最早开工时间读不懂：登记本身写错了，最先交人（要是排在「前置都完成」之后，人得等到那时才发现时间白写了）
     if printf '%s' "$base" | jq -e '.nb.bad // empty' >/dev/null 2>&1; then
-        printf '%s' "$base" | jq -c '{v:"badtime", event, set, resume, pre:[], why:.nb.bad, nb}'; return 0
+        printf '%s' "$base" | jq -c '{v:"badtime", event, set, resume, pre:[], why:.nb.bad, nb} + (if has("hn") then {hn} else {} end)'; return 0
     fi
     # 「现在」只在登记里写了时间时才取（没写时间的判定一次都不多做）
     local now_s=""
@@ -4695,13 +4757,13 @@ blocked_decide() {   # <编号>
         _bfail "读不懂互通名单"; return 2
     fi
     if [ "$(printf '%s' "$base" | jq '.foreign | length')" -gt 0 ]; then
-        printf '%s' "$base" | jq -c '{v:"foreign", event, set, resume, pre:[], why:(.foreign | join(" "))} + (if has("nb") then {nb} else {} end)'; return 0
+        printf '%s' "$base" | jq -c '{v:"foreign", event, set, resume, pre:[], why:(.foreign | join(" "))} + (if has("nb") then {nb} else {} end) + (if has("hn") then {hn} else {} end)'; return 0
     fi
     if [ "$(printf '%s' "$base" | jq '.set | length')" = 0 ]; then
         # 只登记了时间、没有前置（GitHub#868）：到点放行，没到继续等；什么都没登记才是「找不到在等谁」
         printf '%s' "$base" | jq -c --arg now "$now_s" '
-            if has("nb") then {v:(if ($now | tonumber) >= .nb.at then "resume" else "wait" end), event, set, resume, pre:[], why:"", nb}
-            else {v:"none", event, set, resume, pre:[], why:""} end'; return 0
+            (if has("nb") then {v:(if ($now | tonumber) >= .nb.at then "resume" else "wait" end), event, set, resume, pre:[], why:"", nb}
+            else {v:"none", event, set, resume, pre:[], why:""} end) + (if has("hn") then {hn} else {} end)'; return 0
     fi
 
     pre_json='[]'
@@ -4739,7 +4801,7 @@ blocked_decide() {   # <编号>
                elif any($os[]; . == "open") then "wait"
                elif has("nb") and ($now | tonumber) < .nb.at then "wait" else "resume" end),
            event, set, resume, pre: $pre, why: ""}
-          + (if has("nb") then {nb} else {} end)')
+          + (if has("nb") then {nb} else {} end) + (if has("hn") then {hn} else {} end)')
     printf '%s\n' "$out"
 }
 
@@ -4771,13 +4833,50 @@ blocked_state_set() {   # <state_file> <jq 表达式> [jq 参数…]
     if jq "$@" "$e" "$sf" > "$tmp" 2>/dev/null; then mv "$tmp" "$sf"; else rm -f "$tmp"; return 1; fi
 }
 
-# 判定已定（两次一致）后写 GitHub：先评论、再加目标标签、最后摘等前置标签。
+# 摘告知标签时摘掉了人刚打的叫停（blocked_human_verdict 的 restop）→ 补回等人标签，等前置标签留着
+blocked_restop() {   # <编号> <判定 JSON> [期望的条目]
+    blocked_confirm "$1" "$2" "${3:-}" || { log "等前置：#$1 要补回 ${LABEL_PENDING_HUMAN}，但${BLOCKED_CONFIRM_WHY}，本轮不写"; return 1; }
+    if run_gh "等前置：#$1 补回 $LABEL_PENDING_HUMAN" gh_write api -X POST "repos/$REPO/issues/$1/labels" -f "labels[]=$LABEL_PENDING_HUMAN"; then
+        BLOCKED_ACTED=1
+        log "等前置：#$1 摘告知标签时，人刚好重新打了 ${LABEL_PENDING_HUMAN}（叫停）→ 已补回，不自动继续"
+        return 0
+    fi
+    return 1   # 没补上：下一轮从标签记录里仍看得出来，再补
+}
+
+# ── 写入许可：等前置的每一次写 GitHub 之前都过这一道（PR #906 复审）──
+# 判定要分页读评论、标签记录和前置，读的这段时间里人可能关掉条目、交接、改标签，PR 可能有新提交、换目标分支。
+# 所以顺序固定：读条目 → 全部重新判定 → 再读条目，两次条目一样（状态、全部标签、PR 的合并 / 提交 / 目标分支 /
+# 来源，dispatch_item_doc）、判定一字不差才许写；最后一次读条目和写之间不许再有别的查询。
+# 给了「期望的条目」（上一次写之前读到的 + 自己那次写入）时，第一次读到的也要和它一样。
+# 0 = 许写，BLOCKED_DOC = 刚读到的条目；1 = 变了（BLOCKED_CONFIRM_D = 新判定，条目变了时为空）；2 = 读不到。
+# 1、2 的原因在 BLOCKED_CONFIRM_WHY。不为 0 一律不写，也不算写失败：下一轮从头判。
+BLOCKED_DOC=""; BLOCKED_CONFIRM_D=""; BLOCKED_CONFIRM_WHY=""
+blocked_confirm() {   # <编号> <判定 JSON> [期望的条目]
+    local before now d2 rc=0
+    BLOCKED_CONFIRM_D=""
+    if ! before=$(dispatch_item_doc "$1") || [ -z "$before" ]; then BLOCKED_CONFIRM_WHY="写之前读不到条目"; return 2; fi
+    if [ -n "${3:-}" ] && ! dispatch_doc_eq "$before" "$3"; then BLOCKED_CONFIRM_WHY="条目被别人改过"; return 1; fi
+    d2=$(blocked_decide "$1") || rc=$?
+    if [ "$rc" != 0 ]; then BLOCKED_CONFIRM_WHY="写之前重读判不了（${d2:-?}）"; return 2; fi
+    if [ "$d2" != "$2" ]; then
+        BLOCKED_CONFIRM_D="$d2"
+        BLOCKED_CONFIRM_WHY="写之前重读，结论变了（$(printf '%s' "$2" | jq -r .v) → $(printf '%s' "$d2" | jq -r '.v + " " + .why')）"
+        return 1
+    fi
+    if ! now=$(dispatch_item_doc "$1") || [ -z "$now" ]; then BLOCKED_CONFIRM_WHY="写之前读不到条目"; return 2; fi
+    if ! dispatch_doc_eq "$now" "$before"; then BLOCKED_CONFIRM_WHY="重新判定期间条目被别人改过"; return 1; fi
+    BLOCKED_DOC="$now"
+}
+
+# 判定已定后写 GitHub：先评论、（挂着告知用的等人标签时）摘掉它、再加目标标签、最后摘等前置标签。
+# 每一次写之前都重读核对（blocked_confirm），任一项变了或读不到就停在那里。
 # 进度按「编号 + 这一轮等待的事件 id」记在 state.json 的 blocked_resume 里，评论和翻标签分开记，
 # 重试不重复评论；标签摘了又挂是新事件 id，旧进度作废。
 # 先加后摘：加成功、摘失败时条目同时挂着触发标签和等前置标签，下一轮照常派工、派工时一并摘掉；
 # 反过来（先摘后加，加失败）条目就什么标签都没有了。
 blocked_apply() {   # <state_file> <编号> <判定 JSON>
-    local sf="$1" num="$2" d="$3" v event rec commented tries target body out
+    local sf="$1" num="$2" d="$3" v event rec commented tries target body out rc
     v=$(printf '%s' "$d" | jq -r .v); event=$(printf '%s' "$d" | jq -r .event)
     rec=$(jq -c --arg n "$num" '(.blocked_resume // {})[$n] // {}' "$sf" 2>/dev/null) || rec='{}'
     if [ "$(printf '%s' "$rec" | jq -r '.event // "" | tostring')" != "$event" ]; then
@@ -4792,20 +4891,67 @@ blocked_apply() {   # <state_file> <编号> <判定 JSON>
     tries=$(printf '%s' "$rec" | jq -r '.tries // 0')
     if [ "$v" = resume ]; then target=$(printf '%s' "$d" | jq -r .resume); else target="$LABEL_PENDING_HUMAN"; fi
 
-    local ok=1
+    local ok=1 had now
+    # 从这里到写完，条目只许有 daemon 自己的改动
+    if ! BLOCKED_DOC=$(dispatch_item_doc "$num") || [ -z "$BLOCKED_DOC" ]; then log "等前置：#$num 写之前读不到条目，本轮不写"; return 0; fi
     if [ "$commented" != true ]; then
-        body=$(blocked_comment_body "$d")
-        if run_gh "等前置：#$num 留言" gh_write api -X POST "repos/$REPO/issues/$num/comments" -f "body=$body"; then
-            commented=true; BLOCKED_ACTED=1
+        body=$(blocked_comment_body "$d" "$num")
+        # 上一次可能已经发上去了、只是没收到回音（GitHub#904）：按这一轮等待的编号找，有就不再发；读不到就先不发。
+        # 这次查找要翻完全部评论，所以排在写入许可之前
+        if ! had=$(gh api --paginate --slurp "repos/$REPO/issues/$num/comments" 2>/dev/null \
+                | jq --arg me "$(write_identity_login)" --arg m "<!-- agent-blocked-resolved event=$event v=$v -->" '
+                    [ .[][]? | select(((.user.login // "") | ascii_downcase) == ($me | ascii_downcase) and ((.body // "") | contains($m))) ] | length' 2>/dev/null) \
+           || ! [[ "$had" =~ ^[0-9]+$ ]]; then
+            log "等前置：#$num 留言之前读不到已有评论，本轮不写"
+            return 0
+        fi
+        if [ "$had" = 0 ]; then
+            blocked_confirm "$num" "$d" "$BLOCKED_DOC" || { log "等前置：#$num ${BLOCKED_CONFIRM_WHY}，本轮不写"; return 0; }
+            if run_gh "等前置：#$num 留言" gh_write api -X POST "repos/$REPO/issues/$num/comments" -f "body=$body"; then
+                BLOCKED_ACTED=1
+            else
+                ok=0
+            fi
+        fi
+        if [ "$ok" = 1 ]; then
             rec=$(printf '%s' "$rec" | jq -c '.commented = true')
             blocked_state_set "$sf" '.blocked_resume = ((.blocked_resume // {}) + {($n): $r})' --arg n "$num" --argjson r "$rec" || true
-        else
-            ok=0
+        fi
+    fi
+    # 告知用的等人标签先摘（它还在时，复审标签不会被派工），摘完全部重读再判一次：结论必须还是同一个、只是标签没了
+    if [ "$ok" = 1 ]; then
+        blocked_confirm "$num" "$d" "$BLOCKED_DOC" || { log "等前置：#$num ${BLOCKED_CONFIRM_WHY}，本轮不再写"; return 0; }
+        if [ "$v" = resume ] && [ "$(printf '%s' "$d" | jq 'has("hn")')" = true ]; then
+            out=$(gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$(printf '%s' "$LABEL_PENDING_HUMAN" | jq -sRr @uri)" 2>&1) && BLOCKED_ACTED=1 \
+                || log "  等前置：#$num 摘告知用的 $LABEL_PENDING_HUMAN 没有成功的回音（重读后再定）: $out"
+            now=$(dispatch_item_doc "$num") || now=""
+            if [ -n "$now" ] && dispatch_doc_eq "$now" "$BLOCKED_DOC"; then
+                log "等前置：#$num 告知用的 $LABEL_PENDING_HUMAN 还在，本轮不加派工标签"
+                ok=0
+            else
+                d=$(printf '%s' "$d" | jq -c 'del(.hn)')
+                now=$(printf '%s' "$BLOCKED_DOC" | jq -c --arg l "$LABEL_PENDING_HUMAN" '.labels -= [$l]')
+                rc=0; blocked_confirm "$num" "$d" "$now" || rc=$?
+                if [ "$rc" != 0 ]; then
+                    if [ "$(printf '%s' "$BLOCKED_CONFIRM_D" | jq -r '.v // ""' 2>/dev/null)" = restop ]; then
+                        blocked_restop "$num" "$BLOCKED_CONFIRM_D" "$now" || true
+                    else
+                        log "等前置：#$num 摘告知用的 $LABEL_PENDING_HUMAN 之后，${BLOCKED_CONFIRM_WHY}，本轮停下"
+                    fi
+                    return 0
+                fi
+            fi
         fi
     fi
     if [ "$ok" = 1 ]; then
         if run_gh "等前置：#$num 加 $target" gh_write api -X POST "repos/$REPO/issues/$num/labels" -f "labels[]=$target"; then
             BLOCKED_ACTED=1
+            # 目标标签一加上，判定就不再适用（已进别的流程），这里只核对条目恰好是「刚才读到的 + 目标标签」
+            now=$(dispatch_item_doc "$num") || now=""
+            if [ -z "$now" ] || ! dispatch_doc_eq "$now" "$(printf '%s' "$BLOCKED_DOC" | jq -c --arg l "$target" '.labels = (.labels + [$l] | unique)')"; then
+                log "等前置：#$num 已加 ${target}，之后条目读不到或被别人改过 → 不摘 ${LABEL_PENDING_BLOCKED}（派工时会一并摘掉）"
+                return 0
+            fi
             if ! out=$(gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$(printf '%s' "$LABEL_PENDING_BLOCKED" | jq -sRr @uri)" 2>&1) \
                && ! printf '%s' "$out" | grep -q 'HTTP 404'; then
                 log "  ⚠️ 等前置：#$num 摘 $LABEL_PENDING_BLOCKED 失败: $out"
@@ -4857,7 +5003,7 @@ blocked_recovery_steps() {   # <failed|none|badtime> [badtime：本次判定的�
         "$fix" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_BLOCKED" "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_HUMAN" "$LABEL_PENDING_AGENT_DEFAULT"
 }
 
-blocked_comment_body() {   # <判定 JSON>
+blocked_comment_body() {   # <判定 JSON> <编号>
     local d="$1" v list r n o access="" nb
     v=$(printf '%s' "$d" | jq -r .v)
     list=""
@@ -4904,6 +5050,11 @@ blocked_comment_body() {   # <判定 JSON>
             printf '**要 daemon 自动等它**：维护者在本项目轮询用的配置文件里，把这个仓库（`owner/repo` 形式）加进 `TRUSTED_REPOS`（逗号分隔），再照下面的步骤重新挂。不加名单，就等它完成后照最后一条「不需要再等」手动接着干。\n\n'
             blocked_recovery_steps none ;;
     esac
+    # 同时挂着告知用的等人标签（GitHub#904）：条件满足时人可能还没看，把告知评论的链接带上
+    if [ "$v" = resume ] && [ "$(printf '%s' "$d" | jq 'has("hn")')" = true ]; then
+        printf '\n等待期间为告知人而挂的 `%s` 也一并摘掉。还没看过的，告知在这里：https://github.com/%s/issues/%s#issuecomment-%s\n' \
+            "$LABEL_PENDING_HUMAN" "$REPO" "$2" "$(printf '%s' "$d" | jq -r .hn.c)"
+    fi
     printf '\n<!-- agent-blocked-resolved event=%s v=%s -->\n%s\n' "$(printf '%s' "$d" | jq -r .event)" "$v" "$(autopilot_daemon_sig)"
 }
 
@@ -4912,7 +5063,7 @@ blocked_comment_body() {   # <判定 JSON>
 BLOCKED_WAITING=0
 BLOCKED_ACTED=0
 blocked_tick() {   # <state_file>
-    local sf="$1" rows kind num labels_csv nums="" now rec checked d1 d2 rc v stop part list_ok=1
+    local sf="$1" rows kind num labels_csv nums="" now rec checked d1 rc v stop part list_ok=1
     BLOCKED_WAITING=0; BLOCKED_ACTED=0
     blocked_enabled || return 0
     rows=""
@@ -4939,18 +5090,33 @@ blocked_tick() {   # <state_file>
         [ -n "$num" ] || continue
         # 卡住检测停住的条目（GitHub#339）：不检查、不翻回，等前置的进度也不前进。功能关着时恒为否。
         if stuck_frozen "$num"; then stuck_skip_note "等前置检查" "$num"; continue; fi
-        if stop=$(blocked_stop_reason "$labels_csv"); then
+        if stop=$(blocked_stop_reason "$labels_csv" no-human); then
             log_debug "等前置：#$num 同时挂着 ${stop}，不归这里管"
             continue
         fi
-        # 真在等前置的才算（人叫停的、在别的流程里的不用为它加快轮询）
-        BLOCKED_WAITING=1
         rec=$(jq -c --arg n "$num" '(.blocked_resume // {})[$n] // {}' "$sf" 2>/dev/null) || rec='{}'
         checked=$(printf '%s' "$rec" | jq -r '.checked_at // 0')
+        # 真在等前置的才算（人叫停的、在别的流程里的不用为它加快轮询）。挂着等人标签的要细查才知道是告知还是叫停：
+        # 上次查出是叫停的记 stopped，间隔内不为它加快；人摘掉等人标签后不等这个间隔、马上重新查
+        if [ "$(printf '%s' "$rec" | jq -r '.stopped // false')" = true ]; then
+            if labels_have_human "$labels_csv"; then
+                if [[ "$checked" =~ ^[0-9]+$ ]] && [ "$now" -ge "$checked" ] && [ $((now - checked)) -lt "$BLOCKED_RECHECK_SECS" ]; then continue; fi
+            else
+                checked=0
+            fi
+            blocked_state_set "$sf" 'del(.blocked_resume[$n].stopped)' --arg n "$num" || true
+        fi
         if [[ "$checked" =~ ^[0-9]+$ ]] && [ "$now" -ge "$checked" ] && [ $((now - checked)) -lt "$BLOCKED_RECHECK_SECS" ]; then
+            BLOCKED_WAITING=1
             continue
         fi
         rc=0; d1=$(blocked_decide "$num") || rc=$?
+        if [ "$rc" = 0 ] && [ "$(printf '%s' "$d1" | jq -r .why)" = "stopped:$LABEL_PENDING_HUMAN" ]; then
+            log_debug "等前置：#$num 同时挂着 $LABEL_PENDING_HUMAN 而且不是登记过的告知，按叫停处理"
+            blocked_state_set "$sf" '.blocked_resume[$n] = (((.blocked_resume // {})[$n] // {}) + {checked_at: $t, stopped: true})' --arg n "$num" --argjson t "$now" || true
+            continue
+        fi
+        BLOCKED_WAITING=1
         if [ "$rc" != 0 ]; then
             log "等前置：#$num 判不了（${d1:-?}），本轮不动，下轮再看"
             blocked_state_set "$sf" '.blocked_resume[$n] = (((.blocked_resume // {})[$n] // {}) + {checked_at: $t})' --arg n "$num" --argjson t "$now" || true
@@ -4964,16 +5130,8 @@ blocked_tick() {   # <state_file>
                 blocked_state_set "$sf" '.blocked_resume[$n] = (((.blocked_resume // {})[$n] // {}) + {checked_at: $t})' --arg n "$num" --argjson t "$now" || true
                 continue ;;
         esac
-        # 要写了：全部重新读、再判一次，结论必须一字不差
-        rc=0; d2=$(blocked_decide "$num") || rc=$?
-        if [ "$rc" != 0 ] || [ "$d2" != "$d1" ]; then
-            if [ "$rc" != 0 ]; then
-                log "等前置：#$num 写之前重读判不了（${d2:-?}），本轮不写"
-            else
-                log "等前置：#$num 写之前重读，结论变了（$(printf '%s' "$d1" | jq -r .v) → $(printf '%s' "$d2" | jq -r .v)），本轮不写"
-            fi
-            continue
-        fi
+        # 要写了：每次写之前都会全部重读、再判一次（blocked_confirm）
+        if [ "$v" = restop ]; then blocked_restop "$num" "$d1" || true; continue; fi
         blocked_apply "$sf" "$num" "$d1" || true
     done <<< "$rows"
     return 0
@@ -5447,6 +5605,7 @@ pr_conflict_return_label() {
 pr_conflict_labels_busy() {
     local csv=",$1," t
     case "$csv" in *",$LABEL_AGENT_DOING,"*) return 0 ;; esac
+    labels_have_blocked "$1" && return 0   # 还在等前置（GitHub#904）：交回 agent 会把这一轮等待丢掉
     [ -n "${TRIGGER_LABELS_ALL+x}" ] || trigger_labels_array
     for t in "${TRIGGER_LABELS_ALL[@]}"; do
         case "$csv" in *",$t,"*) return 0 ;; esac
@@ -9801,6 +9960,32 @@ blocked_handoff_section() {   # [sub-issue]
 上文拆分步骤里「有前置 → 挂 \`${LABEL_PENDING_HUMAN}\`；前置合并后由人打 \`${LABEL_PENDING_AGENT}\`」改成：有前置的子项建好后，在子项上照上面「怎么挂」登记前置（标记里写前置子项的编号，\`resume=${LABEL_PENDING_AGENT_DEFAULT}\`），再挂 \`$LABEL_PENDING_BLOCKED\`；前置合并后 daemon 会自动把它翻成 \`${LABEL_PENDING_AGENT_DEFAULT}\` 开工。交人评论的子项表里，这类子项的「当前状态」写「等前置 #X 合并后自动开工」。没有前置的子项照旧直接打派工标签。"
     text="${text//@@LABEL_PENDING_BLOCKED@@/"$LABEL_PENDING_BLOCKED"}"
     text="${text//@@BLOCKED_SPLIT_RULE@@/"$rule"}"
+    # 等前置、同时有事告知人（GitHub#904）：只有人声明了写入账号专用，才让 agent 挂两个标签
+    local nlabels nrule
+    if loop_account_dedicated; then
+        nlabels="\`$LABEL_PENDING_BLOCKED\` + \`$LABEL_PENDING_HUMAN\`（用下面「在等、同时有事告知人」的命令，不要自己翻）"
+        nrule="### 在等、同时有事告知人
+
+上面的第 1、2 步换成一条命令，它挂上两个标签、发登记评论、摘掉 \`$LABEL_AGENT_DOING\`。条件满足后 daemon 照常自动继续，两个标签一起摘掉，人看没看过都不影响：
+
+1. 把整条告知评论写进文件：照上文交人评论的写法，标题说清要人知道什么、在等谁；里面照上面第 1 步写**一个**登记标记，**不要**自己写 \`notice=\`；评论里写明「看完可以摘掉 \`$LABEL_PENDING_HUMAN\`，不影响自动继续；要叫停就摘掉 \`$LABEL_PENDING_BLOCKED\`、只留 \`$LABEL_PENDING_HUMAN\`」；用量 footer 照上文接在末尾
+2. 运行 \`$BLOCKED_NOTICE_CMD <编号> --body <文件>\`，**只跑一次**，按最后一行的 \`RESULT=\` 做：
+
+| 结果 | 意思 | 接下来 |
+|---|---|---|
+| \`noticed\` | 两个标签都挂上，登记已发 | 停 idle |
+| \`waiting\` | 只挂了 \`$LABEL_PENDING_BLOCKED\`，登记已发，照常自动继续 | 停 idle |
+| \`stopped\` | 登记已发，但没能确认等人标签是 agent 打的：条目停住等人，**不会**自动继续 | 另发一条评论写明这一点和 \`WHY=\` 那句；要恢复自动继续，人摘掉 \`$LABEL_PENDING_HUMAN\` 即可。不再写标签，停 idle |
+| \`refused\` | 条目已关闭、已不在这次派工手里或已挂着等待标签，什么都没写 | 不翻标签，停 idle |
+| \`unknown\` | 开始前读不到 GitHub，什么都没写 | 改照上面第 1–3 步只挂 \`$LABEL_PENDING_BLOCKED\` |
+| \`failed\` | 写到一半没写成，或期间条目被人改过 | 不再写任何标签；\`WHY=\` 说条目被改过或已不在这次派工手里，就连评论也不发，否则留言写明 \`WHY=\` 那句；停 idle |
+| \`usage\` | 参数或登记写得不对，什么都没写 | 照 \`WHY=\` 改好重跑 |"
+    else
+        nlabels="只挂 \`$LABEL_PENDING_BLOCKED\`，要告知的事写进登记评论、开头 @ 要看的人"
+        nrule="本项目没有声明「loop 的 GitHub 账号只有 loop 在用」：等待期间条目上一旦出现 \`$LABEL_PENDING_HUMAN\`，daemon 就当成有人叫停、不再自动继续。所以有事告知人时也**不要**同时挂它。"
+    fi
+    text="${text//@@BLOCKED_NOTICE_LABELS@@/"$nlabels"}"
+    text="${text//@@BLOCKED_NOTICE_RULE@@/"$nrule"}"
     # 别的仓库的前置只认互通名单里的（GitHub#233 / #243）：把本项目的名单写进说明，worker 才知道该挂还是该交人
     local trusted
     trusted=$(blocked_trusted_json 2>/dev/null | jq -r 'map("`" + . + "`") | join("、")' 2>/dev/null) || trusted=""
@@ -12408,6 +12593,12 @@ ROUND_LOG_SCRIPT="$_LIB_DIR/round-log.sh"
 _MANAGED_ROUND_LOG="${CAVIL_DEPLOY_ROOT:-$HOME/.agents/releases/cavil-loop}/entrypoints/round-log.sh"
 [ ! -f "$_MANAGED_ROUND_LOG" ] || ROUND_LOG_SCRIPT="$_MANAGED_ROUND_LOG"
 ROUND_LOG_CMD="bash '$ROUND_LOG_SCRIPT' --config '$CONFIG_FILE'"
+
+# ── 等前置、同时告知人的登记命令（GitHub#904，写进「等前置规则」段）：同上走长期入口 ──
+BLOCKED_NOTICE_SCRIPT="$_LIB_DIR/blocked-notice.sh"
+_MANAGED_BLOCKED_NOTICE="${CAVIL_DEPLOY_ROOT:-$HOME/.agents/releases/cavil-loop}/entrypoints/blocked-notice.sh"
+[ ! -f "$_MANAGED_BLOCKED_NOTICE" ] || BLOCKED_NOTICE_SCRIPT="$_MANAGED_BLOCKED_NOTICE"
+BLOCKED_NOTICE_CMD="bash '$BLOCKED_NOTICE_SCRIPT' --config '$CONFIG_FILE'"
 
 round_log_prompt_section() {   # <模板名>
     local f="$SKILL_DIR/prompts/round-log.md" text read_cmd

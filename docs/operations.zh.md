@@ -411,17 +411,53 @@ daemon 每轮看挂着这个标签的条目：
 就发一条新登记；时间读不懂时，发一条把时间写对的新登记），**摘掉 `pending/human`**，重新挂 `pending/blocked`。`pending/human` 还在时 daemon 按叫停处理，
 永远不会自动继续。
 
-**叫停**：加 `pending/human`（或任何流程标签——`doing/agent`、`pending/PR`、`pending/review`、触发标签……），
+**叫停**：加 `pending/human`（条目上已经挂着告知用的 `pending/human` 时见下一节；或任何流程标签——`doing/agent`、`pending/PR`、`pending/review`、触发标签……），
 daemon 就不碰它。手动打触发标签照常派工，派工时摘掉 `pending/blocked`。greedy 兜底、self-heal、托管的「只挂托管
 标签就派」都跳过它。
 
 </details>
 
+<details><summary>在等、同时有事告知人：两个标签一起挂（<code>LOOP_ACCOUNT_DEDICATED</code>，默认关）</summary>
+
+例：agent 把结论写好了想让人先看，同时还要等另一个 issue 上线才能接着做。打开这项后，它挂 `pending/blocked` +
+`pending/human`：条目出现在等人的列表里，人看没看过都不影响，条件满足后 daemon 照常自动继续，两个标签一起摘掉，
+「自动继续」评论里带着那条告知的链接。关着时 agent 只挂 `pending/blocked`，在评论里 @ 人。
+
+**打开之前先确认**：loop 写 GitHub 用的账号（`WRITE_GH_TOKEN` 的，没配就是 `GH_TOKEN` 的）没有人登录它改标签，也没有
+别的程序替人用它改标签。GitHub 的记录只说得出标签是哪个账号打的，分不出背后是人还是 loop，所以这一点只能由人确认；
+共用账号的项目不要开。确认后在项目的 `cavil-loop.config` 里写（或在桌面客户端的项目「配置…」里打开「loop 的 GitHub
+账号只有 loop 在用」）：
+
+```
+LOOP_ACCOUNT_DEDICATED=true
+```
+
+下一次派工起生效。只有 `true` 算打开，不写、空值、别的值都是关；查不到写入账号是谁时也按关处理。改回关只影响以后的
+登记，已经登记的等待照常走完。
+
+**怎么分出告知和叫停**：agent 登记时把自己打上 `pending/human` 那一次的事件编号写进标记（`notice=`，由
+`scripts/blocked-notice.sh` 填，不要手写）。daemon 只比一件事：`pending/human` 最近一次打上的，是不是登记里写的那一次。
+是 → 告知；不是，或没有登记写过编号 → 叫停；标签记录读不到 → 这一轮什么都不写。摘掉再打、换谁来打，编号都会变。
+
+**看完了**：摘掉 `pending/human` 即可，等待照旧。**要叫停**，两种做法任选：
+
+- 摘掉 `pending/blocked`，只留 `pending/human`；
+- 摘掉 `pending/human`，再重新打上。
+
+解除第二种叫停：摘掉 `pending/human`。前置以失败收场等要交人的情形，只摘 `pending/blocked`，`pending/human` 留着。
+
+</details>
+
 <details><summary>写之前的复核与重试</summary>
 
-写之前全部重读、再判一次；有任何不同（新前置、标签摘了又挂、加了 `pending/human`、前置被重开）本轮就不写。
+每一次写（留言、加标签、摘标签）之前都全部重读、再判一次；有任何不同（条目关了或已合并、标签变了、新前置、前置被重开、
+PR 有了新提交或换了目标分支 / 来源）就停在那里，后面的不写，下一轮从头再判。
 进度记在 `state.json` 的 `blocked_resume`（只在功能开启时写），翻标签失败后重试不会重复评论；连续失败
-`BLOCKED_MAX_TRIES` 次就放弃、记日志，条目留在 `pending/blocked` 上等人处理。
+`BLOCKED_MAX_TRIES` 次就放弃、记日志，条目留在 `pending/blocked` 上等人处理。发评论前先看这一轮等待是不是已经发过
+「自动继续」，发过就不再发。有告知时先摘 `pending/human`，再加恢复标签、摘 `pending/blocked`；
+摘的那一刻人刚好重新打上了它，daemon 会补回去并停下。
+
+等人的 PR 自动处理冲突时，跳过还挂着 `pending/blocked` 的 PR。
 
 </details>
 

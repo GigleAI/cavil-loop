@@ -115,6 +115,8 @@ export interface RestEvent {
   event: string;
   created_at: string;
   label?: { name?: string } | null;
+  /** GitHub's global id of the event — what a registration's `notice=` names (GitHub#904) */
+  node_id?: string;
 }
 
 /** The current wait of the waiting label: the last "labeled" (its id is the wait's identity) and the last "unlabeled" time. */
@@ -174,6 +176,41 @@ export function countingMarks(comments: readonly MarkComment[], since: string): 
     .filter((c) => !c.body.includes(RESOLVED_MARK))
     .filter((c) => since === '' || (c.createdAt ?? '') > since)
     .sort((a, b) => ((a.createdAt ?? '') < (b.createdAt ?? '') ? -1 : (a.createdAt ?? '') > (b.createdAt ?? '') ? 1 : (a.id ?? 0) - (b.id ?? 0)));
+}
+
+/**
+ * GitHub#904: the item carries the waiting label and the "等人处理" label at once — is that the agent telling
+ * people something while it waits (`notice`: it goes on by itself), or a person's stop (`stop`)? `unknown`:
+ * what is needed to say was not read, or was written by somebody this client cannot confirm.
+ */
+export type NoticeVerdict = 'notice' | 'stop' | 'unknown';
+
+/** One "labeled" / "unlabeled" of the "等人处理" label, oldest first. */
+export interface LabelTurn {
+  event: 'labeled' | 'unlabeled';
+  /** GitHub's global id; '' = not read */
+  id: string;
+}
+
+const noticeIdOf = (c: MarkComment): string => {
+  const marks = [...c.body.matchAll(/<!-- agent-blocked-by:([^>]*)-->/g)];
+  return /(?:^| )notice=([^ ]+)/.exec(marks.length ? marks[marks.length - 1][1] : '')?.[1] ?? '';
+};
+
+/**
+ * The daemon's rule (scripts/_lib.sh `blocked_human_verdict`; both run tests/fixtures/blocked-notices.json):
+ * a notice exactly when the label's latest "labeled" is the event some counting registration of this wait
+ * names. Who put it on is not asked. One documented gap: the client does not know the loop's own account, so
+ * a `notice=` by an author it cannot confirm makes a would-be "stop" unknown — never a guess.
+ */
+export function noticeVerdict(turns: readonly LabelTurn[], comments: readonly MarkComment[], since: string): NoticeVerdict {
+  const ids = countingMarks(comments, since).map(noticeIdOf).filter(Boolean);
+  const unsure = comments.some((c) => !TRUSTED.has(c.authorAssociation ?? '') && !c.body.includes(RESOLVED_MARK) && (since === '' || c.createdAt > since) && noticeIdOf(c) !== '');
+  const no = unsure ? 'unknown' : 'stop';
+  if (!ids.length) return no;
+  const last = turns[turns.length - 1];
+  if (last?.event !== 'labeled' || !last.id) return 'unknown';
+  return ids.includes(last.id) ? 'notice' : no;
 }
 
 const NB_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})?$/;
@@ -265,6 +302,8 @@ export interface BlockedRead {
   marks: Mark[];
   /** the native "Blocked by" list */
   native: Ref[];
+  /** GitHub#904: what the "等人处理" label means here; null = not on, or not asked */
+  notice?: NoticeVerdict | null;
 }
 
 /** What the steps compare: the facts of a read that matter. */
