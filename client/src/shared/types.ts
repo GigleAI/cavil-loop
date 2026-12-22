@@ -326,6 +326,8 @@ export interface CreateBoard {
    * nobody tried again yet.
    */
   retryFailed?: boolean;
+  /** GitHub#899, `fieldsFailed`: not refused, only not known (a read or a write without a clear answer) — a retry goes on with it */
+  open?: boolean;
 }
 
 /**

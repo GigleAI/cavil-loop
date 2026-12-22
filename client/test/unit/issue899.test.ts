@@ -17,6 +17,7 @@ import { waitUntil } from '../support/wait';
 import { defaultRepo } from '../../src/data/groupPreset';
 import { REPO_ICON_COLORS, repoColor, repoLetters } from '../../src/shared/repoIcon';
 import { WEB_DRAFT_MAX, WEB_DRAFT_MS, WEB_URL_MAX, issueOfToken, markerOf, newIssueOnWeb, normalizeRepoName, normalizeWebDrafts, projectParam, webDraftOver, type WebDraft } from '../../src/shared/webIssue';
+import { createActions } from '../../src/shared/noticeTone';
 import type { Item } from '../../src/shared/types';
 import type { WebIssueRequest } from '../../src/shared/actions';
 
@@ -197,6 +198,13 @@ function submit(body: string, opts: { title?: string; join?: boolean; iteration?
   if (opts.iteration) expect((handleGraphql(store(), 'CavilSetIteration', { projectId: PROJECT_NODE, itemId: boardNode(number).id, fieldId: field('Iteration').id, iterationId: opts.iteration }) as any).errors).toBeUndefined();
   return number;
 }
+/** Somebody else sets a value on the board: straight into the fake's store, never counted as a write of the client. */
+const person = (op: string, v: Record<string, unknown>) => expect((handleGraphql(store(), op, { projectId: PROJECT_NODE, ...v }) as any).errors).toBeUndefined();
+const setStatus = (n: number, name: string) => person('CavilSetStatus', { itemId: boardNode(n).id, fieldId: field('Status').id, optionId: field('Status').options.find((o: any) => o.name === name).id });
+const put = (n: number, iterationId: string) => {
+  person('CavilAddProjectItem', { contentId: `I_web_${n}` });
+  person('CavilSetIteration', { itemId: boardNode(n).id, fieldId: field('Iteration').id, iterationId });
+};
 const bodyOf = (url: string) => new URL(url).searchParams.get('body')!;
 const request = (over: Partial<WebIssueRequest> = {}): WebIssueRequest => ({ repo: REPO, title: '带图', body: '看图', labels: ['bug'], milestone: null, projects: [{ projectKey: PROJECT_KEY, iterationId: iterations()[0].id, status: null }], ...over });
 /** the window comes to the front, and that look is over (a second round shows nothing more is on its way) */
@@ -204,6 +212,7 @@ async function look(c: Controller) {
   const before = looks();
   c.onDesktopEvent({ kind: 'active' });
   await waitUntil(() => looks() > before && !(c as any).webDraftsBusy, 'looked');
+  await (c as any).cache.flushed();
 }
 const saved = () => new Cache(join(dir, 'cache.sqlite'));
 const pending = (): WebDraft[] => {
@@ -306,7 +315,7 @@ describe("carried on to GitHub's page", () => {
     const c = await open();
     await c.issueOnWeb(request());
     const n = submit(bodyOf(opened[0]), { join: true });
-    fake.state.w.failCreatedBoards = 2;
+    fake.state.w.failCreatedBoards = 1;
     await look(c);
     expect(pending()[0].found?.number).toBe(n);
     expect([writes('CavilAddProjectItem'), writes('CavilSetIteration')]).toEqual([0, 0]);
@@ -342,6 +351,111 @@ describe("carried on to GitHub's page", () => {
     expect(iterationOn(n)).toBeNull();
     expect(pending()).toEqual([]);
     expect(c.getState().lastIssueRepo).toBe(REPO); // it was found
+  });
+
+  // code review round 1: what a person does while the first write is on its way decides about the second
+  const both = () => request({ projects: [{ projectKey: PROJECT_KEY, iterationId: iterations()[0].id, status: 'In progress' }] });
+  async function duringIteration(act: (c: Controller, n: number) => void): Promise<{ c: Controller; n: number }> {
+    const c = await open();
+    await c.issueOnWeb(both());
+    const n = submit(bodyOf(opened[0]), { join: true });
+    const release = fake.holdWhen((e) => e.operation === 'CavilSetIteration');
+    c.onDesktopEvent({ kind: 'active' });
+    await waitUntil(() => writes('CavilSetIteration') === 1, 'the first write went out');
+    act(c, n);
+    release();
+    await waitUntil(() => !(c as any).webDraftsBusy, 'over');
+    await (c as any).cache.flushed();
+    expect(iterationOn(n)).toBe(iterations()[0].id); // the first one did land
+    return { c, n };
+  }
+
+  it('nothing changes during the first write: the second goes out too', async () => {
+    const { n } = await duringIteration(() => {});
+    expect(statusOn(n)).toBe('In progress');
+    expect(writes('CavilSetStatus')).toBe(1);
+    expect(pending()).toEqual([]);
+  });
+
+  it('a status picked during the first write stays', async () => {
+    const { n } = await duringIteration((_c, n) => setStatus(n, 'Done'));
+    expect(statusOn(n)).toBe('Done');
+    expect(writes('CavilSetStatus')).toBe(0);
+    expect(pending()).toEqual([]);
+  });
+
+  it('the source removed during the first write: no second write', async () => {
+    const { c, n } = await duringIteration((c) => c.removeSource(PROJECT_KEY));
+    expect([statusOn(n), writes('CavilSetStatus'), pending().length, c.getState().creates.length]).toEqual([null, 0, 0, 0]);
+  });
+  it('the source removed and added again during the first write: another addition, no second write', async () => {
+    const { n } = await duringIteration((c) => {
+      c.removeSource(PROJECT_KEY);
+      c.addSource(PROJECT_URL);
+    });
+    expect([statusOn(n), writes('CavilSetStatus'), pending().length]).toEqual([null, 0, 0]);
+  });
+
+  it('the board cannot be read before the second write: it is not sent; the next look goes on, and a value picked meanwhile stays', async () => {
+    const { c, n } = await duringIteration(() => void (fake.state.w.failCreatedBoards = 1));
+    expect([statusOn(n), writes('CavilSetStatus'), pending().length]).toEqual([null, 0, 1]);
+    setStatus(n, 'Done');
+    c.onDesktopEvent({ kind: 'active' });
+    await waitUntil(() => pending().length === 0, 'settled');
+    expect([statusOn(n), writes('CavilSetStatus'), pending().length]).toEqual(['Done', 0, 0]);
+  });
+
+  async function refused(): Promise<{ c: Controller; n: number; id: number }> {
+    const c = await open();
+    await c.issueOnWeb(both());
+    const n = submit(bodyOf(opened[0]));
+    fake.state.w.readOnlyProjects.add('org/gigleai/11');
+    await look(c);
+    fake.state.w.readOnlyProjects.clear();
+    const job = c.getState().creates[0];
+    expect(job.boards).toMatchObject([{ state: 'missing', status: 'In progress' }]);
+    return { c, n, id: job.id };
+  }
+
+  it('the retry keeps an iteration picked after the refused join, and sets only what is empty', async () => {
+    const { c, n, id } = await refused();
+    const joins = writes('CavilAddProjectItem');
+    put(n, iterations()[1].id);
+    expect((await c.retryCreateProjects(id)).ok).toBe(true);
+    expect([iterationOn(n), statusOn(n)]).toEqual([iterations()[1].id, 'In progress']);
+    expect([writes('CavilAddProjectItem') - joins, writes('CavilSetIteration'), writes('CavilSetStatus')]).toEqual([0, 0, 1]);
+    expect(c.getState().creates).toEqual([]);
+  });
+
+  it('the retry cannot read the board: nothing is written, and the next retry goes on', async () => {
+    const { c, n, id } = await refused();
+    put(n, iterations()[1].id);
+    const before = fake.writes().length;
+    fake.state.w.failCreatedBoards = 1;
+    expect((await c.retryCreateProjects(id)).ok).toBe(false);
+    expect(fake.writes().length).toBe(before);
+    expect((await c.retryCreateProjects(id)).ok).toBe(true);
+    expect([iterationOn(n), statusOn(n)]).toEqual([iterations()[1].id, 'In progress']);
+    expect(c.getState().creates).toEqual([]);
+  });
+
+  it('the retry joins the board and then cannot read it: said as joined, the retry stays and finishes it', async () => {
+    const { c, n, id } = await refused();
+    const release = fake.holdWhen((e) => e.operation === 'CavilAddProjectItem');
+    const joins = writes('CavilAddProjectItem');
+    const p = c.retryCreateProjects(id);
+    await waitUntil(() => writes('CavilAddProjectItem') > joins, 'the join went out');
+    fake.state.w.failCreatedBoards = 1;
+    release();
+    await p;
+    const job = c.getState().creates[0];
+    expect(job.boards).toMatchObject([{ state: 'fieldsFailed', open: true, retryFailed: true }]);
+    expect(createActions(job).retry).toBe('projects');
+    expect([iterationOn(n), statusOn(n)]).toEqual([null, null]);
+    expect((await c.retryCreateProjects(id)).ok).toBe(true);
+    expect([iterationOn(n), statusOn(n)]).toEqual([iterations()[0].id, 'In progress']);
+    expect(writes('CavilAddProjectItem') - joins).toBe(1);
+    expect(c.getState().creates).toEqual([]);
   });
 
   it('24 hours without a submit: no longer looked for', async () => {
