@@ -1756,7 +1756,7 @@ export function DetailPanel({
     </button>
   );
 
-  // GitHub#777: the reply row's less used buttons — in a row of their own in the wide layout, in the 「更多」 sheet in the narrow one
+  // GitHub#777: the reply row's less used buttons — in a row of their own in the wide layout, in the sheet of the head's 「⋯」 in the narrow one
   const closeIssueBtn = issueOpen && (
     <button
       className="danger"
@@ -2015,7 +2015,7 @@ export function DetailPanel({
         <span className="head-actions">
         {/* GitHub#457: in the floating panel, the way into a tab of this app sits next to the way out to the
             browser — a button with words for the one, the GitHub mark for the other (GitHub#505: same plain style) */}
-        {/* GitHub#800: in the narrow layout these three are in 「更多」, so the head keeps to one line */}
+        {/* GitHub#800: in the narrow layout these three are in 「更多」 (the 「⋯」 at the end of this line), so the head keeps to one line */}
         {narrow ? null : float?.onOpenTab ? (
           <>
             {/* on a narrow panel the words go (the icon and the tooltip stay), so the buttons keep to one line inside it */}
@@ -2087,6 +2087,12 @@ export function DetailPanel({
         >
           <Icon name="refresh" />
         </button>
+        )}
+        {/* GitHub#913: the last thing in the head, so it is at the window's top right whatever is before it */}
+        {narrow && (
+          <button className="icon-btn" data-testid="detail-more" aria-expanded={moreOpen} aria-label={t('更多')} title={t('更多')} onClick={() => setMoreOpen(true)}>
+            <Icon name="more" />
+          </button>
         )}
         {hideButton}
         </span>
@@ -2494,11 +2500,6 @@ export function DetailPanel({
               )}
             </span>
           )}
-          {narrow && (
-            <button className="icon-btn" data-testid="detail-more" aria-expanded={moreOpen} aria-label={t('更多')} title={t('更多')} onClick={() => setMoreOpen(true)}>
-              <Icon name="more" />
-            </button>
-          )}
           <button className="primary" data-testid="reply-send" disabled={sendBlocked} title={t('发送（{key}）', { key: keyText('send') })} onClick={() => void send()}>
             {t('发送')}
             <kbd>{keyText('send')}</kbd>
@@ -2508,12 +2509,12 @@ export function DetailPanel({
         <div className="sheet-backdrop" data-testid="detail-more-backdrop" onClick={() => setMoreOpen(false)}>
           {/* any press inside does its button's work and puts the sheet away */}
           <div className="sheet" role="dialog" aria-label={t('更多')} data-testid="detail-more-sheet" onClick={() => setMoreOpen(false)}>
-            {previewBtn}
-            {detailRead && blockedBtn}
-            {unfoldBtn}
             <button data-testid="detail-more-web" onClick={() => void api().openExternal(item.url)}>
               {t('在 GitHub 网页上看')}
             </button>
+            {previewBtn}
+            {detailRead && blockedBtn}
+            {unfoldBtn}
             {/* GitHub#800: from the head, so it keeps to one line */}
             <button data-testid="detail-more-refresh" onClick={refreshHere}>
               {t('刷新这一条')}

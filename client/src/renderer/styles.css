@@ -1406,6 +1406,9 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .app[data-layout='narrow'] .detail.floating { left: 0; width: auto !important; border-left: none; box-shadow: none; }
 .app[data-layout='narrow'] .detail-resize, .app[data-layout='narrow'] [data-testid='detail-open-tab'], .app[data-layout='narrow'] [data-testid='detail-close'] { display: none; }
 .app[data-layout='narrow'] .detail-head { padding: 6px 8px 4px; }
+/* GitHub#913: with 「⋯」 in the head, its one line keeps the number whole: the badge's icon says issue or PR (and its label still does) */
+.app[data-layout='narrow'] .detail-head .kind-name, .app[data-layout='narrow'] .detail-head .kind-sep { display: none; }
+.app[data-layout='narrow'] .detail-head .head-info .ref { flex-shrink: 0; }
 .app[data-layout='narrow'] .detail-title-row { margin: 0 12px 8px; }
 /* GitHub#800: the folded fields, one line (DetailPanel.tsx); a tap unfolds them */
 .fields-summary { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; margin: 0 12px 8px; padding: 8px 34px 8px 12px; min-height: 44px; border: 1px solid var(--border-muted); border-radius: 8px; background: transparent; font-weight: 400; font-size: 12.5px; color: var(--muted); white-space: normal; text-align: left; }

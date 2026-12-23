@@ -8,7 +8,7 @@
 // narrowed desktop window get the narrow layout, the iPad the wide one with the finger-sized controls.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -709,7 +709,7 @@ test('GitHub#913 iPhone: a PR with a conflict leaves the discussion half the scr
   expect(await heightOf(page.getByTestId('topbar'))).toBe(0);
 
   // one line of buttons with an empty box
-  const tops = await Promise.all(['hand-back', 'autopilot', 'detail-more', 'reply-send'].map(async (id) => (await detail.getByTestId(id).boundingBox())!.y));
+  const tops = await Promise.all(['hand-back', 'autopilot', 'reply-send'].map(async (id) => (await detail.getByTestId(id).boundingBox())!.y));
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(2);
   const healthy = async () => {
     expect(await noSideScroll(page)).toBe(true);
@@ -736,6 +736,31 @@ test('GitHub#913 iPhone: a PR with a conflict leaves the discussion half the scr
   await healthy();
   await fold.tap();
   await expect(detail.getByTestId('pr-conflict')).toHaveCount(0);
+
+  // 「⋯」 is at the detail's top right, on the head's one line; its first entry opens this PR's page on GitHub
+  const more = (await detail.getByTestId('detail-more').boundingBox())!;
+  const back = (await detail.getByTestId('narrow-back').boundingBox())!;
+  expect(more.x + more.width).toBeGreaterThan(390 - 12);
+  expect(Math.abs(more.y - back.y)).toBeLessThan(2);
+  await expect(detail.getByTestId('reply').getByTestId('detail-more')).toHaveCount(0);
+  // the number and the state still show whole beside it
+  const cut = await detail.locator('.head-info').evaluate((info) => {
+    const right = info.getBoundingClientRect().right;
+    return ['.ref-num', '.kind-state'].map((q) => {
+      const e = info.querySelector(q)!;
+      const box = e.closest('.ref') ?? e;
+      return { text: e.textContent, whole: e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right <= Math.min(right, box.getBoundingClientRect().right) + 0.5 };
+    });
+  });
+  expect(cut).toEqual([{ text: '#146', whole: true }, { text: '开', whole: true }]);
+  await detail.getByTestId('detail-more').tap();
+  const sheet = page.getByTestId('detail-more-sheet');
+  await expect(sheet.locator('button').first()).toHaveAttribute('data-testid', 'detail-more-web');
+  await shot(page, 'mobile-913-04-iphone-more');
+  expect(existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '').not.toContain('/pull/146');
+  await sheet.getByTestId('detail-more-web').tap();
+  await expect.poll(() => (existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '')).toContain('https://github.com/GigleAI/cavil-loop/pull/146\n');
+  await expect(sheet).toHaveCount(0);
 
   // 「全部展开」 from the sheet opens every comment
   const entries = page.frameLocator('[data-testid="timeline-frame"]').locator('details.entry');
