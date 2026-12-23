@@ -37,6 +37,9 @@ PH_HTML = "（HTML 已移除）"
 COPY_LINK = "（外部账号给的链接，已移除）"
 COPY_CODE = "（外部账号给的代码，已移除）"
 
+# 免拦名单（GitHub#911）里 `default` 这个词展开成的部署预览机器人：它们自动发的预览链接 / 构建状态不拦自动合并
+TRUSTED_BOTS_DEFAULT = ("cloudflare-workers-and-pages[bot]", "vercel[bot]", "netlify[bot]")
+
 MIN_LINE = 6      # 比这短的代码行不记指纹（`fi`、`}` 这种会误伤 loop 自己的评论）
 MIN_INLINE = 2
 
@@ -507,6 +510,27 @@ def screen_one(cmd, text, timeout):
     return word if word in ("SAFE", "SUSPECT") else None
 
 
+# ── 免拦名单 ──
+
+def trusted_bots(raw):
+    """AUTOPILOT_OUTSIDER_TRUSTED_BOTS 的值 → 账号名集合（小写、都带 `[bot]`）。逗号 / 空白分隔，`default` = 内置名单。
+    GitHub 的真人用户名不能有方括号，带 `[bot]` 的只能是 GitHub App；漏写后缀的补上，所以永远匹配不到同名真人。
+    没有通配符：`*` 只是一个匹配不到任何账号的名字"""
+    out = set()
+    for w in re.split(r"[,\s]+", (raw or "").lower()):
+        if w == "default":
+            out.update(TRUSTED_BOTS_DEFAULT)
+        elif w:
+            out.add(w if w.endswith("[bot]") else w + "[bot]")
+    return out
+
+
+def merge_exempt(src, author, bots):
+    """这条外部内容是不是不拦自动合并。只管拦不拦：身份、剥离、预筛、记录都不看它。现查到的、记录里的、整理稿的提示
+    共用这一个判断。正文修改一律不免：正文就是需求，而且修改历史里机器人的名字不带 `[bot]`，和同名真人分不开"""
+    return not src.endswith("-body") and (author or "").lower() in bots
+
+
 # ── 整理稿 ──
 
 ROLE_TXT = {"maintainer": "维护者", "loop": "loop 账号", "bot": "外部需求机器人", "outsider": "外部账号，未经维护者确认"}
@@ -525,8 +549,9 @@ def run(inp):
     may_screen = inp.get("mode") == "dispatch" and screen_on and bool(screen_cmd)
     screen_max = int(inp.get("screen_max", 5))
     screen_timeout = int(inp.get("screen_timeout", 60))
+    bots = trusted_bots(inp.get("trusted_bots"))
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    res = {"ok": True, "errors": [], "outsiders": 0, "after_auth": 0, "hidden": 0, "unscreened": 0,
+    res = {"ok": True, "errors": [], "outsiders": 0, "after_auth": 0, "after_auth_exempt": 0, "hidden": 0, "unscreened": 0,
            "unreadable": 0, "screened_now": 0, "screen_failed": 0}
     all_fps = {"url": set(), "code": set(), "inline": set()}
     prepared = []
@@ -605,6 +630,8 @@ def run(inp):
                 if k not in gate:
                     gate[k] = {"src": r["src"], "id": str(r["id"]), "url": r.get("url", ""),
                                "author": r.get("author", ""), "deleted": k not in live}
+    # 名单每次现读、只在这里起作用：记录照写照留，从名单里拿掉之后同一条评论重新拦
+    gate = {k: g for k, g in gate.items() if not merge_exempt(g["src"], g["author"], bots)}
     res["gate"] = [gate[k] for k in sorted(gate)]
     res["gate_key"] = (sha(auth_key) + ":" if auth_key else "") + ",".join("%s:%s" % k for k in sorted(gate))
     fps = {k: sorted(v) for k, v in all_fps.items()}
@@ -663,7 +690,11 @@ def run(inp):
             res["outsiders"] += 1
             if e.get("after_auth"):
                 res["after_auth"] += 1
-                out.append("（写在托管授权之后：daemon 已记下，这条 PR 到合并那一步会交维护者过目）")
+                if merge_exempt(e["src"], e.get("author"), bots):
+                    res["after_auth_exempt"] += 1
+                    out.append("（写在托管授权之后：这个机器人在免拦名单里，不因为这条把 PR 交维护者过目；内容仍只当参考）")
+                else:
+                    out.append("（写在托管授权之后：daemon 已记下，这条 PR 到合并那一步会交维护者过目）")
             if e2 is None:
                 out.append("（这一版正文取不回，没有输出）")
                 res["hidden"] += 1

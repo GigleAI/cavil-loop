@@ -12,6 +12,8 @@
 #
 # 配置（只在托管开着时有意义）：
 #   AUTOPILOT_OUTSIDER_GUARD   ""（关，和以前逐字节一样）/ mark（标注和剥离）/ block（再加合并前交人）
+#   AUTOPILOT_OUTSIDER_TRUSTED_BOTS  免拦名单（GitHub#911），不写 = default（内置的部署预览机器人），"" = 一个都不免。
+#                              单独一项：GUARD 是三选一，放不下名单；REQUESTER_BOT_ACCOUNT 会赋予提需求的身份
 #   AUTOPILOT_OUTSIDER_SCREEN  ""（关）/ on：外人内容先交一个不给任何工具的模型判断是不是在指挥 agent 做事
 #   AUTOPILOT_OUTSIDER_SCREEN_CMD  预筛命令（文字从 stdin 进、stdout 只认 SAFE / SUSPECT）；留空用内置的 claude 命令
 
@@ -63,7 +65,11 @@
 # outside the poll lock); a record that cannot be written stops the dispatch or the merge, a record
 # directory that cannot be listed is "can't tell", only a missing directory is "none". The merge gate
 # counts outside content after the authorization seen now **or** recorded under the same authorization
-# (a deleted comment still holds the merge back); re-authorizing (label removed and added by a
+# (a deleted comment still holds the merge back) — except comments by a bot on
+# `AUTOPILOT_OUTSIDER_TRUSTED_BOTS` (GitHub#911): `merge_exempt()` in `outsider_content.py` is the one
+# judgement, applied only when the gate list is built and to the hint next to the comment. The bot stays an
+# outside account everywhere else (`outsider_role`, stripping, screening, records, never a requirement
+# or an authorization), and an edited body is never exempt. Re-authorizing (label removed and added by a
 # maintainer) starts a new authorization key. Screening runs only in the daemon before a dispatch (a
 # nested `claude -p` inside a worker session fails to authenticate — measured), with every tool and
 # MCP server off; anything but an exact `SAFE` / `SUSPECT` is "not screened" and shown as a
@@ -328,8 +334,8 @@ outsider_scan_items() {
     OS_WORK_NUM="$wn"
     os_jq "整理给外部内容处理程序的输入" -c --arg mode "$mode" --arg key "$OS_AUTH_KEY" --arg rd "$(outsider_record_dir "$wn")" \
         --argjson screen "$(outsider_screen_on && echo true || echo false)" --arg sd "$(outsider_screen_dir)" \
-        --arg sc "$(outsider_screen_cmd)" --argjson st "$(outsider_screen_timeout)" \
-        '. as $ents | {mode: $mode, auth_key: $key, record_dir: $rd, screen: $screen, screen_dir: $sd, screen_cmd: $sc, screen_timeout: $st, entries: $ents}' \
+        --arg sc "$(outsider_screen_cmd)" --argjson st "$(outsider_screen_timeout)" --arg tb "$AUTOPILOT_OUTSIDER_TRUSTED_BOTS" \
+        '. as $ents | {mode: $mode, trusted_bots: $tb, auth_key: $key, record_dir: $rd, screen: $screen, screen_dir: $sd, screen_cmd: $sc, screen_timeout: $st, entries: $ents}' \
         < <(printf '%s' "$OS_ENTRIES") || return 2
     in="$OS_JQ"
     local prc=0
@@ -408,6 +414,9 @@ outsider_permit_gate() {   # <issue 编号|空> <issue JSON|空> <PR> <PR JSON>
     return 1
 }
 
+# 「授权之后几条」里有几条来自免拦名单里的机器人（GitHub#911）；一条都没有时什么都不输出。派工说明和读取命令共用
+outsider_exempt_note() { printf '%s' "$OS_RES" | jq -r 'if .after_auth_exempt > 0 then "，其中 \(.after_auth_exempt) 条来自免拦名单里的机器人，不拦自动合并" else "" end'; }
+
 # 派工前（agent-poll.sh 的 autopilot_dispatch_flags 里，托管授权成立之后）：记下、补筛，给派工说明一句话。
 # OS_DISPATCH_NOTE = 写进派工说明的那句；return 1 = 记录写不进，本轮不派
 outsider_before_dispatch() {   # <编号>
@@ -427,7 +436,7 @@ outsider_before_dispatch() {   # <编号>
     n=$(printf '%s' "$OS_RES" | jq -r '.outsiders'); a=$(printf '%s' "$OS_RES" | jq -r '.after_auth'); h=$(printf '%s' "$OS_RES" | jq -r '.hidden')
     log "外部内容：#$1 有 $n 条外部账号的内容（授权之后 $a 条，整条隐藏 $h 条；本次补筛 $(printf '%s' "$OS_RES" | jq -r '.screened_now') 条，筛失败 $(printf '%s' "$OS_RES" | jq -r '.screen_failed') 条）"
     if [ "${n:-0}" -gt 0 ]; then
-        OS_DISPATCH_NOTE="派工前 daemon 查到：本条有 $n 条外部账号写的内容（其中写在托管授权之后的 $a 条），读取命令里都已标明。"
+        OS_DISPATCH_NOTE="派工前 daemon 查到：本条有 $n 条外部账号写的内容（其中写在托管授权之后的 $a 条$(outsider_exempt_note)），读取命令里都已标明。"
     else
         OS_DISPATCH_NOTE="派工前 daemon 查到：本条目前没有外部账号写的内容。"
     fi

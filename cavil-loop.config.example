@@ -261,7 +261,21 @@ AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="on"
 #   block = 再加：维护者打托管标签之后有外部账号评论（或改正文），这条 PR 就不自动合并，交 pending/human 并点名那几条
 #   留空  = 关闭，和以前完全一样
 # 这不是沙箱：不守规则的 agent 仍然能绕开去读原文、运行别人给的东西。
+# setup.sh writes "" here for a private repo (only invited people and installed Apps can comment there); if the repo
+# becomes public later, set it to "block" yourself.
+# 私有仓库只有受邀的人和装上的 App 能评论，setup.sh 会把这一项写成空；以后仓库转成公开，要自己改成 "block"。
 AUTOPILOT_OUTSIDER_GUARD="block"
+# Bots whose comments do not hold back an autopilot merge (GitHub#911; only matters with "block" above). Comma- or
+# space-separated GitHub App account names; "default" (also when the line is missing) = the deployment-preview bots
+# cloudflare-workers-and-pages[bot], vercel[bot], netlify[bot]; empty = none. To add one: "default,github-actions[bot]"
+# (every workflow of the repo posts as that account: add it only if none of them repeats outsiders' text). A listed bot
+# is still an outside account: its comments are stripped, screened and never count as an instruction; a body it edits
+# still holds the merge back. No wildcards.
+# 评论不拦托管自动合并的机器人名单（GitHub#911，只在上一项是 "block" 时有用）。逗号或空格分隔的 GitHub App 账号名；
+# "default"（不写这一行也一样）= 部署预览机器人 cloudflare-workers-and-pages[bot]、vercel[bot]、netlify[bot]；留空 = 一个都不放行。
+# 要加一个就写 "default,github-actions[bot]"（仓库里所有工作流都用这个账号发言：没有工作流会转贴外人的文字才加）。名单里的
+# 机器人仍是外部账号：评论照样剥离、预筛，不算指令；它改了正文照样拦。不支持通配符。
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS="default"
 # Pre-screen each outside comment with a model that has no tools (GitHub#391): on = before dispatch the daemon asks it
 # whether the comment is ordering the agent to do something; such comments, and ones not screened yet, are shown
 # to the agent as a placeholder with the link only. Empty = off. Needs AUTOPILOT_OUTSIDER_GUARD.
