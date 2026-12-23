@@ -580,7 +580,8 @@ table.items th, table.items td.col-updated, table.items td.col-subIssues, table.
 .pr-dot.tone-pending, .pr-dot.tone-none { color: var(--muted); }
 .pr-bar .branch { font: 12px var(--mono); color: var(--muted); white-space: nowrap; cursor: default; }
 .pr-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
-.pr-actions select { max-width: 210px; }
+/* as wide as the method's name needs, whatever the font; never wider than its line (GitHub#907) */
+.pr-actions select { max-width: 100%; }
 .pr-bar .pr-note { padding: 0 10px 8px; }
 .pr-bar.mergeable { box-shadow: inset 3px 0 0 var(--state-open-fg); }
 .timeline-tools { display: flex; align-items: center; gap: 8px; margin: 14px 16px 6px; }

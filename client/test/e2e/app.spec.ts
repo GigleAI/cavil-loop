@@ -7451,8 +7451,10 @@ test('GitHub#898: the reply buttons stay on one line — key caps go when there 
     await page.setViewportSize({ width: 1000, height: size0.height });
     await expect.poll(look).toEqual({ buttons, lines: 1, caps: 0, inside: true });
     if (n === prN) {
-      // the method's whole name fits: the list is as wide as it would be without a limit
+      // the method's whole name fits: the list is as wide as it would be without a limit — also in larger letters,
+      // which stand in for a machine whose font is wider than this one's (GitHub#907)
       const sel = await detail.getByTestId('merge-method').evaluate((el: HTMLSelectElement) => {
+        el.style.fontSize = '15px';
         const now = el.getBoundingClientRect().width;
         const free = el.cloneNode(true) as HTMLSelectElement;
         free.style.maxWidth = 'none';
@@ -7460,6 +7462,7 @@ test('GitHub#898: the reply buttons stay on one line — key caps go when there 
         free.value = el.value;
         const whole = free.getBoundingClientRect().width;
         free.remove();
+        el.style.fontSize = '';
         return { name: el.selectedOptions[0].textContent, cut: whole - now > 1.5 };
       });
       expect(sel).toEqual({ name: '合并提交（merge commit）', cut: false });
