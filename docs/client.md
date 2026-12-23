@@ -249,8 +249,9 @@ Make the window narrower than 640 points and it switches to a phone-style layout
 | 看板 / 表格 / 依赖图 (board / table / graph) buttons in the view bar, ⚙ in the top row | a bar at the bottom: 收件箱 (inbox), 看板 (board), 表格 (table), 设置 (settings); the inbox entry shows how many items wait for you |
 | the view bar (column mode, 只看我的, the switches, the counts) under the top row | behind 「⋯」 at the right of the top row |
 | several columns side by side | one column at a time: swipe sideways, or tap a column's name in the row above the board |
-| the detail in a floating panel beside the board | the detail covers the window; 「‹」 goes back; the reply box stays at the bottom; the labels, milestone and board fields are one summary line until you tap it |
-| every button of the reply row, and the head's buttons for the GitHub page, the fields and refreshing | 交给 agent, 托管 and 发送 stay; preview, 等前置…, the GitHub page, showing or folding the fields, refreshing the item and closing the issue are under 「更多」 (more) |
+| the detail in a floating panel beside the board | the detail covers the window, and the top row and the view bar make room for it (on macOS the top row stays: it is the title bar); 「‹」 goes back to them as they were; the reply box stays at the bottom; the labels, milestone and board fields are one summary line until you tap it |
+| an open PR's states, conflict notice, merge method and merge / close buttons above the reply row | one line with the states and the merge button; tap the states for the rest |
+| every button of the reply row, and the head's buttons for the GitHub page, the fields and refreshing | 交给 agent, 托管 and 发送 stay; preview, 等前置…, 全部展开 (unfold all comments), the GitHub page, showing or folding the fields, refreshing the item and closing the issue are under 「⋯」 (more) |
 | the table's rows | each row a card of three lines: the title, the labels, then the linked PR, the time and the rest in small type; an item and the PRs / sub-issues under it share one card, the lower rows set in and parted by a thin line; 收件箱 / 最近完成 / the repositories in a row you scroll sideways |
 | removing or adding a label right on a board card | the card's labels are only shown, small; change them in the detail |
 | up to three notices at the top, the rest behind 「还有 N 条」 (N more) | one notice, the rest behind 「还有 N 条」 |

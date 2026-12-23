@@ -509,7 +509,7 @@ export function App() {
   }, [shownKey, shownOpening]);
   return (
     <NarrowContext.Provider value={narrow}>
-    <div data-testid="app-root" className="app" data-phase={snap?.state.phase ?? 'loading'} data-layout={narrow ? 'narrow' : 'wide'}>
+    <div data-testid="app-root" className="app" data-phase={snap?.state.phase ?? 'loading'} data-layout={narrow ? 'narrow' : 'wide'} data-detail={shownKey === null ? 'no' : 'yes'}>
       {/* GitHub#467: one top row for the whole window (on macOS it is the title bar). The tabs show in it
           only once a tab is open; the last one closed, they go (GitHub#442). Signed out, starting, or on the
           app-kind page: only the empty row the window is moved by, and only where the row is the title bar. */}
