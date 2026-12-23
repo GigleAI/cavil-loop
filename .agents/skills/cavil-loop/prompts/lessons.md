@@ -351,9 +351,9 @@
 ### L95
 - 规则：验收标准里有合并后才能确认的项时，PR 正文的合并后待办要登记谁做、核对什么、怎么触发；失败时会自动开单不能代替登记。
 - 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
-- 为什么：PR #909 首版写了结果要合并后才能看到，却声明没有合并后待办，首轮复审打回。
-- 这样做是对的：返工后写明负责人、任务名、触发时间，取消、跳过、未运行都不算通过；daemon 合并后据此在 #907 列出待办。
-- Seen 1×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239
+- 为什么：漏登记则上线后的验收没人跟进。
+- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。
+- Seen 2×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899
 
 ## 目录经验
 
