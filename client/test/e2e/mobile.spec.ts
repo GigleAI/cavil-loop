@@ -756,9 +756,10 @@ test('GitHub#913 iPhone: a PR with a conflict leaves the discussion half the scr
   await expect.poll(() => onScreen(detail.getByTestId('hand-back'))).toMatchObject({ shown: true, hit: true });
   await detail.getByTestId('reply-input').fill('');
 
-  // a small phone
+  // a small phone (one with a home button: a 20-point status bar, nothing kept at the bottom)
+  await page.addStyleTag({ content: '.app { padding-top: 20px !important } .app .reply { padding-bottom: 0 !important }' });
   await page.setViewportSize({ width: 375, height: 667 });
-  await expect.poll(() => discussion(page)).toBeGreaterThanOrEqual(240);
+  await expect.poll(() => discussion(page)).toBeGreaterThanOrEqual(280);
   await healthy();
   await page.setViewportSize({ width: 390, height: 844 });
 
