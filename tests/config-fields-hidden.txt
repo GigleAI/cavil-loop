@@ -23,6 +23,7 @@ TMUX_PREFIX | 名字 | 每个项目自己的名字或前缀，改了会和已有
 BRANCH_PREFIX | 名字 | 每个项目自己的名字或前缀，改了会和已有工作目录、会话、分支对不上
 SESSION_NAME_PREFIX | 名字 | 每个项目自己的名字或前缀，改了会和已有工作目录、会话、分支对不上
 AUTOPILOT_HUMAN_PATHS | 目录 | 托管合并前要人看的路径，放宽它等于放宽自动合并
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS | 名字 | 账号名，决定放行谁
 AUTOPILOT_OUTSIDER_SCREEN_CMD | 命令 | 窗口里能填就等于能在本机跑任意命令
 TRUSTED_REPOS | 名字 | 账号名，决定信任谁
 REDACT_AGENT_RECORDS | 令牌 | 令牌防泄漏的开关，维护者决定不在窗口里显示和修改（#550）

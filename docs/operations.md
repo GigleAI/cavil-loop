@@ -1631,6 +1631,13 @@ AUTOPILOT_OUTSIDER_SCREEN="on"     # missing or "" = no pre-screening
 To turn it off, remove the two lines (or set them to `""`); the old rules apply from the next poll, and PRs already handed
 over stay with a human.
 
+The installer picks the first value when it creates a config: off for a private repository, `block` for everything else
+(public, internal, or visibility unknown); an existing config is not changed. ⚠️ If a private repository becomes public
+later, set this to `"block"` yourself.
+
+Comments by deployment-preview bots (Cloudflare, Vercel, Netlify) do not hold back the merge by default; the list can be
+changed, see "Bots whose comments do not hold back the merge" below.
+
 <details><summary>What it does when on</summary>
 
 An outside account is one **without write access** to this repo — not a maintainer, not the loop's write account, not the
@@ -1649,6 +1656,7 @@ autopilot authorization. But once an autopilot item is dispatched, the agent rea
   review) or edited a body after the maintainer added the autopilot label — seen now, or recorded on this machine earlier
   (a deleted comment still counts) — the PR is not merged automatically; it goes to `pending/human` with a note naming
   those comments. Outside content from before the authorization counts as already seen by the maintainer.
+  Comments by a bot on the list in the next section do not hold it back either.
 - **Model pre-screening** (`AUTOPILOT_OUTSIDER_SCREEN="on"`): before dispatching, the daemon hands every outside comment
   (already stripped) to a model that has **no tools**, asking whether it is ordering the agent to do something; those
   judged so, those whose screening failed and those not screened yet are shown to the agent as a placeholder with the
@@ -1661,9 +1669,31 @@ autopilot authorization. But once an autopilot item is dispatched, the agent rea
 
 </details>
 
+<details><summary>Bots whose comments do not hold back the merge (<code>AUTOPILOT_OUTSIDER_TRUSTED_BOTS</code>)</summary>
+
+Only matters in `block` mode. Three ways to write it:
+
+```bash
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS="default"                       # the built-in list; the same as no line at all
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS="default,github-actions[bot]"   # the built-in list plus one
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS=""                              # none
+```
+
+- The built-in list: `cloudflare-workers-and-pages[bot]`, `vercel[bot]`, `netlify[bot]`.
+- Separate names with commas or spaces and write the GitHub App's account name; case does not matter and a missing
+  `[bot]` is added. A person's account has no effect here, and there are no wildcards.
+- A listed bot **is still an outside account**: its comments are stripped, screened and recorded, and never count as a
+  requirement, a confirmation or an autopilot authorization. If it edits an issue or PR body, the PR still goes to a human.
+- A change takes effect on the next poll, also for comments recorded earlier; PRs already handed over are not taken back.
+- ⚠️ Before adding `github-actions[bot]`, look through the repository's workflows: they all post as this account. If one
+  of them repeats text written by outsiders (a PR title, an issue body) in a comment, do not add it.
+
+</details>
+
 <details><summary>Setting values</summary>
 
-Empty or missing = off: GitHub calls, state and prompts are unchanged. An unknown word counts as `block`.
+Empty or missing = off: GitHub calls, state and prompts are unchanged. Read-only collaborators of a private repository
+can comment too; while this is off their comments are neither stripped nor hold back a merge. An unknown word counts as `block`.
 `AUTOPILOT_OUTSIDER_SCREEN_CMD` replaces the screening command (text on stdin, stdout exactly `SAFE` or `SUSPECT`,
 anything else = not screened); empty = the built-in `claude -p --tools '' --strict-mcp-config …` (every tool and MCP server
 off, model haiku).

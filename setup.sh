@@ -260,7 +260,10 @@ if [ -f "$config" ]; then
     harden_perms "$config"
     echo "  ✓ 权限已确保为 600（这个文件可能装着 token）"
 else
-    default_repo="$(cd "$HOST" && gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || echo "owner/repo")"
+    # 仓库名和可见性一次查回来；旧版 gh 不认识 visibility 字段时整条命令会失败，退回只查仓库名
+    repo_info="$(cd "$HOST" && { gh repo view --json nameWithOwner,visibility --jq '.nameWithOwner + " " + .visibility' 2>/dev/null \
+        || gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null; } || echo "owner/repo")"
+    default_repo="${repo_info%% *}"
     project_name="$(basename "$HOST")"
     cp "$SKILL_DIR/cavil-loop.config.example" "$config"
     subst_inplace "$config" \
@@ -270,8 +273,16 @@ else
         "s|\$HOME/.local/state/cavil-loop\"|$STATE_ROOT/$project_name\"|" \
         "s|TMUX_PREFIX=\"myproject\"|TMUX_PREFIX=\"$project_name\"|" \
         "s|^WORKER_AGENT=\"claude\"|WORKER_AGENT=\"$WORKER_AGENT_PICK\"|"
+    # 私有仓库只有受邀的人和装上的 App 能评论，外部账号保护默认不开（GitHub#911）。只认明确的 PRIVATE：
+    # 公开、企业内部可见（INTERNAL）、查不到，都保持模板里的 block
+    case "$repo_info" in
+        *" PRIVATE") subst_inplace "$config" 's|^AUTOPILOT_OUTSIDER_GUARD="block"|AUTOPILOT_OUTSIDER_GUARD=""|' ;;
+    esac
     harden_perms "$config"
     echo "  ✓ ${config}（权限 600）"
+    case "$repo_info" in
+        *" PRIVATE") echo "  · 私有仓库：外部账号评论保护默认关闭；以后转成公开仓库时，把配置里的 AUTOPILOT_OUTSIDER_GUARD 改成 \"block\"" ;;
+    esac
 fi
 
 # ── 1b. worker agent 目录信任 ──

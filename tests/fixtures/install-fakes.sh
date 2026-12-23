@@ -4,6 +4,7 @@
 # install_fakes <目录>：在 <目录> 下写出
 #   uname      -s 报 $FAKE_UNAME（默认 Linux），其余参数交给真 uname
 #   gh         auth status 的退出码 = $FAKE_GH_AUTH（默认 0）；repo view 报 $FAKE_GH_REPO（默认 acme/widget）；
+#              查可见性时后面跟 $FAKE_GH_VISIBILITY（PUBLIC / PRIVATE / INTERNAL；unsupported = 旧版 gh，不认识这个字段）；
 #              建标签、列 issue / PR 都成功、返回空。令牌按真 gh 的先后（`gh help environment`）：
 #              GH_TOKEN → GITHUB_TOKEN → 保存的登录 $HOME/.fake-gh-login（内容是那把令牌）。auth token 打印
 #              这样选出的令牌，一个都没有就退出 1；api user 按 $HOME/.fake-gh-users（每行「令牌 账号」）报
@@ -39,6 +40,9 @@ case "$*" in
         u="$(awk -v t="$tok" '$1 == t { print $2 }' "$HOME/.fake-gh-users" 2>/dev/null)"
         [ -n "$u" ] || exit 1; echo "$u"; exit 0 ;;
     "label create"*) exit 0 ;;
+    "repo view"*visibility*)
+        [ "${FAKE_GH_VISIBILITY:-}" != unsupported ] || { echo 'Unknown JSON field: "visibility"' >&2; exit 1; }
+        echo "${FAKE_GH_REPO:-acme/widget}${FAKE_GH_VISIBILITY:+ $FAKE_GH_VISIBILITY}"; exit 0 ;;
     "repo view"*) echo "${FAKE_GH_REPO:-acme/widget}"; exit 0 ;;
     *"pr list"*|*"issue list"*) echo ""; exit 0 ;;
 esac

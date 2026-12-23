@@ -1213,6 +1213,8 @@ AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS="${AUTOPILOT_HUMAN_PATHS_EXEMPT_TESTS:-on}"
 # mark = 读取命令标明作者、剥掉外人内容里的链接 / 附件 / 代码 / 隐藏文字；block = 再加「授权之后有外人内容就不自动合并」。
 # SCREEN=on 时外人内容先过一个不给任何工具的模型预筛（daemon 派工前跑，见 scripts/_outsider.sh）
 AUTOPILOT_OUTSIDER_GUARD="${AUTOPILOT_OUTSIDER_GUARD:-}"
+# 免拦名单（GitHub#911）：没写这一行 = default，写成空值 = 一个都不免（所以是 `-` 不是 `:-`）
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS="${AUTOPILOT_OUTSIDER_TRUSTED_BOTS-default}"
 AUTOPILOT_OUTSIDER_SCREEN="${AUTOPILOT_OUTSIDER_SCREEN:-}"
 AUTOPILOT_OUTSIDER_SCREEN_CMD="${AUTOPILOT_OUTSIDER_SCREEN_CMD:-}"
 # `default` 展开成的内置清单（AUTOPILOT_HUMAN_PATHS_DEFAULT）和清单匹配规则（AUTOPILOT_PATHS_JQ）放在

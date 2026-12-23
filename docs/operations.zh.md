@@ -1330,6 +1330,11 @@ AUTOPILOT_OUTSIDER_SCREEN="on"     # 不写或 "" = 不预筛
 
 关闭：删掉这两行（或写成 `""`）。从下一轮起恢复原来的规则；已经交给人的 PR 仍在人手上。
 
+安装脚本新建配置时按仓库写初始值：私有仓库写成关闭，其余（公开、企业内部可见、查不到）写成 `block`；已有的配置不改。
+⚠️ 私有仓库以后转成公开，要自己把这一项改成 `"block"`。
+
+部署预览机器人（Cloudflare、Vercel、Netlify）的评论默认不拦自动合并，名单可以改，见下面「哪些机器人的评论不拦合并」。
+
 <details><summary>打开后做什么</summary>
 
 外部账号 = 在本仓库**没有写权限**的账号（不是维护者、不是 loop 的写入账号、不是外部需求机器人）。它的评论触发不了 daemon 的
@@ -1342,7 +1347,7 @@ AUTOPILOT_OUTSIDER_SCREEN="on"     # 不写或 "" = 不预筛
   命令不下载、不运行、不照抄。
 - **合并前交人**（`block` 档）：维护者打托管标签之后，有外部账号评论（issue、PR 对话、行内评论、review）或改过正文——现在
   查得到的，或本机记录里有的（事后删掉也算）——这条 PR 就不自动合并，翻 `pending/human`，说明里点名那几条。授权之前就在的
-  外部内容算维护者已过目，不拦。
+  外部内容算维护者已过目，不拦。免拦名单里的机器人的评论也不拦（见下一节）。
 - **模型预筛**（`AUTOPILOT_OUTSIDER_SCREEN="on"`）：daemon 派工前把每条外部内容（已剥离的文字）交给一个**不给任何工具**的
   模型，问它是不是在指挥 agent 做事；判为是的、筛失败的、还没筛过的，给 agent 看时整条换成占位、只留出处链接。每条新内容
   只筛一次（按内容存结论），每次派工最多补筛 5 条。读取命令自己不调模型（在 worker 会话里再起 `claude -p` 认证失败），所以
@@ -1352,9 +1357,28 @@ AUTOPILOT_OUTSIDER_SCREEN="on"     # 不写或 "" = 不预筛
 
 </details>
 
+<details><summary>哪些机器人的评论不拦合并（<code>AUTOPILOT_OUTSIDER_TRUSTED_BOTS</code>）</summary>
+
+只在 `block` 档有作用。三种写法：
+
+```bash
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS="default"                       # 内置名单；不写这一行也一样
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS="default,github-actions[bot]"   # 内置名单再加一个
+AUTOPILOT_OUTSIDER_TRUSTED_BOTS=""                              # 一个都不放行
+```
+
+- 内置名单：`cloudflare-workers-and-pages[bot]`、`vercel[bot]`、`netlify[bot]`。
+- 逗号或空格分隔，写 GitHub App 的账号名，不分大小写，漏写 `[bot]` 会自动补上；真人账号写进来不起作用，也没有通配符。
+- 名单里的机器人**仍是外部账号**：评论照样剥离、预筛、记录，不算需求、不算确认、不能授权托管。它改了 issue / PR 正文，照样交人。
+- 改名单下一轮轮询生效，之前记下的评论也按新名单判；已经交给人的 PR 不会自动翻回。
+- ⚠️ 加 `github-actions[bot]` 之前先看一遍仓库的工作流：所有工作流都用这个账号发言，有工作流会把外人写的文字（例如 PR 标题、
+  issue 内容）转贴成评论，就不要加。
+
+</details>
+
 <details><summary>配置取值</summary>
 
-留空或不写 = 关闭：GitHub 调用、state、提示词都不变。写了认不出的词按 `block` 处理。预筛命令可以用
+留空或不写 = 关闭：GitHub 调用、state、提示词都不变。私有仓库里只读的协作者也能评论，关闭时他们的评论不剥离、不拦合并。写了认不出的词按 `block` 处理。预筛命令可以用
 `AUTOPILOT_OUTSIDER_SCREEN_CMD` 换（文字从 stdin 进、stdout 只认 `SAFE` / `SUSPECT`，别的输出都算没筛成）；留空用内置的
 `claude -p --tools '' --strict-mcp-config …`（关掉全部工具和 MCP，模型 haiku）。
 

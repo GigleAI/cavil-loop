@@ -151,6 +151,23 @@ if ! compat_skip "setup.sh 不带 --yes" "$OLD_SRC" "$NEW_SRC" setup.sh scripts 
 fi
 use_skill "$NEW_SRC"
 
+echo "── 1b. 新建配置时按仓库可见性写外部账号保护的初始值（GitHub#911）──"
+guard_line() { grep '^AUTOPILOT_OUTSIDER_GUARD=' "$HOST/cavil-loop.config"; }
+repo_line() { grep '^REPO=' "$HOST/cavil-loop.config" | cut -d'"' -f2; }
+for c in 'PRIVATE|AUTOPILOT_OUTSIDER_GUARD=""|1' 'PUBLIC|AUTOPILOT_OUTSIDER_GUARD="block"|0' \
+         'INTERNAL|AUTOPILOT_OUTSIDER_GUARD="block"|0' 'unsupported|AUTOPILOT_OUTSIDER_GUARD="block"|0' '|AUTOPILOT_OUTSIDER_GUARD="block"|0'; do
+    IFS='|' read -r vis want said <<< "$c"
+    fresh_world; export FAKE_GH_VISIBILITY="$vis"; run_setup "$SKILL" Linux n
+    chk "可见性 ${vis:-查不到} → 初始值、安装输出里的说明、仓库名照常写对" \
+        "$(guard_line)|$(grep -c '私有仓库：外部账号评论保护默认关闭' "$SANDBOX/setup.out")|$(repo_line)" "$want|$said|acme/widget"
+done
+# 已有配置：私有仓库重跑安装，一个字节都不改
+fresh_world; export FAKE_GH_VISIBILITY=PUBLIC; run_setup "$SKILL" Linux n
+before="$(cat "$HOST/cavil-loop.config")"
+export FAKE_GH_VISIBILITY=PRIVATE; run_setup "$SKILL" Linux n
+chk "已有配置：可见性变成私有后重跑安装，配置不变" "$(cat "$HOST/cavil-loop.config")" "$before"
+unset FAKE_GH_VISIBILITY
+
 echo "── 2. --yes：不读标准输入，直接启用；结果与答 y 一致 ──"
 for os in Linux Darwin; do
     fresh_world; run_setup "$SKILL" "$os" y; with_y="$(snapshot | grep -v '^现在 \(enable\|bootstrap\)')"
