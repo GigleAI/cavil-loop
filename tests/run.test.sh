@@ -288,7 +288,12 @@ chk "rc / 三段各跑一次、各收到自己的 TEST_PART" "$RC $(LC_ALL=C sor
 chk "不拆段的文件收不到 TEST_PART（外面带进来的也不漏进去）" "$(cat "$TMP/pt/ran/seepart.txt")" "[]"
 chk "结果里每段一行" "$(awk -F'\t' '{print $1 "=" $2}' "$TMP/pt/out/results.tsv" | LC_ALL=C sort | paste -sd' ')" "big:1/3=pass big:2/3=pass big:3/3=pass small=pass"
 rm -f "$TMP/pt/ran/parts.txt"; runsh "$RUNSH" big:2/3 --out "$TMP/pt/out1"
-chk "点名一段：只跑那一段" "$RC $(cat "$TMP/pt/ran/parts.txt")" "0 2/3"
+chk "点名一段：只跑那一段" "$RC $(cat "$TMP/pt/ran/parts.txt")$(grep '^run.sh:' "$OUTF")" "0 2/3"
+# 查「有没有这一段」时不能找到就走：列段的那头还在写，会被判成「没有这一段」（机器忙时 3 段也偶发，段数多时必现；PR #916）
+rm -rf "$TMP/pm"; FX="$TMP/pm/tests"; mkfx "$FX" parts3:many; sed -i 's/^# parts: 3$/# parts: 2000/' "$FX/many.test.sh"
+runsh "$RUNSH" many:2/2000 --out "$TMP/pm/out"
+chk "段数很多时点名靠前的一段：照样只跑那一段" "$RC $(cat "$TMP/pm/ran/parts.txt")$(grep '^run.sh:' "$OUTF")" "0 2/2000"
+FX="$TMP/pt/tests"
 runsh "$RUNSH" big:4/3 --out "$TMP/pt/out2"
 chk "点名不存在的段 → 退出 2" "$RC" "2"
 for k in 1 2; do RUN_TESTS_DIR="$FX" bash "$RUNSH" --shard "$k/2" --out "$TMP/pt/res/shard-$k" > /dev/null 2>&1; done

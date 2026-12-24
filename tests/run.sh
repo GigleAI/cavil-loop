@@ -469,7 +469,9 @@ if [ ${#NAMES[@]} -gt 0 ]; then
         [ -e "$TESTS_DIR/$f.test.sh" ] || die "no test named $f"
         if [ "$n" = "$f" ]; then mapfile -t -O "${#RUN[@]}" RUN < <(units_of "$f")
         else
-            units_of "$f" | grep -qxF -- "$n" || die "$f has no part ${n#*:} (it declares ${PARTS[$f]} part(s))"
+            # not `units_of | grep -q`: grep leaves at the match, units_of may then die writing the later
+            # parts, and pipefail turns that into "no such part" (GitHub#915, seen on a loaded machine)
+            grep -qxF -- "$n" <<< "$(units_of "$f")" || die "$f has no part ${n#*:} (it declares ${PARTS[$f]} part(s))"
             RUN+=("$n")
         fi
     done
