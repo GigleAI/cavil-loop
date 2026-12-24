@@ -23,9 +23,9 @@
 ### L3
 - 规则：同一条规则有多个实现或调用点（生产者与消费者、jq 与 Python、汇总与明细、多个交付入口）时，复用同一个函数、同一份文字或同一份中间结果；做不到就用同一份输入对拍全部输出，每个调用点都要被测到。
 - 适用：计价、计数、去重、判断「是否已有值」，以及要求同时写进多份 prompt 模板时。
-- 为什么：计价去重、会话判断、开关位置、取值规则、正文读取等，都出过两份实现或漏改调用点。
-- 这样做是对的：#64 三份指令共用一段文字并逐写入点负对照；#620 解析与文档清单只有一份模块；#909 删掉测试里写死的设置个数，只和登记表逐项比；#916 正文检查与合并搬运共用一个切分函数。
-- Seen 18×: #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013473233 · #50 https://github.com/GigleAI/cavil-loop/pull/50#issuecomment-6049612213 · #55 https://github.com/GigleAI/cavil-loop/pull/55#issuecomment-6050704401 · #59 https://github.com/GigleAI/cavil-loop/pull/59#issuecomment-6052446031 · #72 https://github.com/GigleAI/cavil-loop/pull/72#issuecomment-6283696025 · #73 https://github.com/GigleAI/cavil-loop/pull/73#issuecomment-6284402396 · #115 https://github.com/GigleAI/cavil-loop/pull/115#issuecomment-6576908182 · #134 https://github.com/GigleAI/cavil-loop/pull/134#issuecomment-6634119400 · #104 https://github.com/GigleAI/cavil-loop/pull/104#issuecomment-6551273717 · #150 https://github.com/GigleAI/cavil-loop/pull/150#issuecomment-6662760973 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6538530030 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677855164 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055235776 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7937875317
+- 为什么：多处出过两份实现或漏改调用点。
+- 这样做是对的：#64 三份指令共用一段文字；#620 解析与清单只有一份模块；#916 检查与搬运共用切分函数；#923 多处用同一句范围，真实派工逐处断言。
+- Seen 19×: #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013473233 · #50 https://github.com/GigleAI/cavil-loop/pull/50#issuecomment-6049612213 · #55 https://github.com/GigleAI/cavil-loop/pull/55#issuecomment-6050704401 · #59 https://github.com/GigleAI/cavil-loop/pull/59#issuecomment-6052446031 · #72 https://github.com/GigleAI/cavil-loop/pull/72#issuecomment-6283696025 · #73 https://github.com/GigleAI/cavil-loop/pull/73#issuecomment-6284402396 · #115 https://github.com/GigleAI/cavil-loop/pull/115#issuecomment-6576908182 · #134 https://github.com/GigleAI/cavil-loop/pull/134#issuecomment-6634119400 · #104 https://github.com/GigleAI/cavil-loop/pull/104#issuecomment-6551273717 · #150 https://github.com/GigleAI/cavil-loop/pull/150#issuecomment-6662760973 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6538530030 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677855164 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055235776 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7937875317 · #923 https://github.com/GigleAI/cavil-loop/issues/920#issuecomment-8029320300
 
 ### L4
 - 规则：测试走真实执行路径和真实形状——真实子进程边界、仓库自带的多行模板与真实日志结构、真实目录布局（如 git worktree）——并断言行为，不断言源码文本。
@@ -38,35 +38,35 @@
 - 规则：PR 正文里的实测数字（尤其是新测试套到旧版本的通过/失败/未拦下个数）写明命令与口径，交付前复跑核对；独立复审复跑得出不同数字时，以复跑为准并在正文更正。
 - 适用：PR 正文或交人评论引用对拍或测试计数时。
 - 为什么：数字缺命令或口径、与复审复跑不符、命令原样执行不了、不标对应提交，曾在多个 PR 反复出现。
-- 这样做是对的：PR #83、#85、#87、#131、#163、#121、#170、#695 计数经复审复跑一致；#171 分开子集与全量口径；#702、#901 补齐环境条件与提交号后可复现；#900 附固定样本、旧提交、命令与原始输出；#916 复审复跑出 1 项失败后按提交补记进正文。
+- 这样做是对的：PR #83、#85、#87、#131、#163、#121、#170、#695、#923 计数经复审复跑一致；#171 分开子集与全量口径；#702、#901 补齐环境与提交号后可复现；#900 附样本、旧提交、命令与原始输出；#916 按提交补记复审复跑出的失败。
 - Seen 12×: #78 https://github.com/GigleAI/cavil-loop/pull/78#issuecomment-6355389753 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6619558657 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677419671 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056728022 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #692 https://github.com/GigleAI/cavil-loop/pull/692#issuecomment-7150442236 · #693 https://github.com/GigleAI/cavil-loop/pull/693#issuecomment-7150650408 · #702 https://github.com/GigleAI/cavil-loop/issues/694#issuecomment-7151516161 · #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937470988 · #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408
 
 ### L41
 - 规则：daemon 在判定与写 GitHub（评论、翻标签）之间必须重读目标，并把判定所依据的全部身份与状态（是否打开、是否已合并、目标分支、最新提交、来源属性、标签保护）逐项比对；任一项不符或缺字段，本轮不写、不记已处理。
 - 适用：先判定、后对外写入，且两步之间有时间间隔的自动化。
 - 为什么：PR #87、#132、#98、#695 都出过写前只核对部分状态：改投分支、已合并、已关闭或已有新 PR 时仍评论、翻标签、指派或记完成。
-- 这样做是对的：PR #87 返工时一次列全写前依赖字段，补跨快照测试和去掉核对的负对照。PR #132 最终让交人待办在动手前用同一个接手判断现读重判。PR #98 返工后每次尝试发送前都现读完整资格并过账号名单。
+- 这样做是对的：PR #87 返工一次列全写前依赖字段，补跨快照测试和负对照；#132 交人待办动手前现读重判；#98 每次发送前现读完整资格并过账号名单。
 - Seen 5×: #87 https://github.com/GigleAI/cavil-loop/pull/87#issuecomment-6392752532 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6621606711 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #695 https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7151168169 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7937875317
 
 ### L36
 - 规则：读取外部服务状态时区分「明确的否」与「查不到」：只认已知状态词，空输出或连接失败一律算未知，未知时不记录原状、不确认停止、不收尾，保留旧状态留待下一轮。
 - 适用：脚本依赖 systemctl 等状态查询来决定迁移、停止或删除时。
 - 为什么：把「查不到」当「否」曾导致收走旧登记、误发关闭通知、永久跳过任务、撤掉已有署名。
-- 这样做是对的：PR #79 列出全部读状态点各做反例。PR #98 列表读失败判未知、留队。PR #170 先确认分支能解析再读目录树。PR #695 缺字段与不认识的值一律留未决。PR #701 列出每个输入何时判不了 / 不合格 / 合格，配跨轮对照。
+- 这样做是对的：PR #79 对全部读状态点各做反例；#98 列表读失败判未知、留队；#170 先确认分支能解析再读目录树；#695 缺字段与不认识的值留未决；#701 列出各输入判不了 / 不合格 / 合格的条件并配跨轮对照。
 - Seen 7×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6355975783 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676039125 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056244723 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7056160102 · #695 https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7151168169 · #701 https://github.com/GigleAI/cavil-loop/pull/701#issuecomment-7152653352
 
 ### L38
 - 规则：写给人照做的恢复或运维步骤，要在干净环境按文档字面逐条执行验证，覆盖进入、操作、退出、检查到回退的完整生命周期，且不由夹具额外导出变量；文档承诺的回退条件必须在回退时点仍成立。
 - 适用：文档里新增人工处理步骤或恢复命令时。
 - 为什么：PR #79、#105、#170、#620、#623 的文档步骤按字面执行时，出过变量传不进、重复派发、备份失败仍继续、命令直接报错等问题。
-- 这样做是对的：PR #170 返工后每步以失败门控结尾，逐字执行加逐步注入失败。PR #620 返工后在只有 HOME/PATH 的环境按字面跑真实刷新脚本并核对产物。
+- 这样做是对的：PR #170 返工后每步以失败门控结尾，逐字执行加逐步注入失败；#620 返工后在只有 HOME/PATH 的环境按字面跑真实刷新脚本并核对产物。
 - Seen 5×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #105 https://github.com/GigleAI/cavil-loop/pull/105#issuecomment-6551408884 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676403154 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055027968
 
 ### L95
 - 规则：验收标准里有合并后才能确认的项时，PR 正文的合并后待办要登记谁做、核对什么、怎么触发；失败时会自动开单不能代替登记。
 - 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
 - 为什么：漏登记则上线后的验收没人跟进。
-- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914 首版即登记了真机验收，#916 首版即登记了部署后人工验收。
+- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914、#916、#923 首版即登记了上线后的人工验收。
 - Seen 3×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918
 
 ## 待确认
@@ -94,7 +94,7 @@
 ### L11
 - 规则：测试全绿、复审「实测通过」、PR 合并、生产已实际执行分别声明，不互相代替；「实测过的 / 没跑过的」分栏披露。改到复审/派工自己运行时依赖的脚本或模板时，同时声明「合并部署前仍用旧版」的验证滞后。
 - 适用：交人评论、复审结论、复盘里提到验证或上线状态。
-- 这样做是对的：PR #64 起多个 PR 单列「还没验证的」并区分自报与独立复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试命令自己发的信号。
+- 这样做是对的：PR #64 起多个 PR 单列「还没验证的」并区分自报与复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试命令自己发的信号；#923 写明新范围部署后才生效。
 - Seen 1×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052
 
 ### L29
@@ -352,7 +352,7 @@
 - 规则：实现改变了仓库内部指南写明的约束时，同一提交改掉指南和测试注释里的旧说法，交付前按该约束的关键词全仓搜一次。
 - 适用：PR 的做法与现有 README、指南里的「不得 / 只用」类约束不一致时。
 - 为什么：PR #901 首版在脚本里判断触屏，指南仍写「不另写 JS 判断」，照旧说明维护可能删掉新分支，被复审打回。
-- 这样做是对的：返工后写明样式与脚本问同一句查询、仍禁止按系统或设备名猜，并一并改了测试头注释。
+- 这样做是对的：返工后写明样式与脚本问同一句查询、仍禁止按系统或设备名猜，并改测试头注释；#923 方案返工时另搜出 `AGENTS.md` 的同类要求一并纳入。
 - Seen 1×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408
 
 ### L97
