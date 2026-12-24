@@ -4,11 +4,15 @@
 # 用法：bash pr-body-lint.sh <正文文件>
 #
 # 只读这一个本地文件：不读 GitHub、不读项目配置、不写任何文件，也不打印正文里的文字。
-# 输出：全部合格一行 `ok`；否则每个不合格项一行 `bad <码> <行号>`。码只有三种：
+# 输出：全部合格一行 `ok`；否则每个不合格项一行 `bad <码> <行号>`。码只有四种：
 #   first-line         第一个块不是折叠区外的普通段落，或 daemon 列「同时在进行的工作」时从这份正文读出的摘要
 #                      不是这一段第一行的那句（同一份规则：_concurrent_work_defs.sh 的 cw_first_sentence）
 #   link-folded        关联行（Closes / Fixes / Resolves / Refs / Part of #N）在折叠块里
 #   autopilot-summary  有托管总结段标记，但标记不成对、次序反了、不在折叠区外，或两个标记之间不是恰好三个折叠块
+#   autopilot-conclusion  总结段的第一个折叠块之前没有合格的结论（GitHub#915）：要求只有普通段落、第一段不以 ⚠️ 开头
+#                      （那是注意事项）；带 HTML、代码块围栏、标题时 daemon 不会把它提到前面，同样算没有。
+#                      报这个码时 stderr 另说一句怎么写：升级时手里还是旧说明的 worker 不认识它。
+#                      该写注意事项却没写、结论是空话，程序看不出来，由复审核对
 # 「章节都在折叠块里、折叠块成对」不查（维护者在 PR #650 选了 B：只查与 daemon 规则对得上的项，章节折叠靠
 # worker 自查和复审）；「几章挤进同一个折叠块」「改写时关联行被增删」要读懂内容或对比历史，也不判。
 # 块和行内的种类都由 CommonMark 解析器认：仓库里已有的 markdown-it-py（tests/lib/vendor/，随发布一起带着），
@@ -23,8 +27,8 @@
 # first-sentence rule moved to `scripts/_concurrent_work_defs.sh` so the check and the concurrent-work
 # list read one rule) → `tests/pr-body-lint.test.sh` (~3 min on a loaded box; the real command on
 # sample bodies, and the prompts written by the real dispatch scripts for new issue, issue comment,
-# split sub-issue, PR comment and review). It checks three things only — the first sentence, link
-# lines outside folds, the autopilot summary — and not whether every section is folded or folds are
+# split sub-issue, PR comment and review). It checks four things only — the first sentence, link
+# lines outside folds, the autopilot summary, its conclusion (GitHub#915) — and not whether every section is folded or folds are
 # balanced (the maintainer's choice on PR #650, Q1 = B, after five review rounds each found a new form
 # the fold judgement misread; the prompt asks the worker to check sections itself). Block and inline
 # kinds come from the vendored CommonMark parser (`tests/lib/vendor/`, shipped with the release as
@@ -44,7 +48,8 @@
 # check is an allowlist: everything the scanner sees goes through one record, `Scan.seen` — every
 # Markdown block except an HTML block, every non-text inline item, every HTML tag other than
 # `<details>` / `</details>`, every non-blank text — so between the markers and outside the three
-# folds only blanks, comments and fold tags themselves may appear, whether the other content is
+# folds only blanks, comments and fold tags themselves may appear (after the conclusion is cut off by the
+# daemon's own `autopilot_summary_split`; a conclusion it would not cut stays and counts as other content), whether the other content is
 # written in Markdown or HTML (post-narrowing review rounds 1–2: a fenced block, then `<hr>` / `<img>`
 # slipped through a list of visible kinds), and the check imports the parser with bytecode writing
 # off, so a release directory gains no `__pycache__`. The check reads only the local file — never
@@ -284,7 +289,8 @@ else:
 # 托管总结段：daemon 合并后照搬的那一段，就照 daemon 的同一条规则截（_autopilot_summary.sh 的
 # autopilot_summary_extract：按字面找含标记的行，不管它在注释、文本框还是代码里）。要求：含开始标记的行、
 # 含结束标记的行各恰好一行，先开后关，各自整行就是标记、在折叠区外；截出来的那段单独解析，恰好三个最外层折叠块、
-# 成对，折叠块外面除了空白没有别的字
+# 成对，折叠块外面除了空白没有别的字。截出来的先照 daemon 的 autopilot_summary_split 切掉开头（结论和注意事项），
+# 开头单独查：只许普通段落（表格是 GitHub 的扩展，解析时另外打开），第一段是结论、不是注意事项
 mark_b = [i + 1 for i, l in enumerate(lines) if BEGIN in l]
 mark_e = [i + 1 for i, l in enumerate(lines) if END in l]
 if mark_b or mark_e:
@@ -295,12 +301,22 @@ if mark_b or mark_e:
     if not ok_marks:
         bad.append(("autopilot-summary", first_mark))
     else:
-        r = subprocess.run(["bash", "-c", 'source "$1" && autopilot_summary_extract', "_", os.environ["PR_BODY_SUMMARY_LIB"]],
-                           input=raw, capture_output=True, text=True)
-        if r.returncode != 0:
-            print("总结段截取规则跑不了", file=sys.stderr)
-            sys.exit(2)
-        ssc, _ = walk(r.stdout)
+        def cut(part):
+            r = subprocess.run(["bash", "-c", 'set -o pipefail; source "$1" && autopilot_summary_extract | autopilot_summary_split "$2"',
+                                "_", os.environ["PR_BODY_SUMMARY_LIB"], part], input=raw, capture_output=True, text=True)
+            if r.returncode != 0:
+                print("总结段截取规则跑不了", file=sys.stderr)
+                sys.exit(2)
+            return r.stdout
+        lead = MarkdownIt("commonmark").enable("table").parse(cut("lead"))
+        inl = [t for t in lead if t.type == "inline"]
+        if (not inl or any(t.type not in ("paragraph_open", "inline", "paragraph_close") for t in lead)
+                or any(c.type == "image" for t in inl for c in t.children or [])
+                or inl[0].content.lstrip().startswith("\u26a0")):
+            bad.append(("autopilot-conclusion", mark_b[0]))
+            print("总结段缺结论：在开始标记之后、第一个折叠块之前写一到三句结论（只用普通文字），"
+                  "有注意事项接着写，每条单独一段、以 ⚠️ 开头", file=sys.stderr)
+        ssc, _ = walk(cut("rest"))
         tops = sum(1 for _, closing, after in ssc.events if not closing and after == 1)
         stray = any(d == 0 for _, d in ssc.visible)
         if tops != 3 or ssc.depth != 0 or ssc.extra or stray:

@@ -141,3 +141,24 @@ body_section() {   # stdin：PR 正文；stdout：截出的一段
 autopilot_summary_extract() {   # stdin：PR 正文；stdout：截出的总结段（去掉末尾空行）
     body_section "$AUTOPILOT_SUMMARY_BEGIN" "$AUTOPILOT_SUMMARY_END" line
 }
+# 总结段的开头（GitHub#915）：第一个折叠块之前的结论和注意事项，不折叠。daemon 合并后把它排到合并说明的标题下面、
+# 「要人做的」前面。怎么切只有这一份：daemon 预存说明（_lib.sh 的 autopilot_merge_one / autopilot_merged_desc）和
+# PR 正文检查（pr-body-lint.sh）都用它。
+#   lead  开头；没有合格的开头时什么都不输出
+#   rest  其余；没有合格的开头时原样输出整段（以前的 PR 因此和以前逐字相同）
+# 不合格 = 没有折叠块、只有空白、带 HTML 标签 / 注释、代码块围栏或标题。带这些的不往前提：没关上的注释或围栏排到前面，
+# 会把「要人做的」和待办清单一起吞掉；留在原位置则一个字不丢。写得好不好（列表、表格、先写注意事项）由检查命令和复审管。
+autopilot_summary_split() {   # <lead|rest>；stdin：截出的总结段
+    awk -v want="$1" '
+        { l[NR] = $0 }
+        !at && tolower($0) ~ /^ ? ? ?<details([ \t>]|$)/ { at = NR }
+        END {
+            for (i = 1; i < at; i++) {
+                if (l[i] ~ /[^ \t\r]/) ok = 1
+                if (l[i] ~ /<[A-Za-z\/!?]/ || index(l[i], "```") || index(l[i], "~~~") || l[i] ~ /^ ? ? ?#+([ \t\r]|$)/) unsafe = 1
+            }
+            if (unsafe) ok = 0
+            if (want == "lead") { if (ok) for (i = 1; i < at; i++) print l[i] }
+            else for (i = (ok ? at : 1); i <= NR; i++) print l[i]
+        }'
+}

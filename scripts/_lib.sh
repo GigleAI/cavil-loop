@@ -7844,12 +7844,13 @@ autopilot_merge_one() {   # <state_file> <PR 编号>
     else where="本 issue "; fi
     local bf=""
     if ! bf=$(mktemp 2>/dev/null) || ! autopilot_merged_desc "$pr" "${head:0:7}" "$base" "$where" > "$bf" \
-       || ! mf_ap_prestore "$pr" "$n" "$kind" "$head" "$base" "${AP_TITLE:-}" "$bf"; then
-        [ -z "$bf" ] || rm -f "$bf"
+       || ! printf '%s\n' "$AP_BODY" | autopilot_summary_extract | autopilot_summary_split lead > "$bf.lead" \
+       || ! mf_ap_prestore "$pr" "$n" "$kind" "$head" "$base" "${AP_TITLE:-}" "$bf" "$bf.lead"; then
+        [ -z "$bf" ] || rm -f "$bf" "$bf.lead"
         log "托管：PR #$pr 预存合并依据失败，本轮不合并"
         return 0
     fi
-    rm -f "$bf"
+    rm -f "$bf" "$bf.lead"
     if out=$(gh_write api -X PUT "repos/$REPO/pulls/$pr/merge" -f "sha=$head" -f "merge_method=$AUTOPILOT_MERGE_METHOD" 2>&1); then
         AUTOPILOT_ACTED=1
         short="${head:0:7}"
@@ -7867,15 +7868,16 @@ autopilot_merge_one() {   # <state_file> <PR 编号>
     return 0
 }
 
-# 托管合并后发的那条说明（GitHub#233）：外面一句话结论 +「要人做什么」，背景 / 采用的方案 / 排除的方案和原因
-# 照搬 worker 写在 PR 正文里的总结段（AUTOPILOT_SUMMARY_BEGIN / _END 之间，各自折叠），合并依据折叠在最后。
+# 托管合并后发的那条说明（GitHub#233）：外面是结论和注意事项（总结段的开头，GitHub#915，另存一项、由 conclude 排到
+# 标题下面）+「要人做什么」；背景 / 采用的方案 / 排除的方案和原因照搬 worker 写在 PR 正文里的总结段
+# （AUTOPILOT_SUMMARY_BEGIN / _END 之间，各自折叠），合并依据折叠在最后。
 # 读的是 autopilot_permit 刚现读的 PR 正文（AP_BODY）和标题（AP_TITLE）。最后一行是标记，重发前按它去重。
 # 标记和截取规则放在 _autopilot_summary.sh，和 PR 正文检查命令共用（GitHub#644）
 # shellcheck source=_merge_followup.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_merge_followup.sh"
-autopilot_merged_desc() {   # <PR> <短提交号> <目标分支> <授权在哪（给人看）>：说明里照搬的总结段 + 合并依据
+autopilot_merged_desc() {   # <PR> <短提交号> <目标分支> <授权在哪（给人看）>：说明里照搬的总结段（开头除外）+ 合并依据
     local pr="$1" short="$2" base="$3" where="$4" summary
-    summary=$(printf '%s\n' "$AP_BODY" | autopilot_summary_extract)
+    summary=$(printf '%s\n' "$AP_BODY" | autopilot_summary_extract | autopilot_summary_split rest)
     [ -n "$summary" ] || summary="⚠️ PR #$pr 的正文里没有总结段（背景 / 采用的方案 / 排除的方案和原因），细节请看 PR #${pr}。"
     printf '%s\n\n<details><summary>合并依据</summary>\n\n复审通过的提交 `%s` 已用 %s 方式合进 `%s`。依据：`%s` 在%s打的托管标签 `%s`；复审贴了测试重跑记录；自动检查%s；与 `%s` 无冲突。合并后的清理和标签照常由 daemon 处理。要撤回就在 GitHub 上 revert 这个 PR。\n\n</details>\n' \
         "$summary" "$short" "$AUTOPILOT_MERGE_METHOD" "$base" "$AUTOPILOT_ACTOR" \
