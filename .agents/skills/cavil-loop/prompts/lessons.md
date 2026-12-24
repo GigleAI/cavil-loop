@@ -62,6 +62,13 @@
 - 这样做是对的：PR #170 返工后每步以失败门控结尾，逐字执行加逐步注入失败。PR #620 返工后在只有 HOME/PATH 的环境按字面跑真实刷新脚本并核对产物。
 - Seen 5×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #105 https://github.com/GigleAI/cavil-loop/pull/105#issuecomment-6551408884 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676403154 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055027968
 
+### L95
+- 规则：验收标准里有合并后才能确认的项时，PR 正文的合并后待办要登记谁做、核对什么、怎么触发；失败时会自动开单不能代替登记。
+- 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
+- 为什么：漏登记则上线后的验收没人跟进。
+- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914 首版即登记了真机验收。
+- Seen 3×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918
+
 ## 待确认
 
 ## 观察中
@@ -69,7 +76,7 @@
 ### L2
 - 规则：根因排查、方案设计和复核复审意见时，先实测「看似显然」的前提，再据此定方案或下结论。
 - 适用：方案、根因分析、运维文档承诺，以及回应复审指出的问题。
-- 这样做是对的：PR #37 实测推翻 issue 对 stderr 去向的判断；#38 重读代码查出漏盘两处写入；#905 实测通用图也返回 200，加载失败兜底不会触发（https://github.com/GigleAI/cavil-loop/issues/903#issuecomment-7941194479）。
+- 这样做是对的：PR #37 实测推翻 issue 对 stderr 去向的判断；#38 重读代码查出漏盘两处写入；#905 实测通用图也返回 200，加载失败兜底不会触发（https://github.com/GigleAI/cavil-loop/issues/903#issuecomment-7941194479）；#918 先复现再定方案，并补测实际使用的交互界面。
 - Seen 2×: #26 https://github.com/GigleAI/cavil-loop/pull/26#issuecomment-5726029814 · #39 https://github.com/GigleAI/cavil-loop/pull/39#issuecomment-5776234982
 
 ### L5
@@ -87,7 +94,7 @@
 ### L11
 - 规则：测试全绿、复审「实测通过」、PR 合并、生产已实际执行分别声明，不互相代替；「实测过的 / 没跑过的」分栏披露。改到复审/派工自己运行时依赖的脚本或模板时，同时声明「合并部署前仍用旧版」的验证滞后。
 - 适用：交人评论、复审结论、复盘里提到验证或上线状态。
-- 这样做是对的：PR #64 起多个 PR 单列「还没验证的」，复审区分自报与独立复跑；#620 写明 CI 未跑完、生产未部署；#902 写明未实测项并登记合并后人工验收。
+- 这样做是对的：PR #64 起多个 PR 单列「还没验证的」并区分自报与独立复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试命令自己发的信号。
 - Seen 1×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052
 
 ### L29
@@ -347,13 +354,6 @@
 - 为什么：PR #901 首版在脚本里判断触屏，指南仍写「不另写 JS 判断」，照旧说明维护可能删掉新分支，被复审打回。
 - 这样做是对的：返工后写明样式与脚本问同一句查询、仍禁止按系统或设备名猜，并一并改了测试头注释。
 - Seen 1×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408
-
-### L95
-- 规则：验收标准里有合并后才能确认的项时，PR 正文的合并后待办要登记谁做、核对什么、怎么触发；失败时会自动开单不能代替登记。
-- 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
-- 为什么：漏登记则上线后的验收没人跟进。
-- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914 首版即登记了真机验收。
-- Seen 2×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899
 
 ### L97
 - 规则：交付代码前重读 issue 与 PR 的全部人工评论，把方案发出后追加的要求逐条对到实现和断言上；不做的写明原因交人决定。
