@@ -129,6 +129,8 @@ CI_FAILURE_REPORT_WORKFLOWS | quiet | 不写这一行时的行为和模板里的
 CI_FAILURE_REPORT_BRANCH | quiet | 不写这一行时的行为和模板里的值相同
 CI_FAILURE_REPORT_DISPATCH | quiet | 不写这一行时的行为和模板里的值相同
 CI_FAILURE_REPORT_MAX_FIX_ATTEMPTS | quiet | 不写这一行时的行为和模板里的值相同
+PROJECT_PATROL_CMD | quiet | 不写这一行时的行为和模板里的值相同
+PROJECT_PATROL_INTERVAL_SECS | quiet | 不写这一行时的行为和模板里的值相同
 POLL_INTERVAL_SECS | quiet | 不写这一行时的行为和模板里的值相同
 POLL_BACKOFF_LADDER | quiet | 不写这一行时的行为和模板里的值相同
 POLL_FORCE_SYNC_SECS | quiet | 不写这一行时的行为和模板里的值相同

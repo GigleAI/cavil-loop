@@ -21,6 +21,7 @@ Every setting lives in the project's `cavil-loop.config` (all fields: `cavil-loo
 | 5 Cleanup on merge | `CLEANUP_HOOK` | daemon | when an item is cleaned up, before its session ends and its worktree goes | empty = not run |
 | 6 Refresh latest site | `LATEST_SITE_REFRESH` | daemon | after the post-merge cleanup scan, in the background | off |
 | 7 Retrospective | `POST_RETROSPECTIVE_PROJECT_CMD` | daemon | after the retrospective is written, before it is committed | empty = not run |
+| Not tied to an item | `PROJECT_PATROL_CMD` | daemon | every `PROJECT_PATROL_INTERVAL_SECS` seconds, in the background | empty = not run |
 
 <details><summary>Details: three things that are easy to get wrong</summary>
 
@@ -297,6 +298,10 @@ After every merged PR the daemon queues a retrospective in the background (`POST
 - Example: `POST_RETROSPECTIVE_PROJECT_CMD="node scripts/rank-lessons.mjs --write"`
 
 </details>
+
+## Periodic check: `PROJECT_PATROL_CMD`
+
+Runs the project's own check command on this machine every so often, independent of GitHub Actions — for example, to verify that what was merged is really deployed. Exit code 0 = fine, 1 = found a problem (the command opens the issue itself), anything else = did not finish. Leave it empty to skip it. Interval, time limit, log lines and the environment the command gets: [Run the project's own check command](operations.md#run-the-projects-own-check-command-every-so-often-off-by-default) in the operations guide.
 
 ## Recipes
 

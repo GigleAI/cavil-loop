@@ -55,4 +55,5 @@ PROJECT_OWNER | 名字 | GitHub Projects / 工作流的名字
 PROJECT_GH_TOKEN | 令牌 | 凭据本身
 AUTO_ADD_PROJECTS | 名字 | GitHub Projects / 工作流的名字
 CI_FAILURE_REPORT_WORKFLOWS | 名字 | GitHub Projects / 工作流的名字
+PROJECT_PATROL_CMD | 命令 | 窗口里能填就等于能在本机跑任意命令
 POLL_INTERVAL_SECS | 安装时生效 | 安装脚本把它写进定时器，改完要重跑安装才生效（项目自己写的定时器覆盖文件不会被改）；读不到 GitHub 时的重试间隔也从这个值起步，维护者决定不进窗口（#550）

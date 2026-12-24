@@ -333,7 +333,7 @@ writes a fresh file, so the project backs off again only after it has been quiet
 again. A backed-off tick still writes one line to `poll.log`
 saying which tier it is on and how long it will wait.
 
-One thing runs **outside** this gate on purpose: the base-branch CI failure report
+Two things run **outside** this gate on purpose. The first is the base-branch CI failure report
 (`CI_FAILURE_REPORT_WORKFLOWS`, off by default — see
 [operations.md](operations.md#report-a-failed-test-workflow-on-the-base-branch-off-by-default)).
 `agent-poll.sh` calls it right after taking the poll lock and before the gate, so a red `main`
@@ -342,6 +342,10 @@ five-minute clock and failure backoff in `$STATE_DIR/ci-failure-report.json`, ne
 writes `state.json`, and does nothing at all when the setting is empty. It runs under the lock
 because it changes labels on its report issues, and its *do not dispatch* list is consulted at
 every dispatch entry of the same round.
+
+The project's own periodic check (`PROJECT_PATROL_CMD`, off by default — see
+[operations.md](operations.md#run-the-projects-own-check-command-every-so-often-off-by-default)) is started from the
+same place for the same reason. The poll only starts it in the background and goes on.
 
 </details>
 

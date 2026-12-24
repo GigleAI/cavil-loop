@@ -1481,6 +1481,30 @@ CI_FAILURE_REPORT_BRANCH="main"
 CI_FAILURE_REPORT_DISPATCH=false
 CI_FAILURE_REPORT_MAX_FIX_ATTEMPTS=2
 
+# ── Run the project's own check command every so often / 定期跑项目自己的检查命令 ──
+#
+# For checks that must not depend on GitHub Actions (e.g. "is what was merged really deployed?").
+# One line, run with `bash -c` in PROJECT_ROOT, in the background; empty = off (default).
+#   · at least PROJECT_PATROL_INTERVAL_SECS between two starts (1–999999999), also while the
+#     poller backs off; never two at once; ended with its child processes after 300 seconds
+#   · exit code: 0 = fine, 1 = found a problem (the command opens the issue itself), anything
+#     else = did not finish. 1 and the rest get a line in poll.log; the daemon opens no issue
+#   · gets the worker's GH_TOKEN (it can write to GitHub) and PATH, no other secret from the
+#     environment; it runs as the daemon's user, so trusted commands only
+#   · it is the script in this machine's PROJECT_ROOT checkout, not the latest one on GitHub
+#
+# 给不能依赖 GitHub Actions 的检查用（例：合并的改动到底上线没有）。一行命令，在 PROJECT_ROOT 里用
+# `bash -c` 后台跑；留空 = 关闭（默认）。
+#   · 两次开始之间至少隔 PROJECT_PATROL_INTERVAL_SECS 秒（1–999999999），轮询空闲退避时照跑；
+#     同一时刻只跑一份；满 300 秒连同子进程一起结束
+#   · 退出码：0 = 正常，1 = 查出问题（命令自己负责开 issue），其他 = 没跑完。后两种在 poll.log
+#     记一行，daemon 不替项目开 issue
+#   · 拿到 worker 用的 GH_TOKEN（能写 GitHub）和 PATH，环境里的其他机密不传；它以 daemon 的系统
+#     账号运行，只填信得过的命令
+#   · 跑的是本机 PROJECT_ROOT 里的那份脚本，不是 GitHub 上的最新版
+PROJECT_PATROL_CMD=""                 # e.g. / 例：PROJECT_PATROL_CMD="node scripts/check-deployed.mjs"
+PROJECT_PATROL_INTERVAL_SECS=600
+
 # ── Poll interval + idle backoff / 轮询间隔与空闲退避 ──
 
 # How often the scheduler wakes the poller (seconds). setup.sh writes this value

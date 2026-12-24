@@ -305,12 +305,15 @@ flock，调用才是稀缺资源）。退避改的是脚本醒来之后的第一
 删完不用放回任何东西：下一个 tick 马上轮询，daemon 重新写一份，项目要再安静一段时间才会重新退避。退避中的每个 tick 仍然往 `poll.log` 写一行，
 写明现在在哪一档、还要等多久。
 
-有一件事故意放在这道闸门**之外**：base 分支的 CI 失败报告（`CI_FAILURE_REPORT_WORKFLOWS`，默认
+有两件事故意放在这道闸门**之外**。第一件是 base 分支的 CI 失败报告（`CI_FAILURE_REPORT_WORKFLOWS`，默认
 关闭，见 [operations.zh.md](operations.zh.md#base-分支测试工作流失败自动报告默认关闭)）。
 `agent-poll.sh` 在拿到轮询锁之后、闸门之前调它，所以主轮询退避时 `main` 变红也能在五分钟左右报出来；
 它在 `$STATE_DIR/ci-failure-report.json` 里有自己的五分钟间隔和失败退避，不读也不写 `state.json`，
 配置留空时什么都不做。放在锁里是因为它会改报告 issue 的标签，而且同一轮的每个派工入口都要查它的
 「不派工名单」。
+
+项目自己的定期检查（`PROJECT_PATROL_CMD`，默认关闭，见
+[operations.zh.md](operations.zh.md#定期跑项目自己的检查命令默认关闭)）出于同样的原因也从这里启动。轮询只把它放到后台，不等它。
 
 </details>
 
