@@ -125,6 +125,11 @@
 #   agent_session_record <cwd> <session_id>
 #     stdout 写这条会话的记录文件路径（找不到输出空）。daemon 用它核对「屏幕上那句提示不是
 #     模型回复或工具输出打出来的」；记录读不到就什么都不做。
+#
+#   ── 派工说明追加段（可选，GitHub#917）──
+#   AGENT_PROMPT_SECTION
+#     prompts/ 下的一个文件名。设了，派给这个 agent 的每份说明（任何角色）都追加这个文件的全文，
+#     整份替换了模板的项目也收得到。只放这个 agent 自己才需要知道的事（codex：长命令带终端跑）。
 
 # ── 通用工具：encoded cwd ──
 # 把 cwd 绝对路径里的 '/' 换成 '-'，作为本地历史目录名。
@@ -414,6 +419,8 @@ source_driver() {
     # 用量上限同理（GitHub#341）：没声明的 driver 不能沿用上一个 driver 的规则和账号目录
     AGENT_USAGE_LIMIT=""
     unset -f agent_account_dir agent_session_record 2>/dev/null || true
+    # 派工说明追加段同理（GitHub#917）：换成别的 agent 后不能还带着上一个的
+    AGENT_PROMPT_SECTION=""
     for d in "${candidates[@]}"; do
         if [ -f "$d" ]; then
             # shellcheck disable=SC1090

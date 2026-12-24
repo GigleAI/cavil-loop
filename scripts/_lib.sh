@@ -11015,7 +11015,7 @@ compose_prompt_template() {
     project_lessons="$(find_project_prompt_file lessons.md lessons)"
     review_md="$STATE_DIR/prompt-remote-review-md-${name}.md"
     review_md_state=$(review_md_read "$review_md")
-    if [ "$name" != review ] && [ "$review_md_state" = absent ] && [ -z "$overlay" ] && [ ! -s "$lessons" ] && [ -z "$project_lessons" ] && ! requester_bot_enabled && ! blocked_enabled && ! autopilot_section_active && ! concurrent_work_section_active "$name" && ! heavy_enabled && ! round_log_enabled; then echo "$base_tpl"; return; fi
+    if [ "$name" != review ] && [ "$review_md_state" = absent ] && [ -z "$overlay" ] && [ ! -s "$lessons" ] && [ -z "$project_lessons" ] && ! requester_bot_enabled && ! blocked_enabled && ! autopilot_section_active && ! concurrent_work_section_active "$name" && ! heavy_enabled && ! round_log_enabled && [ -z "${AGENT_PROMPT_SECTION:-}" ]; then echo "$base_tpl"; return; fi
 
     out="$STATE_DIR/prompt-composed-${name}.md"
     {
@@ -11062,6 +11062,15 @@ compose_prompt_template() {
         if heavy_enabled; then
             printf '\n\n---\n\n'
             heavy_prompt_section
+        fi
+        # 只跟这个 agent 有关的一段（GitHub#917）：由它的 driver 声明，没声明什么都不加。
+        if [ -n "${AGENT_PROMPT_SECTION:-}" ]; then
+            if [ -s "$SKILL_DIR/prompts/$AGENT_PROMPT_SECTION" ]; then
+                printf '\n\n---\n\n'
+                cat "$SKILL_DIR/prompts/$AGENT_PROMPT_SECTION"
+            else
+                log "⚠️ 派工说明追加段缺失：$SKILL_DIR/prompts/$AGENT_PROMPT_SECTION" 2>/dev/null || true
+            fi
         fi
         # 外部需求机器人交接规则（GitHub#95）放在**最末尾**、项目追加要求之后：项目整份替换了
         # 工具自带模板时也收得到；写进工具模板里的话，那种项目就漏了。功能关着什么都不加。

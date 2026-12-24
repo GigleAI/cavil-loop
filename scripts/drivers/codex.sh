@@ -19,6 +19,16 @@ AGENT_SESSION_ISOLATION=1
 
 agent_bin() { echo "codex"; }
 
+# 派工说明里追加「长命令带终端跑」（GitHub#917）。codex 启动不带终端的命令时设了
+# PR_SET_PDEATHSIG，Linux 按「启动它的那个线程」算父进程：codex 的工作线程空闲后被回收，还在跑的
+# 命令就收到 SIGTERM（退出码 143），而 codex 自己还活着。带终端的启动方式没有这个设置。
+# 只有 Linux 有这条系统规则，别的系统不加。
+# 什么时候删：https://github.com/openai/codex/issues/46702 修复、各机器都升级之后，把这一段、
+# prompts/codex-long-commands.md、tests/codex-long-commands.test.sh 和 docs/operations 的对应小节一起删掉。
+if [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+    AGENT_PROMPT_SECTION=codex-long-commands.md
+fi
+
 # 新版 codex（实测 0.159）的 TUI 默认连一个全机共享的 app-server daemon，工具调用的 shell
 # 在 **daemon 的进程环境**里跑，而不是 worker 自己的。daemon 由本机第一个起来的 codex 拉起——
 # 常常是人手开的那个——于是 worker 的 GH_TOKEN / GH_TOKEN_FILE 全被丢掉，换成那个人的旧环境

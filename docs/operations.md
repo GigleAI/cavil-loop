@@ -5026,6 +5026,26 @@ that file; if it cannot (the state directory is not writable), the worker is not
 
 </details>
 
+### A codex command ends halfway with exit code 143
+
+On Linux, codex may terminate a command it started without a terminal before the command has finished: exit code 143 and no
+error in the output. This is a defect in codex itself ([upstream report](https://github.com/openai/codex/issues/46702)), not
+in the code under test. On Linux, every prompt sent to codex includes a section asking it to start any command that may take
+over 10 seconds with a terminal, and, on such a 143, to rerun the command once with a terminal and go by that result. There is
+nothing to configure.
+
+<details><summary>When a person should still look</summary>
+
+- It is an instruction to the agent, not an enforced mechanism: if codex does not follow it once, a command can still be
+  terminated.
+- A 143 from a command started with a terminal, an error in the output, or a rerun that fails again is treated as a real
+  failure, not as this defect.
+- A project with its own codex driver (`<host>/.agents/skills/cavil-loop/drivers/codex.sh`) gets the section only when that
+  driver sets `AGENT_PROMPT_SECTION=codex-long-commands.md`; see the
+  [driver guide](drivers.md#optional-variable-extra-prompt-section-agent_prompt_section).
+
+</details>
+
 ### A resumed conversation exits with an error as soon as it opens
 
 When a resumed conversation records something this machine no longer knows (for example a codex model provider that was

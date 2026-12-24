@@ -233,6 +233,10 @@ The running claude / codex and hand edits don't take this lock. Before replacing
 
 </details>
 
+### Optional variable: extra prompt section (`AGENT_PROMPT_SECTION`)
+
+Set it to the name of a file in the skill's `prompts/` directory, and that file's full text is appended to every prompt sent to this agent (any role, also when the project replaces the whole template). Use it only for what this agent alone needs to know; unset, nothing is added. The built-in codex driver sets it to `codex-long-commands.md` on Linux (start long commands with a terminal).
+
 ## Validating your driver
 
 Start one worker session by hand, attach to it, and check that busy detection matches what you see. If a built-in driver doesn't match your installed version, please file an issue / PR.

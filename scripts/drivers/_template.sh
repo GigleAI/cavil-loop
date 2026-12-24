@@ -74,6 +74,9 @@ agent_command_resume() {
 #     trust_config_locked_update "<配置文件>" _my_render _my_verify "$@"
 # }
 
+# 可选：派给你的 agent 的每份说明都要多带一段时，写 prompts/ 下的文件名（契约见 _common.sh「派工说明追加段」）
+# AGENT_PROMPT_SECTION=your-agent-notes.md
+
 # 可选：你的 agent 是包月订阅、有时段用量上限时实现这三样（契约见 _common.sh「用量上限」）。
 # 先在真实环境里把撞上限那一刻的整屏截下来，在 scripts/usage_limit.py 里加一段屏幕规则和样本。
 # AGENT_USAGE_LIMIT=your-agent
