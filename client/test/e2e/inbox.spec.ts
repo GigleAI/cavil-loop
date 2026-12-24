@@ -437,6 +437,79 @@ test('GitHub#765: the two flat lists number their rows 1, 2, 3… as shown (afte
   await app.close();
 });
 
+test('GitHub#922: the number sits on the first line of the title in both flat lists — a title that wraps, and a one-line title in a row its labels make tall', async () => {
+  // two open issues (made ME's, with the pending label) and ME's completed ones get the titles and labels this is about
+  const open = [...new Set<number>(contents.filter((c: any) => c.state === 'OPEN').map((c: any) => c.number))];
+  const [WRAPS, TALL] = open;
+  const LONG = '标题比较长、一行放不下 and goes on in English 的条目，'.repeat(4);
+  const data = loadCavilProjectPages();
+  const walk = (v: any): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    const c = v.content;
+    if (c?.__typename === 'Issue' && c.labels) {
+      if (c.number === WRAPS || c.number === TALL) {
+        const more = c.number === TALL ? Array.from({ length: 12 }, (_, i) => ({ name: `area/label-${i}`, color: '0e8a16' })) : [];
+        c.author = { ...c.author, login: ME };
+        c.title = c.number === WRAPS ? LONG : '短标题';
+        c.labels = { ...c.labels, nodes: [...c.labels.nodes, { name: 'pending/human', color: 'd93f0b' }, ...more] };
+      } else if (c.state === 'CLOSED' && isMineRaw(c)) c.title = LONG;
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(data);
+  await env.fake.close();
+  env.fake = await startFakeGitHub({ viewer: ME, projects: new Map([['org/gigleai/11', data]]) });
+
+  const app = await launchApp(env);
+  const page = app.page;
+  await ready(page);
+  // per row: how far the number's baseline is from the baseline of the title's first line, the title's lines, the heights
+  const measure = (key?: string) =>
+    page.$$eval(`[data-testid="row"]${key ? `[data-key="${key}"]` : ''}`, (rs) =>
+      rs.map((r) => {
+        // an empty inline-block put first in a cell stands on the baseline of its first line
+        const baseline = (cell: Element) => {
+          const probe = document.createElement('span');
+          probe.style.cssText = 'display:inline-block;width:0;height:0';
+          cell.insertBefore(probe, cell.firstChild);
+          const y = probe.getBoundingClientRect().bottom;
+          probe.remove();
+          return y;
+        };
+        const link = r.querySelector('[data-testid="row-title"]')!;
+        return {
+          no: r.querySelector('[data-testid="row-no"]')!.textContent,
+          off: Math.abs(baseline(r.querySelector('[data-testid="row-no"]')!) - baseline(r.querySelector('[data-testid="title-cell"]')!)),
+          lines: link.getClientRects().length,
+          titleHeight: link.getBoundingClientRect().height,
+          rowHeight: r.getBoundingClientRect().height,
+        };
+      }),
+    );
+  const key = (n: number) => `${lc(REPO)}#${n}`;
+
+  await page.getByTestId('slice-inbox').click();
+  await expect.poll(() => rowKeys(page)).toEqual(expect.arrayContaining([key(WRAPS), key(TALL)]));
+  const [wraps] = await measure(key(WRAPS));
+  expect(wraps.no).toMatch(/^\d+$/);
+  expect(wraps.lines).toBeGreaterThan(1);
+  expect(wraps.off).toBeLessThan(1);
+  const [tall] = await measure(key(TALL));
+  expect(tall.no).toMatch(/^\d+$/);
+  expect(tall.lines).toBe(1);
+  expect(tall.rowHeight).toBeGreaterThan(tall.titleHeight * 3);
+  expect(tall.off).toBeLessThan(1);
+  await shot(page, '922-inbox-first-line');
+
+  await page.getByTestId('slice-done').click();
+  await page.getByTestId('done-days').selectOption('30');
+  await expect.poll(async () => (await measure()).filter((r) => r.lines > 1).length).toBeGreaterThan(0);
+  for (const r of await measure()) expect(r.off).toBeLessThan(1);
+  await shot(page, '922-done-first-line');
+  await app.close();
+});
+
 // GitHub#773: two open PRs of ME, each closing an open issue of ME that carries no pending label, picked from the
 // recording; the PRs get the pending label here (and nothing else does), so 收件箱 lists the two PRs and not their issues.
 function prsWithIssues(): { pr: number; issue: number }[] {

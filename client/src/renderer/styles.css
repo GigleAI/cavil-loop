@@ -445,6 +445,8 @@ table.items td { border-bottom: 1px solid var(--border-muted); padding: 7px 12px
 /* GitHub#765: the row number of a flat list: small, grey, right-aligned, digits of one width */
 table.items th.row-no, table.items td.row-no { text-align: right; padding-left: 8px; padding-right: 4px; }
 table.items td.row-no { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+/* GitHub#922: the number stands on the title's first line, however many lines the title has. Both cells need it: with the title still centred, a row its labels make tall would part the two */
+table.items td.row-no, table.items td.row-no + td.title-cell { vertical-align: baseline; }
 table.items tr:not(.group-head):not(.repo-head):hover td { background-color: var(--hover); }
 table.items .group-head td { background: var(--canvas); padding: 6px 12px; }
 table.items .group-head .link { color: var(--muted); }
