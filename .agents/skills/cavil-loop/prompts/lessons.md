@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 98 -->
+<!-- next-id: 100 -->
 
 ## 硬规则
 
@@ -24,7 +24,7 @@
 - 规则：同一条规则有多个实现或调用点（生产者与消费者、jq 与 Python、汇总与明细、多个交付入口）时，复用同一个函数、同一份文字或同一份中间结果；做不到就用同一份输入对拍全部输出，每个调用点都要被测到。
 - 适用：计价、计数、去重、判断「是否已有值」，以及要求同时写进多份 prompt 模板时。
 - 为什么：计价去重、会话判断、开关位置、取值规则、正文读取等，都出过两份实现或漏改调用点。
-- 这样做是对的：#64 三份指令共用一段文字并逐写入点负对照；#620 解析与文档清单只有一份模块；#909 删掉测试里写死的设置个数，只和登记表逐项比。
+- 这样做是对的：#64 三份指令共用一段文字并逐写入点负对照；#620 解析与文档清单只有一份模块；#909 删掉测试里写死的设置个数，只和登记表逐项比；#916 正文检查与合并搬运共用一个切分函数。
 - Seen 18×: #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013473233 · #50 https://github.com/GigleAI/cavil-loop/pull/50#issuecomment-6049612213 · #55 https://github.com/GigleAI/cavil-loop/pull/55#issuecomment-6050704401 · #59 https://github.com/GigleAI/cavil-loop/pull/59#issuecomment-6052446031 · #72 https://github.com/GigleAI/cavil-loop/pull/72#issuecomment-6283696025 · #73 https://github.com/GigleAI/cavil-loop/pull/73#issuecomment-6284402396 · #115 https://github.com/GigleAI/cavil-loop/pull/115#issuecomment-6576908182 · #134 https://github.com/GigleAI/cavil-loop/pull/134#issuecomment-6634119400 · #104 https://github.com/GigleAI/cavil-loop/pull/104#issuecomment-6551273717 · #150 https://github.com/GigleAI/cavil-loop/pull/150#issuecomment-6662760973 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6538530030 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677855164 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055235776 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7937875317
 
 ### L4
@@ -38,7 +38,7 @@
 - 规则：PR 正文里的实测数字（尤其是新测试套到旧版本的通过/失败/未拦下个数）写明命令与口径，交付前复跑核对；独立复审复跑得出不同数字时，以复跑为准并在正文更正。
 - 适用：PR 正文或交人评论引用对拍或测试计数时。
 - 为什么：数字缺命令或口径、与复审复跑不符、命令原样执行不了、不标对应提交，曾在多个 PR 反复出现。
-- 这样做是对的：PR #83、#85、#87、#131、#163、#121、#170、#695 计数经复审复跑一致；#171 分开子集与全量口径；#702、#901 补齐环境条件与提交号后可复现；#900 附固定样本、旧提交、命令与原始输出。
+- 这样做是对的：PR #83、#85、#87、#131、#163、#121、#170、#695 计数经复审复跑一致；#171 分开子集与全量口径；#702、#901 补齐环境条件与提交号后可复现；#900 附固定样本、旧提交、命令与原始输出；#916 复审复跑出 1 项失败后按提交补记进正文。
 - Seen 12×: #78 https://github.com/GigleAI/cavil-loop/pull/78#issuecomment-6355389753 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6619558657 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677419671 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056728022 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #692 https://github.com/GigleAI/cavil-loop/pull/692#issuecomment-7150442236 · #693 https://github.com/GigleAI/cavil-loop/pull/693#issuecomment-7150650408 · #702 https://github.com/GigleAI/cavil-loop/issues/694#issuecomment-7151516161 · #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937470988 · #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408
 
 ### L41
@@ -66,7 +66,7 @@
 - 规则：验收标准里有合并后才能确认的项时，PR 正文的合并后待办要登记谁做、核对什么、怎么触发；失败时会自动开单不能代替登记。
 - 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
 - 为什么：漏登记则上线后的验收没人跟进。
-- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914 首版即登记了真机验收。
+- 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914 首版即登记了真机验收，#916 首版即登记了部署后人工验收。
 - Seen 3×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918
 
 ## 待确认
@@ -360,6 +360,20 @@
 - 适用：方案确认或复审通过后，实现期间仍可能收到新评论的条目。
 - 为什么：PR #914 首版漏了维护者在方案复审通过后追加的右上角菜单要求，被代码复审打回。
 - Seen 1×: #914 https://github.com/GigleAI/cavil-loop/pull/914#issuecomment-8012780007
+
+### L98
+- 规则：按内容判定 Markdown 正文（开头记号、是否为空、先后顺序）时，以解析后页面可见的文字为准，不看源码首字符；测试用同一句话的多种写法各做应拦与应放行对照。
+- 适用：检查脚本或 daemon 按正文里的文字记号决定放行、拦截或搬运时。
+- 为什么：PR #916 首版看源码首字符，加粗或用字符实体写的注意事项被当成结论放行。
+- 这样做是对的：返工后一次覆盖加粗、链接、实体、不可见字符等 12 种写法的正反排列，旧检查套同一测试变红。
+- Seen 1×: #916 https://github.com/GigleAI/cavil-loop/pull/916#issuecomment-8015654662
+
+### L99
+- 规则：开启 pipefail 的脚本做存在性判断时，不把仍在输出的命令直接接到 `grep -q` 这类找到即退出的读取方；先完整生成结果再查，并用输出多、命中靠前的用例验证。
+- 适用：shell 脚本与测试入口里用管道判断某项是否存在时。
+- 为什么：测试入口偶发把存在的分段报成不存在（主干原有，在 PR #916 查明），快速检查因此变红。
+- 这样做是对的：返工后先列完再查；复审用同一份大夹具对拍旧新入口，并保留不存在分段应拒绝的检查。
+- Seen 1×: #916 https://github.com/GigleAI/cavil-loop/pull/916#issuecomment-8015923068
 
 ## 目录经验
 
