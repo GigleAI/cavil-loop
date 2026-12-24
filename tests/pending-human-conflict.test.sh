@@ -240,6 +240,7 @@ CONF
     chk "目标分支提交只取一次" "$(n_calls '^git .*ls-remote')" 1
     chk "#10（1 天前更新）发「交回 worker」评论" "$(marker_count 10 "$H10" worker)" 1
     chk "#10 翻成 pending/agent" "$(flipped 10 pending/agent)" 1
+    chk "  → 说明写的是只跑冲突文件相关的测试（GitHub#920）" "$(last_comment_says 10 '跑冲突文件相关的测试并推送')" 1
     chk "#11（5 天没动）不发评论" "$(posted 11)" 0
     chk "#11 标签不动" "$(labelw 11)" 0
     chk "#11 记为已处理（下轮不再判）" "$(st 11 acted_head)" "$H11"

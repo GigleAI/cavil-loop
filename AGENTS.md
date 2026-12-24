@@ -438,7 +438,11 @@ require for merging. Per-file logs are kept as a workflow artifact; failures pri
   median 10.4 min over 67 finished runs, varying from 3 to 30 min with the load other workers put on it.
   A local copy only adds to that load. Locally run
   `bash tests/run.sh --quick` and the files the change touches (`bash tests/run.sh NAME...` or
-  `bash tests/NAME.test.sh`), plus the area tests listed below. **This paragraph is the one place
+  `bash tests/NAME.test.sh`), plus the area tests listed below. A round that only resolves a conflict with the base (GitHub#920) is
+  the exception, for worker and reviewer alike: run only the tests of the files whose conflict was
+  resolved by hand and of what was changed to follow the base, not `--quick` or the PR's other tests again
+  (the pre-commit hook still runs); a round that also changes something else, a first review and a full
+  review round keep the normal rule. **This paragraph is the one place
   that says which checks a PR gets**; `REVIEW.md` and `CONTRIBUTING` only point at the checks
   list, and the source of truth is the `paths` filters of `.github/workflows/tests.yml` and
   `client.yml` plus `tests/run.sh`'s selection (next bullet). `Tests` (check **测试**) starts for any
@@ -600,8 +604,8 @@ No test in this repository breaks the code on purpose to check that the tests go
 
 | When | Default regression | Mac packaging + Mac checks |
 |---|---|---|
-| Worker develops, hands on, reworks (local) | `--quick` + the part the change touches; never the whole suite (GitHub#593) | not run |
-| Reviewer (local) | reruns the relevant part when needed; never the whole suite — the verdict is `gh pr checks` (failed / still running / skipped by design) | not run |
+| Worker develops, hands on, reworks (local) | `--quick` + the part the change touches; never the whole suite (GitHub#593); a round that only resolves a conflict: just the tests of that resolution (GitHub#920) | not run |
+| Reviewer (local) | reruns the relevant part when needed (a round that only resolves a conflict: just the tests of that resolution, GitHub#920); never the whole suite — the verdict is `gh pr checks` (failed / still running / skipped by design) | not run |
 | PR CI, every push | the checks the changed paths start (see "The whole suite runs on CI" above): `Tests` — the whole shell suite, or only what the change can reach when every changed file is a leaf file — and / or `Client` quick tests (typecheck, cargo, vitest) plus its `ios` job (the shell compiled for iOS, the app on an iPhone and an iPad simulator, GitHub#778) | not run (the dmg jobs show "skipped") |
 | `Client` on a push to `main` | quick tests (the full tests — Playwright, the real app on Linux — wait for the tag / weekly run) | run when `client/scripts/dev-plan.mjs` says to build (decision table in its header), exactly as the nightly run below, and published (GitHub#665: as before GitHub#628); a push queues in its own never-cancelling group, so it never replaces a waiting night |
 | `Client` nightly (20:30 UTC), or a manual run on `main` with `publish` (GitHub#628) | quick tests, only when `client/scripts/dev-plan.mjs` says to build (decision table in its header; unknown = build; `force` skips the client-change check) — otherwise none; plus the full tests (Playwright, the real app on Linux) on main's tip whether or not it builds, unless that commit already passed them (`client/scripts/full-tests.mjs`, GitHub#785) | run, **arm64 only**, plus the Windows installer and its real update check (`client/scripts/windows-update-check.sh`), signed with the update key; once everything passed it is published as a development build (pre-release `client/vX.Y.(Z+1)-dev.N`, the latest 10 kept — GitHub#215). The two triggers queue in one never-cancelling group; `publish` on any other branch fails before anything is built. A red night (the full tests included; they never hold the development build) opens / continues the issue `客户端每晚开发版失败（自动报告）` (`REPORT_KIND=client-nightly`, off with the repository variable `CLIENT_NIGHTLY_REPORT=off`) |

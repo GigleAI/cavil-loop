@@ -91,7 +91,10 @@ check_prompts() {
         grep -qF 'cavil_step conflict-check' <<<"$s" || echo "$name: 处理规则里没有检查命令"
         grep -qF '不 rebase、不强推' <<<"$s" || echo "$name: 处理规则缺「不 rebase、不强推」"
         grep -qF 'git merge --abort' <<<"$s" || echo "$name: 处理规则缺解不了时的恢复"
-        grep -qF '重跑相关测试' <<<"$s" || echo "$name: 处理规则缺重跑测试"
+        grep -qF '**只跑手工解过冲突的文件、以及为跟上主干另外改动的地方对应的测试**' <<<"$s" || echo "$name: 处理规则缺解冲突后的测试范围（GitHub#920）"
+        grep -qF '都不为解冲突再跑一遍' <<<"$s" || echo "$name: 处理规则缺「跑过的不再跑」"
+        grep -qF '标明是哪个旧提交、哪条命令跑的' <<<"$s" || echo "$name: 处理规则缺「旧测试数字保留并标明提交」"
+        grep -qF '重跑相关测试' "$f" && echo "$name: 还留着没说清范围的「重跑相关测试」"
         grep -qF '没有冲突时**不要**合主干' <<<"$s" || echo "$name: 处理规则缺「只落后不合」"
         grep -qF '不要写成「无冲突」' <<<"$s" || echo "$name: 处理规则缺检查失败时的如实披露"
         if [ -z "$ref_sec" ]; then ref_sec="$s"; elif [ "$s" != "$ref_sec" ]; then echo "$name: 处理规则和 ${WORKERS[0]} 不一致"; fi
