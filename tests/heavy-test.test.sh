@@ -675,6 +675,7 @@ yes_ "派工结束后条目锁是空闲的（worker 还活着）" lock_free
 PROMPT="$(prompt_file_of "$NEW" "$D/state" cmt "$N" 0)"
 LINE="$(grep -m1 -E '^bash [^ ]*/scripts/heavy-test\.sh -- bash tests/run\.sh$' "$PROMPT")"
 chk "提示词里写了排队命令的整行写法" "$LINE" "bash $NEW/scripts/heavy-test.sh -- bash tests/run.sh"
+chk "提示词里写明列在清单里不等于每轮都要跑（GitHub#921）" "$(grep -cF "不表示每轮都要跑" "$PROMPT")" 1
 # 用量 footer 认测试命令的那份规则，拿提示词里这一行原样去认：必须还是「整套测试」，否则测试时间会悄悄少算
 kind_of() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import test_time; k = test_time.classify(sys.argv[2]); print("suite" if k["suite"] else "adhoc" if k["adhoc"] else "none")' "$NEW/scripts/drivers/token-usage" "$1"; }
 chk "这一行在用量 footer 里仍算一次整套测试" "$(kind_of "$LINE")" suite

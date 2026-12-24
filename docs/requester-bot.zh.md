@@ -337,7 +337,7 @@ REQUESTER_BOT_WAKE_ANY_ITEM=true     # 默认 false
 |---|---|---|
 | 方案 | 复审通过 → 叫醒 grokbot → 提需求方确认 | 同左 |
 | 代码复审通过（`REQUESTER_BOT_REPORT_FIRST=true`） | 叫醒 grokbot 汇报当前提交 | 同左 |
-| 提需求方认可当前提交 | 交维护者合并（`pending/human`） | 交复审（`pending/review`）→ 复审核对认可的就是 PR 最新提交、重跑测试 → `pending/merge` → daemon 按托管的固定条件合并 |
+| 提需求方认可当前提交 | 交维护者合并（`pending/human`） | 交复审（`pending/review`）→ 复审核对认可的就是 PR 最新提交、跑测试 → `pending/merge` → daemon 按托管的固定条件合并 |
 | 代码复审通过（`REQUESTER_BOT_REPORT_FIRST=false`） | 交维护者合并 | `pending/merge` → daemon 合并 |
 | 合并后 | daemon 发合并结果评论 | 同左 |
 

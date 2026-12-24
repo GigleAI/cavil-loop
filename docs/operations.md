@@ -933,6 +933,15 @@ so projects that replace the whole review template get it too).
   conflict, the design-review points) is a must-fix, never a suggestion; and what the worker wrote
   this round (comments, the proposal, the PR body) is always inside the review's scope, so those
   bounce at step ③ and never reach step ④.
+- **How much testing** — the reviewer still runs the fast tests itself (unit tests, type check, lint, a single
+  non-browser test file). For slow tests (a command in `HEAVY_TEST_COMMANDS`, browser end-to-end, cloud preview
+  acceptance, the whole suite — any one of these is enough) it checks existing results first: CI on this round's
+  commit really ran them and passed, or the worker's record gives command, commit, exit code and pass / fail counts
+  → not rerun; the result is on an earlier commit → it counts only when later changes do not touch what it covers,
+  or the touched part was rerun and passed on this round's commit, otherwise only the affected part is run; no
+  complete record → the missing one is run in the project's default scope. A concrete doubt is checked with 1–3
+  cases. The cost: a slow test may have been run by the worker only; to have the reviewer always run one itself,
+  say so in the project's `REVIEW.md`. Workers keep to the project's default test scope and do not widen it to be safe.
 - The round marker keeps its format (the weekly report reads it); the line after it is a hidden
   baseline the next round computes the fix from (only the first two lines of a verdict comment
   count — a marker quoted anywhere else is ignored):
@@ -1051,7 +1060,8 @@ PR:  pending/review ──pass + test record──> pending/merge ──daemon c
   to review (whatever `REVIEW_DESIGN_PROPOSALS` says). A passing design review flips the issue back to `pending/agent`
   and the worker starts building.
 - **Code**: a passing review flips the PR to `LABEL_PENDING_MERGE` (`pending/merge`) instead of `pending/human`, and
-  the reviewer adds a machine line with its test re-run to the verdict comment:
+  the reviewer adds a machine line with the tests it ran itself (slow-test results it accepted are not counted) to
+  the verdict comment:
   `<!-- autopilot-review-pass head=<sha> passed=<n> failed=<n> -->`.
 - **Bounces back to the worker** are counted per PR and capped at `REVIEW_MAX_ROUNDS`.
 - **Stopping it**: remove the label from the issue or the PR, or add `pending/human` to the issue or the PR. The
@@ -1269,7 +1279,7 @@ Such PRs have no design phase — the takeover starts at code review — and the
 Authorization follows the same rule — who added the autopilot label, not who filed the request. None of the requester's
 confirmations is skipped: after the proposal review passes, the bot is woken and the requester confirms as usual; in
 report-first projects, once the requester approves the PR's head commit the PR goes to review, and the reviewer checks
-the approved commit and reruns the tests before flipping `pending/merge`. With both features on, the dispatch prompt
+the approved commit and runs the tests before flipping `pending/merge`. With both features on, the dispatch prompt
 gets one more section ("requests filed by the bot + autopilot") spelling this out; see
 [Hooking up an external requester bot → Autopilot label](requester-bot.md#autopilot-label). An item whose waiting label
 was removed early, with no dispatch label added afterwards, is neither started from the autopilot label alone nor taken
@@ -2623,7 +2633,7 @@ Leave `HEAVY_TEST_COMMANDS` empty (or remove the line) to turn it off.
 
 <details><summary>What changes for workers, and turning it off</summary>
 
-From the next dispatch on, the worker prompt gets one more section telling the agent to run these as `bash <skill>/scripts/heavy-test.sh -- bash tests/run.sh`; a single test file needs no queue. Workers already running are not affected (their prompt was fixed at start). To turn it off, leave `HEAVY_TEST_COMMANDS` empty (or remove the line).
+From the next dispatch on, the worker prompt gets one more section telling the agent to run these as `bash <skill>/scripts/heavy-test.sh -- bash tests/run.sh`; a single test file needs no queue. Being listed only means a run has to queue, not that every round has to run it. Workers already running are not affected (their prompt was fixed at start). To turn it off, leave `HEAVY_TEST_COMMANDS` empty (or remove the line).
 
 </details>
 

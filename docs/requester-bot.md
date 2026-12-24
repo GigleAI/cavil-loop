@@ -337,7 +337,7 @@ A maintainer adding the autopilot label by hand on the issue, on a PR bound to i
 |---|---|---|
 | Proposal | review passes → wake grokbot → requester confirms | same |
 | Code review passes (`REQUESTER_BOT_REPORT_FIRST=true`) | wake grokbot to report the current commit | same |
-| Requester approves the current commit | hand to the maintainer to merge (`pending/human`) | hand to review (`pending/review`) → the reviewer checks the approval names the PR's head commit and reruns the tests → `pending/merge` → the daemon merges under the usual autopilot conditions |
+| Requester approves the current commit | hand to the maintainer to merge (`pending/human`) | hand to review (`pending/review`) → the reviewer checks the approval names the PR's head commit and runs the tests → `pending/merge` → the daemon merges under the usual autopilot conditions |
 | Code review passes (`REQUESTER_BOT_REPORT_FIRST=false`) | hand to the maintainer | `pending/merge` → the daemon merges |
 | After the merge | the daemon posts the merge result comment | same |
 

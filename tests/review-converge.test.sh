@@ -2,7 +2,7 @@
 # kind: e2e
 # 复审收敛与 REVIEW.md（GitHub#621）。
 #
-# 跑法：bash tests/review-converge.test.sh（约 1 分钟：36 次真实派工）
+# 跑法：bash tests/review-converge.test.sh（约 1.5 分钟：每个项目 6 次真实派工）
 # 依赖：git（merge-tree --write-tree，2.38 起）、jq、python3。不碰网络：假 gh，HOME 指到临时目录。
 #
 #   【1】REVIEW.md 三态 × 全部入口：本地裸仓库当 origin、有状态的假 GitHub，真实派工脚本写出新 issue、
@@ -14,6 +14,7 @@
 #        （GitHub#676：记录由真实的 round-log.sh post 写出）
 #   【4】问题编号不带井号：六份成品里的编号规则、返工回应句、「只有真的 issue / PR 才写 #编号」，示例按自动链接规则对拍
 #   【5】worker 四个入口的提示词第一行是维护者给的身份句（GitHub#758），复审两份不带，整份替换模板的项目不加
+#   【6】测试跑多少（GitHub#921）：复审分快慢测试、慢测试先核对已有结果；worker 照项目默认范围，不扩大
 #
 # ── Problem numbers in review lists (GitHub#646); read before changing ──
 # Reviews number problems 「问题 1」「问题 2」, never `#1`: GitHub turns `#1` into a link to issue 1, and the lists
@@ -393,6 +394,58 @@ done
 probs=""
 for w in "${WORKERS[@]}"; do has "$TMP/out-replace/$w.md" "$OWNER_LINE" && probs+="$w 带了身份句; "; done
 [ -z "$probs" ] && ok "整份替换了 worker 模板的项目：用项目自己的开头，不加身份句" || bad "整份替换的项目" "$probs"
+
+# ════════ 【6】测试跑多少（GitHub#921）════════
+# 两个项目各经真实派工写出六份：heavy = 只登记了本机整套验收、另有一条没登记的云端浏览器验收；plain = 什么都没登记。
+# 慢测试的定义三条取并集、两个项目逐字相同；托管段排在最后、冲突时以它为准，所以要看它没有留下盖过新规则的旧说法
+echo "── 【6】测试跑多少：复审分快慢、worker 不扩大范围 ──"
+P=$(make_project scope-heavy remote); echo 'HEAVY_TEST_COMMANDS="npm run verify:local"' >> "$P/config"
+dispatch_all "$P" "$TMP/out-scope-heavy"
+P=$(make_project scope-plain remote); echo 'HEAVY_TEST_COMMANDS=""' >> "$P/config"
+dispatch_all "$P" "$TMP/out-scope-plain"
+P=$(make_project scope-replace remote replace); echo 'HEAVY_TEST_COMMANDS="npm run verify:local"' >> "$P/config"
+dispatch_all "$P" "$TMP/out-scope-replace"
+sub_section() { awk -v h="$2" 'index($0, h)==1{on=1; print; next} on && /^##? /{exit} on{print}' "$1"; }
+SCOPE_HEAD='## 五、测试跑多少'
+ref=$(sub_section "$TMP/out-scope-heavy/review.md" "$SCOPE_HEAD")
+probs=""
+for s in '满足下面任何一条就是慢测试，和项目有没有配置过排队命令无关' '- 项目在 `HEAVY_TEST_COMMANDS`' '- 浏览器端到端测试、云端预览验收' '- 项目的整套测试' \
+         '| 本轮提交的 CI 通过，而且那项检查确实跑了这套测试' '| worker agent 在本轮提交上的记录完整' '| CI 或 worker agent 的完整记录在较早的提交上 |' \
+         '| 没有记录、记录不全，或只有一句「已测试」 |' '| 有失败 | 照测试红打回 |'; do
+    [ "$(grep -cF -- "$s" <<<"$ref")" = 1 ] || probs+="缺「$s」; "
+done
+[ -z "$probs" ] && ok "复审的「测试跑多少」：慢测试三条取并集，五种现有结果各有做法" || bad "复审的「测试跑多少」不全" "$probs"
+probs=""
+for o in scope-heavy scope-plain scope-replace; do for f in review review-autopilot; do
+    [ -n "$ref" ] && [ "$(sub_section "$TMP/out-$o/$f.md" "$SCOPE_HEAD")" = "$ref" ] || probs+="$o/$f; "
+done; done
+[ -z "$probs" ] && ok "登记过、没登记过、整份替换模板的项目 × 普通 / 托管复审：这一节六份逐字相同" || bad "这一节不一致或没送到" "$probs"
+probs=""
+for o in scope-heavy scope-plain scope-replace; do for w in "${WORKERS[@]}"; do has "$TMP/out-$o/$w.md" "$SCOPE_HEAD" && probs+="$o/$w; "; done; done
+[ -z "$probs" ] && ok "复审那一节不进 worker 的说明" || bad "worker 收到了复审那一节" "$probs"
+# 排队清单只有登记的那一条
+for f in review review-autopilot; do
+    check "$f：排队命令只有登记的那一条" "$(grep -oE '^bash [^ ]*/heavy-test\.sh -- .*' "$TMP/out-scope-heavy/$f.md" | sed 's/.* -- //')" "npm run verify:local"
+done
+has "$TMP/out-scope-plain/review.md" '# 重测试排队' && bad "没登记的项目带了排队段" || ok "没登记的项目没有排队段，慢测试的定义照样在"
+# 托管段：指向这一节，没有不分快慢的旧说法；通过数只算复审自己跑的
+for o in scope-heavy scope-plain; do
+    f="$TMP/out-$o/review-autopilot.md"; ap=$(section_of "$f" '# 托管规则（本条是托管条目）')
+    if grep -qF '照复审收敛规则「测试跑多少」一节' <<<"$ap" && grep -qF '只算复审自己跑出来的，不把 worker 或 CI 的数字加进去' <<<"$ap" \
+       && grep -qF '抽跑 1–3 条慢测试作为依据' <<<"$ap" && ! has "$f" '亲手重跑测试' && ! has "$f" '别信「已测试」的说法' && ! has "$f" '必要时运行相关本地测试'; then
+        ok "$o：托管段指向这一节、通过数只算复审自己跑的，整份说明里没有不分快慢的旧说法"
+    else bad "$o：托管复审的测试说法不对" "$(grep -nE '亲手重跑|已测试|必要时运行' "$f" | cut -c1-200)"; fi
+done
+has "$TMP/out-scope-plain/review.md" '照末尾「复审收敛规则」的「测试跑多少」一节' && ok "普通复审第 2A 步指向这一节" || bad "普通复审第 2A 步没指向这一节"
+# worker：开发、返工（含子项）同一段；新 issue 只在验收标准里带范围
+a=$(sub_section "$TMP/out-scope-heavy/issue-comment.md" '## 测试跑多少')
+b=$(sub_section "$TMP/out-scope-heavy/pr-comment.md" '## 测试跑多少')
+c=$(sub_section "$TMP/out-scope-heavy/sub-issue.md" '## 测试跑多少')
+if [ -n "$a" ] && [ "$a" = "$b" ] && [ "$a" = "$c" ] && grep -qF '也不打开暂缓开关' <<<"$a" && grep -qF '只单跑对应的那几个文件' <<<"$a" \
+   && grep -qF '仍按项目默认范围跑，并在回复里写明' <<<"$a" && grep -qF '命令、在哪个提交上跑、退出码、通过 / 失败数' <<<"$a"; then
+    ok "开发、返工、子项三份的 worker 规则逐字一致：默认范围、暂缓、笼统要求、记录写全"
+else bad "worker 的测试范围规则不同或缺了" "issue=$(wc -l <<<"$a") pr=$(wc -l <<<"$b") sub=$(wc -l <<<"$c")"; fi
+has "$TMP/out-scope-heavy/new-issue.md" '要跑的测试按项目默认的范围写' && ok "新 issue 的验收标准写明测试范围" || bad "新 issue 的验收标准没写测试范围"
 
 # ════════ 【3】修复范围脚本 ════════
 echo "── 【3】修复范围脚本 ──"
