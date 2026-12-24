@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCavilProjectPages, startFakeGitHub } from '../fake-github/server';
-import { launchApp, closeEngine, type AppEnv } from './bridge';
+import { launchApp, closeEngine, type AppEnv, type RunningApp } from './bridge';
 import { unfoldSettings } from './unfold';
 import { dragRow } from './dragRow';
 import { NARROW_BELOW } from '../../src/shared/layout';
@@ -92,6 +92,14 @@ function notify(n: number, id: string, reason: string) {
   const url = `${env.fake.api}/repos/${REPO}/issues/${n}`;
   env.fake.state.inbox.threads.push({ id, unread: true, reason, updated_at: new Date(Date.now() - 60_000).toISOString(), subject: { title: `issue ${n}`, url, latest_comment_url: url, type: 'Issue' }, repository: { full_name: REPO } });
 }
+
+/**
+ * What the back end has stored now. The window shows a change first and stores it after, one write at a time in order:
+ * on a busy machine a restart right after a click beats the last writes (as a killed app would). So before a restart a
+ * test waits for its last change to be here — a value that goes A → B → A is waited for at B too, or the first A passes.
+ */
+const stored = (app: RunningApp) => app.backend.call<any>('init');
+const storedSlice = async (app: RunningApp) => (await stored(app)).settings.view.table.slice;
 
 async function ready(page: Page) {
   await page.getByTestId('oauth-settings-toggle').click();
@@ -219,6 +227,7 @@ test('GitHub#752: 「收件箱」 lists my pending items open and closed plus my
   await page.getByTestId('done-days-custom').press('Enter');
   await expect.poll(async () => (await page.evaluate(async () => (await (window as any).cavil.get()).state.doneDays))).toBe(365);
   await expect.poll(() => rowKeys(page)).toEqual(doneWant(365));
+  await expect.poll(async () => (await stored(app)).settings.doneDays, { timeout: 20_000 }).toBe(365);
 
   // ---- the view bar's 「只看我的」 switch makes no difference here (its panel's conditions always apply) ----
   await expect(page.getByTestId('mine-filter-toggle')).toHaveAttribute('data-on', 'no');
@@ -250,8 +259,10 @@ test('GitHub#752: 「收件箱」 lists my pending items open and closed plus my
   // in and out again, and a restart keeps 「全部」
   await page.getByTestId('slice-inbox').click();
   await expect(page.getByTestId('list-line')).toBeVisible();
+  await expect.poll(() => storedSlice(app), { timeout: 20_000 }).toBe('@inbox');
   await page.getByTestId('slice-all').click();
   await expect(page.getByTestId('list-line')).toHaveCount(0);
+  await expect.poll(() => storedSlice(app), { timeout: 20_000 }).toBe(null);
   await app.close();
   app = await launchApp(env);
   page = app.page;
@@ -944,6 +955,7 @@ test('GitHub#841: a repository that names its pending label itself — 待我处
 
   let app = await launchApp(env);
   await ready(app.page);
+  await expect.poll(async () => (await stored(app)).snapshots.length, { timeout: 20_000 }).toBeGreaterThan(0);
   // the repository's own pending label (a per-repository rename), read when the app starts
   await app.backend.call('setSetting', { key: 'repoLabels', value: { [lc(REPO)]: { hand: { human: 'needs-me' } } } });
   await app.close();
@@ -1111,6 +1123,9 @@ test('GitHub#840: 收件箱 grouped by priority while 「全部」 stays by iter
 
   // ---- a restart keeps all three ----
   await page.getByTestId('slice-inbox').click();
+  await expect
+    .poll(async () => (({ slice, lists, groupBy }) => ({ slice, lists, groupBy }))((await stored(app)).settings.view.table), { timeout: 20_000 })
+    .toEqual({ slice: '@inbox', lists: { inbox: 'priority', done: 'repo' }, groupBy: 'status' });
   await app.close();
   app = await launchApp(env);
   page = app.page;
