@@ -8,11 +8,12 @@
 // narrowed desktop window get the narrow layout, the iPad the wide one with the finger-sized controls.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFakeGitHub } from '../fake-github/server';
+import { findCopies, pullOf } from '../fake-github/writes';
 import { launchApp, closeEngine, type AppEnv } from './bridge';
 import { unfoldSettings } from './unfold';
 import { NARROW_BELOW } from '../../src/shared/layout';
@@ -654,6 +655,192 @@ test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways
   expect((await page.locator('[data-testid="card"] .label').first().boundingBox())!.height).toBeLessThanOrEqual(24);
   expect(await noSideScroll(page)).toBe(true);
   await shot(page, 'mobile-800-04-iphone-board');
+  await app.close();
+});
+
+// ---- GitHub#913: on a phone the discussion has at least half the screen, whatever the board or the PR holds ----
+
+/** PR 146 of the recording, open, waiting for ME, two comments, with or without a conflict */
+function openPr(conflict: boolean) {
+  const st = env.fake.state;
+  for (const r of st.repos.get('gigleai/cavil-loop')!) if (r.number === 146) Object.assign(r, { state: 'open', labels: PENDING_LABELS(), pull_request: { ...r.pull_request, merged_at: null } });
+  for (const p of st.projects.get('org/gigleai/11')!)
+    for (const n of p.items.nodes)
+      if (n.content?.number === 146) {
+        Object.assign(n.content, { state: 'OPEN', merged: false });
+        n.content.labels.nodes = PENDING_LABELS();
+      }
+  st.w.comments.set(
+    'gigleai/cavil-loop#146',
+    [1, 2].map((i) => ({ id: `C_913_${i}`, url: `https://github.com/GigleAI/cavil-loop/pull/146#c${i}`, createdAt: `2026-11-0${i}T01:00:00Z`, bodyHTML: '', author: { login: 'user-2' }, body: `## 第 ${i} 条\n\n${'这一版把登录之后的几项都接上了。\n\n'.repeat(12)}` })),
+  );
+  Object.assign(pullOf(st, findCopies(st, 'GigleAI/cavil-loop', 146)!), conflict ? { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } : { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' });
+}
+/** the discussion's height on screen: down to the reply card laid over it, inside the window */
+const discussion = (page: Page) =>
+  page.evaluate(() => {
+    const t = document.querySelector('.detail > .timeline')!.getBoundingClientRect();
+    const r = document.querySelector('.detail > .reply')!.getBoundingClientRect();
+    return Math.min(t.bottom, r.top, innerHeight) - Math.max(t.top, 0);
+  });
+const heightOf = (l: Locator) => l.evaluate((e) => e.getBoundingClientRect().height);
+const openPr146 = async (page: Page) => {
+  await page.locator(`[data-testid="row"][data-key="${keyOf(146)}"] [data-testid="title-cell"]`).tap({ timeout: 15_000 });
+  await expect(page.getByTestId('timeline-frame')).toHaveAttribute('data-ready', 'yes', { timeout: 15_000 });
+};
+
+test('GitHub#913 iPhone: a PR with a conflict leaves the discussion half the screen; the board rows make room and come back; the merge area unfolds; 全部展开 is in 「更多」', async () => {
+  openPr(true);
+  const app = await launchApp(env, { device: 'iphone' });
+  const page = app.page;
+  await signIn(page, true);
+  // what a real iPhone keeps for the status bar and the home indicator (0 in a browser)
+  await page.addStyleTag({ content: '.app { padding-top: 47px !important } .app .reply { padding-bottom: 34px !important }' });
+  await page.getByTestId('narrow-nav-inbox').tap();
+  // as in the issue's screenshot: the view bar was left open
+  await page.getByTestId('narrow-more').tap();
+  await expect(page.getByTestId('vbar')).toBeVisible();
+  await openPr146(page);
+  const detail = page.getByTestId('detail');
+  await expect(detail.getByTestId('merge')).toBeVisible();
+  await shot(page, 'mobile-913-01-iphone-pr-conflict');
+  expect(await discussion(page)).toBeGreaterThanOrEqual(844 / 2);
+  await expect(page.getByTestId('vbar')).toBeHidden();
+  expect(await heightOf(page.getByTestId('topbar'))).toBe(0);
+
+  // one line of buttons with an empty box
+  const tops = await Promise.all(['hand-back', 'autopilot', 'reply-send'].map(async (id) => (await detail.getByTestId(id).boundingBox())!.y));
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(2);
+  const healthy = async () => {
+    expect(await noSideScroll(page)).toBe(true);
+    expect(await smallButtons(page)).toEqual([]);
+    expect(await hitConflicts(page)).toEqual([]);
+    for (const id of ['reply-send', 'hand-back']) expect(await onScreen(detail.getByTestId(id))).toMatchObject({ shown: true, hit: true });
+  };
+  await healthy();
+
+  // the merge area: one line that says the conflict and cannot merge; a tap unfolds the whole of it, another folds it
+  const fold = detail.getByTestId('pr-fold');
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await expect(detail.locator('[data-testid="pr-icon"][data-key="conflict"]')).toHaveAttribute('data-tone', 'bad');
+  await expect(detail.getByTestId('merge')).toHaveText('有冲突');
+  await expect(detail.getByTestId('merge')).toBeDisabled();
+  for (const id of ['pr-conflict', 'merge-method', 'close-pr']) await expect(detail.getByTestId(id)).toHaveCount(0);
+  await fold.tap();
+  await expect(detail.getByTestId('pr-conflict')).toContainText('有冲突');
+  await expect(detail.getByTestId('merge-method')).toBeVisible();
+  await expect(detail.getByTestId('close-pr')).toBeVisible();
+  await expect(detail.getByTestId('merge')).toHaveCount(1);
+  await expect(detail.getByTestId('merge')).toHaveText('有冲突，不能合并');
+  await shot(page, 'mobile-913-02-iphone-pr-unfolded');
+  await healthy();
+  await fold.tap();
+  await expect(detail.getByTestId('pr-conflict')).toHaveCount(0);
+
+  // 「⋯」 is at the detail's top right, on the head's one line; its first entry opens this PR's page on GitHub
+  const more = (await detail.getByTestId('detail-more').boundingBox())!;
+  const back = (await detail.getByTestId('narrow-back').boundingBox())!;
+  expect(more.x + more.width).toBeGreaterThan(390 - 12);
+  expect(Math.abs(more.y - back.y)).toBeLessThan(2);
+  await expect(detail.getByTestId('reply').getByTestId('detail-more')).toHaveCount(0);
+  // the number and the state still show whole beside it
+  const cut = await detail.locator('.head-info').evaluate((info) => {
+    const right = info.getBoundingClientRect().right;
+    return ['.ref-num', '.kind-state'].map((q) => {
+      const e = info.querySelector(q)!;
+      const box = e.closest('.ref') ?? e;
+      return { text: e.textContent, whole: e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right <= Math.min(right, box.getBoundingClientRect().right) + 0.5 };
+    });
+  });
+  expect(cut).toEqual([{ text: '#146', whole: true }, { text: '开', whole: true }]);
+  await detail.getByTestId('detail-more').tap();
+  const sheet = page.getByTestId('detail-more-sheet');
+  await expect(sheet.locator('button').first()).toHaveAttribute('data-testid', 'detail-more-web');
+  await shot(page, 'mobile-913-04-iphone-more');
+  expect(existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '').not.toContain('/pull/146');
+  await sheet.getByTestId('detail-more-web').tap();
+  await expect.poll(() => (existsSync(env.opened) ? readFileSync(env.opened, 'utf8') : '')).toContain('https://github.com/GigleAI/cavil-loop/pull/146\n');
+  await expect(sheet).toHaveCount(0);
+
+  // 「全部展开」 from the sheet opens every comment
+  const entries = page.frameLocator('[data-testid="timeline-frame"]').locator('details.entry');
+  const all = await entries.count();
+  expect(all).toBeGreaterThan(1);
+  expect(await entries.evaluateAll((es) => es.filter((e) => (e as HTMLDetailsElement).open).length)).toBeLessThan(all);
+  await detail.getByTestId('detail-more').tap();
+  await page.getByTestId('detail-more-sheet').getByTestId('unfold-toggle').tap();
+  await expect(page.getByTestId('detail-more-sheet')).toHaveCount(0);
+  await expect.poll(() => entries.evaluateAll((es) => es.filter((e) => (e as HTMLDetailsElement).open).length)).toBe(all);
+
+  // text in the box: longer words may take a second line, never off the screen; the same with the keyboard up
+  await detail.getByTestId('reply-input').fill('这两件事都做完了，可以继续');
+  await shot(page, 'mobile-913-03-iphone-pr-typed');
+  await healthy();
+  await page.setViewportSize({ width: 390, height: 500 });
+  await expect.poll(() => onScreen(detail.getByTestId('reply-send'))).toMatchObject({ shown: true, hit: true });
+  await expect.poll(() => onScreen(detail.getByTestId('hand-back'))).toMatchObject({ shown: true, hit: true });
+  await detail.getByTestId('reply-input').fill('');
+
+  // a small phone (one with a home button: a 20-point status bar, nothing kept at the bottom)
+  await page.addStyleTag({ content: '.app { padding-top: 20px !important } .app .reply { padding-bottom: 0 !important }' });
+  await page.setViewportSize({ width: 375, height: 667 });
+  await expect.poll(() => discussion(page)).toBeGreaterThanOrEqual(280);
+  await healthy();
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // 「‹」: the board's rows are back, the view bar still open
+  await page.getByTestId('narrow-back').tap();
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByTestId('vbar')).toBeVisible();
+  expect(await heightOf(page.getByTestId('topbar'))).toBeGreaterThan(40);
+  await app.close();
+});
+
+test('GitHub#913 iPhone: a PR that can merge is merged from the folded line', async () => {
+  openPr(false);
+  const app = await launchApp(env, { device: 'iphone' });
+  const page = app.page;
+  await signIn(page, true);
+  await page.getByTestId('narrow-nav-inbox').tap();
+  await openPr146(page);
+  const merge = page.getByTestId('detail').getByTestId('merge');
+  await expect(page.getByTestId('pr-fold')).toHaveAttribute('aria-expanded', 'false');
+  await expect(merge).toHaveText('合并…');
+  const from = writes().length;
+  await merge.tap();
+  await page.getByTestId('confirm-ok').tap();
+  await expect.poll(() => writes().slice(from).map((w) => `${w[0]} ${w[1]}`), { timeout: 15_000 }).toContain('PUT /api/repos/GigleAI/cavil-loop/pulls/146/merge');
+  await app.close();
+});
+
+test('GitHub#913 desktop, narrow: `/` still searches with a detail in front; the row that is the window\'s title bar stays; wide is as before', async () => {
+  const app = await launchApp(env);
+  const page = app.page;
+  await signIn(page, false, false);
+  await page.getByTestId('back').click();
+  await page.setViewportSize({ width: 500, height: 800 });
+  await page.getByTestId('narrow-nav-inbox').click();
+  await page.locator(`[data-testid="row"][data-key="${keyOf(PENDING[0])}"] [data-testid="title-cell"]`).click({ timeout: 15_000 });
+  const detail = page.getByTestId('detail');
+  await expect(detail.getByTestId('hand-back')).toBeVisible({ timeout: 15_000 });
+  const bar = page.getByTestId('topbar');
+  await expect.poll(() => heightOf(bar)).toBe(0);
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('search')).toBeFocused();
+  expect(await heightOf(bar)).toBeGreaterThan(40);
+  expect(await onScreen(page.getByTestId('search'))).toMatchObject({ shown: true, hit: true });
+  await page.keyboard.press('Escape');
+  await expect.poll(() => heightOf(bar)).toBe(0);
+  // macOS: the row holds the window's three buttons and is what the window is moved by
+  app.desktop.frame = { overlay: true, fullscreen: false };
+  await page.setViewportSize({ width: 501, height: 800 });
+  await expect(bar).toHaveAttribute('data-frame', 'overlay');
+  expect(await heightOf(bar)).toBeGreaterThan(40);
+  // the wide layout: both rows are there with the detail in front
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.getByTestId('vbar')).toBeVisible();
+  await expect(detail).toBeVisible();
+  expect(await heightOf(bar)).toBeGreaterThan(40);
   await app.close();
 });
 

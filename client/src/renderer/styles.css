@@ -1334,6 +1334,11 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .app[data-layout='narrow'] .vbar { padding: 8px 12px; border-bottom: 1px solid var(--border-muted); background: var(--surface); }
 .app[data-layout='narrow'] .vbar .vbar-count { margin-left: 0; flex-basis: 100%; white-space: normal; }
 .app[data-layout='narrow'] [data-testid='open-shortcuts'] { display: none; }
+/* GitHub#913: a detail in front has the window to itself: the board's own rows make room, and are back with 「‹」 (the
+   view bar as it was left). The top row is only folded away, never `display: none`: `/` still puts the cursor in its
+   search box, which brings the row back while it is used. Where it is the window's title bar (macOS) it stays. */
+.app[data-layout='narrow'][data-detail='yes'] .vbar { display: none; }
+.app[data-layout='narrow'][data-detail='yes'] .topbar:not([data-frame='overlay']):not(:focus-within) { height: 0; border: none; overflow: hidden; }
 /* the bottom bar */
 .app[data-layout='narrow'] .narrow-nav { flex: none; display: flex; border-top: 1px solid var(--border); background: var(--surface); padding-bottom: env(safe-area-inset-bottom, 0); }
 .narrow-nav button { flex: 1; flex-direction: column; gap: 2px; height: 52px; border: none; border-radius: 0; background: transparent; color: var(--muted); font-size: 11px; font-weight: 500; }
@@ -1401,22 +1406,33 @@ table.items tr.repo-blank .link:disabled { opacity: 0.5; cursor: default; }
 .app[data-layout='narrow'] .detail.floating { left: 0; width: auto !important; border-left: none; box-shadow: none; }
 .app[data-layout='narrow'] .detail-resize, .app[data-layout='narrow'] [data-testid='detail-open-tab'], .app[data-layout='narrow'] [data-testid='detail-close'] { display: none; }
 .app[data-layout='narrow'] .detail-head { padding: 6px 8px 4px; }
+/* GitHub#913: with 「⋯」 in the head, its one line keeps the number whole: the badge's icon says issue or PR (and its label still does) */
+.app[data-layout='narrow'] .detail-head .kind-name, .app[data-layout='narrow'] .detail-head .kind-sep { display: none; }
+.app[data-layout='narrow'] .detail-head .head-info .ref { flex-shrink: 0; }
 .app[data-layout='narrow'] .detail-title-row { margin: 0 12px 8px; }
 /* GitHub#800: the folded fields, one line (DetailPanel.tsx); a tap unfolds them */
-.fields-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; margin: 0 12px 8px; padding: 8px 12px; min-height: 44px; border: 1px solid var(--border-muted); border-radius: 8px; background: transparent; font-weight: 400; font-size: 12.5px; color: var(--muted); white-space: normal; text-align: left; }
+.fields-summary { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; margin: 0 12px 8px; padding: 8px 34px 8px 12px; min-height: 44px; border: 1px solid var(--border-muted); border-radius: 8px; background: transparent; font-weight: 400; font-size: 12.5px; color: var(--muted); white-space: normal; text-align: left; }
 .fields-summary .fields-summary-text { flex: 1 1 auto; min-width: 0; }
-.fields-summary > .icon { flex: none; margin-left: auto; color: var(--fg); }
+/* out of the line, so it never takes a line of its own */
+.fields-summary > .icon { position: absolute; right: 12px; top: 50%; translate: 0 -50%; color: var(--fg); }
 /* the reply box (kept at the bottom by `.detail > .reply`) runs edge to edge, under the home indicator */
-.app[data-layout='narrow'] .reply { margin: 8px 0 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
+.app[data-layout='narrow'] .reply { margin: 0; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
 .app[data-layout='narrow'] .reply textarea { min-height: 44px; max-height: 30vh; }
+/* GitHub#913: the merge area's one line: the states (a tap unfolds the rest) and the merge button */
+.pr-fold { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; }
+.pr-fold > [data-testid='pr-fold'] { flex: 1 1 0; min-width: 0; display: flex; justify-content: flex-start; gap: 10px; padding: 0; border: none; background: transparent; box-shadow: none; font-weight: 400; }
+.pr-fold > [data-testid='pr-fold']:hover { background: transparent; }
+.pr-fold > [data-testid='pr-fold'] > .icon { margin-left: auto; color: var(--fg); }
+.pr-fold > [aria-expanded='true'] > .icon { rotate: 180deg; }
 /* the merge method takes the room the two buttons leave */
 .app[data-layout='narrow'] .reply .pr-actions { flex: 1 1 100%; margin-left: 0; }
 .app[data-layout='narrow'] .reply .pr-actions select { flex: 1 1 0; min-width: 0; max-width: none; }
-.app[data-layout='narrow'] .reply .row.end { flex-wrap: wrap; gap: 6px; }
+/* one line of buttons, each as wide as its words and sharing what is left; a second line only when they do not fit */
+.app[data-layout='narrow'] .reply .row.end { flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
 .app[data-layout='narrow'] .reply .row.end > .spacer { display: none; }
-.app[data-layout='narrow'] .reply .quick-actions { flex: 1 1 100%; display: flex; gap: 6px; }
-.app[data-layout='narrow'] .reply .quick-actions > button { flex: 1 1 0; }
-.app[data-layout='narrow'] .reply .row.end > button { flex: 1 1 0; }
+.app[data-layout='narrow'] .reply .quick-actions { flex: 1 1 auto; display: flex; gap: 6px; }
+.app[data-layout='narrow'] .reply .quick-actions > button { flex: 1 1 auto; padding-inline: 8px; }
+.app[data-layout='narrow'] .reply .row.end > button.primary { flex: 0 1 auto; }
 .app[data-layout='narrow'] kbd { display: none; }
 /* the settings page: one column, no contents list */
 .app[data-layout='narrow'] .settings-nav { display: none; }

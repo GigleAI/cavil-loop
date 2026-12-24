@@ -1442,6 +1442,8 @@ export function DetailPanel({
   closeRef.current = float?.onClose ?? null;
   const floating = float !== null;
   const [moreOpen, setMoreOpen] = useState(false);
+  // GitHub#913: a phone's merge area is one line (states + the merge button) until tapped; like its fields, not remembered
+  const [prUnfolded, setPrUnfolded] = useState(false);
   useEffect(() => {
     if (!floating) return;
     let press: Press | null = null;
@@ -1727,7 +1729,34 @@ export function DetailPanel({
   // GitHub#357: the button follows the same facts as the notices behind it
   const noticeTone: NoticeTone = loadErrIn || note?.kind === 'error' ? 'error' : note?.kind === 'warn' || draftOps.length > 0 ? 'warn' : 'ok';
 
-  // GitHub#777: the reply row's less used buttons — in a row of their own in the wide layout, in the 「更多」 sheet in the narrow one
+  // GitHub#913: on a phone an open PR's merge area folds to one line, so the discussion keeps the room. Its states are
+  // then the button that unfolds it (no tab stop of their own inside a button); the merge button stays in reach.
+  const prFold = narrow && prOpen;
+  const prIcons =
+    pr &&
+    prStatusIcons(pr).map((x) => (
+      <span key={x.key} className="pr-icon" data-testid="pr-icon" data-key={x.key} data-tone={x.tone} title={x.text} tabIndex={prFold ? undefined : 0}>
+        <PrToneIcon tone={x.tone} />
+        <span className="pr-icon-name" aria-hidden="true">
+          {x.name}
+        </span>
+        <span className="sr-only">{x.text}</span>
+      </span>
+    ));
+  const mergeBtn = pr && (
+    <button
+      className={conflict ? 'danger' : 'primary'}
+      data-testid="merge"
+      data-conflict={conflict ? 'yes' : 'no'}
+      disabled={!canWrite || busy || !method || conflict || Boolean(lock)}
+      title={offlineWhy ?? lockWhy ?? (conflict ? conflictWhy : undefined)}
+      onClick={() => openAsk('merge')}
+    >
+      {!conflict ? t('合并…') : prFold && !prUnfolded ? t('有冲突') : t('有冲突，不能合并')}
+    </button>
+  );
+
+  // GitHub#777: the reply row's less used buttons — in a row of their own in the wide layout, in the sheet of the head's 「⋯」 in the narrow one
   const closeIssueBtn = issueOpen && (
     <button
       className="danger"
@@ -1755,6 +1784,12 @@ export function DetailPanel({
     <button data-testid="reply-preview-toggle" disabled={previewBlocked} title={t('预览（{key}）', { key: keyText('preview') })} onClick={() => void togglePreview()}>
       {preview !== null ? t('继续编辑') : t('预览')}
       <kbd>{keyText('preview')}</kbd>
+    </button>
+  );
+  // GitHub#913: over the discussion in the wide layout, in 「更多」 on a phone
+  const unfoldBtn = detail && detail.timeline.length > 1 && (
+    <button className={narrow ? undefined : 'link'} data-testid="unfold-toggle" data-unfold={unfold} onClick={() => setUnfold(unfold === 'all' ? 'none' : 'all')}>
+      {unfold === 'all' ? t('全部收起') : t('全部展开')}
     </button>
   );
   const blockedBtn = blockedLabel && (
@@ -1980,7 +2015,7 @@ export function DetailPanel({
         <span className="head-actions">
         {/* GitHub#457: in the floating panel, the way into a tab of this app sits next to the way out to the
             browser — a button with words for the one, the GitHub mark for the other (GitHub#505: same plain style) */}
-        {/* GitHub#800: in the narrow layout these three are in 「更多」, so the head keeps to one line */}
+        {/* GitHub#800: in the narrow layout these three are in 「更多」 (the 「⋯」 at the end of this line), so the head keeps to one line */}
         {narrow ? null : float?.onOpenTab ? (
           <>
             {/* on a narrow panel the words go (the icon and the tooltip stay), so the buttons keep to one line inside it */}
@@ -2052,6 +2087,12 @@ export function DetailPanel({
         >
           <Icon name="refresh" />
         </button>
+        )}
+        {/* GitHub#913: the last thing in the head, so it is at the window's top right whatever is before it */}
+        {narrow && (
+          <button className="icon-btn" data-testid="detail-more" aria-expanded={moreOpen} aria-label={t('更多')} title={t('更多')} onClick={() => setMoreOpen(true)}>
+            <Icon name="more" />
+          </button>
         )}
         {hideButton}
         </span>
@@ -2241,16 +2282,14 @@ export function DetailPanel({
       </section>
       )}
 
-      {detail && detail.timeline.length > 1 && (
+      {!narrow && unfoldBtn && (
         <div className="timeline-tools small">
           <b>{t('动态')}</b>
           <span className="muted">
             {unfold === 'latest' ? t('只展开了最新一条，点标题展开其他') : unfold === 'all' ? t('已全部展开') : t('已全部收起')}
           </span>
           <div className="spacer" />
-          <button className="link" data-testid="unfold-toggle" data-unfold={unfold} onClick={() => setUnfold(unfold === 'all' ? 'none' : 'all')}>
-            {unfold === 'all' ? t('全部收起') : t('全部展开')}
-          </button>
+          {unfoldBtn}
         </div>
       )}
       <div className="timeline">
@@ -2316,6 +2355,17 @@ export function DetailPanel({
         )}
         {item.kind === 'pr' && pr && (
           <div className={`pr-bar${prOpen && pr.mergeStateStatus === 'CLEAN' ? ' mergeable' : ''}${conflict ? ' conflict' : ''}`} data-testid="pr-box" data-conflict={conflict ? 'yes' : 'no'}>
+            {prFold && (
+              <div className="pr-fold">
+                <button data-testid="pr-fold" aria-expanded={prUnfolded} onClick={() => setPrUnfolded(!prUnfolded)}>
+                  {prIcons}
+                  <Icon name="chevron" />
+                </button>
+                {!prUnfolded && mergeBtn}
+              </div>
+            )}
+            {(!prFold || prUnfolded) && (
+            <>
             {conflict && (
               <div className="banner error" data-testid="pr-conflict">
                 <Icon name="warn" />
@@ -2341,15 +2391,7 @@ export function DetailPanel({
                   </span>
                 ) : (
                   <>
-                    {prStatusIcons(pr).map((x) => (
-                      <span key={x.key} className="pr-icon" data-testid="pr-icon" data-key={x.key} data-tone={x.tone} title={x.text} tabIndex={0}>
-                        <PrToneIcon tone={x.tone} />
-                        <span className="pr-icon-name" aria-hidden="true">
-                          {x.name}
-                        </span>
-                        <span className="sr-only">{x.text}</span>
-                      </span>
-                    ))}
+                    {!prFold && prIcons}
                     <span
                       className="branch"
                       data-testid="pr-branch"
@@ -2386,16 +2428,7 @@ export function DetailPanel({
                       </option>
                     ))}
                   </select>
-                  <button
-                    className={conflict ? 'danger' : 'primary'}
-                    data-testid="merge"
-                    data-conflict={conflict ? 'yes' : 'no'}
-                    disabled={!canWrite || busy || !method || conflict || Boolean(lock)}
-                    title={offlineWhy ?? lockWhy ?? (conflict ? conflictWhy : undefined)}
-                    onClick={() => openAsk('merge')}
-                  >
-                    {conflict ? t('有冲突，不能合并') : t('合并…')}
-                  </button>
+                  {mergeBtn}
                   <button className="danger" data-testid="close-pr" disabled={!canWrite || busy || Boolean(lock)} title={offlineWhy ?? lockWhy} onClick={() => openAsk('close')}>
                     {t('关闭 PR…')}
                   </button>
@@ -2403,6 +2436,8 @@ export function DetailPanel({
               )}
             </div>
             {prOpen && pr.mergeMethods.length === 0 && <div className="small err pr-note">{t('这个仓库没有开启任何合并方式')}</div>}
+            </>
+            )}
           </div>
         )}
         <div className="row end" data-testid="reply-buttons" ref={buttonRow}>
@@ -2465,11 +2500,6 @@ export function DetailPanel({
               )}
             </span>
           )}
-          {narrow && (
-            <button data-testid="detail-more" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)}>
-              {t('更多')}
-            </button>
-          )}
           <button className="primary" data-testid="reply-send" disabled={sendBlocked} title={t('发送（{key}）', { key: keyText('send') })} onClick={() => void send()}>
             {t('发送')}
             <kbd>{keyText('send')}</kbd>
@@ -2479,11 +2509,12 @@ export function DetailPanel({
         <div className="sheet-backdrop" data-testid="detail-more-backdrop" onClick={() => setMoreOpen(false)}>
           {/* any press inside does its button's work and puts the sheet away */}
           <div className="sheet" role="dialog" aria-label={t('更多')} data-testid="detail-more-sheet" onClick={() => setMoreOpen(false)}>
-            {previewBtn}
-            {detailRead && blockedBtn}
             <button data-testid="detail-more-web" onClick={() => void api().openExternal(item.url)}>
               {t('在 GitHub 网页上看')}
             </button>
+            {previewBtn}
+            {detailRead && blockedBtn}
+            {unfoldBtn}
             {/* GitHub#800: from the head, so it keeps to one line */}
             <button data-testid="detail-more-refresh" onClick={refreshHere}>
               {t('刷新这一条')}
