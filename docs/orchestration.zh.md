@@ -21,6 +21,7 @@ cavil-loop 的流程本身是固定的：派工、写方案、开发、复审、
 | ⑤ 合并后清理 | `CLEANUP_HOOK` | daemon | 清理一个条目时，在关会话、删 worktree 之前 | 空 = 不跑 |
 | ⑥ 刷新常驻站 | `LATEST_SITE_REFRESH` | daemon | 合并后清理扫描结束之后，后台 | 关 |
 | ⑦ 合并后复盘 | `POST_RETROSPECTIVE_PROJECT_CMD` | daemon | 复盘写完、提交之前 | 空 = 不跑 |
+| 不属于任何条目 | `PROJECT_PATROL_CMD` | daemon | 每隔 `PROJECT_PATROL_INTERVAL_SECS` 秒，后台 | 空 = 不跑 |
 
 <details><summary>细节：三件容易误会的事</summary>
 
@@ -297,6 +298,10 @@ CODING_AGENT_CONFIG="$PWD/cavil-loop.config" FORCE=1 bash "$HOME/.agents/skills/
 - 例：`POST_RETROSPECTIVE_PROJECT_CMD="node scripts/rank-lessons.mjs --write"`
 
 </details>
+
+## 定期检查：`PROJECT_PATROL_CMD`
+
+每隔一段时间在本机跑一次项目自己的检查命令，不依赖 GitHub Actions——例如核对合并的改动有没有真的上线。退出码 0 = 正常，1 = 查出问题（命令自己开 issue），其他 = 没跑完。留空就不跑。间隔、时限、日志和命令能看到的环境变量见运维手册的[定期跑项目自己的检查命令](operations.zh.md#定期跑项目自己的检查命令默认关闭)一节。
 
 ## 定制做法
 

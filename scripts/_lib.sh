@@ -1463,6 +1463,47 @@ ci_failure_report_tick() {
     return 0
 }
 
+# ── 定期跑项目自己的检查命令（GitHub#919）──
+# PROJECT_PATROL_CMD：一行命令；留空 = 关闭（默认），什么文件都不写、一个进程都不多起。
+# 这里只判断「开没开、到没到间隔」、记开始时间、交给后台；锁、时限、停进程、收输出、写结果日志都在
+# scripts/project_patrol.py（规则在它的开头）。
+#   · 间隔 = 两次**开始**之间至少隔多久。时间文件缺失、读不懂、在未来（时钟回拨）都当作该跑，写不进去也照跑：
+#     宁可多跑一次，不能悄悄不跑
+#   · 先记时间再启动：命令每次都失败时也按间隔来，不会变成每轮都跑
+#   · 令牌取交给 worker 的那一把（cavil_secret_resolve），PATH 就是交给 worker 的这份。取不到令牌照跑，
+#     由命令自己报失败
+PROJECT_PATROL_CMD="${PROJECT_PATROL_CMD:-}"
+PROJECT_PATROL_INTERVAL_SECS="${PROJECT_PATROL_INTERVAL_SECS:-600}"
+
+project_patrol_tick() {
+    [ -n "$(printf '%s' "$PROJECT_PATROL_CMD" | tr -d '[:space:]')" ] || return 0
+    local stamp="$STATE_DIR/project-patrol.stamp" every=600 bad=1 last="" now token="" debug=""
+    if [[ "$PROJECT_PATROL_INTERVAL_SECS" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$PROJECT_PATROL_INTERVAL_SECS))" -gt 0 ]; then
+        every=$((10#$PROJECT_PATROL_INTERVAL_SECS)); bad=0
+    fi
+    now="$(date +%s)"
+    [ ! -f "$stamp" ] || last="$(cat "$stamp" 2>/dev/null || true)"
+    if [[ "$last" =~ ^[0-9]{1,12}$ ]]; then
+        last=$((10#$last))
+        if [ "$last" -le "$now" ] && [ $((now - last)) -lt "$every" ]; then return 0; fi
+    fi
+    # 只在真要跑的这一次说，不每轮刷一行
+    [ "$bad" = 0 ] || log "⚠️ 项目检查：PROJECT_PATROL_INTERVAL_SECS 要写 1 到 999999999 的整数，现在的值不认，按 600 秒算"
+    { printf '%s\n' "$now" > "$stamp"; } 2>/dev/null \
+        || log "⚠️ 项目检查：开始时间写不进 ${stamp}，下一轮还会再跑"
+    if cavil_secret_resolve GH_TOKEN; then
+        token="$CAVIL_SECRET_VAL"
+    else
+        log "⚠️ 项目检查：没有 GitHub 令牌可以给检查命令（没配，本机 gh 也没登录），照跑"
+    fi
+    [ "$LOG_LEVEL" != debug ] || debug=1
+    CAVIL_PATROL_CMD="$PROJECT_PATROL_CMD" CAVIL_PATROL_TOKEN="$token" CAVIL_PATROL_ROOT="$PROJECT_ROOT" \
+        CAVIL_PATROL_STATE_DIR="$STATE_DIR" CAVIL_PATROL_LOG_FILE="$LOG_FILE" CAVIL_PATROL_LOG_PREFIX="$TMUX_PREFIX" \
+        CAVIL_PATROL_DEBUG="$debug" python3 "$_LIB_DIR/project_patrol.py" \
+        || log "⚠️ 项目检查：没能启动（退出码 $?），下次到间隔再试；派工不受影响"
+    return 0
+}
+
 # 「这条 issue 现在能不能派工」——普通标签入口、greedy 入口、托管入口和启动 worker 之前都问这一个函数。
 # 返回 0 = 不能派（原因在 CI_REPORT_HOLD_REASON），1 = 这个功能不拦它。功能关闭时直接返回 1，什么都不读。
 #   · 在不派工名单里（修复失败达到上限、交人还没做完）→ 不派，不管它身上是什么标签

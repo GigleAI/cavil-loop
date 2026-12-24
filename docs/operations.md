@@ -5,7 +5,7 @@
 Everything an operator needs after `setup.sh`: the settings in `cavil-loop.config`, each optional feature (what it does, whether it is on by default, how to switch it), the commands for running the daemon, and troubleshooting. Each section starts with the short answer; open the folded blocks for rules, edge cases and step-by-step commands. How a project plugs in its own prompts and commands is in [Orchestration](orchestration.md).
 
 - **Set up first**: [Configuration (`cavil-loop.config`)](#configuration-cavil-loopconfig)
-- **Features, one per section**: [Queue order when the pool is full](#queue-order-when-the-pool-is-full) · [Model-selecting trigger labels](#model-selecting-trigger-labels) · [Waiting on another item: `pending/blocked`](#waiting-on-another-item-pendingblocked) · [Parked for later: `pending/later`](#parked-for-later-pendinglater) · [Auto-add issues / PRs to GitHub Projects (optional, off by default)](#auto-add-issues--prs-to-github-projects-optional-off-by-default) · [Assign new issues / PRs to whoever asked for them](#assign-new-issues--prs-to-whoever-asked-for-them) · [Optional cross-review gate (off by default)](#optional-cross-review-gate-off-by-default) · [Autopilot label: `autopilot`](#autopilot-label-autopilot) · [External requester bot (optional, off by default)](#external-requester-bot-optional-off-by-default) · [Round log: agent ↔ agent back-and-forth in one comment (`ENABLE_ROUND_LOG`)](#round-log-agent--agent-back-and-forth-in-one-comment-enable_round_log) · [Comment usage footer](#comment-usage-footer) · [Codex token value estimates](#codex-token-value-estimates) · [Automatic price gap fill](#automatic-price-gap-fill) · [Agent hit its usage limit: pause that agent, hand the interrupted item to a human](#agent-hit-its-usage-limit-pause-that-agent-hand-the-interrupted-item-to-a-human) · [Heavy tests: one at a time (optional, off by default)](#heavy-tests-one-at-a-time-optional-off-by-default) · [Report a failed test workflow on the base branch (off by default)](#report-a-failed-test-workflow-on-the-base-branch-off-by-default) · [GitHub token redaction](#github-token-redaction) · [Post-merge retrospectives](#post-merge-retrospectives) · [On-demand preview (socket activation)](#on-demand-preview-socket-activation) · [Public entry for comment images: images and videos only](#public-entry-for-comment-images-images-and-videos-only) · [Prompt templates](#prompt-templates) · [Cleanup hook (`CLEANUP_HOOK`)](#cleanup-hook-cleanup_hook)
+- **Features, one per section**: [Queue order when the pool is full](#queue-order-when-the-pool-is-full) · [Model-selecting trigger labels](#model-selecting-trigger-labels) · [Waiting on another item: `pending/blocked`](#waiting-on-another-item-pendingblocked) · [Parked for later: `pending/later`](#parked-for-later-pendinglater) · [Auto-add issues / PRs to GitHub Projects (optional, off by default)](#auto-add-issues--prs-to-github-projects-optional-off-by-default) · [Assign new issues / PRs to whoever asked for them](#assign-new-issues--prs-to-whoever-asked-for-them) · [Optional cross-review gate (off by default)](#optional-cross-review-gate-off-by-default) · [Autopilot label: `autopilot`](#autopilot-label-autopilot) · [External requester bot (optional, off by default)](#external-requester-bot-optional-off-by-default) · [Round log: agent ↔ agent back-and-forth in one comment (`ENABLE_ROUND_LOG`)](#round-log-agent--agent-back-and-forth-in-one-comment-enable_round_log) · [Comment usage footer](#comment-usage-footer) · [Codex token value estimates](#codex-token-value-estimates) · [Automatic price gap fill](#automatic-price-gap-fill) · [Agent hit its usage limit: pause that agent, hand the interrupted item to a human](#agent-hit-its-usage-limit-pause-that-agent-hand-the-interrupted-item-to-a-human) · [Heavy tests: one at a time (optional, off by default)](#heavy-tests-one-at-a-time-optional-off-by-default) · [Report a failed test workflow on the base branch (off by default)](#report-a-failed-test-workflow-on-the-base-branch-off-by-default) · [Run the project's own check command every so often (off by default)](#run-the-projects-own-check-command-every-so-often-off-by-default) · [GitHub token redaction](#github-token-redaction) · [Post-merge retrospectives](#post-merge-retrospectives) · [On-demand preview (socket activation)](#on-demand-preview-socket-activation) · [Public entry for comment images: images and videos only](#public-entry-for-comment-images-images-and-videos-only) · [Prompt templates](#prompt-templates) · [Cleanup hook (`CLEANUP_HOOK`)](#cleanup-hook-cleanup_hook)
 - **Running the daemon**: [File layout](#file-layout) · [Scheduler by OS](#scheduler-by-os) · [Running multiple projects](#running-multiple-projects) · [Scripted install, status and disconnect](#scripted-install-status-and-disconnect) · [Edit a project's settings from a script](#edit-a-projects-settings-from-a-script) · [Rename a flow label](#rename-a-flow-label) · [Remote access: let the client on another computer see this machine's daemon](#remote-access-let-the-client-on-another-computer-see-this-machines-daemon) · [Upgrading, migration, rollback, and development mode](#upgrading-migration-rollback-and-development-mode) · [Installations from before the rename](#installations-from-before-the-rename) · [Manual cron fallback](#manual-cron-fallback) · [Upgrading to webhooks (instant trigger)](#upgrading-to-webhooks-instant-trigger) · [Custom worker (not Claude Code)](#custom-worker-not-claude-code) · [Release cadence](#release-cadence)
 - **When something goes wrong**: [Troubleshooting](#troubleshooting)
 
@@ -170,6 +170,8 @@ AUTO_ADD_PROJECTS=""             # add this repo's issues / PRs to these project
 AUTO_ASSIGN_REQUESTER=true       # assign new issues / PRs to whoever asked for them
 AUTO_ASSIGN_PENDING_HUMAN=true   # an item waiting on a person: add whoever has to act to its assignees
 CI_FAILURE_REPORT_WORKFLOWS=""   # report a failed test workflow on the base branch ("tests.yml"); empty = off
+PROJECT_PATROL_CMD=""            # run the project's own check command on this machine every so often; empty = off
+PROJECT_PATROL_INTERVAL_SECS=600 # at least this many seconds between two starts
 # WRITE_GH_TOKEN=""              # token used for every WRITE; empty = reuse GH_TOKEN
 ```
 
@@ -2817,6 +2819,81 @@ file.
 
 </details>
 
+## Run the project's own check command every so often (**off by default**)
+
+Some checks must not depend on GitHub Actions, for example "is what was merged really deployed?": when Actions hits its
+spending limit, an alert written into the deploy job is never sent either. Set `PROJECT_PATROL_CMD` and the daemon runs
+that command on this machine at an interval; the command itself opens an issue when it finds a problem. Empty = off.
+
+```bash
+PROJECT_PATROL_CMD="node scripts/check-deployed.mjs"   # one line, run with bash -c in PROJECT_ROOT; empty = off
+PROJECT_PATROL_INTERVAL_SECS=600                       # at least this many seconds between two starts
+```
+
+⚠️ The command gets the worker's GitHub token (it can write to the repository) and runs as the daemon's system user:
+trusted commands only.
+
+<details><summary>When it runs, and when it runs late</summary>
+
+- It runs in the background and the poll does not wait for it: a slow check never delays dispatch.
+- It keeps its own interval while the poller backs off, and does not end the backoff.
+- The interval must be a whole number from 1 to 999999999; anything else counts as 600 seconds, with a line in
+  `poll.log` when the check is due.
+- Never two at once in one project: when the interval is up and the previous one is still running, this one is skipped
+  until the next interval.
+- It may take 300 seconds, then it is ended with its child processes: asked to exit first, killed 5 seconds later if still
+  there. Children left behind by a command that exited normally are ended too; a process that opened its own session
+  (`setsid`) cannot be reached.
+- While the previous poll is still running, or a flow label rename is unfinished, it waits for the next poll that can
+  proceed. With the machine off or the poller stopped, it does not run.
+- Needs `python3` (standard library only).
+
+</details>
+
+<details><summary>Exit codes, log lines and output</summary>
+
+| Exit code | Meaning | `poll.log` |
+|---|---|---|
+| 0 | fine | nothing (one line with `LOG_LEVEL=debug`) |
+| 1 | found a problem; the command opens the issue itself | `项目检查：查出问题（退出码 1）…` |
+| anything else, ended by a signal | did not finish | `项目检查：没跑完（退出码 N）…` |
+| time limit | did not finish | `项目检查：超过 300 秒没跑完，已结束…` |
+
+The daemon does not parse the output and opens no issue for the project. The output of the latest run (stdout and stderr
+together, the last 64 KB) is in `$STATE_DIR/project-patrol.log`, with GitHub tokens replaced. While a problem lasts,
+every run reports exit code 1 again, so the command has to look for its own open issue before opening one.
+
+</details>
+
+<details><summary>What the command can see</summary>
+
+- It starts in `PROJECT_ROOT` and is the script in that local checkout; when the checkout is behind GitHub, the old script
+  runs.
+- Its environment is a new one with only: `GH_TOKEN` (the one the worker gets), `PATH` (same as the worker's), `HOME`,
+  `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `XDG_RUNTIME_DIR`, `GH_CONFIG_DIR` and the proxy settings. No
+  other secret is passed through the environment.
+- This is not isolation: the command can still read every file this system user can read.
+
+</details>
+
+<details><summary>Run it now, without waiting for the interval</summary>
+
+Delete the file that holds the last start time; the next poll (usually within a minute) runs the check. Replace
+`/path/to/project` with the project root (the directory that holds `cavil-loop.config`):
+
+<!-- project-patrol-now:begin -->
+```bash
+cd /path/to/project
+( . ./cavil-loop.config && rm -f "$STATE_DIR/project-patrol.stamp" )
+```
+<!-- project-patrol-now:end -->
+
+Then look at the time and content of `$STATE_DIR/project-patrol.log`; for a non-zero result, at the lines starting with
+`项目检查` in `poll.log`. If the file's time has not changed and `poll.log` has no new line, its turn has not come yet; if it
+says `上一份还没跑完`, wait for the previous run to end.
+
+</details>
+
 ## GitHub token redaction
 
 A worker's environment holds a GitHub token, and an agent can print it verbatim while it works (running `env`, debugging `gh`, an error that echoes request headers). The daemon replaces GitHub tokens in the files that keep such output, with one set of matching rules (`scripts/redact_tokens.py`). It is always on for the daemon's own logs; the two other places have their own switch (table below).
@@ -3739,6 +3816,7 @@ your-project/
 ├── usage-limit.json                    # only with ENABLE_USAGE_LIMIT_PAUSE: dispatch start times + hand-overs in progress
 ├── poll.log                            # rolling log
 ├── runlog/                             # run log: one record per poll round + snapshots
+├── project-patrol.log                  # only with PROJECT_PATROL_CMD: end of the latest check's output; .stamp / .lock next to it = last start, lock
 ├── poll.lock                           # flock
 └── sessions/                           # tmux pane logs per worker
     └── <project>-issue<N>.log

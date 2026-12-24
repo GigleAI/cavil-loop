@@ -128,6 +128,7 @@ POLL_FORCE_SYNC_SECS | 轮询 | int:0:999999999 | 1800 | edit | 放慢时最长�
 POLL_IDLE_PROBE_MAX_SECS | 轮询 | int:1:999999999 | 600 | edit | 先轻量探一下时完整轮询最长隔多少秒 | 「空闲时先轻量探一下」开着时，完整检查最长隔这么久；要不大于上一项，大于时不按它封顶 | | advanced
 POLL_FAIL_BACKOFF_MAX_SECS | 轮询 | int:0:999999999 | 1800 | edit | 读不到 GitHub 时最长隔多少秒重试 | 读不到 GitHub 时，重试间隔从轮询间隔起每失败一次翻倍，最长到这么久 | | advanced
 POLL_DUE_SLACK_SECS | 轮询 | int:0:999999999 | 10 | edit | 离该轮询还差几秒就提前跑 | 定时器比约定时间稍早叫醒时，差不到这么多秒就照跑，免得白等一整轮 | | advanced
+PROJECT_PATROL_INTERVAL_SECS | 轮询 | int:1:999999999 | 600 | edit | 项目检查命令每隔多少秒跑一次 | 两次开始之间至少隔这么久，轮询放慢时也照跑；没配检查命令（PROJECT_PATROL_CMD）时不用 | | advanced
 ENABLE_POLL_RUN_LOG | 轮询 | bool:true:false | true;empty=false | edit | 记录每轮轮询 | 每轮写一条小记录、出问题时留快照，只记不判；配置里写成空值也算关 | | advanced
 POLL_RUN_LOG_ROUNDS | 轮询 | int:2:9999999 | 1000 | edit | 轮询记录最多留几轮 | 超过就删掉最早的；记录每轮轮询关着时不用 | | advanced
 POLL_RUN_LOG_SNAPSHOTS | 轮询 | int:2:9999999 | 20 | edit | 出问题时的快照最多留几份 | 超过就删掉最早的；记录每轮轮询关着时不用 | | advanced

@@ -11,6 +11,7 @@
 # worktree-git-identity (GitHub#699) likewise.
 # auto-assign-human (GitHub#839) likewise.
 # blocked-notice (GitHub#904) likewise.
+# project-patrol (GitHub#919) likewise.
 agent-trust-paths 69
 auto-assign-human:1/2 65
 auto-assign-human:2/2 120
@@ -96,6 +97,8 @@ project-auto-add 85
 project-config 133
 project-config-compat 200
 project-config-poll 29
+project-patrol:1/2 34
+project-patrol:2/2 42
 project-priority 1
 prompt-compose 1
 prompt-files 65

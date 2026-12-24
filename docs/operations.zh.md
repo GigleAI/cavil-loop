@@ -5,7 +5,7 @@
 `setup.sh` 之后运维要用到的全在这里：`cavil-loop.config` 里的配置、每个可选功能（做什么、默认开不开、怎么开关）、跑 daemon 的命令、故障排查。每节开头先给结论；规则、边界情况和逐步命令在折叠块里，需要时点开。一个项目怎么接入自己的提示词和命令，见[编排](orchestration.zh.md)。
 
 - **先配这些**：[配置（`cavil-loop.config`）](#配置cavil-loopconfig)
-- **功能，每项一节**：[并发满时的取工顺序](#并发满时的取工顺序) · [按模型派工的标签](#按模型派工的标签) · [等前置：`pending/blocked`](#等前置pendingblocked) · [暂缓：`pending/later`](#暂缓pendinglater) · [自动把 issue / PR 加进 GitHub Project（可选，默认关闭）](#自动把-issue--pr-加进-github-project可选默认关闭) · [新建的 issue / PR 自动指派提出者](#新建的-issue--pr-自动指派提出者) · [交叉 review 关卡（可选，默认关闭）](#交叉-review-关卡可选默认关闭) · [托管标签：`autopilot`](#托管标签autopilot) · [外部需求机器人（可选，默认关闭）](#外部需求机器人可选默认关闭) · [往返记录：agent 之间的来回写进同一条评论（`ENABLE_ROUND_LOG`）](#往返记录agent-之间的来回写进同一条评论enable_round_log) · [评论用量 footer](#评论用量-footer) · [Codex token 折算参考价值](#codex-token-折算参考价值) · [缺价自动补价](#缺价自动补价) · [agent 撞到用量上限：停派这个 agent，被打断的条目转人工](#agent-撞到用量上限停派这个-agent被打断的条目转人工) · [重测试排队（可选，默认关闭）](#重测试排队可选默认关闭) · [base 分支测试工作流失败自动报告（默认关闭）](#base-分支测试工作流失败自动报告默认关闭) · [GitHub 令牌脱敏](#github-令牌脱敏) · [合并后的对话复盘](#合并后的对话复盘) · [按需 preview（socket 激活）](#按需-previewsocket-激活) · [评论配图的公网入口：只放行图片和视频](#评论配图的公网入口只放行图片和视频) · [Prompt 模板](#prompt-模板) · [Cleanup hook（`CLEANUP_HOOK`）](#cleanup-hookcleanup_hook)
+- **功能，每项一节**：[并发满时的取工顺序](#并发满时的取工顺序) · [按模型派工的标签](#按模型派工的标签) · [等前置：`pending/blocked`](#等前置pendingblocked) · [暂缓：`pending/later`](#暂缓pendinglater) · [自动把 issue / PR 加进 GitHub Project（可选，默认关闭）](#自动把-issue--pr-加进-github-project可选默认关闭) · [新建的 issue / PR 自动指派提出者](#新建的-issue--pr-自动指派提出者) · [交叉 review 关卡（可选，默认关闭）](#交叉-review-关卡可选默认关闭) · [托管标签：`autopilot`](#托管标签autopilot) · [外部需求机器人（可选，默认关闭）](#外部需求机器人可选默认关闭) · [往返记录：agent 之间的来回写进同一条评论（`ENABLE_ROUND_LOG`）](#往返记录agent-之间的来回写进同一条评论enable_round_log) · [评论用量 footer](#评论用量-footer) · [Codex token 折算参考价值](#codex-token-折算参考价值) · [缺价自动补价](#缺价自动补价) · [agent 撞到用量上限：停派这个 agent，被打断的条目转人工](#agent-撞到用量上限停派这个-agent被打断的条目转人工) · [重测试排队（可选，默认关闭）](#重测试排队可选默认关闭) · [base 分支测试工作流失败自动报告（默认关闭）](#base-分支测试工作流失败自动报告默认关闭) · [定期跑项目自己的检查命令（默认关闭）](#定期跑项目自己的检查命令默认关闭) · [GitHub 令牌脱敏](#github-令牌脱敏) · [合并后的对话复盘](#合并后的对话复盘) · [按需 preview（socket 激活）](#按需-previewsocket-激活) · [评论配图的公网入口：只放行图片和视频](#评论配图的公网入口只放行图片和视频) · [Prompt 模板](#prompt-模板) · [Cleanup hook（`CLEANUP_HOOK`）](#cleanup-hookcleanup_hook)
 - **运行 daemon**：[文件结构](#文件结构) · [按 OS 选调度器](#按-os-选调度器) · [多 project 共存](#多-project-共存) · [用脚本安装、查状态、断开](#用脚本安装查状态断开) · [用脚本读 / 改一个项目的常用配置](#用脚本读--改一个项目的常用配置) · [给流程标签改名](#给流程标签改名) · [远程入口：让另一台电脑上的客户端看这台机器的 daemon](#远程入口让另一台电脑上的客户端看这台机器的-daemon) · [升级、迁移、回退与开发模式](#升级迁移回退与开发模式) · [改名前的安装](#改名前的安装) · [手动 cron 兜底](#手动-cron-兜底) · [升级到 webhook（即时触发）](#升级到-webhook即时触发) · [自定义 worker（不是 Claude Code）](#自定义-worker不是-claude-code) · [发版节奏](#发版节奏)
 - **出问题时**：[故障排查](#故障排查)
 
@@ -156,6 +156,8 @@ AUTO_ADD_PROJECTS=""             # 把本仓库 issue / PR 加进这些 Project�
 AUTO_ASSIGN_REQUESTER=true       # 新建的 issue / PR 自动指派提出者
 AUTO_ASSIGN_PENDING_HUMAN=true   # 条目等人时，把要处理的人加进 assignee
 CI_FAILURE_REPORT_WORKFLOWS=""   # base 分支测试工作流失败自动报告（"tests.yml"）；留空 = 关闭
+PROJECT_PATROL_CMD=""            # 每隔一段时间在本机跑一次项目自己的检查命令；留空 = 关闭
+PROJECT_PATROL_INTERVAL_SECS=600 # 两次开始之间至少隔多少秒
 # WRITE_GH_TOKEN=""              # 所有**写**用的 token；留空 = 复用 GH_TOKEN
 ```
 
@@ -2341,6 +2343,71 @@ CODING_AGENT_CONFIG="$CONF" bash "$SKILL/scripts/ci-failure-report.sh" --restart
 
 </details>
 
+## 定期跑项目自己的检查命令（**默认关闭**）
+
+有的检查不能依赖 GitHub Actions，例如「合并的改动到底上线没有」：Actions 到了花费上限时，写在部署任务里的告警也发不出来。
+填上 `PROJECT_PATROL_CMD`，daemon 就每隔一段时间在本机跑一次这条命令，发现问题由命令自己开 issue；留空就关闭。
+
+```bash
+PROJECT_PATROL_CMD="node scripts/check-deployed.mjs"   # 一行命令，在 PROJECT_ROOT 里用 bash -c 跑；留空 = 关闭
+PROJECT_PATROL_INTERVAL_SECS=600                       # 两次开始之间至少隔多少秒
+```
+
+⚠️ 命令拿到的是 worker 用的 GitHub 令牌（能写仓库），并以 daemon 的系统账号运行：只填信得过的命令。
+
+<details><summary>什么时候跑、什么时候会晚</summary>
+
+- 命令在后台跑，轮询不等它：检查再慢也不耽误派工。
+- 轮询空闲退避时照样按自己的间隔跑，也不会打断退避。
+- 间隔只认 1 到 999999999 的整数，其余值按 600 秒算，并在要跑时往 `poll.log` 记一行。
+- 同一项目同一时刻只跑一份：到了间隔而上一份还没跑完，这次不起，等下一个间隔。
+- 最长跑 300 秒，满了连同子进程一起结束：先请它退出，5 秒后还在就强制结束。命令正常退出后留下的子进程也会被结束；用
+  `setsid` 之类另开会话的进程停不到。
+- 上一轮轮询还没结束、或流程标签改名没收尾时，顺延到下一个能进行的轮次。机器关机或轮询停了，检查也不跑。
+- 依赖 `python3`（只用标准库）。
+
+</details>
+
+<details><summary>退出码、日志和输出</summary>
+
+| 退出码 | 意思 | `poll.log` |
+|---|---|---|
+| 0 | 正常 | 不写（`LOG_LEVEL=debug` 时写一行） |
+| 1 | 查出问题，命令自己负责开 issue | `项目检查：查出问题（退出码 1）…` |
+| 其他、被信号结束 | 没跑完 | `项目检查：没跑完（退出码 N）…` |
+| 超时 | 没跑完 | `项目检查：超过 300 秒没跑完，已结束…` |
+
+daemon 不解析输出，也不替项目开 issue。最近一次的输出（标准输出和错误输出合在一起，末尾 64 KB）在
+`$STATE_DIR/project-patrol.log`，里面的 GitHub 令牌已替换。同一个问题一直在时，每次都会再报一次退出码 1，
+所以命令开 issue 之前要自己先查有没有开过。
+
+</details>
+
+<details><summary>命令看得到什么</summary>
+
+- 当前目录是 `PROJECT_ROOT`，跑的是本机那份 checkout 里的脚本；它落后于 GitHub 时，跑的就是旧脚本。
+- 环境变量是一份新的，只有：`GH_TOKEN`（交给 worker 的那一把）、`PATH`（和 worker 一样）、`HOME`、`USER`、`LOGNAME`、`SHELL`、
+  `LANG`、`LC_*`、`TZ`、`TMPDIR`、`XDG_RUNTIME_DIR`、`GH_CONFIG_DIR` 和代理设置。别的机密不经环境变量传入。
+- 这不是隔离：命令仍读得到这个系统账号能读的文件。
+
+</details>
+
+<details><summary>不等间隔，马上跑一次</summary>
+
+删掉记着上次开始时间的文件，下一轮轮询（一般一分钟内）就会跑。把 `/path/to/project` 换成项目根目录（`cavil-loop.config` 所在的目录）：
+
+<!-- project-patrol-now:begin -->
+```bash
+cd /path/to/project
+( . ./cavil-loop.config && rm -f "$STATE_DIR/project-patrol.stamp" )
+```
+<!-- project-patrol-now:end -->
+
+跑完后看 `$STATE_DIR/project-patrol.log` 的时间和内容，非 0 的结果看 `poll.log` 里「项目检查」开头的行。文件时间没变、
+`poll.log` 也没有新行，说明还没轮到；写着「上一份还没跑完」就等它结束。
+
+</details>
+
 ## GitHub 令牌脱敏
 
 worker 的环境里有 GitHub 令牌，agent 运行时可能把它原样打印出来（执行 `env`、调试 `gh`、报错带出请求头）。daemon 把会留下这类输出的文件里的 GitHub 令牌替换掉，匹配规则只有一份（`scripts/redact_tokens.py`）。daemon 自己的日志始终处理；另外两处各有开关（见下表）。
@@ -3191,6 +3258,7 @@ your-project/
 ├── usage-limit.json                    # 开了 ENABLE_USAGE_LIMIT_PAUSE 才有：各条目派工开始时刻 + 做到一半的转人工
 ├── poll.log                            # 滚动日志
 ├── runlog/                             # 运行记录：每轮轮询一条 + 快照
+├── project-patrol.log                  # 设了 PROJECT_PATROL_CMD 才有：最近一次检查的输出末尾；同名的 .stamp / .lock 是上次开始时间和锁
 ├── poll.lock                           # flock
 └── sessions/                           # 每个 worker tmux session 的 pane 日志
     └── <project>-issue<N>.log
