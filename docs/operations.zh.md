@@ -797,6 +797,12 @@ actor 与 `gh api user` 的账号，不需要揣摩评论文字的意图。轮�
   复审模板里本来就写明「判不通过」的条目（硬规则、拍板问题里出现代码名字、用「你」「我」指代参与方、交人评论的
   版式各项、冲突、方案审查各点）一律是「必须改」，不会被定成建议；worker 这一轮写的评论、方案和 PR 正文总在
   审查范围内，所以这些在第 ③ 步打回，走不到第 ④ 步。
+- **测试跑多少**——快测试（单元测试、类型检查、代码规范检查、单个非浏览器测试文件）复审照常亲手跑。慢测试
+  （`HEAVY_TEST_COMMANDS` 里的命令、浏览器端到端、云端预览验收、整套测试，满足一条就算）先核对已有结果：本轮提交
+  的 CI 确实跑过并通过，或 worker 的记录写全了命令、提交、退出码、通过 / 失败数 → 不重跑；结果在较早的提交上 →
+  之后的改动没碰到它覆盖的内容，或碰到的部分已在本轮提交上补跑通过，才算数，否则只跑受影响的部分；没有完整记录 →
+  按项目默认范围补跑。有具体疑点时抽跑 1–3 条。代价是慢测试可能只有 worker 跑过一遍；要复审一定亲手跑某一套，
+  写进项目的 `REVIEW.md`。worker 这边照项目默认的测试范围跑，不为求稳改跑全量。
 - 轮次标记格式不变（周报按它认复审评论）；下一行是隐藏的基线标记，下一轮据此算修复范围（只认结论评论的
   第一、二行，别处引用的旧标记不算）：
   `<!-- review-baseline: code head=<sha> base=<分支> -->` 或
@@ -890,8 +896,8 @@ PR：  pending/review ──通过 + 测试记录──> pending/merge ──dae
   不是触发标签：daemon 从不摘它，看板上一直看得见。
 - **方案**：照常写、照常发到 issue，选择题按默认项，一律送复审（不管 `REVIEW_DESIGN_PROPOSALS`）。方案复审通过后 issue
   翻回 `pending/agent`，worker 直接开干。
-- **代码**：复审通过时 PR 翻 `LABEL_PENDING_MERGE`（`pending/merge`）而不是 `pending/human`，并在结论评论里留一行测试重跑的
-  机器记录：`<!-- autopilot-review-pass head=<sha> passed=<n> failed=<n> -->`。
+- **代码**：复审通过时 PR 翻 `LABEL_PENDING_MERGE`（`pending/merge`）而不是 `pending/human`，并在结论评论里留一行复审自己跑的测试的
+  机器记录（采信的慢测试结果不计入）：`<!-- autopilot-review-pass head=<sha> passed=<n> failed=<n> -->`。
 - **交回 worker** 按 PR 计次，上限沿用 `REVIEW_MAX_ROUNDS`。
 - **叫停**：摘掉 issue 或 PR 上的托管标签，或在 issue / PR 上打 `pending/human`。检查之后、合并之前的叫停由合并前的重读拦住。
 
@@ -1057,7 +1063,7 @@ PR：  pending/review ──通过 + 测试记录──> pending/merge ──dae
 <details><summary>外部需求机器人提的需求</summary>
 
 授权照同一套，看谁打的托管标签，不看需求是谁提的。提需求方的确认一步不省：方案复审通过后照常叫醒机器人、等提需求方确认；
-要先汇报的项目，提需求方认可 PR 最新提交后交复审，复审核对认可的提交、重跑测试再翻 `pending/merge`。两个功能都开时派工
+要先汇报的项目，提需求方认可 PR 最新提交后交复审，复审核对认可的提交、跑测试再翻 `pending/merge`。两个功能都开时派工
 提示词多一段「外部需求机器人提的需求 + 托管」写清这些，见[对接外部需求机器人 → 托管标签](requester-bot.zh.md#托管标签)。
 等待标签被提前摘掉、之后没人打派工标签的条目，只挂托管标签也不自动开工、不被接手（[等待期间 daemon 怎么做](requester-bot.zh.md#等待期间-daemon-怎么做)）。
 
@@ -2160,7 +2166,7 @@ HEAVY_TEST_COMMANDS="bash tests/run.sh"
 
 <details><summary>对 worker 有什么变化、怎么关</summary>
 
-下一次派工起，worker 的提示词多一段，要求这些命令写成 `bash <skill>/scripts/heavy-test.sh -- bash tests/run.sh` 来跑；只跑一个测试文件不用排队。已经在跑的 worker 不受影响（它们的提示词是启动时定的）。关掉就把 `HEAVY_TEST_COMMANDS` 留空（或删掉这一行）。
+下一次派工起，worker 的提示词多一段，要求这些命令写成 `bash <skill>/scripts/heavy-test.sh -- bash tests/run.sh` 来跑；只跑一个测试文件不用排队。列出来只表示要跑时得排队，不表示每轮都要跑。已经在跑的 worker 不受影响（它们的提示词是启动时定的）。关掉就把 `HEAVY_TEST_COMMANDS` 留空（或删掉这一行）。
 
 </details>
 

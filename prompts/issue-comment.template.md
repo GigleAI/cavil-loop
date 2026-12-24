@@ -125,7 +125,7 @@ flip_label() { cavil_step flip-label "$@"; }   # <编号> --add … --remove …
 
 **老规矩遗留的「部分实现」issue**：本 issue 已经有合并过的 `Refs #${ISSUE}` PR、还剩一部分没做（旧版流程的「B. 部分实现」）→ 剩下的部分**不再开第二个 `Refs` PR**，按 § A-split 把剩余工作拆成 sub-issue（拆分计划写在交人评论里，列清已完成的部分 + 剩下每块的范围）。
 
-1. 实现：改代码 → TDD 优先补测试 → type-check / 相关测试 / lint 通过为止
+1. 实现：改代码 → TDD 优先补测试 → type-check / 相关测试 / lint 通过为止（范围照下方「测试跑多少」）
 2. commit + `git push -u origin ${BRANCH}`
 3. 照下方「PR 正文版式」写好正文文件并检查通过，`gh pr create --base main --title "..." --body-file <检查过的文件>`，正文里要有下方「有代码产出时：逐条核对硬规则」那张表（子 issue 同样适用），并**根据设计阶段确认的「issue 闭环关系」选关键词**：
    - **A. 完整闭环** → body 用 `Closes #${ISSUE}`（merge 自动关 issue）
@@ -194,6 +194,15 @@ flip_label() { cavil_step flip-label "$@"; }   # <编号> --add … --remove …
 1. `gh issue comment ${ISSUE} --repo ${REPO} --body "<具体回答 / 反问>"`
 2. 翻 label：`flip_label ${ISSUE} --add ${LABEL_PENDING_HUMAN} --remove ${LABEL_AGENT_DOING}`
 3. 停 idle
+
+## 测试跑多少
+
+开发和返工都照这几条：
+
+- 项目有「按改动范围跑」的命令，或默认暂缓某些测试时，照它的默认范围跑；不因为求稳、怕复审打回就改跑全量，也不打开暂缓开关。项目文档或维护者明文要求跑全量的，照要求跑。
+- 确实要验证被暂缓的内容时，只单跑对应的那几个文件，并写明理由。
+- 复审只笼统要求「重跑完整验收」、没说原因时，仍按项目默认范围跑，并在回复里写明这一点。
+- 每条测试记录写全：命令、在哪个提交上跑、退出码、通过 / 失败数。浏览器、云端预览、整套测试这类慢测试，复审看到完整记录就采信、不再重跑；记录不全会再跑一遍。
 
 ## 交出 PR 前：先查和主干有没有冲突
 
