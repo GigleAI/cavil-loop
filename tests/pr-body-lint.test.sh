@@ -162,6 +162,30 @@ lead_case html $'有效<br>保留。\n\n'
 lead_case fence "$CONCL"$'\n\n```\n没关上\n\n'
 lead_case open-comment "$CONCL"$' <!-- 没关上\n\n'
 lead_case after '' "$CONCL"$'\n'
+# 页面上显示出来都是「⚠️ 只统计了工作日」的写法（PR #916 复审第 1 轮：加粗后检查认不出）。每种都查三样：
+# 只有它 = 缺结论；它在结论前 = 缺结论；结论在前 = 合格
+warn_kinds=(bold italic bold-inner entity-hex entity-dec entity-name-space link code emoji-code zero-width full-space no-selector)
+warn_text() {
+    case "$1" in
+        bold) printf '**⚠️ 只统计了工作日。**' ;; italic) printf '_⚠️ 只统计了工作日。_' ;; bold-inner) printf '**⚠️** 只统计了工作日。' ;;
+        entity-hex) printf '&#x26A0;️ 只统计了工作日。' ;; entity-dec) printf '&#9888; 只统计了工作日。' ;;
+        entity-name-space) printf '&nbsp;⚠️ 只统计了工作日。' ;; link) printf '[⚠️ 只统计了工作日](https://example.com/a)。' ;;
+        code) printf '`⚠️` 只统计了工作日。' ;; emoji-code) printf ':warning: 只统计了工作日。' ;;
+        zero-width) printf '\xe2\x80\x8b⚠️ 只统计了工作日。' ;; full-space) printf '\xe3\x80\x80⚠️ 只统计了工作日。' ;;
+        no-selector) printf '\xe2\x9a\xa0 只统计了工作日。' ;;
+    esac
+}
+for k in "${warn_kinds[@]}"; do
+    lead_case "warn-only-$k" "$(warn_text "$k")"$'\n\n'
+    lead_case "warn-first-$k" "$(warn_text "$k")"$'\n\n'"$CONCL"$'\n\n'
+    lead_case "warn-after-$k" "$CONCL"$'\n\n'"$(warn_text "$k")"$'\n\n'
+done
+lead_case nbsp $'&nbsp;\n\n'                                  # 页面上只有空白
+lead_case zwsp $'&#8203;\n\n'
+lead_case nbsp-warn $'&nbsp;\n\n**⚠️ 只统计了工作日。**\n\n'"$CONCL"$'\n\n'
+lead_case nbsp-concl $'&nbsp;\n\n'"$CONCL"$'\n\n'
+lead_case bold-concl $'**有效，保留。** 查库降到 1 次。\n\n'        # 结论自己加粗、结论中间提到 ⚠️ 都不算注意事项在前
+lead_case mid-warn $'日志里的 ⚠️ 少了一半。\n\n'
 # 中间带 -- 的注释（解析器的注释写法不收）照浏览器到第一个 --> 为止
 { printf '注释里有两个连字符。\n\n'; fold 验证 '<!-- a -- <details> -->
 
@@ -192,7 +216,12 @@ expect=(
     "lead-heading|bad autopilot-conclusion 5+bad autopilot-summary 5|1" "lead-html|bad autopilot-conclusion 5+bad autopilot-summary 5|1"
     "lead-fence|bad autopilot-conclusion 5+bad autopilot-summary 5|1"
     "lead-open-comment|bad autopilot-conclusion 5+bad autopilot-summary 5|1" "lead-after|bad autopilot-conclusion 5+bad autopilot-summary 5|1"
+    "lead-nbsp|bad autopilot-conclusion 5|1" "lead-zwsp|bad autopilot-conclusion 5|1" "lead-nbsp-warn|bad autopilot-conclusion 5|1"
+    "lead-nbsp-concl|ok|0" "lead-bold-concl|ok|0" "lead-mid-warn|ok|0"
 )
+for k in "${warn_kinds[@]}"; do
+    expect+=("lead-warn-only-$k|bad autopilot-conclusion 5|1" "lead-warn-first-$k|bad autopilot-conclusion 5|1" "lead-warn-after-$k|ok|0")
+done
 : > "$TMP/gh-calls"
 for e in "${expect[@]}"; do
     IFS='|' read -r name want code <<< "$e"; want=${want//+/$'\n'}

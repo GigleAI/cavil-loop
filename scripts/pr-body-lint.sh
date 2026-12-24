@@ -9,8 +9,8 @@
 #                      不是这一段第一行的那句（同一份规则：_concurrent_work_defs.sh 的 cw_first_sentence）
 #   link-folded        关联行（Closes / Fixes / Resolves / Refs / Part of #N）在折叠块里
 #   autopilot-summary  有托管总结段标记，但标记不成对、次序反了、不在折叠区外，或两个标记之间不是恰好三个折叠块
-#   autopilot-conclusion  总结段的第一个折叠块之前没有合格的结论（GitHub#915）：要求只有普通段落、第一段不以 ⚠️ 开头
-#                      （那是注意事项）；带 HTML、代码块围栏、标题时 daemon 不会把它提到前面，同样算没有。
+#   autopilot-conclusion  总结段的第一个折叠块之前没有合格的结论（GitHub#915）：要求只有普通段落、页面上看得见的
+#                      第一段不以 ⚠️ 开头（那是注意事项；加粗、字符实体写的也算）；带 HTML、代码块围栏、标题时 daemon 不会把它提到前面，同样算没有。
 #                      报这个码时 stderr 另说一句怎么写：升级时手里还是旧说明的 worker 不认识它。
 #                      该写注意事项却没写、结论是空话，程序看不出来，由复审核对
 # 「章节都在折叠块里、折叠块成对」不查（维护者在 PR #650 选了 B：只查与 daemon 规则对得上的项，章节折叠靠
@@ -80,7 +80,7 @@ vendor="$here/../tests/lib/vendor"
 body_summary=$(jq -Rsr "$CONCURRENT_WORK_JQ_DEFS"' cw_first_sentence' < "$f") || { echo "读不了正文文件" >&2; exit 2; }
 
 PR_BODY_SUMMARY="$body_summary" PR_BODY_DEFS="$CONCURRENT_WORK_JQ_DEFS" PR_BODY_VENDOR="$vendor" PR_BODY_SUMMARY_LIB="$here/_autopilot_summary.sh" PR_BODY_MARK_BEGIN="$AUTOPILOT_SUMMARY_BEGIN" PR_BODY_MARK_END="$AUTOPILOT_SUMMARY_END" python3 -B - "$f" <<'PYEOF'
-import os, re, subprocess, sys
+import os, re, subprocess, sys, unicodedata
 
 # 只读：发布目录里的解析器不留字节码缓存（__pycache__），不靠调用方的环境
 sys.dont_write_bytecode = True
@@ -310,9 +310,19 @@ if mark_b or mark_e:
             return r.stdout
         lead = MarkdownIt("commonmark").enable("table").parse(cut("lead"))
         inl = [t for t in lead if t.type == "inline"]
-        if (not inl or any(t.type not in ("paragraph_open", "inline", "paragraph_close") for t in lead)
+        # 按页面上看得见的字判，不看源码（加粗、链接、字符实体写的 ⚠ 都算 ⚠）：每段去掉开头的空白和看不见的字符，
+        # 整段看不见的跳过；GitHub 把 :warning: 显示成 ⚠️（行内代码里的不算）
+        shown = []
+        for t in inl:
+            s = "".join(c.content.replace(":warning:", "\u26a0") if c.type == "text" else
+                        c.content if c.type == "code_inline" else
+                        " " if c.type in ("softbreak", "hardbreak") else "" for c in t.children or [])
+            k = next((i for i, ch in enumerate(s) if unicodedata.category(ch)[0] not in "ZCM"), None)
+            if k is not None:
+                shown.append(s[k:])
+        if (not shown or any(t.type not in ("paragraph_open", "inline", "paragraph_close") for t in lead)
                 or any(c.type == "image" for t in inl for c in t.children or [])
-                or inl[0].content.lstrip().startswith("\u26a0")):
+                or shown[0].startswith("\u26a0")):
             bad.append(("autopilot-conclusion", mark_b[0]))
             print("总结段缺结论：在开始标记之后、第一个折叠块之前写一到三句结论（只用普通文字），"
                   "有注意事项接着写，每条单独一段、以 ⚠️ 开头", file=sys.stderr)
