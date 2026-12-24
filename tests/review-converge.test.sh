@@ -271,6 +271,35 @@ for s in '没输出、退出码不是 0、第一行不是上面两种' '全量�
     has "$TMP/out-present/review.md" "$s" && ok "收敛段有「$s」" || bad "收敛段缺「$s」"
 done
 
+# ════════ 【3b】只为解冲突的复核轮：测试范围各处一致（GitHub#920）════════
+# 主干放本仓库真实的 REVIEW.md，看复审实际收到的成品：审查标准、收敛规则、托管规则三处用同一句范围；
+# 平常轮次的快速检查要求还在（不是整条删掉了事）
+echo "── 【3b】只为解冲突的复核轮：测试范围各处一致 ──"
+P=$(make_project realmd none)
+cp "$REPO_DIR/REVIEW.md" "$P/seed/REVIEW.md"
+(cd "$P/seed" && git add REVIEW.md && git commit -qm review && git push -q origin HEAD:main) >/dev/null 2>&1
+dispatch_all "$P" "$TMP/out-realmd"
+CONFLICT_SCOPE='只跑手工解过冲突的文件、以及为跟上主干另外改动的地方对应的测试'
+section_of() { awk -v h="$2" 'index($0, h)==1{on=1; print; next} on && /^# /{exit} on{print}' "$1"; }
+f="$TMP/out-realmd/review-autopilot.md"
+# REVIEW.md 自己也以一级标题开头，所以这一段从它的「测试证据」小节取
+for h in '## 测试证据（本项目的测试约定）' "$CONVERGE_HEAD" '# 托管规则（本条是托管条目）'; do
+    n=$(section_of "$f" "$h" | grep -cF -- "$CONFLICT_SCOPE")
+    check "托管复审「$h」写明解冲突轮的测试范围" "$n" 1
+done
+f="$TMP/out-realmd/review.md"
+check "普通复审：审查标准和收敛规则两处写明，没有托管那一处" "$(grep -cF -- "$CONFLICT_SCOPE" "$f")" 2
+for f in review review-autopilot; do
+    if has "$TMP/out-realmd/$f.md" '复审在本机只跑快速检查（`bash tests/run.sh --quick`）和这次改动涉及的测试文件' \
+       && has "$TMP/out-realmd/$f.md" '首次审查、全量轮、同时改了别的代码的轮次照上面跑' \
+       && has "$TMP/out-realmd/$f.md" '全量轮、以及同时改了别的代码的复核轮，测试照平常的规则跑'; then
+        ok "$f：首次审查、全量轮、夹带别的改动时仍照平常的规则（含快速检查）"
+    else bad "$f：平常轮次的测试要求丢了"; fi
+done
+for w in issue-comment pr-comment; do
+    has "$TMP/out-realmd/$w.md" "**$CONFLICT_SCOPE**" && ok "$w：worker 用同一句范围" || bad "$w：worker 的范围和复审不是同一句"
+done
+
 # ════════ 【4】问题编号不带井号（GitHub#646）════════
 # 复审问题编号写「问题 N」；worker 两个返工入口同一句回应规则；全部入口的交人评论写法都有「只有真的 issue / PR
 # 才写 #编号」，各处逐字一致；示例按 GitHub 自动链接的规则只认出真的 issue 号，换回旧写法会多认出一个

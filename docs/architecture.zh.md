@@ -133,7 +133,7 @@ PR 和目标分支有冲突时绝不交出去：worker 每次交出前都先试�
 
 <details><summary>细节：worker 交出 PR 前的冲突检查</summary>
 
-worker 每次要把 PR 翻成 `pending/review` / `pending/human`——首次开 PR、返工、哪怕只是纯讨论轮（人只是提问的那一轮除外，见下文）——都先拿 PR 在 GitHub 上的最新提交和 PR 的目标分支试合并（`git merge-tree`，不动工作区、不产生提交）。有冲突就把主干合进来（不 rebase、不强推），解掉、重跑相关测试、推上去再交；解不了就放弃这次合并，列出冲突文件交 `pending/human`。只是落后主干、没有冲突时不合。复审下结论前跑同一段检查，因为它不推代码，有冲突就判不通过退回 worker。PR 已经停在 `pending/human` 之后主干再动导致的新冲突，由 daemon 发现——见下一块。
+worker 每次要把 PR 翻成 `pending/review` / `pending/human`——首次开 PR、返工、哪怕只是纯讨论轮（人只是提问的那一轮除外，见下文）——都先拿 PR 在 GitHub 上的最新提交和 PR 的目标分支试合并（`git merge-tree`，不动工作区、不产生提交）。有冲突就把主干合进来（不 rebase、不强推），解掉，只跑手工解过冲突的文件、以及为跟上主干另外改动的地方对应的测试（之前跑过的不再重跑，其余由推送后的自动检查覆盖），推上去再交；解不了就放弃这次合并，列出冲突文件交 `pending/human`。只是落后主干、没有冲突时不合。复审下结论前跑同一段检查，因为它不推代码，有冲突就判不通过退回 worker。PR 已经停在 `pending/human` 之后主干再动导致的新冲突，由 daemon 发现——见下一块。
 
 </details>
 

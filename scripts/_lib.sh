@@ -5873,7 +5873,7 @@ pending_human_conflict_tick() {
             # 派工标签只用刚核对过的那次现读（分支名 + 正文）定，不再读 GitHub
             ret_label=$(pr_conflict_return_label "$(pr_to_issue_num "$num" "$PRC_HEAD_REF" "$PRC_BODY")" "$state_file")
             host="$(hostname -s 2>/dev/null || hostname)"
-            body="$(printf '⚠️ **与 `%s` 有冲突，交回 worker 去解决**\n\n这个 PR 在等人审（`%s`）期间，`%s` 进了新提交，GitHub 显示它现在与 `%s` 冲突、不能直接合并。它最近 %s 天内有更新，所以 daemon 接着把标签从 `%s` 换成 `%s`：worker 会把 `%s` 合进本分支、解决冲突、跑测试并推送，完成后照常交回。标签没换成（例如这期间有人改了它的标签）就不交回。\n\n不想让 worker 动它：在下一轮派工（约 1 分钟）之前把 `%s` 换回 `%s`。\n\n**给 worker**：把 `%s` 合进本分支并解决冲突（按指令里「交出 PR 前：先查和主干有没有冲突」那一节处理），本轮不做别的改动。\n\n<sub>cavil-loop daemon @ %s 自动留言</sub>\n%s' \
+            body="$(printf '⚠️ **与 `%s` 有冲突，交回 worker 去解决**\n\n这个 PR 在等人审（`%s`）期间，`%s` 进了新提交，GitHub 显示它现在与 `%s` 冲突、不能直接合并。它最近 %s 天内有更新，所以 daemon 接着把标签从 `%s` 换成 `%s`：worker 会把 `%s` 合进本分支、解决冲突、跑冲突文件相关的测试并推送，完成后照常交回。标签没换成（例如这期间有人改了它的标签）就不交回。\n\n不想让 worker 动它：在下一轮派工（约 1 分钟）之前把 `%s` 换回 `%s`。\n\n**给 worker**：把 `%s` 合进本分支并解决冲突（按指令里「交出 PR 前：先查和主干有没有冲突」那一节处理），本轮不做别的改动。\n\n<sub>cavil-loop daemon @ %s 自动留言</sub>\n%s' \
                 "$base" "$LABEL_PENDING_HUMAN" "$base" "$base" "$days" "$LABEL_PENDING_HUMAN" "$ret_label" "$base" \
                 "$ret_label" "$LABEL_PENDING_HUMAN" "$base" "$host" "$marker_this")"
             # 先记下「已决定交回、标签待换」再发评论：记不下来就不发——发了评论却没有本机记录，
