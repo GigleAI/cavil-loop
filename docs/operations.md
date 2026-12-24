@@ -1101,11 +1101,21 @@ autopilot the wrap-up becomes a sub-issue too).
 <details><summary>After the merge: the issue is closed and keeps <code>pending/human</code> as a reminder</summary>
 
 An autopilot PR body says `Closes #N`, so merging into the default branch makes GitHub close the issue, and items waiting
-on it (`pending/blocked`) start right away. After merging, the daemon comments on the issue — one visible line of
-conclusion plus what the human needs to do; background / chosen approach / ruled-out approaches and why copied verbatim
-from the summary section the worker wrote in the PR body (`<!-- autopilot-summary:begin -->` to
-`<!-- autopilot-summary:end -->`), the merge evidence folded at the end — then adds `Done` and `pending/human` to the
-closed issue and removes `pending/PR` and other flow labels.
+on it (`pending/blocked`) start right away. After merging, the daemon comments on the issue, then adds `Done` and
+`pending/human` to the closed issue and removes `pending/PR` and other flow labels.
+
+From top to bottom the comment has:
+
+1. **The conclusion**: one to three sentences — what was found, or what people can now see change.
+2. **Caveats**: limits and risks that still hold after the merge, each starting with ⚠️; absent when there are none.
+3. **What the human needs to do**, followed by the table of follow-ups when there are any.
+4. Background / chosen approach / ruled-out approaches and why, folded; the merge evidence, folded, comes last.
+
+Items 1, 2 and 4 are copied from the summary section the worker wrote in the PR body
+(`<!-- autopilot-summary:begin -->` to `<!-- autopilot-summary:end -->`; the conclusion and caveats go before the first
+fold); the daemon writes the merge evidence. A PR body without a conclusion is merged as usual, and the comment then
+starts with what the human needs to do. A conclusion containing HTML, a code block or a heading is not moved to the
+top; it stays after what the human needs to do and the follow-ups.
 
 - **When satisfied**, the human **only removes `pending/human`** (`Done` stays; a reminder added after the close and
   then removed is recognised from the event history and not added back).

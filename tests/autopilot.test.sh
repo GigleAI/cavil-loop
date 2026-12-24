@@ -1854,6 +1854,8 @@ prompts_check() {
         chk "$name：Done 占位换掉了" "$(printf '%s' "$n" | grep -c '打 `Done` 并挂 `pending/human`')" 1
         chk "$name：没有复审那份" "$(printf '%s' "$n" | grep -c 'autopilot-review-pass')" 0
         chk "$name：没有没换掉的占位" "$(printf '%s' "$n" | grep -c '@@')" 0
+        chk "$name：总结段要先写结论和注意事项，各带好坏例子（GitHub#915）" \
+            "$(printf '%s' "$n" | grep -c '好：「有效，保留。.*坏：「报告已合并。」')/$(printf '%s' "$n" | grep -c '好：「⚠️ 只统计了工作日.*坏：「⚠️ 请留意相关影响。」')" "1/1"
     done
     # shellcheck disable=SC2086
     n=$(compose "$root" review $on)
@@ -1866,6 +1868,8 @@ prompts_check() {
         "$(compose "$root" issue-comment $on DISPATCH_AUTOPILOT_WHERE='PR #8' | grep -c '维护者在 PR #8 上亲手打了托管标签')" 1
     chk "review：拼入复审的托管规则（通过翻 pending/merge、留测试记录）" \
         "$(printf '%s' "$n" | grep -c 'flip_label <PR> --add pending/merge --remove pending/review doing/agent')/$(printf '%s' "$n" | grep -c 'autopilot-review-pass head=')" "1/1"
+    chk "review：核对结论答没答 issue 的问题、注意事项漏没漏（GitHub#915）" \
+        "$(printf '%s' "$n" | grep -c '再只读结论这几句——能不能直接得到答案')/$(printf '%s' "$n" | grep -c '有没有接在结论后面、以 ⚠️ 开头写明')" "1/1"
     chk "review：方案通过翻 pending/agent" "$(printf '%s' "$n" | grep -c 'flip_label <编号> --add pending/agent --remove pending/review doing/agent')" 1
     # 没绑 issue 的 PR（GitHub#142）：worker 拿只看 PR 的那一版，复审写授权在 PR 上
     local m pon="LABEL_PENDING_REVIEW=pending/review LABEL_AUTOPILOT=autopilot DISPATCH_AUTOPILOT=1 DISPATCH_AUTOPILOT_PR=8"
@@ -1918,6 +1922,8 @@ CONF
         bash "$root/scripts/dispatch-new-issue.sh" "$N") >/dev/null 2>&1
     chk "派工脚本写出的提示词带托管规则（标记一路传到 worker）" \
         "$(grep -c '^# 托管规则（本条是托管条目）' "$(prompt_file_of "$root" "$W/state" new "$N")" 2>/dev/null || echo 0)" 1
+    chk "  → 写出的提示词要求先写结论和注意事项（GitHub#915）" \
+        "$(grep -cE '^  \*\*(结论|注意事项)\*\*（' "$(prompt_file_of "$root" "$W/state" new "$N")" 2>/dev/null || echo 0)" 2
 }
 
 echo "=== 正式版 ==="

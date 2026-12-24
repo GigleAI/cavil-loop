@@ -45,8 +45,10 @@ SH
 chmod +x "$TMP/ghlog-bin/gh"
 
 fold() { printf '<details><summary>%s</summary>\n\n%s\n\n</details>\n' "$1" "$2"; }
+CONCL='有效，保留。查库从约 6,000 次降到 1 次，慢请求占比 <5%。'
+NOTES=$'⚠️ 只统计了工作日。\n\n⚠️ 周末的量还没看过。'
 summary3() {
-    printf '<!-- autopilot-summary:begin -->\n'
+    printf '<!-- autopilot-summary:begin -->\n%s\n\n' "$CONCL"
     fold 背景 "原来的情况。"
     fold 采用的方案 "最后的做法。"
     [ "${1:-3}" = 2 ] || fold 排除的方案和原因 "没有考虑别的方案。"
@@ -92,12 +94,12 @@ Closes #9
 
 <div data-x='"'"'</details>'"'"'>块</div>'; summary3; } > "$S/attr-in.md"
 { printf '折叠标签自己的属性里有标签字样。\n\nCloses #1\n\n<details data-x="</details>"><summary>验证</summary>\n\n## 里面的标题\n\n</details>\n\n## 外面的标题\n'; } > "$S/attr-out.md"
-{ printf '托管总结段里有带属性的 HTML。\n\nCloses #1\n\n<!-- autopilot-summary:begin -->\n'
+{ printf '托管总结段里有带属性的 HTML。\n\nCloses #1\n\n<!-- autopilot-summary:begin -->\n结论。\n\n'
   for t in 改了什么 怎么验证 剩余风险; do printf '<details><summary>%s</summary>\n\n<span title="</details><details>">x</span>\n\n</details>\n\n' "$t"; done
   printf '<!-- autopilot-summary:end -->\n'; } > "$S/attr-summary.md"
 # PR #650 复审第 4 轮：行内原样文字元素跨三个 token（正文和托管总结段）；关联行紧贴折叠标签、同在一个 HTML 块里
 { printf '验证说明里有行内原样文字。\n\nCloses #1\n\n'; fold 验证 '示例 <textarea><details></textarea>。'; summary3; } > "$S/raw-inline.md"
-{ printf '托管总结段里有行内原样文字。\n\nCloses #1\n\n<!-- autopilot-summary:begin -->\n'
+{ printf '托管总结段里有行内原样文字。\n\nCloses #1\n\n<!-- autopilot-summary:begin -->\n结论。\n\n'
   for t in 背景 采用的方案 排除的方案和原因; do printf '<details><summary>%s</summary>\n\n示例 <textarea></details></textarea>。\n\n</details>\n' "$t"; done
   printf '<!-- autopilot-summary:end -->\n'; } > "$S/raw-summary.md"
 { printf '关联行紧贴折叠标签。\n\n<details><summary>验证</summary>\nCloses #644\n</details>\n'; } > "$S/link-block-in.md"
@@ -118,9 +120,9 @@ Closes #1'; } > "$S/link-after-code.md"
 # 总结段两个标记之间、折叠块外面的代码块 / 图片也算多出来的内容（块里的照常允许）
 { printf '多余结尾标签之后的折叠块里有关联行。\n\n</details>\n</details>\n\n<details><summary>验证</summary>\n\nCloses #644\n\n</details>\n'; } > "$S/extra-close-in.md"
 { printf '多余结尾标签之后的关联行在折叠外。\n\n</details>\n</details>\n\nCloses #644\n'; } > "$S/extra-close-out.md"
-summary_with() {   # $1 = 插在第一个折叠块前面的内容，$2 = 插在第一个折叠块里面的内容
-    printf '<!-- autopilot-summary:begin -->\n%s' "$1"
-    printf '<details><summary>背景</summary>\n\n原来的情况。\n%s\n</details>\n' "$2"
+summary_with() {   # $1 = 插在第一个折叠块后面（折叠块之间）的内容，$2 = 插在第一个折叠块里面的内容
+    printf '<!-- autopilot-summary:begin -->\n%s\n\n' "$CONCL"
+    printf '<details><summary>背景</summary>\n\n原来的情况。\n%s\n</details>\n\n%s' "$2" "$1"
     fold 采用的方案 "最后的做法。"; fold 排除的方案和原因 "没有考虑别的方案。"
     printf '<!-- autopilot-summary:end -->\n'
 }
@@ -140,6 +142,50 @@ for k in "${vis_kinds[@]}"; do
     { printf '总结段里的可见内容。\n\nCloses #1\n\n'; summary_with "$(vis_text "$k")"$'\n\n' ''; } > "$S/vis-out-$k.md"
     { printf '总结段里的可见内容。\n\nCloses #1\n\n'; summary_with '' $'\n'"$(vis_text "$k")"$'\n'; } > "$S/vis-in-$k.md"
 done
+# 总结段的开头：结论和注意事项（GitHub#915）
+lead_md() { printf '总结段的开头。\n\nCloses #1\n\n<!-- autopilot-summary:begin -->\n%s' "$2"; fold 背景 x; fold 采用的方案 x; fold 排除的方案和原因 x
+            printf '%s<!-- autopilot-summary:end -->\n' "${3:-}"; }
+lead_case() { lead_md "$@" > "$S/lead-$1.md"; }
+lead_case notes "$CONCL"$'\n\n'"$NOTES"$'\n\n'
+lead_case crlf "$CONCL"$'\n\n'; sed -i 's/$/\r/' "$S/lead-crlf.md"
+lead_case hash $'#12 说的问题没有了。\n'                       # 井号紧跟数字是条目编号，不是标题
+lead_case none ''
+lead_case blank $' \n\n'
+lead_case comment $'<!-- 待补 -->\n\n'
+lead_case only-notes "$NOTES"$'\n\n'
+lead_case notes-first "$NOTES"$'\n\n'"$CONCL"$'\n\n'
+lead_case list $'- 有效\n\n'
+lead_case table $'| 项 | 数 |\n|---|---|\n| 查库 | 1 |\n\n'
+lead_case image $'![图](https://example.com/a.png)\n\n'
+lead_case heading "## 结论"$'\n\n'"$CONCL"$'\n\n'
+lead_case html $'有效<br>保留。\n\n'
+lead_case fence "$CONCL"$'\n\n```\n没关上\n\n'
+lead_case open-comment "$CONCL"$' <!-- 没关上\n\n'
+lead_case after '' "$CONCL"$'\n'
+# 页面上显示出来都是「⚠️ 只统计了工作日」的写法（PR #916 复审第 1 轮：加粗后检查认不出）。每种都查三样：
+# 只有它 = 缺结论；它在结论前 = 缺结论；结论在前 = 合格
+warn_kinds=(bold italic bold-inner entity-hex entity-dec entity-name-space link code emoji-code zero-width full-space no-selector)
+warn_text() {
+    case "$1" in
+        bold) printf '**⚠️ 只统计了工作日。**' ;; italic) printf '_⚠️ 只统计了工作日。_' ;; bold-inner) printf '**⚠️** 只统计了工作日。' ;;
+        entity-hex) printf '&#x26A0;️ 只统计了工作日。' ;; entity-dec) printf '&#9888; 只统计了工作日。' ;;
+        entity-name-space) printf '&nbsp;⚠️ 只统计了工作日。' ;; link) printf '[⚠️ 只统计了工作日](https://example.com/a)。' ;;
+        code) printf '`⚠️` 只统计了工作日。' ;; emoji-code) printf ':warning: 只统计了工作日。' ;;
+        zero-width) printf '\xe2\x80\x8b⚠️ 只统计了工作日。' ;; full-space) printf '\xe3\x80\x80⚠️ 只统计了工作日。' ;;
+        no-selector) printf '\xe2\x9a\xa0 只统计了工作日。' ;;
+    esac
+}
+for k in "${warn_kinds[@]}"; do
+    lead_case "warn-only-$k" "$(warn_text "$k")"$'\n\n'
+    lead_case "warn-first-$k" "$(warn_text "$k")"$'\n\n'"$CONCL"$'\n\n'
+    lead_case "warn-after-$k" "$CONCL"$'\n\n'"$(warn_text "$k")"$'\n\n'
+done
+lead_case nbsp $'&nbsp;\n\n'                                  # 页面上只有空白
+lead_case zwsp $'&#8203;\n\n'
+lead_case nbsp-warn $'&nbsp;\n\n**⚠️ 只统计了工作日。**\n\n'"$CONCL"$'\n\n'
+lead_case nbsp-concl $'&nbsp;\n\n'"$CONCL"$'\n\n'
+lead_case bold-concl $'**有效，保留。** 查库降到 1 次。\n\n'        # 结论自己加粗、结论中间提到 ⚠️ 都不算注意事项在前
+lead_case mid-warn $'日志里的 ⚠️ 少了一半。\n\n'
 # 中间带 -- 的注释（解析器的注释写法不收）照浏览器到第一个 --> 为止
 { printf '注释里有两个连字符。\n\n'; fold 验证 '<!-- a -- <details> -->
 
@@ -163,12 +209,27 @@ expect=(
     "vis-out-md-img|bad autopilot-summary 5|1" "vis-out-html-img|bad autopilot-summary 5|1"
     "vis-out-span|bad autopilot-summary 5|1" "vis-out-comment|ok|0"
     "vis-in-md-hr|ok|0" "vis-in-html-hr|ok|0" "vis-in-md-img|ok|0" "vis-in-html-img|ok|0" "vis-in-span|ok|0" "vis-in-comment|ok|0"
+    "lead-notes|ok|0" "lead-crlf|ok|0" "lead-hash|ok|0"
+    "lead-none|bad autopilot-conclusion 5|1" "lead-blank|bad autopilot-conclusion 5|1" "lead-comment|bad autopilot-conclusion 5|1"
+    "lead-only-notes|bad autopilot-conclusion 5|1" "lead-notes-first|bad autopilot-conclusion 5|1"
+    "lead-list|bad autopilot-conclusion 5|1" "lead-table|bad autopilot-conclusion 5|1" "lead-image|bad autopilot-conclusion 5|1"
+    "lead-heading|bad autopilot-conclusion 5+bad autopilot-summary 5|1" "lead-html|bad autopilot-conclusion 5+bad autopilot-summary 5|1"
+    "lead-fence|bad autopilot-conclusion 5+bad autopilot-summary 5|1"
+    "lead-open-comment|bad autopilot-conclusion 5+bad autopilot-summary 5|1" "lead-after|bad autopilot-conclusion 5+bad autopilot-summary 5|1"
+    "lead-nbsp|bad autopilot-conclusion 5|1" "lead-zwsp|bad autopilot-conclusion 5|1" "lead-nbsp-warn|bad autopilot-conclusion 5|1"
+    "lead-nbsp-concl|ok|0" "lead-bold-concl|ok|0" "lead-mid-warn|ok|0"
 )
+for k in "${warn_kinds[@]}"; do
+    expect+=("lead-warn-only-$k|bad autopilot-conclusion 5|1" "lead-warn-first-$k|bad autopilot-conclusion 5|1" "lead-warn-after-$k|ok|0")
+done
 : > "$TMP/gh-calls"
 for e in "${expect[@]}"; do
     IFS='|' read -r name want code <<< "$e"; want=${want//+/$'\n'}
-    out1=$(PATH="$TMP/ghlog-bin:$PATH" bash "$LINT" "$S/$name.md" 2>&1); rc1=$?
-    out2=$(PATH="$TMP/ghlog-bin:$PATH" bash "$LINT" "$S/$name.md" 2>&1); rc2=$?
+    out1=$(PATH="$TMP/ghlog-bin:$PATH" bash "$LINT" "$S/$name.md" 2>"$TMP/err1"); rc1=$?
+    out2=$(PATH="$TMP/ghlog-bin:$PATH" bash "$LINT" "$S/$name.md" 2>/dev/null); rc2=$?
+    # stderr 只在缺结论时说一句怎么写（手里是旧说明的 worker 不认识这个码），其余时候是空的
+    case "$want" in *autopilot-conclusion*) n=1 ;; *) n=0 ;; esac
+    check "样例 $name：stderr 的提示" "$(grep -c '第一个折叠块之前写一到三句结论' "$TMP/err1")/$(wc -l < "$TMP/err1" | tr -d ' ')" "$n/$n"
     check "样例 $name：输出" "$out1" "$want"
     check "样例 $name：退出码" "$rc1" "$code"
     [ "$out1|$rc1" = "$out2|$rc2" ] && ok "样例 $name：跑两次结果相同" || bad "样例 $name：两次结果不同" "$out1|$rc1 vs $out2|$rc2"
@@ -201,6 +262,14 @@ check "文本框里的标记字样：daemon 会从那一行起照搬（截出的
 ext=$(autopilot_summary_extract < "$S/good.md")
 n=$(printf '%s\n' "$ext" | grep -c '^<details>')
 check "合格正文：daemon 截出的正是三个折叠块" "$n" "3"
+lead_of() { autopilot_summary_extract < "$S/$1.md" | autopilot_summary_split lead; }
+rest_of() { autopilot_summary_extract < "$S/$1.md" | autopilot_summary_split rest; }
+check "检查判合格：daemon 切出的开头正是结论和两条注意事项" "$(lead_of lead-notes)" "$CONCL"$'\n\n'"$NOTES"
+check "  → 其余从第一个折叠块开始，三块都在" "$(rest_of lead-notes | head -1)/$(rest_of lead-notes | grep -c '^<details>')" "<details><summary>背景</summary>/3"
+check "正文是 CRLF 换行：照样切得出" "$(lead_of lead-crlf | tr -d '\r')" "$CONCL"
+for k in none blank comment heading html fence open-comment after; do
+    check "没有合格的开头（$k）：切不出结论，其余 = 原来整段" "$(lead_of "lead-$k")|$(rest_of "lead-$k")" "|$(autopilot_summary_extract < "$S/lead-$k.md")"
+done
 
 # ════════ 【3】【4】【5】真实派工 ════════
 CLEAN_ENV=(-u DISPATCH_PROMPT_KIND -u DISPATCH_AUTOPILOT -u DISPATCH_AUTOPILOT_ISSUE -u DISPATCH_AUTOPILOT_PR

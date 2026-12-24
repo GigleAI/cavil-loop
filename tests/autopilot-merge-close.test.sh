@@ -621,6 +621,70 @@ chk "到达性 · 非托管 PR 的 issue → pending/human + Done，并有一条
 chk "到达性 · 直接关闭的 issue → Done、pending/human 摘掉" "$(labels_of 32)" "Done,bug"
 chk "到达性 · Refs 写法的 PR 确实合并过（第 1 轮）" "$(comments_with 7 'autopilot-merged pr=8 ')" 1
 
+# ── 【8】合并说明的开头：结论和注意事项（GitHub#915）──
+CONCL='有效，保留。查库从约 6,000 次降到 1 次。'
+FOLLOW='<!-- merge-followup:begin -->
+- 谁做：维护者 ｜ 做什么：看周末的数据 ｜ 怎么触发：下周一
+<!-- merge-followup:end -->'
+with_lead() { printf '%s\n' "${SUMMARY%%$'\n'*}" "$1" "" "${SUMMARY#*$'\n'}"; }   # 开头写进总结段的第一个折叠块之前
+note_of() { jq -r '(.["7"] // [])[].body | select(contains("autopilot-merged pr=8 "))' "$GD/comments.json"; }
+order() {   # stdin：说明；参数：各段的特征文字 → 每段出现几次、是不是照这个次序
+    python3 -c '
+import sys
+t = sys.stdin.read(); at = [t.find(x) for x in sys.argv[1:]]
+print(",".join(str(t.count(x)) for x in sys.argv[1:]), "ordered" if -1 not in at and at == sorted(at) else at)' "$@"
+}
+section "【8】写了结论和两条注意事项、还有待办 → 标题 → 结论 → 注意事项 → 要人做的 → 待办 → 三个折叠块 → 合并依据，各一次"
+fresh; : > "$GD/merge_closes"
+ready "Closes #7
+
+$FOLLOW
+
+$(with_lead "$CONCL"$'\n\n⚠️ 只统计了工作日。\n\n⚠️ 旧数据没补。')"
+tick
+chk "合并了、说明一条" "$(merged 8)/$(comments_with 7 'autopilot-merged pr=8 ')" "1/1"
+chk "次序和次数" "$(note_of | order '## ✅ 托管：已自动合并 PR #8' "$CONCL" '⚠️ 只统计了工作日。' '⚠️ 旧数据没补。' '要人做的：' \
+    '### 合并后还要做的事' '看周末的数据' '<summary>背景</summary>' '<summary>采用的方案</summary>' '<summary>排除的方案和原因</summary>' '<summary>合并依据</summary>')" \
+    "1,1,1,1,1,1,1,1,1,1,1 ordered"
+chk "标题下面隔一个空行就是结论" "$(note_of | sed -n '/^## ✅/,$p' | sed -n 3p)" "$CONCL"
+tick; tick
+chk "之后两轮不重发" "$(comments_with 7 'autopilot-merged pr=8 ')" 1
+
+section "【8b】只写结论 → 结论后面直接是「要人做的」，没有多出来的 ⚠️"
+fresh; : > "$GD/merge_closes"
+ready "Closes #7
+
+$(with_lead "$CONCL")"
+tick
+chk "标题、空行、结论、空行、要人做的；没有 ⚠️" "$(note_of | sed -n '/^## ✅/,$p' | sed -n '2,5p' | sed 's/^要人做的：.*/要人做的/' | tr '\n' '|')$(note_of | grep -c '⚠️')" "|$CONCL||要人做的|0"
+
+section "【8c】没有合格的结论 → 照常合并，说明和指纹与改动前逐字相同"
+# 合并时刻进说明、也进指纹：固定下来，新旧两边才能逐字比
+lead_scene() { fresh; : > "$GD/merge_closes"; ready "Closes #7
+
+$FOLLOW
+
+$1"
+    hook hook_after_PUT_pulls_8_merge "jq '.[\"8\"].merged_at = \"2026-06-02T00:00:00Z\"' items.json > items.tmp && mv items.tmp items.json"; }
+lead_out() { env CODING_AGENT_CONFIG="$CONF" bash "$1/agent-poll.sh" >/dev/null 2>&1; note_of; jq -r '.merge_followup.targets["7"].fp' "$STATE"; }
+lead_same() {   # <说明> <总结段> <必须出现的文字>
+    local n old=""
+    if ! compat_skip "合并说明与改动前（$1）" "$SANDBOX/old" "$REPO_DIR" scripts prompts; then
+        # 旧的那一边在自己的目录里同时跑
+        ( W="$SANDBOX/run-old"; lead_scene "$2"; lead_out "$SANDBOX/old/scripts" > "$SANDBOX/old.note" ) & old=$!
+    fi
+    lead_scene "$2"; n=$(lead_out "$SCRIPTS")
+    chk "$1：说明发出、文字没丢、待办在「要人做的」之后" "$(printf '%s' "$n" | order '要人做的：' '看周末的数据' "$3")" "1,1,1 ordered"
+    chk "  → 没存结论这一项" "$(jq -c '.merge_followup.prs["8"].ap | has("conclusion")' "$STATE")" false
+    [ -n "$old" ] || return 0
+    wait "$old"
+    chk "  → 与改动前逐字相同（含指纹）" "$(printf '%s\n' "$n" | diff "$SANDBOX/old.note" - >/dev/null && echo same || printf '%s\n' "$n" | diff "$SANDBOX/old.note" - | head -6 | tr '\n' ' ')" same
+}
+lead_same "总结段没写结论" "$SUMMARY" '合并即关、挂提醒。'
+lead_same "正文没有总结段" "没有总结段。" '的正文里没有总结段'
+lead_same "结论里有没关上的注释" "$(with_lead "$CONCL <!-- 没关上")" "$CONCL"
+lead_same "结论里有没关上的代码块" "$(with_lead "$CONCL"$'\n\n```\n没关上')" "$CONCL"
+
 echo
 echo "正式版：$pass 通过 / $fail 失败"
 compat_summary

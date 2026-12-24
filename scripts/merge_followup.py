@@ -39,6 +39,9 @@
 #     whose body could not be read is "unconfirmed" and listed as such; an "ended: unknown" list is listed
 #     with "无法确认之后维护者是否亲手关闭过"
 #   * the comment lists every open follow-up record of the target, newest merge first, one section each
+#   * an autopilot PR's conclusion and caveats (`autopilot.conclusion`, the unfolded head of its summary section,
+#     cut by `autopilot_summary_split`) come right under the title; without them the comment and the fingerprint
+#     are what they were before GitHub#915
 #   * a valid list is shown as a table, one row per item (`_table`, GitHub#897); the PR body keeps the list
 #     format. A bad / unreadable body stays text. The bot notice uses the same section
 #   * the fingerprint is over everything the comment and the labels depend on (the items, not how they are laid out); a new fingerprint is a
@@ -302,6 +305,9 @@ def conclude(d):
     else:
         lines.append("## 已合并 PR #%s，PR 没写合并后有没有待办" % d["newest"])
     lines.append("")
+    # the worker's conclusion and caveats come before anything else (GitHub#915); a PR without them has no such key
+    if ap and ap.get("conclusion"):
+        lines += [ap["conclusion"].strip(), ""]
     # 开着的 issue 交接后会挂上 Done（GitHub#854）；评论不承诺写标签的结果，只说返工时它会怎样
     redo = "（issue 上挂着的 `%s` 会在派工时自动摘掉）" % L["done"] if kind == "issue" and st == "open" else ""
     if fu:

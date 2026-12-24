@@ -930,9 +930,18 @@ PR：  pending/review ──通过 + 测试记录──> pending/merge ──dae
 <details><summary>合并之后：issue 关闭，挂 <code>pending/human</code> 提醒人看</summary>
 
 托管 PR 的正文写 `Closes #N`，合进默认分支时 GitHub 关掉 issue，等它的下游条目（`pending/blocked`）随之开工。合并后 daemon
-在 issue 上发一条说明——外面一句话结论和「要人做什么」，背景 / 采用的方案 / 排除的方案和原因照搬 worker 写在 PR 正文里的
-总结段（`<!-- autopilot-summary:begin -->` 到 `<!-- autopilot-summary:end -->`），合并依据折叠在最后——然后给已关闭的
-issue 打 `Done`、挂 `pending/human`、摘 `pending/PR` 等流程标签。
+在 issue 上发一条说明，然后给已关闭的 issue 打 `Done`、挂 `pending/human`、摘 `pending/PR` 等流程标签。
+
+说明从上到下是：
+
+1. **结论**：一到三句，查出了什么、或人现在能看到什么变化。
+2. **注意事项**：合并后仍然成立的限制和风险，每条以 ⚠️ 开头；没有就不出现。
+3. **要人做什么**，有合并后待办时接着列出待办表格。
+4. 折叠的背景 / 采用的方案 / 排除的方案和原因，最后是折叠的合并依据。
+
+第 1、2、4 项的内容照搬 worker 写在 PR 正文里的总结段（`<!-- autopilot-summary:begin -->` 到
+`<!-- autopilot-summary:end -->`；结论和注意事项写在第一个折叠块之前），合并依据由 daemon 写。PR 正文没写结论时照常合并，
+说明直接从「要人做什么」开始；结论里带 HTML、代码块或标题时不提到前面，留在「要人做什么」和待办之后。
 
 - **看过满意**：人**只摘掉 `pending/human`**（`Done` 留着；关闭之后挂上过、又被摘掉的提醒，daemon 按事件记录认出来，不会加回）。
 - **要返工**：重开 issue → 摘掉 `Done` 和 `pending/human` → 打 `pending/agent`。

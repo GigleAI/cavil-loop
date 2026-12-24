@@ -43,7 +43,8 @@ merge_followup_parse() {
 #                 found（合并发现已做）、cleanup（retry / done / ended）、cleanup_skipped、rereads、
 #                 fb（正文读不到又认不出目标时的兜底：{pos: "pr", sent, superseded, comment, label}）、
 #                 ended（yes 之后永不改）、handed（覆盖它的已收敛版本）、pr_labeled、notified、
-#                 ap（托管合并预存：{pre: prestored|requested|found, head, base, title, desc, desc_sent}）
+#                 ap（托管合并预存：{pre: prestored|requested|found, head, base, title, desc, conclusion?, desc_sent}；
+#                 conclusion = 总结段的开头，PR 正文没写就没有这一项，GitHub#915）
 #   targets[<N>]  目标记录：v（最新版本号）、fp（最新版本指纹）、sent（已确认发出的版本指纹）、
 #                 converged（已收敛的版本指纹）、tries、failed、human_added（只在交接收齐时记）、
 #                 issue_write（合并后 issue 仍开着时「加提醒 + Done」请求的长期记录，GitHub#854，见 mf_iw_get）
@@ -109,9 +110,10 @@ mf_iw_set() {   # <issue> <这次交接对应的已合并 PR 集合> <jq 对象�
 
 # ── T1–T3：托管合并的预存与结果确认 ──
 # 合并请求之前先把核准身份和说明全文记下：请求没有响应、GitHub 其实已合并时依据不丢（方案 T1–T3）
-mf_ap_prestore() {   # <PR> <目标> <issue|pr> <核准提交> <目标分支> <标题> <说明文件>
-    mf_set '.prs[$p] = ((.prs[$p] // {}) + {ap: {pre: "prestored", target: $n, kind: $k, head: $h, base: $b, title: $t, desc: $d, desc_sent: false}})' \
-        --arg p "$1" --arg n "$2" --arg k "$3" --arg h "$4" --arg b "$5" --arg t "$6" --rawfile d "$7"
+mf_ap_prestore() {   # <PR> <目标> <issue|pr> <核准提交> <目标分支> <标题> <说明文件> <结论文件（可以是空的）>
+    mf_set '.prs[$p] = ((.prs[$p] // {}) + {ap: ({pre: "prestored", target: $n, kind: $k, head: $h, base: $b, title: $t, desc: $d, desc_sent: false}
+            + (if ($c | test("\\S")) then {conclusion: $c} else {} end))})' \
+        --arg p "$1" --arg n "$2" --arg k "$3" --arg h "$4" --arg b "$5" --arg t "$6" --rawfile d "$7" --rawfile c "$8"
 }
 mf_ap_requested() { mf_set '.prs[$p].ap.pre = "requested"' --arg p "$1"; }
 
@@ -443,7 +445,8 @@ _mf_conclude_in() {   # <目标> <兜底 PR> <临时目录>
     # 迁移接管的、升级前已发过说明的（desc_sent）不再并进来
     jq -c --arg nw "$newest" 'map(select(.pr == $nw)) | .[0]
         | if . != null and .ap != null and .ap.pre == "found" and (.ap.desc_sent // false) == false
-          then {pr: .pr, title: (.ap.title // .title // ""), desc: (.ap.desc // ""), head: (.ap.head // ""), closes: (.closes // false)} else null end' "$d/recs" > "$d/ap" || return 1
+          then {pr: .pr, title: (.ap.title // .title // ""), desc: (.ap.desc // ""), head: (.ap.head // ""), closes: (.closes // false)}
+               + (if .ap.conclusion then {conclusion: .ap.conclusion} else {} end) else null end' "$d/recs" > "$d/ap" || return 1
     jq -cn --arg n "$n" --arg k "$kind" --arg s "$st" --argjson sup "$sup" --arg nw "$newest" --slurpfile ap "$d/ap" --slurpfile r "$d/recs" \
         --arg H "$LABEL_PENDING_HUMAN" --arg D "$LABEL_DONE" --arg A "${LABEL_PENDING_AGENT_DEFAULT:-pending/agent}" \
         '{target: $n, kind: $k, state: $s, superseded: $sup, newest: $nw, autopilot: $ap[0], labels: {human: $H, done: $D, agent: $A}, records: $r[0]}' \
