@@ -4407,6 +4407,22 @@ daemon 起 worker 之前，会照 tmux 起这个 worker 的方式跑一次 `comm
 
 </details>
 
+### codex 跑到一半的命令以退出码 143 结束
+
+codex 在 Linux 上执行不带终端的命令时，可能在命令跑完之前就把它终止：退出码 143，输出里没有任何报错。这是 codex 自己的
+缺陷（[上游报告](https://github.com/openai/codex/issues/46702)），不是被测代码的问题。在 Linux 上派给 codex 的每份说明里
+都带一段要求：可能超过 10 秒的命令带终端启动，遇到这种 143 就换成带终端的方式重跑一次、以重跑结果为准。不需要设置。
+
+<details><summary>什么时候仍要人看一眼</summary>
+
+- 这是写给 agent 的要求，不是强制机制：codex 某次没照做，命令仍可能被终止。
+- 带着终端启动仍是 143、输出里有报错、或者重跑仍失败，都按真失败处理，不属于这个缺陷。
+- 项目用自己的 codex driver（`<host>/.agents/skills/cavil-loop/drivers/codex.sh`）时，要在里面写上
+  `AGENT_PROMPT_SECTION=codex-long-commands.md` 才会带这一段，见
+  [driver 说明](drivers.zh.md#可选变量派工说明追加段agent_prompt_section)。
+
+</details>
+
 ### 续接的旧对话一打开就报错退出
 
 续接的对话里记着本机已经不认的东西时（例如换掉了 codex 的模型供应商，或对话记录已经不在），agent 一打开它就报错退出，

@@ -233,6 +233,10 @@ CLI 钉不了 id 的，要保证 `agent_session_list` 够便宜、且「最近�
 
 </details>
 
+### 可选变量：派工说明追加段（`AGENT_PROMPT_SECTION`）
+
+设成 skill 的 `prompts/` 目录下的一个文件名，派给这个 agent 的每份说明（不论角色，项目整份替换了模板也一样）都会追加这个文件的全文。只放这个 agent 自己才需要知道的事；不设就什么都不加。内置的 codex driver 在 Linux 上设为 `codex-long-commands.md`（长命令要带终端启动）。
+
 ## 验证你的 driver
 
 手动起一个 worker session，进去看一眼，再核对 busy 探测和你看到的是否一致。如果某个内置 driver 在你机器上行为不对，欢迎提 issue / PR 修。
