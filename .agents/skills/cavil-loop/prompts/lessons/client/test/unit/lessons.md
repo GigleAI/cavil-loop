@@ -1,0 +1,13 @@
+# 目录经验：`client/test/unit/`
+
+由复盘程序维护，不进派工说明；编号与上层 `prompts/lessons.md` 共用，条目写法也相同。一条经验只在一份文件里，
+放在踩过它的所有目录的共同上层。次数靠前的几条由程序显示在对应目录的 `AGENTS.md` 里。
+
+## 目录经验
+
+### L80
+- 规则：给 daemon 新增或改名 agent 驱动时，同一提交更新客户端单元测试里写死的 agent 列表预期，并在 client 目录跑 `npm test`；不要因为提交没动 `client/`、客户端检查未触发就当作通过。
+- 适用：client/test/unit/ 里断言 daemon 驱动清单的测试。
+- 为什么：PR #692 查明，主干新增 Pi 驱动（#683）时没动 `client/`，客户端检查未运行，写死的 agent 列表过期；本 PR 改到 `client/` 才在 vitest 里红出 1 个文件。引入缺口的不是本 PR，记的是问题在本 PR 被查明并修复。PR #693 记录同一处过期预期在手动发版时拦住了客户端正式版的发版前快速测试（同一起事件，未重复计次）。
+- 这样做是对的：PR #693 修这处过期预期时只手工把 `pi` 补进期望清单，没有改成按 daemon 目录自动算（那样漏项或多项都测不出），也没有跳过该测试先发版；合并后重新触发发版登记为待办，并写明客户端正式版尚未发出（https://github.com/GigleAI/cavil-loop/pull/693）。
+- Seen 1×: #692 https://github.com/GigleAI/cavil-loop/pull/692 [client/test/unit/]
