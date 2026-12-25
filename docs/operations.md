@@ -3178,7 +3178,7 @@ of `lessons.md` and share `next-id`, but every sighting names where it happened:
   the ignore rules exclude; its lessons count for the nearest directory above. Directories with
   `public` or `static` in their path are usually published as they are, so nothing is written there
   even when an instructions file exists, nor to an instructions file that is a link into such a
-  directory or that a link in one leads to.
+  directory or that a link in one leads to, even if the file is not there yet.
 
 The section goes between these two marks, and nothing outside them is touched; without marks it is
 added at the end of the file. To put it elsewhere, move the two lines:
@@ -3212,7 +3212,7 @@ The reason is in the `error` of `$STATE_DIR/retrospectives/pr-<number>.json` and
 | `pitfalls marks must be …` / `a pitfalls mark must be alone on its line` | The two marks in the file it names are unpaired, repeated or share a line with other text: leave one pair, or delete them all |
 | `a section written by the project's own script` | A script of the project writes such a section too (`<!-- pitfalls:begin`): stop using that script and delete its section |
 | `does not lead to a plain file tracked in this repository` | The instructions file is a link to something outside the repository or not tracked: point it at a file inside |
-| `is published as it is` | The root `AGENTS.md` is a link into `public` / `static`, or a link in there leads to it: give the root an instructions file of its own, or remove that link |
+| `is published as it is` | The file it names (the root's instructions file, or one to be written in `lessons/`) is in `public` / `static`, or a link in there leads to it, whether it exists yet or not: remove that link, and do not make the root's instructions file a link into such a folder |
 | `is excluded by the ignore rules` | `.gitignore` excludes the file it names (the root `AGENTS.md`, or one that has to be written in `lessons/`): remove that rule, or set the switch to `false` |
 | `git … failed` / `git … could not be run` | git could not be asked, usually for a moment: nothing to do, it carries on once git works; if it stays, follow the git error after it |
 

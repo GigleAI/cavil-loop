@@ -419,6 +419,19 @@ class Showing(Book):
         self.assertNotIn('w/dir/AGENTS.md', tree)
         self.assertEqual(tree['w/idle/AGENTS.md'], f'# 旧\n{rl.BEGIN}\n{rl.END}\n')   # emptying does run elsewhere
 
+    def test_公开目录的链接指向还没建的说明文件_不建_算到上层_别的照建(self):
+        top = [block(n, [1, 2, 3], 'z/') for n in range(1, 6)]
+        rest = [block(n, [n], f'w/{d}/') for n, d in ((6, 'file'), (7, 'hop'), (8, 'far'), (9, 'folder'))]
+        self.seed(lessons(11, top + rest + [block(10, [10], 'ok/')]),
+                  {f'{d}/x': 'x\n' for d in ('z', 'w/file', 'w/hop', 'w/far', 'w/folder', 'ok', 'shared')},
+                  {'public/file.md': '../w/file/AGENTS.md',                            # straight
+                   'public/hop.md': '../mid.md', 'mid.md': 'w/hop/AGENTS.md',          # link to a link
+                   'public/shared': '../shared', 'shared/far.md': '../w/far/AGENTS.md',   # by way of a folder
+                   'static': 'w/folder',                                               # the folder itself a link
+                   'public/out.md': '/nonexistent/x.md', 'public/loop.md': 'loop.md'})
+        self.round()
+        self.assertEqual(self.sections(), {'AGENTS.md': [1, 2, 3, 4, 5], 'w/AGENTS.md': [9, 8, 7, 6], 'ok/AGENTS.md': [10]})
+
 
 class Waiting(Book):
     """What a human has to look at first: no model call, no attempt, nothing written."""
@@ -453,10 +466,15 @@ class Waiting(Book):
                  # Only the folder one existing lesson has to move into.
                  'lessons/src/app/lessons.md is excluded': ({'.gitignore': f'{PROMPTS}/lessons/src/\n'}, {},
                                                             {'.gitignore': ''}),
-                 'AGENTS.md is published': ({'public/a.md': '# 公开\n'}, {'AGENTS.md': 'public/a.md'}, {'AGENTS.md': None}),
-                 'or is linked from': ({'AGENTS.md': '# r\n'}, {'public/a.md': '../AGENTS.md'}, {'public/a.md': None})}
-        for needle, (files, links, fix) in cases.items():
-            with self.subTest(needle=needle):
+                 'public/a.md is published': ({'public/a.md': '# 公开\n'}, {'AGENTS.md': 'public/a.md'}, {'AGENTS.md': None})}
+        # The root's file, there or not yet, and the store: what a link in a published folder leads to.
+        for name, files, to in (('有根说明', {'AGENTS.md': '# r\n'}, '../AGENTS.md'), ('还没有根说明', {}, '../AGENTS.md'),
+                                ('整个仓库_还没有根说明', {}, '..'), ('经验文件夹', {}, f'../{PROMPTS}/lessons'),
+                                ('经验子目录', {}, f'../{PROMPTS}/lessons/src')):
+            cases[name] = files, {'public/a': to}, {'public/a': None}
+        for name, (files, links, fix) in cases.items():
+            needle = 'is published as it is' if 'public/a' in links else name
+            with self.subTest(name=name):
                 self.seed(old, files, links)
                 n = self.waits(needle)
                 self.change(fix)

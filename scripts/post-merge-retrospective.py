@@ -379,8 +379,8 @@ class DirectoryBook:
         except lessons_format.LessonsError as error:
             raise NotReady(f'the directory lessons cannot be read: {error}')
         self._find_instructions()
-        self._committable([f'{self.store}/lessons.md', *([] if '' in self.target else ['AGENTS.md']), *needed])
-        self.plan(self.full)   # what storing and showing today's lessons writes must be committable too
+        self._writable([f'{self.store}/lessons.md', self.target.get('', 'AGENTS.md'), *needed])
+        self.plan(self.full)   # what storing and showing today's lessons writes must pass too
 
     def _git(self, *args, stdin=None, ok=(0,)):
         """A read-only git query. Failing says nothing about the files: wait, never guess or give up."""
@@ -393,7 +393,13 @@ class DirectoryBook:
             raise NotReady(f'git {args[0]} failed ({result.returncode}): {result.stderr[-3000:]}')
         return result.stdout
 
-    def _committable(self, paths):
+    def _writable(self, paths):
+        """The one gate every path passes before it is written, whether it exists yet or not."""
+        self.blocked = sorted(p for p in paths if self._public(p))
+        if self.blocked:
+            raise NotReady(f'{", ".join(self.blocked)} is published as it is (it lies in a {" / ".join(PUBLISHED)} '
+                           'folder, or a link in one leads to it), so directory lessons cannot be written there; '
+                           'remove the link that makes it public or set RETROSPECTIVE_DIRECTORY_LESSONS="false"')
         self.blocked = sorted(self.ignored(paths))
         if self.blocked:
             raise NotReady(f'{", ".join(self.blocked)} is excluded by the ignore rules of the repository, so '
@@ -413,9 +419,10 @@ class DirectoryBook:
             raise NotReady(f'cannot read {path}: {error}')
 
     def _real(self, path):
-        """Where a path leads inside the repository ('.' = its root), or None."""
+        """Where a path leads inside the repository ('.' = its root), whether or not anything is there
+        yet. None: outside it, or a loop of links; neither can lead to a file written here."""
         try:
-            return (self.checkout / path).resolve(strict=True).relative_to(self.checkout.resolve()).as_posix()
+            return (self.checkout / path).resolve().relative_to(self.checkout.resolve()).as_posix()
         except (OSError, ValueError, RuntimeError):
             return None
 
@@ -424,18 +431,29 @@ class DirectoryBook:
         real = self._real(path)
         return real if self._regular(real) else None
 
+    def _served(self):
+        """What links lead to from a PUBLISHED folder, also by way of a folder such a link leads to."""
+        links, self.served, size = [p for p, mode in self.modes.items() if mode == '120000'], set(), -1
+        while size < len(self.served):
+            size = len(self.served)
+            self.served |= {self._real(p) for p in links if self._exposed(p)} - {None}
+
+    def _exposed(self, path):
+        # A name inside the store stands for a code folder: lessons/web/public/ is not published.
+        named = not path.startswith(f'{self.store}/') and set(path.split('/')) & set(PUBLISHED)
+        return bool(named) or any(at in ('.', path) or path.startswith(f'{at}/') for at in self.served)
+
     def _public(self, path):
-        """Whether a file is published as it is: in a PUBLISHED folder, or what a link in one leads to."""
-        return bool(set(path.split('/')) & set(PUBLISHED)) or any(
-            real in ('.', path) or path.startswith(f'{real}/') for real in self.served)
+        """Whether a file, there already or not, is or would be published as it is."""
+        return self._exposed(path) or self._exposed(self._real(path) or path)
 
     def _find_instructions(self):
         """self.texts: every plain instructions file (and what a used link leads to), its marks
         checked. self.target: the file of each directory that has its own. self.made: files
         this program created and nobody touched — as good as absent, `plan` makes them again.
-        A published file is in none of them: nothing is written, emptied or deleted there."""
-        self.served = {self._real(p) for p, mode in self.modes.items()
-                       if mode == '120000' and set(p.split('/')) & set(PUBLISHED)} - {None}
+        A published file is in none of them: nothing is written, emptied or deleted there. Only
+        the root's stays, because lessons have nowhere above to go: `_writable` stops at it."""
+        self._served()
         has = {}
         for path in self.modes:
             folder, _, name = path.rpartition('/')
@@ -456,12 +474,6 @@ class DirectoryBook:
             if real is None:
                 raise NotReady(f'{path} does not lead to a plain file tracked in this repository; '
                                'its directory lessons section cannot be written')
-            if self._public(path) or self._public(real):
-                if folder:
-                    continue   # its lessons show one level up
-                raise NotReady(f'{path} is published as it is (it leads into, or is linked from, a '
-                               f'{" / ".join(PUBLISHED)} folder), so lessons cannot be shown in it; give the '
-                               'repository root an instructions file of its own')
             if real not in claimed:
                 claimed.add(real)
                 self.target[folder] = real
@@ -518,7 +530,7 @@ class DirectoryBook:
                 want[path] = None if path in self.made else lessons_format.with_section(text, [])
         now = self.files | self.texts
         changes = {p: text for p, text in want.items() if now.get(p) != text}
-        self._committable([p for p, text in changes.items() if text is not None])
+        self._writable([p for p, text in changes.items() if text is not None])
         return rest, changes, showing
 
     def write(self, changes):

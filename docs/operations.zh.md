@@ -2636,7 +2636,7 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
 - 从根往下，每个目录取 5 条上层都没取走的；兄弟目录互不排除。5 是固定值。没有可列的目录不写、不建文件。
 - 不给这些目录新建文件，它们的经验算到最近的上层：已经删除的、名字以点开头的、`AGENTS.md` 被忽略规则排除的。路径里有
   `public` 或 `static` 的目录通常会原样发布到网站，已有说明文件也不写；说明文件是链接、指到这种目录里，或被这种目录里的
-  链接指着，同样不写。
+  链接指着（包括还没建的），同样不写。
 
 写在这两行标记之间，标记以外的内容不动；没有标记就加在文件末尾。想换位置，把两行标记挪过去即可：
 
@@ -2664,7 +2664,7 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
 | `pitfalls marks must be …` / `a pitfalls mark must be alone on its line` | 点名的说明文件里两行标记不成对、重复或同一行有别的字：改成一对，或都删掉 |
 | `a section written by the project's own script` | 项目自己的脚本也在写踩坑段（`<!-- pitfalls:begin`）：先停用那个脚本，删掉它写的段 |
 | `does not lead to a plain file tracked in this repository` | 说明文件是链接，指到了仓库外或不受 git 管理的文件：改指仓库内的文件 |
-| `is published as it is` | 根目录的 `AGENTS.md` 是链接、指进了 `public` / `static`，或被那里面的链接指着：给根目录一份独立的说明文件，或去掉那个链接 |
+| `is published as it is` | 点名的文件（根目录的说明文件，或 `lessons/` 里要写的）在 `public` / `static` 里，或被那里面的链接指着，不管它现在有没有：去掉那个链接，根目录的说明文件不要链进去 |
 | `is excluded by the ignore rules` | `.gitignore` 排除了点名的文件（根目录的 `AGENTS.md`，或 `lessons/` 里要写的某一份）：去掉那条规则，或把开关设为 `false` |
 | `git … failed` / `git … could not be run` | 读不到 git 的信息，多半是临时的：不用处理，恢复后自动继续；一直不好就照后面那句 git 报错排查 |
 
