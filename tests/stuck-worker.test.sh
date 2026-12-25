@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kind: e2e
-# parts: 6
+# parts: 7
 # 条目卡在 doing/agent、会话还在却没人干活 → daemon 催一次 / 重派 / 交人（GitHub#339）。
 #
-# 跑法：bash tests/stuck-worker.test.sh        （六段合计约 22 分钟（CI 上实测）；STUCK_ONLY=9,13 只跑指定的组，13x = 恢复派工失败那组）
+# 跑法：bash tests/stuck-worker.test.sh        （七段合计约 24 分钟（CI 上实测）；STUCK_ONLY=9,13 只跑指定的组，13x = 恢复派工失败那组）
 # 依赖：tmux（3.0+）、git、jq、python3。
 #
 # 真跑 agent-poll.sh（连带真的派工脚本），配有状态的假 GitHub（tests/lib/fake_github.py）和
@@ -34,10 +34,11 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
 # shellcheck source=lib/compat.sh
 source "$TEST_DIR/lib/compat.sh"
-# 分六段跑（tests/run.sh 每个单位限时 900 秒；GitHub#495 起按 CI 上的时长配平，每段约 3–5 分钟）：
+# 分七段跑（tests/run.sh 每个单位限时 900 秒；GitHub#495 起按 CI 上的时长配平，每段约 3–5 分钟）：
 #   1 = 阶梯和判断（①–⑦、⑩–⑫）  2 = 动手前复查（⑧）+ 人恢复、派工前现读、本机解卡命令（⑬ 的三节）
 #   3 = 写入异常与停住说明（⑨）  4 = 恢复指令只用一次、停住期间各环节跳过（⑬ 的另两节）
 #   5 / 6 = 恢复派工的失败与本机状态读失败（13x 的前后两半）
+#   7 = 在等排队的重测试 / 后台任务（⑭，GitHub#929）
 # shellcheck source=lib/parts.sh
 source "$TEST_DIR/lib/parts.sh"
 
@@ -82,18 +83,23 @@ bash "$TEST_DIR/lib/fake_gh_client.sh" install "$FAKEBIN/gh" python3 "$TEST_DIR/
 #   · 画面 = $CTL/screen.<工作目录名> 的内容，贴在窗格底部（真的界面也是把状态行画在底部；
 #     各 agent 的忙碌判据只看末尾几行）；文件变了才重画，免得抓画面时撞上清屏的那一帧
 #   · 每次启动往 $CTL/runs.<工作目录名> 记一行；收到的输入逐行记进 $CTL/got.<工作目录名>
+#   · $CTL/bg.<工作目录名> 存在时带着一个活着的后台 shell，文件没了就结束它。解释器直接写 /bin/bash：
+#     这样进程名是脚本名（claude），不是 shell，和真的 agent 一样
 #   · 一行读到一半就到时限时，read 已把前半行取走：接到下一次读到的后面，不能丢（丢的若是催促的
 #     第一行，就成了「没催」——GitHub#897 的 CI 上红过一次）
 for a in claude codex; do
     cat > "$FAKEBIN/$a" <<SH
-#!/usr/bin/env bash
+#!/bin/bash
 [ -n "\${TMUX:-}" ] || exit 0
 key=\$(basename "\$PWD")
 # $CTL/die.<工作目录名> 存在时一启动就退出（模拟 worker 秒退）
 [ -e "$CTL/die.\$key" ] && exit 1
 echo "$a \$\$" >> "$CTL/runs.\$key"
-last="__none__"; part=""
+last="__none__"; part=""; bg=""
 while :; do
+    if [ -e "$CTL/bg.\$key" ]; then
+        [ -n "\$bg" ] || { bash -c 'while sleep 1; do :; done' & bg=\$!; }
+    elif [ -n "\$bg" ]; then kill "\$bg"; wait "\$bg" 2>/dev/null; bg=""; fi
     cur=\$(cat "$CTL/screen.\$key" 2>/dev/null || echo "❯ ")
     if [ "\$cur" != "\$last" ]; then
         printf '\\033[2J\\033[H'
@@ -106,7 +112,23 @@ while :; do
 done
 SH
 done
-printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKEBIN/systemctl"
+# 重测试的进程分组：$CTL/unit.<分组名> 里写 active / gone；没有这个文件 = 空输出（查不清）
+cat > "$FAKEBIN/systemctl" <<SH
+#!/usr/bin/env bash
+[ "\$1 \$2" = "--user show" ] || exit 0
+echo "\$3" >> "$CTL/unit.asked"
+case "\$(cat "$CTL/unit.\$3" 2>/dev/null)" in
+    active) printf 'LoadState=loaded\nActiveState=active\n' ;;
+    gone) printf 'LoadState=not-found\nActiveState=inactive\n' ;;
+esac
+SH
+# 读进程表：$CTL/psfault 存在时失败
+REAL_PS="$(command -v ps)"
+cat > "$FAKEBIN/ps" <<SH
+#!/usr/bin/env bash
+if [ -e "$CTL/psfault" ] && [ "\$1" = -A ]; then echo hit >> "$CTL/psfault.hits"; exit 1; fi
+exec "$REAL_PS" "\$@"
+SH
 # 改假 GitHub 状态文件的小工具（钩子脚本里也用）：jset <文件> <jq 表达式> [jq 参数…]
 cat > "$FAKEBIN/jset" <<'SH'
 #!/usr/bin/env bash
@@ -208,7 +230,7 @@ CONF
     echo '{}' > "$GD/items.json"; echo '{}' > "$GD/labels.json"; echo '{}' > "$GD/events.json"
     echo '{}' > "$GD/comments.json"; echo '{}' > "$GD/perms.json"; echo loop-bot > "$GD/me"
     echo '{"cleaned_prs":[],"cleaned_issues":[],"worker_hosts":{},"worker_trigger_labels":{},"worker_models":{}}' > "$STATE"
-    rm -f "$CTL"/screen.* "$CTL"/got.* "$CTL"/runs.* "$CTL"/die.* "$CTL/fault" "$CTL/fault.hits" "$CTL"/jqfault*; : > "$CTL/tmux.log"
+    rm -f "$CTL"/screen.* "$CTL"/got.* "$CTL"/runs.* "$CTL"/die.* "$CTL/fault" "$CTL/fault.hits" "$CTL"/jqfault* "$CTL"/bg.* "$CTL"/unit.* "$CTL"/psfault*; rm -rf "$HOME/.local/state/cavil-loop/heavy-test"; : > "$CTL/tmux.log"
     # 等旧 server 真的退干净再起新的：否则新会话连到正在退出的 server 上，窗格编号也不从头数
     T kill-server >/dev/null 2>&1
     local i; for ((i = 0; i < 50; i++)); do T list-sessions >/dev/null 2>&1 || break; sleep 0.1; done
@@ -303,11 +325,14 @@ want() {
         13b)   part_on 4 || return 1 ;;
         13xa)  part_on 5 || return 1 ;;
         13xb)  part_on 6 || return 1 ;;
+        14|14[a-f]) part_on 7 || return 1 ;;
         13)    part_on 2 || part_on 4 || return 1 ;;
         13x)   part_on 5 || part_on 6 || return 1 ;;
         *) echo "want：不认识的组 [$1]" >&2; exit 2 ;;
     esac
     local g="$1"; case "$g" in 13a|13b) g=13 ;; 13xa|13xb) g=13x ;; esac
+    # 14a–14f 各是独立场景，可以单独点名、同时跑几份；14 = 全部
+    case "$1" in 14) [[ ",${STUCK_ONLY:-}" != *,14[a-f]* ]] || return 0 ;; 14[a-f]) [[ ",${STUCK_ONLY:-}," != *",14,"* ]] || return 0 ;; esac
     [ -z "${STUCK_ONLY:-}" ] || [[ ",$STUCK_ONLY," == *",$g,"* ]]
 }
 
@@ -1594,6 +1619,178 @@ if ! compat_skip "功能关闭时的调用、state.json、标签与改动前" "$
     chk "到达性 · 会话不在的那条被 self-heal 翻回它的触发标签（复审）" \
         "$(grep -c -- "-X POST repos/example/sw/issues/988711/labels -f labels\[\]=pending/review" "$TMP/off.new/calls")" "1"
     chk "到达性 · 这几轮确实有 GitHub 调用" "$([ "$(wc -l < "$TMP/off.new/calls")" -gt 5 ] && echo yes || echo no)" "yes"
+fi
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+if want 14; then
+RUNDIR="$HOME/.local/state/cavil-loop/heavy-test/runs"
+RID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; RID2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; LID=cccccccccccccccccccccccccccccccc
+# 写记录用真的 heavy-test.sh 的十个字段（heavy_run_load 逐行核对，缺一行就是读不出）
+mk_run() {   # <运行编号> <queued|running> <条目号> <分组状态> [启动编号] [项目状态目录]
+    mkdir -p "$RUNDIR"
+    printf 'state=%s\nunit=cavil-heavy-%s.scope\nstatedir=%s\nproject=sw\nitem=%s\ngen=0\nlaunch=%s\npid=1\nsince=1\ncmd=npm test\n' \
+        "$2" "$1" "${6:-$W/state}" "$3" "${5:-}" > "$RUNDIR/$1"
+    echo "$4" > "$CTL/unit.cavil-heavy-$1.scope"
+}
+unit() { echo "$2" > "$CTL/unit.cavil-heavy-$1.scope"; }
+bg_on() { : > "$CTL/bg.issue-$1"; sleep 0.6; }
+bg_off() { rm -f "$CTL/bg.issue-$1"; sleep 0.6; }
+yn() { [ "$1" -ge 1 ] && echo yes || echo no; }
+st() { printf '%s/%s/%s/%s\n' "$(yn "$(nudges "$N")")" "$(alive "$N")" "$(labels_of "$N")" "$(efield "$N" '.since // 0')"; }
+begin14() { scn "$1"; N=$SEQ; mk_issue "$N" doing/agent; mk_wt "$N"; own "$N" pending/agent; mk_sess "$N" claude worker; }
+BAR='⏵⏵ bypass permissions on'
+BAR1="$IDLE
+  $BAR · PR #90 · 1 shell, 1 monitor · ↓ to manage"
+
+if want 14a; then
+echo "【14a】本条目有排队中 / 运行中的重测试 → 等多久都不动它；分组没了才重新计时"
+begin14 heavy
+tick 0
+chk "夹具 · 没有重测试时在计时" "$(efield "$N" '.since')" "$NOW"
+mk_run $RID queued "$N" active
+tick 60; tick 500; tick 500
+chk "排队中，远超期限：没催、会话在、标签没变、计时为 0" "$(st)" "no/yes/doing/agent/0"
+chk "到达性 · 这几轮真的查了它的分组" "$(yn "$(cnt "$RID" "$CTL/unit.asked")")" "yes"
+mk_run $RID running "$N" active
+tick 500; tick 500
+chk "运行中，远超期限：同上" "$(st)" "no/yes/doing/agent/0"
+mk_run $RID2 queued "$N" active; echo broken > "$RUNDIR/$RID2"
+tick 100
+chk "另有一条读不出的记录：确认在跑的那条说了算" "$(st)" "no/yes/doing/agent/0"
+unit $RID2 gone; unit $RID gone
+tick 10
+chk "分组没了：从这一刻起重新计时，不立刻催" "$(st)" "no/yes/doing/agent/$NOW"
+tick 60; tick 50
+chk "对照 · 计满一个期限：催了" "$(yn "$(nudges "$N")")" "yes"
+mk_run $RID queued "$N" active
+tick 100; tick 500
+chk "催过之后又在排队：不结束会话、不翻标签、没重派过" "$(alive "$N")/$(labels_of "$N")/$(writes_on "$N")/$(efield "$N" '.restarts // 0')" "yes/doing/agent/0/0"
+unit $RID gone
+tick 10; tick 110
+chk "对照 · 测试没了又满一个期限：走到重派" "$(alive "$N")/$(labels_of "$N")" "no/pending/agent"
+tick 10; sleep 1
+mk_run $RID queued "$N" active
+tick 100; tick 500; tick 500
+chk "重派过之后又在排队：不交人" "$(alive "$N")/$(labels_of "$N")/$(efield "$N" '.restarts')" "yes/doing/agent/1"
+unit $RID gone
+tick 10; tick 110
+chk "对照 · 测试没了又满一个期限：交人" "$(labels_of "$N")" "pending/human"
+fi
+
+if want 14b; then
+echo "【14b】不算数的记录：别的条目、别的项目、起它的 worker 已结束"
+begin14 heavyother
+mk_run $RID running "$((N + 1))" active
+mk_run $RID2 running "$N" active "" "$W/other-state"
+tick 0; tick 110
+chk "别的条目 + 别的项目的记录都在跑：照常催" "$(yn "$(nudges "$N")")" "yes"
+chk "到达性 · 两条记录都还在" "$(ls "$RUNDIR" | wc -l | tr -d ' ')" "2"
+begin14 heavyended
+mkdir -p "$W/state/worker-launch"; printf 'pid=1\nstart=1\nitem=%s\ngen=0\nat=1\nended=1\n' "$N" > "$W/state/worker-launch/$LID"
+mk_run $RID running "$N" active $LID
+tick 0; tick 110
+chk "起它的 worker 已结束（分组还没停掉）：照常催" "$(yn "$(nudges "$N")")" "yes"
+chk "到达性 · 那条记录还在" "$([ -e "$RUNDIR/$RID" ] && echo yes || echo no)" "yes"
+fi
+
+if want 14c; then
+echo "【14c】重测试查不清 → 不动手、不清零；查清了接着算"
+begin14 heavyunknown
+tick 0; S0=$NOW
+mk_run $RID queued "$N" unknown
+tick 110
+chk "分组状态查不清：到点也不催、计时原样留着" "$(st)" "no/yes/doing/agent/$S0"
+unit $RID active; echo broken > "$RUNDIR/$RID"
+tick 50
+chk "记录读不出、分组还在：同上" "$(st)" "no/yes/doing/agent/$S0"
+mk_run $RID queued "$N" active $LID
+tick 50
+chk "没有起它的那次启动的记录：同上" "$(st)" "no/yes/doing/agent/$S0"
+chk "原因写进日志" "$(yn "$(plog '查不清本条目有没有重测试')")" "yes"
+rm -f "$RUNDIR/$RID"
+tick 10
+chk "对照 · 记录没了：这一轮就催" "$(yn "$(nudges "$N")")" "yes"
+fi
+
+if want 14d; then
+echo "【14d】动手前重读才看到的重测试 / 后台任务 → 不结束会话"
+for how in heavy bg; do
+    begin14 "race$how"
+    tick 0; tick 110
+    chk "$how · 夹具：已经催过" "$(yn "$(nudges "$N")")" "yes"
+    [ "$how" = heavy ] || screen "$N" "$BAR1"
+    # 挂在动手前重读条目之前：这一轮开头的取样还没有它
+    if [ "$how" = heavy ]; then
+        mk_run $RID queued "$N" active; mv "$RUNDIR/$RID" "$W/held"
+        hook_next "issues_$N" mv "$W/held" "$RUNDIR/$RID"
+    else
+        hook_next "issues_$N" bash -c ': > "$1"; sleep 1' _ "$CTL/bg.issue-$N"
+    fi
+    tick 60
+    chk "$how · 到达性：改动发生在动手前的重读里" "$(hook_ran)" "yes"
+    chk "$how：会话在、标签没变、没有写入" "$(alive "$N")/$(labels_of "$N")/$(writes_on "$N")" "yes/doing/agent/0"
+    chk "$how：日志说明是复查时看到在忙" "$(yn "$(plog '动手前复查和开始计时时不一样（no：agent 在忙）')")" "yes"
+    rm -f "$RUNDIR/$RID" "$CTL/bg.issue-$N"; sleep 0.6
+    tick 10; tick 110
+    chk "$how · 对照：它没了又满一个期限，会话真的被结束" "$(alive "$N")" "no"
+done
+fi
+
+if want 14e; then
+echo "【14e】状态栏有后台 shell 而且它活着 → 等多久都不动它"
+begin14 bg
+screen "$N" "$BAR1"; bg_on "$N"
+tick 0; tick 500; tick 500
+chk "期限的 10 倍：没催、会话在、标签没变、计时为 0" "$(st)" "no/yes/doing/agent/0"
+screen "$N" "$IDLE
+  $BAR · 2 shells · ↓ to manage"
+tick 500
+chk "2 shells 也认" "$(st)" "no/yes/doing/agent/0"
+: > "$CTL/psfault"
+tick 10
+chk "进程表读不出、之前没在计时：不催、不开始计时" "$(st)" "no/yes/doing/agent/0"
+rm -f "$CTL/psfault"; bg_off "$N"; screen "$N" "$IDLE"
+tick 10
+chk "后台任务结束、worker 没接着干：从这一刻重新计时" "$(st)" "no/yes/doing/agent/$NOW"
+S0=$NOW
+screen "$N" "$BAR1"; : > "$CTL/psfault"; rm -f "$CTL/psfault.hits"
+tick 110
+chk "计时中进程表读不出：到点不催、计时原样留着" "$(st)" "no/yes/doing/agent/$S0"
+chk "到达性 · 确实读了进程表并失败" "$(yn "$(cnt '' "$CTL/psfault.hits")")" "yes"
+rm -f "$CTL/psfault"
+tick 10
+chk "只有状态栏文字、没有活着的 shell：照常催" "$(yn "$(nudges "$N")")" "yes"
+# 催促文字被终端回显在状态栏下面，假 agent 不会自己重画（真的界面会）：换一下画面让它重画
+screen "$N" "$IDLE
+  $BAR · 1 shell · ↓ to manage"; bg_on "$N"
+tick 60; tick 500
+chk "催过之后后台任务在跑：不结束会话、没重派过" "$(alive "$N")/$(labels_of "$N")/$(efield "$N" '.restarts // 0')" "yes/doing/agent/0"
+bg_off "$N"
+tick 10; tick 110
+chk "对照 · 任务没了又满一个期限：重派" "$(alive "$N")/$(labels_of "$N")" "no/pending/agent"
+tick 10; sleep 1; bg_on "$N"
+tick 500; tick 500
+chk "重派过之后后台任务在跑：不交人" "$(alive "$N")/$(labels_of "$N")/$(efield "$N" '.restarts')" "yes/doing/agent/1"
+fi
+
+if want 14f; then
+echo "【14f】后台 shell 活着、但状态栏没写 → 照常催"
+for v in 'N monitor' 上方旧文字 codex; do
+    ag=claude
+    case "$v" in
+        'N monitor') scr="$IDLE
+  $BAR · 1 monitor · ↓ to manage" ;;
+        上方旧文字) scr="✻ Cooked for 34s · 1 shell still running
+$IDLE
+  $BAR (shift+tab to cycle)" ;;
+        codex) ag=codex; scr="$BAR1" ;;      # 别的 agent 不沿用 claude 的状态栏规则
+    esac
+    scn "bar$ag${#v}"; N=$SEQ; mk_issue "$N" doing/agent; mk_wt "$N"; own "$N" pending/agent; mk_sess "$N" $ag worker
+    screen "$N" "$scr"; bg_on "$N"
+    tick 0; tick 110
+    chk "$v：催了" "$(yn "$(nudges "$N")")" "yes"
+done
 fi
 fi
 

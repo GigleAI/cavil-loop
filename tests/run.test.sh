@@ -194,8 +194,8 @@ got=$(for k in $(seq 1 "$NS"); do bash "$RUNSH" --ci --list --shard "$k/$NS"; do
 chk "并集 = 全部 − 排除" "$got" "$expected"
 chk "没有单位出现两次" "$(for k in $(seq 1 "$NS"); do bash "$RUNSH" --ci --list --shard "$k/$NS"; done | awk '{print $2}' | sort | uniq -d | wc -l)" "0"
 chk "清单里确有测试（不是两边都空）" "$([ "$(echo "$got" | wc -w)" -gt 40 ] && echo yes || echo no)" "yes"
-chk "最慢的几个文件确实拆了段（autopilot 3、requester-bot 2、stuck-worker 6、autopilot-handover 3、ci-failure-report 3 段）" \
-    "$(echo "$got" | tr ' ' '\n' | grep -cE '^(autopilot:[123]/3|requester-bot:[12]/2|stuck-worker:[1-6]/6|autopilot-handover:[123]/3|ci-failure-report:[123]/3)$')" 17
+chk "最慢的几个文件确实拆了段（autopilot 3、requester-bot 2、stuck-worker 7、autopilot-handover 3、ci-failure-report 3 段）" \
+    "$(echo "$got" | tr ' ' '\n' | grep -cE '^(autopilot:[123]/3|requester-bot:[12]/2|stuck-worker:[1-7]/7|autopilot-handover:[123]/3|ci-failure-report:[123]/3)$')" 18
 # 各路的参考时间合计（拆段文件的一行参考时间平分到各段，单独写了「名字:K/N」的以它为准——和 run.sh 同一规则）
 unit_weight() {   # <单位>
     local u="$1" f="${1%%:*}" p w

@@ -86,6 +86,11 @@ AGENT_BUSY_RE='esc to interrupt|…[[:space:]]*\([0-9]+[hms]'
 # spinner 实测稳定落在倒数第 8 行（下面还有输入框 + 两行 footer），老的 tail -5
 # 刚好够不着。给到 20 留余量；idle pane 整屏 0 命中，放宽不会引入误判。
 AGENT_BUSY_TAIL=20
+# 状态栏上的后台任务数，2026-12-25 实测 claude 2.1.358：
+#   ⏵⏵ bypass permissions on · 1 shell · ↓ to manage
+#   ⏵⏵ bypass permissions on · PR #90 · 1 shell, 1 monitor · ↓ to manage
+# 只有 monitor、没有 shell 的样子没见过实际画面，不认。
+AGENT_BACKGROUND_RE='·[[:space:]]+[0-9]+ shells?([^[:alnum:]]|$)'
 # 输入框那一行以 ❯ 开头；空框里是一个不换行空格（见 default_inject_prompt）。设了它，画面里认不出
 # 输入框时送字不算成功（GitHub#744）。
 AGENT_INPUT_MARK='❯'

@@ -10854,6 +10854,38 @@ heavy_run_is_mine() {   # [条目号]
     [ "$HR_STATEDIR" = "$STATE_DIR" ] || return 1
     [ -z "${1:-}" ] || [ "$HR_ITEM" = "$1" ]
 }
+# 本条目现在有没有登记着的重测试（排队中和运行中都算）：yes / no / unknown。只读，什么都不停、不删。
+# 卡住检测（stuck_sample）用。确认有一条就是 yes，不被别的读不出的记录拖成 unknown；读不出、又没
+# 确认分组消失的记录可能就是本条目的 → unknown。起它的 worker 已结束的不算（heavy_sweep_tick 会停它）；
+# 没登记启动编号、或没读到 worker 进程号的，分组还在就算有。
+# 不看 HEAVY_TEST_COMMANDS 现在开没开：刚关掉时，之前排上的还在跑。
+heavy_item_state() {   # <条目号>
+    local f lr res=no
+    if [ -d "$CAVIL_HEAVY_TEST_RUNS" ] && ! { [ -r "$CAVIL_HEAVY_TEST_RUNS" ] && [ -x "$CAVIL_HEAVY_TEST_RUNS" ]; }; then
+        echo unknown; return 0
+    fi
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        lr=0; heavy_run_load "$f" || lr=$?
+        [ "$lr" != 1 ] || continue
+        if [ "$lr" = 0 ] && ! heavy_run_is_mine "$1"; then continue; fi
+        case "$(heavy_scope_state "$(heavy_unit_name "${f##*/}")")" in
+            gone) continue ;;
+            active) ;;
+            *) res=unknown; continue ;;
+        esac
+        if [ "$lr" = 2 ]; then res=unknown; continue; fi
+        if [ -n "$HR_LAUNCH" ]; then
+            case "$(heavy_launch_state "$STATE_DIR" "$HR_LAUNCH")" in
+                alive|unidentified) ;;
+                ended) continue ;;
+                *) res=unknown; continue ;;
+            esac
+        fi
+        echo yes; return 0
+    done < <(heavy_run_files)
+    echo "$res"
+}
 
 # 清理这个条目要不要走条目锁 / 代数 / 停分组：功能开着，或者（功能后来关了但）它还有登记着的运行、
 # 或被清理过。三样都没有 = 这个项目从没用过，清理过程和以前一模一样。
@@ -11188,7 +11220,7 @@ STUCK_ACTED=0
 # `stuck_step_run` / `stuck_freeze` / `stuck_frozen` / `stuck_release_*` — step 0d and the three
 # dispatch call sites in `agent-poll.sh`, `scripts/stuck-release.sh`, `agent_screen_state` /
 # `agent_screen_rules_reset` in `drivers/_common.sh`, `prompts/stuck-nudge.md`) →
-# `tests/stuck-worker.test.sh` (six parts, ~22 min in all on CI; real `agent-poll.sh` and dispatch
+# `tests/stuck-worker.test.sh` (seven parts, ~24 min in all on CI; real `agent-poll.sh` and dispatch
 # scripts, the stateful fake GitHub, real tmux on a private socket with a fake agent whose screen is
 # set from a control file, clock moved with `POLL_FAKE_NOW`; `STUCK_ONLY=9,13`
 # runs only those groups). All detection is script comparison — never add a model call here. "Busy" is
@@ -11198,6 +11230,10 @@ STUCK_ACTED=0
 # cares about, so without the reset codex inherits claude's 20-line window); the four-state screen
 # rule is `agent_screen_state`, shared with prompt injection. A noninteractive driver may declare
 # AGENT_BUSY_WHILE_ALIVE: a confirmed live task pane is busy without interpreting its output.
+# An idle screen is still busy while the agent waits for work it started (GitHub#929): a queued or
+# running heavy test of this item (`heavy_item_state`), or a background task on the driver's status
+# bar (`AGENT_BACKGROUND_RE`) backed by a live shell below the agent (`stuck_pane_shell`). No time
+# limit on either — a limit would kill long tasks, and a dev server cannot be told from a task.
 # Every per-round check, the nudge and the
 # pre-action re-read use it; any failed or unrecognised read is "unknown" and neither advances nor
 # resets. Before ending a session or writing to GitHub, `stuck_doc` re-reads the target, the bound
@@ -11397,9 +11433,14 @@ stuck_labels_protect() {   # <target|bound> <labels_csv>
 #   ③ 工作窗格：worker_pane_lookup，只认 found / single
 #   ④ 画面：按**窗格编号**抓（按会话名抓到的是人切过去的当前窗格）
 #   ⑤ 判定：子 shell 里加载第 ② 步那个 agent 的 driver，用和注入同一份的四态判据
+#   ⑥ 画面是闲的，再看它是不是在等自己放出去的活（GitHub#929）：本条目有排队中 / 运行中的重测试
+#      （heavy_item_state），或状态栏写着有后台任务（driver 的 AGENT_BACKGROUND_RE）而且进程确实
+#      活着（stuck_pane_shell）→ 算忙，等多久都不计时；这两样读不出 → 未知。放在取样里，每轮判断、
+#      催促前复查、动手前重读就是同一个结论。
 # 压缩等待算忙；停在弹窗上算闲（它确实没在干活）。
-stuck_sample() {   # <tmux_session>
-    local sess="$1" e=0 st id pid dead pipe shot verdict
+# 限制：会结束的任务和常驻服务（开发服务器）分不开，留着常驻服务停下的 worker 不会被发现。
+stuck_sample() {   # <tmux_session> <工作编号>
+    local sess="$1" n="$2" e=0 st id pid dead pipe shot verdict bg=""
     STUCK_S_STATE=unknown; STUCK_S_PANE=""; STUCK_S_PID=""; STUCK_S_AGENT=""; STUCK_S_ROLE=""; STUCK_S_WHY=""
     worker_session_exists "$sess" || e=$?
     if [ "$e" = 1 ]; then STUCK_S_STATE=absent; return 0; fi
@@ -11434,18 +11475,53 @@ stuck_sample() {   # <tmux_session>
             source_driver "$STUCK_S_AGENT" >/dev/null 2>&1 || exit 3
             # pane_dead was checked above. Noninteractive tasks cannot sit at an idle prompt.
             if [ "${AGENT_BUSY_WHILE_ALIVE:-0}" = 1 ]; then echo busy
-            else tail -"$AGENT_BUSY_TAIL" "$shot" | agent_screen_state; fi
+            else
+                tail -"$AGENT_BUSY_TAIL" "$shot" | agent_screen_state
+                ! agent_screen_background < "$shot" || echo background
+            fi
         ); then
         rm -f "$shot"
     else
         rm -f "$shot"; STUCK_S_WHY="加载不了 agent「${STUCK_S_AGENT}」的画面规则"; return 0
     fi
+    case "$verdict" in *$'\n'background) bg=1; verdict="${verdict%%$'\n'*}" ;; esac
     case "$verdict" in
-        busy|wait) STUCK_S_STATE=busy ;;
-        idle|modal) STUCK_S_STATE=idle ;;
-        *) STUCK_S_WHY="画面判不出状态" ;;
+        busy|wait) STUCK_S_STATE=busy; return 0 ;;
+        idle|modal) ;;
+        *) STUCK_S_WHY="画面判不出状态"; return 0 ;;
     esac
+    local heavy shell=no
+    heavy="$(heavy_item_state "$n")"
+    if [ "$heavy" = yes ]; then STUCK_S_STATE=busy; STUCK_S_WHY="在等本条目排队中或运行中的重测试"; return 0; fi
+    [ -z "$bg" ] || shell="$(stuck_pane_shell "$pid")"
+    if [ "$shell" = yes ]; then STUCK_S_STATE=busy; STUCK_S_WHY="在等后台任务"; return 0; fi
+    if [ "$heavy" != no ]; then STUCK_S_WHY="查不清本条目有没有重测试在排队或运行"; return 0; fi
+    if [ "$shell" != no ]; then STUCK_S_WHY="状态栏显示有后台任务，但读不到进程表"; return 0; fi
+    STUCK_S_STATE=idle
     return 0
+}
+# 窗格里的 agent 下面有没有活着的 shell（agent 放到后台的命令就跑在这样的 shell 里）：yes / no / unknown。
+# 从窗格进程往下走，先遇到的几层 shell 是启动包装，不算；某个不是 shell 的进程（agent）下面的才算。
+# 进程表读不到、或里面没有窗格进程自己 → unknown。
+stuck_pane_shell() {   # <窗格进程号>
+    local table out
+    table="$(ps -A -o pid= -o ppid= -o stat= -o comm= 2>/dev/null)" || { echo unknown; return 0; }
+    out="$(printf '%s\n' "$table" | awk -v root="$1" '
+        { name = $4; sub(/^.*\//, "", name); sub(/^-/, "", name)
+          up[$1] = $2; dead[$1] = ($3 ~ /^Z/); sh[$1] = (name ~ /^(ba|z|da|a|k|c|tc|fi)?sh$/) }
+        END {
+            if (!(root in up)) { print "unknown"; exit }
+            for (p in up) {
+                if (!sh[p] || dead[p] || p == root) continue
+                agent = 0; hops = 0
+                for (q = up[p]; (q in up) && hops++ < 1000; q = up[q]) {
+                    if (!sh[q]) agent = 1
+                    if (q == root) { if (agent) { print "yes"; exit } break }
+                }
+            }
+            print "no"
+        }')" || out=unknown
+    printf '%s\n' "${out:-unknown}"
 }
 stuck_sample_key() { printf '%s|%s|%s|%s' "$STUCK_S_PANE" "$STUCK_S_PID" "$STUCK_S_AGENT" "$STUCK_S_ROLE"; }
 
@@ -11570,7 +11646,7 @@ stuck_gather() {   # <issue|pr> <编号>
 stuck_doc() {   # <issue|pr> <编号> <工作编号>
     local kind="$1" num="$2" n="$3" g owner trig head
     g=$(stuck_gather "$kind" "$num") || return 1
-    stuck_sample "$(tmux_session_name "$n")"
+    stuck_sample "$(tmux_session_name "$n")" "$n"
     owner=$(jq -r --arg k "$n" '.worker_hosts[$k] // ""' "$STATE_FILE" 2>/dev/null) || owner=""
     trig=$(worker_requeue_label "$n" 2>/dev/null) || trig=""
     head=$(git -C "$(worktree_path "$n")" rev-parse --verify -q HEAD 2>/dev/null) || head=""
@@ -11635,7 +11711,7 @@ stuck_fmt_time() {   # <epoch 秒>
 stuck_nudge() {   # <工作编号> <kind> <num> <取样目标串>
     local n="$1" kind="$2" num="$3" key="$4" sess tpl text file rc=0 now
     sess="$(tmux_session_name "$n")"
-    stuck_sample "$sess"
+    stuck_sample "$sess" "$n"
     if [ "$STUCK_S_STATE" != idle ] || [ "$(stuck_sample_key)" != "$key" ]; then
         log "卡住检测：$kind #$num 催促前复查变了（${STUCK_S_STATE}${STUCK_S_WHY:+：$STUCK_S_WHY}）→ 不催，重新计时"
         stuck_quiet_reset "$n"; return 0
@@ -12508,7 +12584,7 @@ stuck_tick_one() {
         done
     fi
     sess="$(tmux_session_name "$n")"
-    stuck_sample "$sess"
+    stuck_sample "$sess" "$n"
     case "$STUCK_S_STATE" in
         absent) return 0 ;;                       # 会话不在：self-heal 的事
         busy) stuck_quiet_reset "$n"; return 0 ;;
