@@ -596,6 +596,36 @@ class ProjectCommand(Book):
         self.round()
         self.assertEqual((self.on_origin('ran.txt'), self.sections()), ('ran\n', {'AGENTS.md': [1]}))
 
+    def deleting(self, cmd):
+        """Two rounds that each delete a file: the old history file, then an AGENTS.md the program made.
+
+        `cmd` None = no project command. Each round must push exactly one commit holding the deletion,
+        the report and whatever the command created or modified."""
+        self.extra_cfg = [f"POST_RETROSPECTIVE_PROJECT_CMD='{cmd}'"] if cmd else []
+        top = [block(n, [1, 2, 3], 'z/') for n in range(1, 6)]
+        self.seed(lessons(7, top), {HISTORY: older([block(6, [4], 'a/')]), 'z/x': 'x\n', 'a/x': 'x\n', 'log': '0\n'})
+        for gone, moved in ((HISTORY, store('a')), ('a/AGENTS.md', None)):
+            with self.subTest(cmd=cmd, gone=gone):
+                self.assertIn(gone, self.tree())
+                if moved is None:   # the code of a/ goes away, so its generated AGENTS.md is no longer needed
+                    self.change({'a/x': None})
+                before, log = self.commits(), self.on_origin('log')
+                n, job = self.round()
+                tree = self.tree()
+                self.assertEqual((job['attempts'], self.commits()), (0, before + 1))
+                self.assertIn(f'-{gone}', self.out)
+                self.assertNotIn(gone, tree)
+                self.assertIsNotNone(self.report(n))
+                if moved:
+                    self.assertEqual(tree[moved], stored('a', [block(6, [4], 'a/')]))
+                self.assertEqual(tree['log'], log + (f'{n}\n' if cmd else ''))
+                self.assertEqual(tree.get(f'new-{n}'), f'{n}\n' if cmd else None)
+
+    def test_复盘要删文件_配没配命令都进同一个提交(self):
+        write = 'echo $RETROSPECTIVE_PR | tee -a log > new-$RETROSPECTIVE_PR'
+        for cmd in (None, write, f'{write} && git add -A'):   # the last one stages the deletion by itself
+            self.deleting(cmd)
+
     def test_命令跑完后查不清_不耗次数_恢复后同一任务继续(self):
         real, media = (self.bin / 'git').read_text(), self.project.parent / 'media'
         media.mkdir()
