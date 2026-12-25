@@ -2995,8 +2995,8 @@ output, and push access to the project.
 - The collector reads the associated issues, conversation comments, reviews and inline comments with
   pagination. Claude (`RETROSPECTIVE_MODEL=sonnet`) receives the evidence without tools or MCP access.
 - A fixed publisher commits only the report (`docs/retrospectives/pr-N.md`, or the folder below) and
-  `.agents/skills/cavil-loop/prompts/lessons.md` (plus whatever an optional project command changes,
-  below) to the **source project's** `origin/$BASE_BRANCH` (`main` by default), using an isolated
+  `.agents/skills/cavil-loop/prompts/lessons.md` (plus, with directory lessons on, their files and the
+  `AGENTS.md` / `CLAUDE.md` showing them, and whatever an optional project command changes, below) to the **source project's** `origin/$BASE_BRANCH` (`main` by default), using an isolated
   worktree and fast-forward-only push. Project lessons are loaded from that project's remote ref into
   its prompts, before project extras.
 - The public cavil repository only holds independently reviewed, project-neutral workflow rules in
@@ -3102,17 +3102,21 @@ with the attempt counts they had.
 ### Directory lessons and which PRs get retrospected
 
 `RETROSPECTIVE_DIRECTORY_LESSONS` is **on by default**: the retrospective then handles only PRs merged
-at or after the moment the switch took effect on this machine, and each may write lessons tied to the
-directories it touched into the `## 目录经验` section at the end of lessons.md. Set it to `false` to
-retrospect every queued PR and write no directory lessons.
+at or after the moment the switch took effect on this machine, and each may record "directory lessons"
+that only matter in one part of the code. They are stored per directory, and every directory where
+something went wrong shows its 5 most counted ones in its own `AGENTS.md` (created if there is none).
+Set it to `false` to retrospect every queued PR and write no directory lessons.
+
+⚠️ While it is on, the retrospective writes a generated section into `AGENTS.md` files on the base
+branch, and creates one for a directory that has lessons but no instructions file.
 
 <details><summary>Which PRs are skipped, and how a run classifies the queue</summary>
 
 - PRs merged before the switch took effect that are still waiting in the queue are marked `skipped`
   in their job file (kept, not deleted) and **never retrospected**: no report, not counted in any
-  lesson. The retrospective adds the `## 目录经验` heading itself if it is missing.
+  lesson.
 - With the switch off, every queued PR is retrospected and no directory lessons are written (the
-  section, if present, is kept byte for byte: the model is not shown it). Turning it off and on again
+  existing ones and the `AGENTS.md` files stay byte for byte, and the model is not shown them). Turning it off and on again
   starts counting anew, so PRs merged while it was off and still queued are skipped too. Any value
   other than `true` / `false` stops the run before it reads or writes anything.
 - Each run first classifies the whole queue (every unfinished job, whatever its place or retry time;
@@ -3125,56 +3129,87 @@ retrospect every queued PR and write no directory lessons.
 
 </details>
 
-<details><summary>The directory-lesson entry format</summary>
+<details><summary>Where they are stored and what an entry looks like</summary>
 
-Directory-lesson entries use the same format and share `next-id`, but every sighting names where it
-happened: `- Seen 2×: #1460 <url> [server/credits/] · #1471 <url> [server/credits/ · server/usage/]`.
+In the `lessons/` folder next to the `lessons.md` in use, following the repository's directories:
+
+| Where it went wrong | Stored in (relative to `prompts/`) |
+|---|---|
+| `client/` | `lessons/client/lessons.md` |
+| `client/test/e2e/` | `lessons/client/test/e2e/lessons.md` |
+| both `scripts/` and `tests/`, or no directory given | `lessons/lessons.md` |
+
+A lesson is in one file only: the closest directory above every directory it was hit in. When it is
+hit somewhere else later, the program moves it up. Entries use the format of the first three sections
+of `lessons.md` and share `next-id`, but every sighting names where it happened:
+`- Seen 2×: #1460 <url> [server/credits/] · #1471 <url> [server/credits/ · server/usage/]`.
 
 - Directories are relative to the repository root and end in `/`; every new sighting must name at
   least one, each must be a real directory in the merged tree (no absolute paths, `..`, `.git`, or
   links out of the repository).
-- Old entries and sightings, directories included, never change; a PR is counted once per entry;
-  copying a process lesson verbatim into this section is rejected; a model adding the heading itself
-  is rejected.
-- The section never promotes and entries never move in or out of it. Per-directory counts are left to
-  the project, and prompt composition leaves the section out, so these lessons reach agents only
-  through the project's own per-directory instructions.
-- The 24 000-character limit covers the whole file except this section (not the trimmed copy prompts
-  get); this section is limited by entries instead (next block).
+- Old entries and sightings, directories included, never change; a PR is counted once per entry.
+  Directory lessons never promote, never go into dispatch prompts, and do not use up the
+  24 000-character limit of `lessons.md`.
+- The model only gets the id, rule and scope of every directory lesson, and reports which ones this PR
+  hit and which are new. Checking evidence and directories, counting, numbering and writing the files
+  is the program's work; the end of the report lists what was counted and added. A new lesson that is
+  word for word an old one is merged into it; a reworded repeat the model does not recognise becomes a
+  new lesson.
+- The model's input grows with the directory lessons, so the cost of a retrospective is not constant.
+- To change an entry's 为什么 / 这样做是对的, or to delete an entry, edit its file on the base branch.
+- A `## 目录经验` section at the end of `lessons.md` and a `lessons-history.md` next to it are the older
+  way of storing them: the next retrospective moves their entries into `lessons/` with text, ids and
+  counts unchanged, then removes the section and the file.
 
 </details>
 
-<details><summary>Which directory lessons stay: 5 per directory, the rest go to the history file</summary>
+<details><summary>Which 5 a directory shows, and in which file</summary>
 
-After every retrospective that may write directory lessons, the program (not the model) ranks all of
-them and keeps the most counted ones:
-
-- Only the repository root and directories with a tracked `AGENTS.md` or `CLAUDE.md` take part. A
-  sighting in any other directory counts for the nearest one above it; one without a directory counts
-  for the root.
+- Directories that take part: the repository root, those with a tracked `AGENTS.md` or `CLAUDE.md`,
+  and every directory where something went wrong.
 - A lesson's count in a directory is the number of **different PRs** that hit it there or anywhere
   below. One PR that hit it in two subdirectories counts once in their parent. Equal counts: the
-  latest PR first, then the lower id. Counts never expire.
+  latest PR first, then the lower id. Counts never expire. A sighting without a directory counts for
+  the root.
 - From the root down, each directory takes 5 lessons no directory above it has taken. Sibling
-  directories do not exclude each other. The number 5 is fixed.
+  directories do not exclude each other. The number 5 is fixed. A directory with nothing to show gets
+  no section and no file.
+- No file is created for a directory that is gone, whose name starts with a dot, or whose `AGENTS.md`
+  the ignore rules exclude; its lessons count for the nearest directory above. Directories with
+  `public` or `static` in their path are usually published as they are, so nothing is written there
+  even when an instructions file exists.
 
-Lessons nobody took move to `lessons-history.md`, in the same folder as `lessons.md`, with their text,
-id and sightings unchanged. An id is in only one of the two files. The history file is created the
-first time it is needed, is committed together with the report, and never goes into dispatch prompts.
+The section goes between these two marks, and nothing outside them is touched; without marks it is
+added at the end of the file. To put it elsewhere, move the two lines:
 
-- Lessons in the history go on counting. The one model call of a retrospective gets the id, rule and
-  scope of **every** history entry and reports which ones this PR hit; the program checks the evidence
-  link and directories, adds the sighting, and lists the counted entries at the end of the report.
-  With enough sightings the lesson returns to `lessons.md`.
-- A new lesson whose rule and scope are word for word those of a history entry is merged into that
-  entry; its own id is not used again. A reworded repeat the model does not recognise becomes a new
-  lesson.
-- The model's input grows with the history, so the cost of a retrospective is not constant.
-- If the history file cannot be read, is malformed or shares an id with `lessons.md`, the
-  retrospective stops before calling the model, does not count an attempt and looks again an hour
-  later; the reason is in the job's `error`. Fix the file on the base branch. Do not delete it: its
-  lessons and counts would be lost.
-- With `RETROSPECTIVE_DIRECTORY_LESSONS=false` the history file is neither read nor changed.
+```markdown
+<!-- cavil-loop:pitfalls:begin 由复盘自动生成，勿手改 -->
+<!-- cavil-loop:pitfalls:end -->
+```
+
+- A directory with only a `CLAUDE.md` gets it there; with both, only `AGENTS.md` is written. When the
+  file is a link, the file in the repository it leads to is written.
+- The root's section also lists the directories that show lessons of their own: some agents started at
+  the repository root read only the root's file by themselves.
+- A file the program created is deleted when it has nothing left to show; if someone added to it, only
+  the part between the marks is emptied.
+
+</details>
+
+<details><summary>A retrospective held up by directory lessons: no model call, waiting for someone</summary>
+
+In these cases the retrospective stops before calling the model, does not count an attempt and looks
+again an hour later. The reason is in the `error` of `$STATE_DIR/retrospectives/pr-<number>.json` and in
+`retrospective.log`. Once fixed on the base branch, it carries on by itself.
+
+| `error` says | What to do |
+|---|---|
+| `the directory lessons cannot be read` | Fix the file it names (malformed, or one id in two places). Do not delete the whole file: its lessons and counts would be lost |
+| `is a symbolic link or not a file` | Replace the link inside `lessons/` with a plain file |
+| `pitfalls marks must be …` / `a pitfalls mark must be alone on its line` | The two marks in the file it names are unpaired, repeated or share a line with other text: leave one pair, or delete them all |
+| `a section written by the project's own script` | A script of the project writes such a section too (`<!-- pitfalls:begin`): stop using that script and delete its section |
+| `does not lead to a plain file tracked in this repository` | The instructions file is a link to something outside the repository or not tracked: point it at a file inside |
+| `is excluded by the ignore rules` | `.gitignore` excludes the root `AGENTS.md` or `lessons/`: remove that rule, or set the switch to `false` |
 
 </details>
 

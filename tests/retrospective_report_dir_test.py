@@ -30,6 +30,9 @@ sys.path.insert(0, str(HERE))
 import retrospective_cutoff_test as base  # noqa: E402
 
 CASES = HERE / 'fixtures/repodir-cases.txt'
+# What a round with directory lessons on writes besides the report, on the sandbox's seed lessons.
+WITH_LESSONS = [base.LESSONS, *(base.LESSONS.replace('lessons.md', f'lessons/{d}lessons.md') for d in ('src/', 'src/app/')),
+                'AGENTS.md']
 NEW_DIR = 'internal/retrospectives'
 
 
@@ -103,7 +106,7 @@ class Default(_ReportDir):
     def test_empty_value_is_the_default(self):
         self.configure('')
         self.assertEqual(self.run_round(), 0, self.out)
-        self.assertEqual(self.pushed_files(), sorted(['docs/retrospectives/pr-50.md', base.LESSONS]))
+        self.assertEqual(self.pushed_files(), sorted(['docs/retrospectives/pr-50.md', *WITH_LESSONS]))
 
 
 class Configured(_ReportDir):
@@ -114,7 +117,7 @@ class Configured(_ReportDir):
         self.assertEqual(len(self.model_calls()), 1)
         self.assertIsNotNone(self.on_origin(f'{NEW_DIR}/pr-50.md'))
         self.assertIsNone(self.on_origin('docs/retrospectives/pr-50.md'))
-        self.assertEqual(self.pushed_files(), sorted([f'{NEW_DIR}/pr-50.md', base.LESSONS]))
+        self.assertEqual(self.pushed_files(), sorted([f'{NEW_DIR}/pr-50.md', *WITH_LESSONS]))
         text = self.model_calls()[0]['instruction']
         self.assertIn(f'报告路径为 {NEW_DIR}/pr-N.md', text)
         self.assertNotIn('docs/retrospectives', text)

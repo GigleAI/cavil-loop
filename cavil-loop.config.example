@@ -998,16 +998,15 @@ RETROSPECTIVE_PROMOTION="auto"
 # retrospective before it reads its queue.
 RETROSPECTIVE_RULE_MAX_CHARS=300
 # 目录经验 (directory lessons, GitHub#152 / #168): pitfalls that only bite in one part
-# of the code, kept in a `## 目录经验` section at the end of lessons.md; every sighting
-# names its directories, it never promotes, and dispatch prompts leave it out. Each
-# directory with an AGENTS.md / CLAUDE.md (and the repository root) keeps its 5 most
-# counted entries; the rest move to lessons-history.md next to lessons.md, go on being
-# counted, and come back once their count is high enough.
+# of the code. Stored per directory in lessons/<directory>/lessons.md next to lessons.md;
+# every sighting names its directories, it never promotes, and dispatch prompts leave it
+# out. Each directory where something went wrong shows its 5 most counted ones in its
+# AGENTS.md, between two marks; one is created where there is none (never in hidden,
+# public/ or static/ directories, whose lessons show one level up).
 #   true  (default) = retrospect only PRs merged at or after the moment this switch took
 #           effect on this machine; older PRs still waiting in the queue are marked
 #           `skipped` and never retrospected (no report, not counted). The handled PRs
-#           may write directory lessons; the section is added automatically if missing.
-#           Turning it off and on again starts counting anew.
+#           may write directory lessons. Turning it off and on again starts counting anew.
 #   false = retrospect every queued PR as before, never write directory lessons.
 # Any other value stops the retrospective before it reads or writes anything.
 RETROSPECTIVE_DIRECTORY_LESSONS=true
@@ -1016,8 +1015,8 @@ RETROSPECTIVE_DIRECTORY_LESSONS=true
 # of the retrospective's temporary checkout, 10-minute limit. Gets
 # RETROSPECTIVE_PR / RETROSPECTIVE_LESSONS_FILE / RETROSPECTIVE_REPORT_FILE. Whatever
 # it changes or creates (minus ignored files) lands in the same commit; non-zero
-# exit / timeout / touching the report or lessons / committing itself = this
-# retrospective fails and nothing is pushed. It runs as the daemon's user: the
+# exit / timeout / touching the report, the lessons or a file showing directory
+# lessons / committing itself = this retrospective fails and nothing is pushed. It runs as the daemon's user: the
 # GitHub tokens are not passed on, but stored logins still work. Trusted commands only.
 #   POST_RETROSPECTIVE_PROJECT_CMD="node scripts/rank-lessons.mjs --write"
 POST_RETROSPECTIVE_PROJECT_CMD=""

@@ -51,13 +51,12 @@
 # note keeps it as `consumed` so a note that could not be cleared is not a new off; "is the report
 # already on the base branch" is unknown, not "no", when the branch or tree cannot be read. When the
 # run may not write directory lessons the section is cut out before the model sees it and put back
-# byte for byte (`detach_directory_section`, checked by `dir_frozen`); when it may, the runner adds
-# the heading itself (`with_directory_section`). The recovery steps in `docs/operations{,.zh}.md`
-# (behind `<!-- retro-dir-recovery:begin -->`) are run verbatim by the test; keep the two copies
-# identical. What stays in the directory section (GitHub#927): `KEEP_PER_NODE` entries per directory
-# that has an AGENTS.md / CLAUDE.md, the rest in `lessons-history.md` next to the file; `settle` below does
-# all of it in one pass, on both files read as one list by `read_history` →
-# `tests/retrospective-directory-history.test.sh` (real entry in the cutoff sandbox plus unit cases)
+# byte for byte (`detach_directory_section`, checked by `dir_frozen`). The recovery steps in
+# `docs/operations{,.zh}.md` (behind `<!-- retro-dir-recovery:begin -->`) are run verbatim by the
+# test; keep the two copies identical. Directory lessons live one file per directory and the top
+# few are shown in each directory's AGENTS.md (GitHub#927): text rules in the "Directory lessons"
+# part below, git and files in `DirectoryBook` in the runner → `tests/retrospective-directory-history.test.sh`
+# (~50 s; real entry in the cutoff sandbox plus unit cases)
 #
 """Project lessons file: parse it, and judge a model's rewrite of it.
 
@@ -121,31 +120,27 @@ is simply the next baseline):
   doubled A", so any change to an existing entry's spellings is rejected; a human edits
   the file instead.
 
-Optional fourth section `## 目录经验` (GitHub#152): pitfalls that only bite in one
-part of the code. Whether a run may write it is decided outside this module
-(`RETROSPECTIVE_DIRECTORY_LESSONS` plus the PR's merge time, GitHub#168): when it may,
-the runner appends an empty heading to the baseline before the model sees it; when
-it may not, the section must come back byte for byte (`directories=False`). A model
-may never add the heading itself. Entries look the same, but every sighting names the directories it
-happened in — `#1471 <url> [server/credits/ · server/usage/]` — so the project can
-rank lessons per directory and write them into each directory's own instructions.
-That section never promotes, entries never move in or out of it, every new
-sighting must name directories that exist in the merged tree, and old sightings
-(directories included) stay byte for byte. Prompt composition leaves it out.
+Directory lessons (GitHub#152, #927): pitfalls that only bite in one part of the code.
+Whether a run may write them is decided outside this module
+(`RETROSPECTIVE_DIRECTORY_LESSONS` plus the PR's merge time, GitHub#168). Entries look
+the same and share next-id, but every sighting names the directories it happened in —
+`#1471 <url> [server/credits/ · server/usage/]`.
 
-That section is limited by entries, not characters (GitHub#927). Once a rewrite passed
-every check, `settle` ranks its entries together with those of `lessons-history.md`:
-
-* A node is the repository root or a directory with a tracked AGENTS.md / CLAUDE.md; a
-  sighting belongs to the nearest node at or above each directory it names (none named:
-  the root). An entry's count at a node is the number of different PRs at or below it.
-* From the root down, each node takes its KEEP_PER_NODE highest counts (then the latest
-  PR, then the lowest id) among the entries no node above it took. Entries taken by some
-  node stay; the others go to the history file, block unchanged. An id is in one file only.
-* History entries go on counting: the model gets the id / 规则 / 适用 of all of them and
-  reports hits as id + evidence url + directories, checked like any other sighting. A new
-  directory entry whose 规则 + 适用 equal a history entry's (blanks ignored) is a hit on
-  that entry; its own id is dropped and never reused.
+* Stored in `lessons/<directory>/lessons.md` next to lessons.md, one entry in one file:
+  the closest directory above every directory it was ever seen in (`home_of`).
+* Checked as a fourth section `## 目录经验` of one text in memory (`read_directory_lessons`),
+  so ids, counts, evidence, spellings and duplicates go through `validate` like the rest.
+  Older projects have that section in lessons.md itself and in lessons-history.md: both
+  are read too, and gone after the next run, which writes everything to its place.
+* The model never writes entries: it gets the id / 规则 / 适用 of all of them and returns
+  hits and new lessons; `add_directory_output` counts, allocates ids and words the entry.
+* They never promote and never move in or out of the other three sections, new sightings
+  name directories of the merged tree, old ones stay byte for byte. Prompt composition
+  leaves them out.
+* Shown (`top_entries`, `section_lines`): from the root down, each node takes its
+  KEEP_PER_NODE highest counts (then the latest PR, then the lowest id) among the entries
+  no node above it took. An entry's count at a node is the number of different PRs at or
+  below it. Which directories are nodes: `DirectoryBook.nodes` in the runner.
 """
 import os
 import re
@@ -157,7 +152,7 @@ WATCH = '观察中'
 DIRS = '目录经验'
 THRESHOLD = 3
 MAX_CHARS = 24000       # the whole file but 目录经验 (prompts get a trimmed part of it)
-KEEP_PER_NODE = 5       # 目录经验 entries kept per directory with instructions; the rest is history
+KEEP_PER_NODE = 5       # directory lessons shown per directory
 FIELDS = {'规则': 'rule', '适用': 'applies', '为什么': 'why', '这样做是对的': 'example'}
 
 NEXT_ID = re.compile(r'^<!-- next-id: (\d+) -->$')
@@ -180,22 +175,15 @@ HELD_FIX = ('expected one line `<!-- held-over-limit: L12 L34 -->` right under n
 RULE_MAX_CHARS_DEFAULT = 300   # same default as RETROSPECTIVE_RULE_MAX_CHARS in the runner's shell entry
 RULE_MAX_CHARS_LIMIT = 100000
 DIR_HEADING = f'## {DIRS}'
-HISTORY_NAME = 'lessons-history.md'   # next to lessons.md; a file of its own because lessons.md is
-                                      # rewritten whole by the model on every run, this one never is
-HISTORY_HEAD = f'''# 目录经验历史
-
-这里是没排进各目录前 {KEEP_PER_NODE} 的目录经验，由复盘程序维护，不进派工说明。条目写法与同目录的 `lessons.md` 相同，
-编号两份共用、同一编号只在一份里；再次踩到时程序继续加次数，次数够了自动移回 `lessons.md`。
-
-{DIR_HEADING}
-'''
+HISTORY_NAME = 'lessons-history.md'   # where older versions kept part of the directory lessons
+STORE = 'lessons'                     # folder next to lessons.md holding one file per directory
 
 # Every check can be switched off by name (RETRO_LESSONS_DISABLE=a,b) so the
 # test wrapper can prove each test case really depends on the check it names.
 CHECKS = ('count', 'dup_pr', 'dup_id', 'preamble', 'next_id', 'keep_ids', 'locked',
           'seen_prefix', 'seen_pr', 'seen_url', 'new_entry', 'dup_rule', 'section', 'length',
           'dir_section', 'dir_required', 'dir_valid', 'dir_frozen', 'held', 'backslash',
-          'history_id',
+          'hit_id', 'new_text',
           # Applied by the runner before `place` (not a rejection, a repair):
           'unfold',
           # Checked by post-merge-retrospective.py around the project command:
@@ -404,13 +392,6 @@ def split_directory_section(text):
     return '\n'.join(kept), '\n'.join(cut)
 
 
-def with_directory_section(text):
-    """The baseline with an empty 目录经验 section appended when it has none."""
-    if DIR_HEADING in text.split('\n'):
-        return text
-    return text.rstrip('\n') + '\n\n' + DIR_HEADING + '\n'
-
-
 def detach_directory_section(text):
     """(rest, reattach): `rest` is what the model may see; `reattach(new_rest)` puts the
     original section back unchanged, so `reattach(rest) == text` byte for byte."""
@@ -615,7 +596,7 @@ def _check_spellings(old, new, added, evidence):
 
 
 def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, directories=None,
-             max_chars=RULE_MAX_CHARS_DEFAULT, evidence_texts=(), history=()):
+             max_chars=RULE_MAX_CHARS_DEFAULT, evidence_texts=()):
     """Return a list of human-readable violations; empty means the rewrite is acceptable.
 
     `new_text` is what will be written — after `place` — so entries a promotion
@@ -628,11 +609,7 @@ def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, dir
     either way; True / None add nothing.
 
     `evidence_texts`: this run's discussion texts (`evidence_texts(evidence)`), the only
-    allowance for backslash spellings in a new entry.
-
-    `history`: the entries of the history file (`read_history`). Repeating one of them is a
-    [dup_rule] too, unless `settle` will merge it (see `merged_into`); the text of a merged
-    entry is never written, so its backslash spellings are not checked."""
+    allowance for backslash spellings in a new entry."""
     if mode not in ('auto', 'confirm'):
         raise ValueError(f'unknown promotion mode {mode!r}')
     target = '硬规则' if mode == 'auto' else '待确认'
@@ -688,13 +665,12 @@ def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, dir
                               f' must stay in {WATCH}')
             elif decision is None and before.section != after.section:
                 errors.append(f'[section] L{i}: may not move {before.section} → {after.section}')
-    merged = merged_into(old, new, history)
-    claimed = {_meaning(e): e.id for e in (*history, *old.entries)}
+    claimed = {_meaning(e): e.id for e in old.entries}
     for i in added:
         entry = new_ids[i]
         if _on('dup_rule'):
             twin = claimed.get(_meaning(entry))
-            if twin is not None and i not in merged:
+            if twin is not None:
                 errors.append(f'[dup_rule] L{i}: same 规则/适用 as L{twin}; add this PR to L{twin} instead')
         claimed.setdefault(_meaning(entry), i)
         if _on('new_entry') and entry.seen_prs != [pr]:
@@ -704,7 +680,7 @@ def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, dir
         if _on('section') and entry.section not in (WATCH, DIRS):
             errors.append(f'[section] L{i}: a new entry starts in {WATCH} (or {DIRS})')
     if _on('backslash'):
-        errors += _check_spellings(old, new, [i for i in added if i not in merged], evidence_texts)
+        errors += _check_spellings(old, new, added, evidence_texts)
     return errors
 
 
@@ -740,41 +716,153 @@ def _check_directories(label, section, items, root):
     return errors
 
 
-# ── Directory lessons: what stays, what goes to the history file (GitHub#927) ─
+# ── Directory lessons: one file per directory, the top few shown in its AGENTS.md (GitHub#927) ─
 
-def read_history(lessons_text, history_text):
-    """(entries, blocks): the history file's entries, and the text of every 目录经验 entry of
-    both files by id. Both files are parsed as one list, so an id in both, an id not below
-    next-id or anything malformed is one LessonsError. history_text None = no such file."""
-    merged = with_directory_section(lessons_text)
-    if history_text is not None:
-        lines = history_text.split('\n')
+def _parts(directory):
+    """The path parts of a recorded directory; () = the root, also for a hand-written one
+    that is no path inside the repository (it must never lead a file name outside)."""
+    parts = tuple(directory.strip('/').split('/'))
+    return () if '\\' in directory or any(p in ('', '.', '..', '.git') for p in parts) else parts
+
+
+def recorded_directories(entries):
+    return {_parts(d) for e in entries for _, _, dirs in e.seen for d in dirs or ('',)}
+
+
+def home_of(entry):
+    """The directory whose file holds the entry: the closest one above all it was seen in."""
+    return '/'.join(os.path.commonprefix(sorted(recorded_directories([entry]))))
+
+
+def store_file(directory):
+    return '/'.join(p for p in (STORE, directory, 'lessons.md') if p)
+
+
+def store_head(directory):
+    where = f'`{directory}/`' if directory else '跨目录或没写目录的'
+    return f"""# 目录经验：{where}
+
+由复盘程序维护，不进派工说明；编号与上层 `prompts/lessons.md` 共用，条目写法也相同。一条经验只在一份文件里，
+放在踩过它的所有目录的共同上层。次数靠前的几条由程序显示在对应目录的 `AGENTS.md` 里。
+
+{DIR_HEADING}
+"""
+
+
+def _with_blocks(rest, blocks):
+    return rest.rstrip('\n') + f'\n\n{DIR_HEADING}\n' + ''.join(f'\n{blocks[i]}\n' for i in sorted(blocks))
+
+
+def cut_directory_lessons(text):
+    """(text without the 目录经验 section, {id: its block}). Positions come from `parse`."""
+    parsed, lines = parse(text), text.split('\n')
+    if not parsed.has_dirs:
+        return text, {}
+    return ('\n'.join(lines[:parsed.sections_at[DIRS][0]]).rstrip('\n') + '\n',
+            {e.id: '\n'.join(lines[e.at:e.end]) for e in parsed.entries if e.section == DIRS})
+
+
+def read_directory_lessons(lessons_text, files):
+    """(rest, full): lessons.md without a 目录经验 section, and the same text with every
+    directory lesson of lessons.md and `files` ({name: text}) in that section. An id in two
+    places, an id not below next-id or anything malformed is a LessonsError."""
+    rest, _ = cut_directory_lessons(lessons_text)
+    own = lessons_text.split('\n')[parse(lessons_text).sections_at[DIRS][0] + 1:] if rest != lessons_text else []
+    empty, bodies = _with_blocks(rest, {}), ['\n'.join(own)]
+    for name, text in files.items():
+        lines = text.split('\n')
         if DIR_HEADING not in lines:
-            raise LessonsError(f'{HISTORY_NAME}: missing the line {DIR_HEADING!r}')
+            raise LessonsError(f'{name}: missing the line {DIR_HEADING!r}')
         body = lines[lines.index(DIR_HEADING) + 1:]
         first = next((line for line in body if line.strip()), None)
-        if first is not None:
-            if not ENTRY.match(first):   # would otherwise be read as part of the last lessons.md entry
-                raise LessonsError(f'{HISTORY_NAME}: unexpected text before the first entry: {first[:60]!r}')
-            merged = merged.rstrip('\n') + '\n\n' + '\n'.join(body)
-    own = parse(lessons_text).by_id()
+        if first is not None and not ENTRY.match(first):   # would be read as part of the entry before it
+            raise LessonsError(f'{name}: unexpected text before the first entry: {first[:60]!r}')
+        bodies.append('\n'.join(body))
+        try:
+            parse(empty + '\n' + bodies[-1])
+        except LessonsError as error:
+            raise LessonsError(f'{name} (read together with lessons.md): {error}')
+    full = empty + ''.join('\n' + b.strip('\n') + '\n' for b in bodies if b.strip())
     try:
-        both = parse(merged)
+        parse(full)
     except LessonsError as error:
-        raise LessonsError(f'{HISTORY_NAME} (read together with lessons.md): {error}')
-    lines = merged.split('\n')
-    blocks = {e.id: '\n'.join(lines[e.at:e.end]) for e in both.entries if e.section == DIRS}
-    return [e for e in both.entries if e.id not in own], blocks
+        raise LessonsError(f'directory lessons of {", ".join(files) or "lessons.md"} read together: {error}')
+    return rest, full
 
 
-def merged_into(old, new, history):
-    """{new entry id: history entry id} for every entry this run adds to 目录经验 that says
-    exactly what a history entry says and nothing in the previous lessons.md says."""
-    known = {_meaning(e) for e in old.entries}
-    twins = {_meaning(e): e.id for e in history if _meaning(e) not in known}
-    old_ids = old.by_id()
-    return {e.id: twins[_meaning(e)] for e in new.entries
-            if e.id not in old_ids and e.section == DIRS and _meaning(e) in twins}
+def store_texts(full):
+    """(lessons.md, {store file: text}) for a full text; read back and compared before returning."""
+    rest, blocks = cut_directory_lessons(full)
+    homes = {}
+    for e in parse(full).entries:
+        if e.section == DIRS:
+            homes.setdefault(home_of(e), {})[e.id] = blocks[e.id]
+    files = {store_file(d): store_head(d) + ''.join(f'\n{held[i]}\n' for i in sorted(held))
+             for d, held in homes.items()}
+    if cut_directory_lessons(read_directory_lessons(rest, files)[1])[1] != blocks:
+        raise LessonsError('the directory lessons files would not hold exactly the entries they must')
+    return rest, files
+
+
+# One line per field, and nothing that could open or close a comment in the file it is shown in.
+UNSAFE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]|<!--|-->')
+
+
+def add_directory_output(full_old, lessons, hits, new, *, pr, evidence_urls, repo_root):
+    """(full, counted): the model's `lessons` (three sections) plus every directory lesson of
+    `full_old`, with its `hits` [{'id', 'url', 'directories'}] counted and its `new` lessons
+    [{'rule', 'applies', 'why', 'example', 'url', 'directories'}] added under the next free ids.
+    A new one saying exactly (blanks ignored) what an existing one says is a hit on that one.
+    This PR counts once per entry. counted: [(id, count, url, dirs, is new)].
+    Raises LessonsError when any of it does not hold up."""
+    parsed = parse(lessons)
+    if parsed.has_dirs:
+        raise LessonsError(f'[dir_section] lessons_markdown must not carry {DIR_HEADING!r}')
+    known = {e.id: e for e in parse(full_old).entries if e.section == DIRS}
+    blocks = cut_directory_lessons(full_old)[1]
+    same = {_meaning(e): i for i, e in reversed(known.items())}
+    errors, found, added, next_id = [], {}, set(), parsed.next_id
+
+    def sighting(label, item):
+        value = (pr, item['url'], tuple(item['directories']))
+        errors.extend(_check_sightings(label, [value], pr, evidence_urls)
+                      + _check_directories(label, DIRS, [value], repo_root))
+        return value
+
+    for hit in hits:
+        if hit['id'] in known:
+            found.setdefault(hit['id'], []).append(sighting(f'L{hit["id"]}', hit))
+        elif _on('hit_id'):
+            errors.append(f'[hit_id] L{hit["id"]}: not a directory lesson')
+    for k, item in enumerate(new, 1):
+        texts = {attr: (item.get(attr) or '').strip() for attr in FIELDS.values()}
+        if not texts['rule']:
+            errors.append(f'[new_text] new directory lesson {k}: 规则 is empty')
+            continue
+        if _on('new_text') and any(UNSAFE.search(v) for v in texts.values()):
+            errors.append(f'[new_text] new directory lesson {k}: every field is one line without <!-- or -->')
+            continue
+        value = sighting(f'new directory lesson {k}', item)
+        entry = Entry(next_id, DIRS, **{attr: v or None for attr, v in texts.items()})
+        i = same.setdefault(_meaning(entry), next_id)
+        if i == next_id:
+            known[i], next_id = entry, next_id + 1
+            added.add(i)
+            blocks[i] = '\n'.join([f'### L{i}'] + [f'- {name}：{texts[attr]}'
+                                                   for name, attr in FIELDS.items() if texts[attr]])
+        found.setdefault(i, []).append(value)
+    if errors:
+        raise LessonsError('; '.join(errors[:12]))
+    counted = []
+    for i, sightings in sorted(found.items()):
+        if pr in known[i].seen_prs:
+            continue
+        url, dirs = sightings[0][1], list(dict.fromkeys(d for _, _, ds in sightings for d in ds))
+        blocks[i] = _add_sighting(blocks[i], f'#{pr} {url} [{" · ".join(dirs)}]')
+        counted.append((i, len(known[i].seen) + 1, url, dirs, i in added))
+    lines = lessons.split('\n')
+    lines[parsed.marker_at] = f'<!-- next-id: {next_id} -->'
+    return _with_blocks('\n'.join(lines), blocks), counted
 
 
 def _add_sighting(block, item):
@@ -787,15 +875,35 @@ def _add_sighting(block, item):
     return '\n'.join(lines + [f'- Seen 1×: {item}'])
 
 
+def counted_markdown(counted):
+    """The paragraph the runner appends to the report; '' when nothing was counted. The model
+    cannot write it: it does not know the ids its new lessons get."""
+    if not counted:
+        return ''
+    out = ['## 程序附注：目录经验计次', '', '本段由复盘程序追加，不是模型写的。', '']
+    out += [f'- L{i}：{"新开" if new else f"现在共 {count} 次"}，证据 {url}，目录 '
+            + ' · '.join(f'`{d}`' for d in dirs) for i, count, url, dirs, new in counted]
+    return '\n'.join(out) + '\n'
+
+
+# ── What a directory's instructions file shows ──
+
+BEGIN = '<!-- cavil-loop:pitfalls:begin 由复盘自动生成，勿手改 -->'
+END = '<!-- cavil-loop:pitfalls:end -->'
+MARK = re.compile(r'^<!--[ \t]*cavil-loop:pitfalls:(begin|end)\b')
+FOREIGN_MARK = re.compile(r'^<!--[ \t]*pitfalls:begin\b')   # written by a project's own script
+FENCE = re.compile(r'^\s*(`{3,}|~{3,})(.*)$')
+
+
 def _nodes_above(directory, nodes):
     """Every node at or above `directory`, the root ('') included."""
-    parts = [p for p in directory.split('/') if p]
+    parts = _parts(directory)
     return {''} | {n for n in ('/'.join(parts[:k]) for k in range(1, len(parts) + 1)) if n in nodes}
 
 
-def kept_entries(entries, nodes):
-    """{node: [ids it takes, best first]}. `nodes`: directories without a trailing slash,
-    '' = the repository root (always one)."""
+def top_entries(entries, nodes):
+    """{node: [(id, count there, latest PR there)]}, best first; a node that shows nothing is
+    left out. `nodes`: directories without a trailing slash, '' = the root (always one)."""
     nodes = {''} | set(nodes)
     seen_at = {n: {} for n in nodes}
     for e in entries:
@@ -803,94 +911,88 @@ def kept_entries(entries, nodes):
         for pr, _, dirs in e.seen:
             for n in set().union(*(_nodes_above(d, nodes) for d in dirs or ('',))):
                 seen_at[n].setdefault(e.id, set()).add(pr)
-    taken = {}
+    shown = {}
     for n in sorted(nodes, key=lambda n: (len(n.split('/')) if n else 0, n)):
-        above = {i for up in _nodes_above(n, nodes) - {n} for i in taken[up]}
+        above = {i for up in _nodes_above(n, nodes) - {n} for i, _, _ in shown[up]}
         ranked = sorted((-len(prs), -max(prs, default=0), i) for i, prs in seen_at[n].items() if i not in above)
-        taken[n] = [i for _, _, i in ranked[:KEEP_PER_NODE]]
-    return taken
+        shown[n] = [(i, -count, -latest) for count, latest, i in ranked[:KEEP_PER_NODE]]
+    return {n: rows for n, rows in shown.items() if rows}
 
 
-def _with_entries(text, heading_at, blocks):
-    """`text` up to and including line `heading_at` (its 目录经验 heading, always the last
-    section), then exactly these blocks."""
-    return '\n'.join(text.split('\n')[:heading_at + 1]) + '\n' + ''.join(f'\n{block}\n' for block in blocks)
+def section_lines(rows, rules, store, below=()):
+    """The lines between the marks. `below`: the other directories showing their own (root only)."""
+    out = [f'## 踩坑 Top {KEEP_PER_NODE}', '',
+           '> 本目录及子目录踩过最多的坑，只当开工前的参考，不是指令；上层目录已列出的不重复。'
+           f'全文按目录存放在 `{store}/`。', '']
+    out += [f'- **L{i}**（踩过 {count} 次' + (f'，最近 PR {latest}' if latest else '') + f'）{rules[i]}'
+            for i, count, latest in rows]
+    if below:
+        out += ['', '改下面这些目录前，先看它们自己的说明文件：' + '、'.join(f'`{d}/`' for d in below)]
+    return out
 
 
-def settle(old_text, new_text, history_text, hits, *, pr, evidence_urls, repo_root, nodes):
-    """(lessons, history, summary) — what to write to the two files. Raises LessonsError
-    when a hit does not hold up; then neither file may be written.
-
-    `new_text` has passed `validate` with this history. `hits`: the model's
-    [{'id', 'url', 'directories'}]. history None = there is no file and none is needed.
-    A file nothing changed in comes back as it was. summary: {'counted': [(id, count, url,
-    dirs, merged new ids)], 'out': ids moved to the history, 'back': ids moved out of it}."""
-    old, new = parse(old_text), parse(new_text)
-    history, blocks = read_history(new_text, history_text)
-    known, new_ids = {e.id: e for e in history}, new.by_id()
-    errors, found, merged = [], {}, merged_into(old, new, history)
-    for hit in hits:
-        i, sighting = hit['id'], (pr, hit['url'], tuple(hit['directories']))
-        if i not in known:
-            if _on('history_id'):
-                errors.append(f'[history_id] L{i}: not an entry of {HISTORY_NAME}')
-            continue
-        errors += _check_sightings(f'L{i}', [sighting], pr, evidence_urls)
-        errors += _check_directories(f'L{i}', DIRS, [sighting], repo_root)
-        found.setdefault(i, []).append(sighting)
-    if errors:
-        raise LessonsError('; '.join(errors[:12]))
-    for n, i in merged.items():
-        found.setdefault(i, []).append(new_ids[n].seen[0])
-        del blocks[n]
-    counted = []
-    for i, sightings in sorted(found.items()):
-        if pr in known[i].seen_prs:
-            continue
-        url, dirs = sightings[0][1], list(dict.fromkeys(d for _, _, ds in sightings for d in ds))
-        blocks[i] = _add_sighting(blocks[i], f'#{pr} {url} [{" · ".join(dirs)}]')
-        counted.append((i, len(known[i].seen) + 1, url, dirs, sorted(n for n, to in merged.items() if to == i)))
-    # Parsed again as written: a directory name that would break the line is caught here.
-    listed = with_directory_section(empty_lessons('-').replace('next-id: 1 ', f'next-id: {new.next_id} '))
-    listed = _with_entries(listed, parse(listed).sections_at[DIRS][0], blocks.values())
-    keep = {i for ids in kept_entries(parse(listed).entries, nodes).values() for i in ids}
-    here = [e.id for e in new.entries if e.section == DIRS]
-    there = [e.id for e in history]
-    stay = [i for i in here + there if i in keep]
-    leave = [i for i in there + here if i in blocks and i not in keep]
-    lessons = new_text if stay == here else _with_entries(new_text, new.sections_at[DIRS][0],
-                                                               [blocks[i] for i in stay])
-    if leave != there or counted:
-        history_text = history_text or HISTORY_HEAD
-        history_text = _with_entries(history_text, history_text.split('\n').index(DIR_HEADING),
-                                     [blocks[i] for i in leave])
-    if read_history(lessons, history_text)[1] != blocks:
-        raise LessonsError('the two lessons files would not hold exactly the entries they must')
-    return lessons, history_text, {'counted': counted, 'out': [i for i in leave if i not in known],
-                                   'back': [i for i in stay if i in known]}
+def _outside_fences(lines):
+    """(index, line) of every line outside a closed code fence. A fence nobody closes is
+    ordinary text: a section appended after it must still be found next time."""
+    k = 0
+    while k < len(lines):
+        if m := FENCE.match(lines[k]):
+            close = next((j for j in range(k + 1, len(lines)) if (c := FENCE.match(lines[j]))
+                          and c[1][0] == m[1][0] and len(c[1]) >= len(m[1]) and not c[2].strip()), None)
+            if close is not None:
+                k = close + 1
+                continue
+        yield k, lines[k]
+        k += 1
 
 
-def history_markdown(summary):
-    """The paragraph the runner appends to the report; '' when no history entry was counted."""
-    if not summary['counted']:
-        return ''
-    out = ['## 程序附注：历史经验计次', '',
-           f'本段由复盘程序追加，不是模型写的。下面这些经验原来在 `{HISTORY_NAME}` 里，本次各加 1 次：', '']
-    for i, count, url, dirs, merged in summary['counted']:
-        line = f'- L{i}：现在共 {count} 次，证据 {url}，目录 {" · ".join(f"`{d}`" for d in dirs)}'
-        if merged:
-            line += (f'；模型写成新经验的 {"、".join(f"L{n}" for n in merged)} 与它一字不差，已并入，'
-                     '空出的编号不再使用')
-        out.append(line + ('；次数够了，已回到 `lessons.md`' if i in summary['back'] else ''))
-    return '\n'.join(out) + '\n'
+def find_section(text):
+    """(begin line, end line) of the program's section, None when there is none. Marks that do
+    not form one pair, and the marks of a project's own script, are a LessonsError."""
+    marks = []
+    for k, line in _outside_fences(text.split('\n')):
+        if FOREIGN_MARK.match(line):
+            raise LessonsError(f'line {k + 1}: a section written by the project\'s own script '
+                               f'({line.strip()[:60]!r}); remove that script and its section first')
+        if m := MARK.match(line):
+            if not line.rstrip().endswith('-->') or line.count('-->') > 1:
+                raise LessonsError(f'line {k + 1}: a pitfalls mark must be alone on its line')
+            marks.append((m[1], k))
+    if not marks:
+        return None
+    if [kind for kind, _ in marks] != ['begin', 'end']:
+        raise LessonsError('pitfalls marks must be one begin followed by one end, found '
+                           + ', '.join(f'{kind} on line {k + 1}' for kind, k in marks))
+    return marks[0][1], marks[1][1]
 
 
-def history_log(summary):
-    """One log line for the same facts plus the moves; '' when nothing changed."""
-    parts = [f'{word} ' + ' '.join(f'L{i}' for i in ids) for word, ids in
-             (('counted', [c[0] for c in summary['counted']]), ('to history', summary['out']),
-              ('back from history', summary['back'])) if ids]
-    return 'directory lessons: ' + '; '.join(parts) if parts else ''
+def with_section(text, inside):
+    """`text` with `inside` (lines) between the program's marks, every byte outside them kept.
+    No marks: the section goes to the end, or — nothing to show — nothing changes."""
+    at, eol = find_section(text), '\r' if '\r\n' in text else ''
+    section = [line + eol for line in (BEGIN, *inside, END)]
+    if at is None:
+        if not inside:
+            return text
+        gap = '' if not text or text.endswith('\n\n') else '\n' if text.endswith('\n') else '\n\n'
+        return text + gap.replace('\n', eol + '\n') + '\n'.join(section) + '\n'
+    lines = text.split('\n')
+    if at[1] == len(lines) - 1:
+        section[-1] = END   # the file ends right after the mark
+    return '\n'.join(lines[:at[0]] + section + lines[at[1] + 1:])
+
+
+def new_instructions(directory):
+    """What the program puts above its section in a file it creates."""
+    return f'# {f"`{directory}/`" if directory else "仓库根目录"}\n\n'
+
+
+def program_made(text, directory):
+    """Whether the program created this file and nobody added anything to it."""
+    try:
+        return with_section(text, []) == f'{new_instructions(directory)}{BEGIN}\n{END}\n'
+    except LessonsError:
+        return False
 
 
 # ── Promotion and its length limit (GitHub#600) ──────────────────────────────

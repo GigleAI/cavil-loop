@@ -86,15 +86,13 @@ text = payload['lessons_markdown']
 # A well-behaved model: count this PR on L1, and file one directory lesson when it got directories.
 text = re.sub(r'^(- Seen )(\d+)(×:.*)$',
               lambda m: f'{m[1]}{int(m[2]) + 1}{m[3]} · #{pr} {url}', text, count=1, flags=re.M)
-dirs = payload.get('directories')
-if dirs:
-    nid = rl.parse(text).next_id
-    text = text.replace(f'<!-- next-id: {nid} -->', f'<!-- next-id: {nid + 1} -->')
-    text = text.rstrip('\n') + f'\n\n### L{nid}\n- 规则：目录规则 {pr}\n- Seen 1×: #{pr} {url} [{dirs[-1]}]\n'
 report = f'# 复盘 #{pr}\n\n来源：https://github.com/{os.environ["FAKE_REPO"]}/pull/{pr}\n\n' + '内容。' * 40
 output = {'report_markdown': report, 'lessons_markdown': text}
-if 'directory_history' in payload:
-    output['history_hits'] = []
+dirs = payload.get('directories')
+if dirs is not None:
+    output['directory_hits'] = []
+    output['new_directory_lessons'] = [{'rule': f'目录规则 {pr}', 'applies': '', 'why': '', 'example': '',
+                                        'url': url, 'directories': dirs[-1:]}] if dirs else []
 print(json.dumps({'is_error': False, 'structured_output': output}))
 '''
 
@@ -265,7 +263,8 @@ class Cutoff(Sandbox):
         self.assertIsNotNone(self.on_origin('docs/retrospectives/pr-50.md'))
         pushed = rl.parse(self.on_origin(LESSONS))
         self.assertEqual(pushed.by_id()[1].seen_prs, [1, 50])
-        self.assertEqual(pushed.by_id()[3].section, '目录经验')
+        self.assertFalse(pushed.has_dirs)
+        self.assertIn('目录规则 50', self.on_origin(LESSONS.replace('lessons.md', 'lessons/src/app/lessons.md')))
         self.assertEqual(self.marker()['state'], 'on')
         self.assertIn('directory lessons on', self.out)
 
@@ -285,14 +284,14 @@ class Cutoff(Sandbox):
         self.assertEqual(self.read_job(55)['status'], 'done', self.out)
         self.assertEqual(self.marker(), {'state': 'on', 'since': MID})
 
-    def test_缺目录段时程序补空段_推上去带标题(self):
+    def test_没有目录段的项目照样记目录经验_经验文件里不加段(self):
         self.publish(lessons(dirs=False))
         self.prs = {'56': NEW}
         self.job(56, NEW)
         self.assertEqual(self.run_round(), 0, self.out)
-        sent = self.model_calls()[0]['input']['lessons_markdown']
-        self.assertTrue(sent.rstrip('\n').endswith('## 目录经验'), sent)
-        self.assertIn('## 目录经验', self.on_origin(LESSONS))
+        self.assertNotIn('目录经验', self.model_calls()[0]['input']['lessons_markdown'])
+        self.assertNotIn('目录经验', self.on_origin(LESSONS))
+        self.assertIn('目录规则 56', self.on_origin(LESSONS.replace('lessons.md', 'lessons/src/app/lessons.md')))
 
     def test_B3_开关关掉_不跳过_不写目录经验_与改动前一致(self):
         self.switch = 'false'

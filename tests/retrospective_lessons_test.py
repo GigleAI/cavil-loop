@@ -539,8 +539,8 @@ class ReviewFlowTest(unittest.TestCase):
             self.model_calls += 1
             self.model_input = json.loads(stdin)
             self.model_instruction = args[args.index('--system-prompt') + 1]
-            hits = {'history_hits': []} if 'directory_history' in self.model_input else {}
-            return json.dumps({'is_error': False, 'structured_output': {**hits, **self.model_output}})
+            none = {'directory_hits': [], 'new_directory_lessons': []} if 'directory_lessons' in self.model_input else {}
+            return json.dumps({'is_error': False, 'structured_output': {**none, **self.model_output}})
         return self.real_command(args, cwd=cwd, stdin=stdin, timeout=timeout)
 
     def evidence(self, number):
@@ -653,42 +653,42 @@ class ReviewFlowTest(unittest.TestCase):
 
     def test_写目录经验时给出改动目录并推上带目录的新记录(self):
         self.directories = True
-        old = doc(watch=[entry(1, '判存活', [(1, None)])], dirs=[])
-        self.publish(old, {'server/credits/charge.ts': 'x\n', 'server/usage/meter.ts': 'y\n'})
+        self.publish(self.old, {'server/credits/charge.ts': 'x\n', 'server/usage/meter.ts': 'y\n'})
         self.pr_files = ['server/credits/charge.ts', 'server/removed/old.ts']
-        new = doc(watch=[entry(1, '判存活', [(1, None)])],
-                  dirs=[entry(2, '锁账户再扣', [(9, C9, ('server/credits/',))])])
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': new}
+        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old,
+                             'new_directory_lessons': [self.lesson('server/credits/')]}
         self.review()
         self.assertEqual(self.files_calls, 1)
         self.assertEqual(self.model_input['directories'], ['server/', 'server/credits/'])
-        self.assertIn('## 目录经验', self.model_instruction)
-        self.assertEqual(rl.parse(self.on_origin(self.LESSONS)).by_id()[2].seen[0][2], ('server/credits/',))
+        self.assertEqual((self.model_input['lessons_markdown'], self.model_input['directory_lessons']), (self.old, []))
+        self.assertIn('`new_directory_lessons`', self.model_instruction)
+        # The id comes from the program; lessons.md itself only gets the next-id.
+        self.assertEqual(self.on_origin(self.LESSONS), self.old.replace('next-id: 2', 'next-id: 3'))
+        stored = self.on_origin(self.LESSONS.replace('lessons.md', 'lessons/server/credits/lessons.md'))
+        self.assertTrue(stored.endswith('\n### L2\n- 规则：锁账户再扣\n- 适用：异步回调\n'
+                                        f'- Seen 1×: #9 {C9} [server/credits/]\n'), stored)
+
+    def lesson(self, *dirs):
+        return {'rule': '锁账户再扣', 'applies': '异步回调', 'why': '', 'example': '', 'url': C9, 'directories': list(dirs)}
 
     def test_目录不在合并后的树里整份不推(self):
         self.directories = True
-        old = doc(watch=[entry(1, '判存活', [(1, None)])], dirs=[])
-        self.publish(old)
-        new = doc(watch=[entry(1, '判存活', [(1, None)])],
-                  dirs=[entry(2, '锁账户再扣', [(9, C9, ('server/credits/',))])])
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': new}
+        self.publish(self.old)
+        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old,
+                             'new_directory_lessons': [self.lesson('server/credits/')]}
         before = self.commits_on_origin()
         with self.assertRaisesRegex(ValueError, r'\[dir_valid\]'):
             self.review()
         self.assertEqual(self.commits_on_origin(), before)
 
-    def test_写目录经验且经验文件没有这一段时程序先补空段(self):
+    def test_写目录经验时模型自己加目录段被拒_什么都不推(self):
         self.directories = True
-        self.publish(self.old, {'server/credits/charge.ts': 'x\n'})
-        self.pr_files = ['server/credits/charge.ts']
-        self.model_output = {'report_markdown': REPORT,
-                             'lessons_markdown': doc(watch=[entry(1, '判存活', [(1, None), (2, None)])],
-                                                     dirs=[entry(2, '锁账户再扣', [(9, C9, ('server/credits/',))])])}
-        self.review()
-        self.assertEqual(self.files_calls, 1)
-        self.assertEqual(self.model_input['lessons_markdown'], self.old.rstrip('\n') + '\n\n## 目录经验\n')
-        self.assertIn('## 目录经验', self.model_instruction)
-        self.assertEqual(rl.parse(self.on_origin(self.LESSONS)).by_id()[2].section, '目录经验')
+        self.publish(self.old)
+        before = self.commits_on_origin()
+        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old + '\n## 目录经验\n'}
+        with self.assertRaisesRegex(ValueError, r'\[dir_section\]'):
+            self.review()
+        self.assertEqual(self.commits_on_origin(), before)
 
     def test_不写目录经验时目录段不给模型_写回后原样接上(self):
         dirs = [entry(2, '锁账户再扣', [(3, f'{U}/pull/3#a', ('server/credits/',))], why='原文')]
@@ -1034,8 +1034,8 @@ class DirectoryInstructionTest(unittest.TestCase):
     def test_开启时写明格式_目录来源与不升级(self):
         text = runner.render_instruction(self.template, 'auto', True)
         self.assertNotIn('${', text)
-        for needle in ('## 目录经验', '[server/credits/ · server/usage/]', '`directories`',
-                       '留在本段', '本段不限字数', '`directory_history`', '`history_hits`'):
+        for needle in ('目录经验', '`server/credits/`', '`directories`', '不写进 lessons_markdown',
+                       '`directory_lessons`', '`directory_hits`', '`new_directory_lessons`'):
             self.assertIn(needle, text)
 
 
