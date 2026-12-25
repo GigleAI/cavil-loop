@@ -94,8 +94,8 @@
 #   WORK_DIR=…            checkout, logs, state (default ~/.local/share/cavil-mac-release)
 #   DMGBUILD_BIN=…        directory holding dmgbuild, when it is not on PATH
 #   QUIET_HOURS=HH:MM-HH:MM   no new round starts in this window (the Mac's other scheduled jobs)
-#   YIELD_TO="label …"    launchd jobs of this user that build too: while one of them runs, no new
-#                         round starts (the next one tries again), so two builds never share the Mac
+#   YIELD_TO              ignored legacy setting: other projects never hold up this release queue.
+#                         Only this checkout's lock prevents overlapping cavil rounds / builds.
 #   INTERVAL=600          seconds between rounds (install)
 #   NOTARY_TIMEOUT_SECS=3600   the longest one notarization may wait
 #   MIN_FREE_GB=12        below this many GB free (after the clean-up above) a round builds nothing
@@ -172,15 +172,6 @@ in_quiet_hours() {
   local from="${QUIET_HOURS%-*}" to="${QUIET_HOURS#*-}" now
   now="$(date +%H:%M)"
   if [[ "$from" < "$to" ]]; then [[ ! "$now" < "$from" && "$now" < "$to" ]]; else [[ ! "$now" < "$from" || "$now" < "$to" ]]; fi
-}
-
-# Another build on this Mac running now (YIELD_TO)? → its label, or nothing.
-busy_job() {
-  local l
-  for l in ${YIELD_TO:-}; do
-    launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -q '^[[:space:]]*state = running' && { echo "$l"; return 0; }
-  done
-  return 1
 }
 
 # Every build stamps a new version, and the version is part of the hash cargo puts on this crate's own
@@ -473,8 +464,6 @@ round() {
   load_conf
   secret_ok "${GITHUB_TOKEN_FILE:-}" GITHUB_TOKEN_FILE
   if in_quiet_hours; then say "⏭ quiet hours ($QUIET_HOURS)"; status skipped --note "安静时段 $QUIET_HOURS"; return 0; fi
-  local busy
-  if busy="$(busy_job)"; then say "⏭ $busy is building: this round yields"; status skipped --note "本机另一个构建任务在跑，这一轮让出"; return 0; fi
   # one at a time (launchd starts the next round on time even if this one, or a hand-run build, still goes)
   local got=0
   take_lock || got=$?

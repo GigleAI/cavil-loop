@@ -729,6 +729,8 @@ GitHub 说限流时（「从 GitHub 选」的列表），从**任何一个请求
 
 **Mac 的包不在 Actions 上打**：两种 Mac 包在维护者自己的 Mac 上打包、用 Developer ID 签名（证书只在那台 Mac 的钥匙串里），再由那台 Mac 写 `latest.json`、发布；Actions 只打 Windows、跑检查，然后把这一版作为草稿交过去。流程、排队和出错时怎么查写在根目录 `AGENTS.md` 的「Client development builds」一节，那台 Mac 要放的设置和密钥文件写在 `scripts/mac-release.sh` 开头。所以更新签名的私钥有两处：仓库 secret `TAURI_SIGNING_PRIVATE_KEY`（Windows 的包）和那台 Mac 上一个只有自己能读的文件（Mac 的包），两处是同一把。
 
+Mac 发布队列独立运行：其他项目的 launchd 任务不会阻塞它，已有设置里的 `YIELD_TO` 会被忽略，无需修改密钥配置。cavil 自身的构建锁仍禁止重入，安静时段、磁盘空间检查、签名和发布校验照常生效。
+
 在自己的 Mac 上，进仓库的 `client/` 目录，**一条一条**跑下面的命令；任何一条报错就停下，先看下面「出错了怎么办」，不要继续上传。
 
 **第一段：生成钥匙（只做一次）**

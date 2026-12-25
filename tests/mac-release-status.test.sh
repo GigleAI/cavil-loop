@@ -30,7 +30,8 @@ REAL_NODE="$(command -v node)"
 [ -n "$REAL_NODE" ] || { echo "❌ 没有 node"; exit 1; }
 REAL_GIT="$(command -v git)"
 REAL_PS="$(command -v ps)"
-SANDBOX=$(mktemp -d)
+# Node's CLI guard compares file URLs with argv: macOS /var is a symlink to /private/var.
+SANDBOX=$(cd "$(mktemp -d)" && pwd -P)
 PIDS=()
 cleanup() {
   local p
@@ -127,7 +128,7 @@ EOF
   printf '#!/bin/bash\nexit 0\n' > "$bin/npm"
   # ps: the real one, unless FAKE_PS says it fails or answers nothing (a process list that cannot be read)
   printf '#!/bin/bash\ncase "${FAKE_PS:-}" in fail) exit 1 ;; empty) exit 0 ;; esac\nexec "%s" "$@"\n' "$REAL_PS" > "$bin/ps"
-  printf '#!/bin/bash\necho "$*" >> "$FAKE_LOG.launchctl"\nexit 0\n' > "$bin/launchctl"
+  printf '#!/bin/bash\necho "$*" >> "$FAKE_LOG.launchctl"\n[ "$1" = print ] && printf " state = running\\n"\nexit 0\n' > "$bin/launchctl"
   printf '#!/bin/bash\n[ -s "$2" ] && ! grep -q "@[A-Z]*@" "$2"\n' > "$bin/plutil"
   # the fake GitHub: the release list in one JSON file; writes may be refused (FAKE_GH_FAIL)
   cat > "$bin/gh" <<'EOF'
@@ -206,6 +207,27 @@ rc=0; E='FAKE_JOB=' run idle "$NEW" round >/dev/null 2>&1 || rc=$?
 chk "这一轮跑完" "$rc" 0
 chk "确实问过有没有草稿" "$(calls idle 'handover waiting')" 1
 chk "状态：没有要做的" "$(st idle state)" nothing
+
+echo "== 别的项目一直 running：旧 YIELD_TO 设置不挡 cavil 的发布"
+mac independent 'YIELD_TO="ai.gigle.studybuddy-release.dev other.project"'
+rc=0; run independent "$NEW" round >/dev/null 2>&1 || rc=$?
+chk "这一轮跑完" "$rc" 0
+chk "仍然查询草稿" "$(calls independent 'handover waiting')" 1
+chk "仍然交给发布脚本一次" "$(calls independent PUBLISH)" 1
+chk "状态：已发出" "$(st independent state)" done
+chk "不查询其他项目的 launchd 状态" "$([ -s "$SANDBOX/independent/log.launchctl" ] && echo called || echo untouched)" untouched
+
+# The same legacy setting and always-running fake launchctl must reproduce the old starvation.
+BEFORE="$SANDBOX/before-independent/mac-release.sh"
+mkdir -p "$(dirname "$BEFORE")"
+"$REAL_GIT" -C "$REPO_DIR" show d23e091a44a80d66fbfc96011aaeb673d027ec17:client/scripts/mac-release.sh > "$BEFORE"
+cp "$REPO_DIR/client/scripts/mac-status.mjs" "$(dirname "$BEFORE")/"
+mac dependent 'YIELD_TO="ai.gigle.studybuddy-release.dev other.project"'
+rc=0; run dependent "$BEFORE" round >/dev/null 2>&1 || rc=$?
+chk "改前：让路也退出 0" "$rc" 0
+chk "改前：没有查询草稿" "$(calls dependent 'handover waiting')" 0
+chk "改前：没有发布" "$(calls dependent PUBLISH)" 0
+chk "改前：状态跳过" "$(st dependent state)" skipped
 
 echo "== 构建 x64 失败：停在那一步，状态带退出码和去掉本机路径的日志"
 mac x64
@@ -321,7 +343,9 @@ if [ -n "$REAL_CARGO" ]; then
     crate_toml 0.0.1; cbuild "$1" || rc=$?
     units "$1" cavil-loop-client "$APP" > "$SANDBOX/$1.old"
     units "$1" other-dep "(other-dep-|other_dep-|libother_dep-)" > "$SANDBOX/$1.dep"
-    cat "$SANDBOX/$1.old" "$SANDBOX/$1.dep" | while read -r u; do touch -d '5 days ago' "$u"; done
+    cat "$SANDBOX/$1.old" "$SANDBOX/$1.dep" | while read -r u; do
+      "$REAL_NODE" -e 'const t = Date.now()/1000 - 5*86400; require("fs").utimesSync(process.argv[1], t, t)' "$u"
+    done
     crate_toml 0.0.2; cbuild "$1" || rc=$?
     chk "$1：两个版本、两种目录形状都构建成功" "$rc" 0
     [ "$rc" = 0 ] || sed 's/^/      cargo: /' "$SANDBOX/$1.cargo" | tail -20
@@ -345,20 +369,20 @@ if [ -n "$REAL_CARGO" ]; then
       echo "    旧版本单元只找到 $(lines "$n" old) 个；目标目录里带 cavil / other 的条目："
       find "$SANDBOX/$n/work/repo/client/src-tauri/target" -maxdepth 6 \( -name '*cavil*' -o -name '*other*dep*' \) | sed "s|$SANDBOX/$n/work/repo/client/src-tauri/||; s/^/      /" | head -40
     fi
-    chk "$n：旧版本的单元有一批（不少于 4 个）" "$(enough "$n" old 4)" yes
-    chk "$n：两种目录形状里都有" "$(grep -q "/target/$HOST/debug/" "$SANDBOX/$n.old" && grep -q '/target/debug/' "$SANDBOX/$n.old" && echo yes || echo no)" yes
-    chk "$n：新版本另有一套单元（换了版本 = 换了编号）" "$(enough "$n" new 4)" yes
-    chk "$n：依赖也有过期单元" "$(enough "$n" dep 2)" yes
+    chk "${n}：旧版本的单元有一批（不少于 4 个）" "$(enough "$n" old 4)" yes
+    chk "${n}：两种目录形状里都有" "$(grep -q "/target/$HOST/debug/" "$SANDBOX/$n.old" && grep -q '/target/debug/' "$SANDBOX/$n.old" && echo yes || echo no)" yes
+    chk "${n}：新版本另有一套单元（换了版本 = 换了编号）" "$(enough "$n" new 4)" yes
+    chk "${n}：依赖也有过期单元" "$(enough "$n" dep 2)" yes
     fake_df "$n" 52428800
     rc=0; E='FAKE_JOB=' run "$n" "$NEW" round >/dev/null 2>&1 || rc=$?
-    chk "$n：这一轮跑完" "$rc" 0
-    chk "$n：过期的本应用单元全清掉了" "$(gone "$n" old)" "$(lines "$n" old)"
-    chk "$n：新版本的单元一个不少" "$(gone "$n" new)" 0
-    chk "$n：别的依赖的单元（同样过期）一个不少" "$(gone "$n" dep)" 0
-    chk "$n：空间够，照常问草稿" "$(calls "$n" 'handover waiting')" 1
-    chk "$n：状态「没有要做的」" "$(st "$n" state)" nothing
+    chk "${n}：这一轮跑完" "$rc" 0
+    chk "${n}：过期的本应用单元全清掉了" "$(gone "$n" old)" "$(lines "$n" old)"
+    chk "${n}：新版本的单元一个不少" "$(gone "$n" new)" 0
+    chk "${n}：别的依赖的单元（同样过期）一个不少" "$(gone "$n" dep)" 0
+    chk "${n}：空间够，照常问草稿" "$(calls "$n" 'handover waiting')" 1
+    chk "${n}：状态「没有要做的」" "$(st "$n" state)" nothing
     rc=0; crate_toml 0.0.2; cbuild "$n" || rc=$?
-    chk "$n：清过之后 cargo 照常构建" "$rc" 0
+    chk "${n}：清过之后 cargo 照常构建" "$rc" 0
   }
 
   CB_LAYOUT=''; prune_case prune
@@ -398,7 +422,7 @@ fi
 
 echo "== 安装：定时任务跑 launch，状态脚本装在旁边"
 L=life
-mac "$L"
+mac "$L" 'YIELD_TO="ai.gigle.studybuddy-release.dev other.project"'
 LH="$SANDBOX/$L"
 rc=0; ( cd "$REPO_DIR/client" && run "$L" scripts/mac-release.sh install ) >/dev/null 2>&1 || rc=$?
 chk "安装成功" "$rc" 0
@@ -419,13 +443,16 @@ started="$(st "$L" started)"
 snap() { local r="$LH/work/repo"; { "$REAL_GIT" -C "$r" rev-parse HEAD; "$REAL_GIT" -C "$r" status --porcelain --ignored; (cd "$r" && find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum); } | sha256sum; }
 before="$(snap)"
 # 主干上有了新脚本：这一轮一开始就说一句
-sed -i 's/^round() {$/round() {\n  say "MARKER-NEW"/' "$LH/up/client/scripts/mac-release.sh"
+sed 's/^round() {$/round() {\n  say "MARKER-NEW"/' "$LH/up/client/scripts/mac-release.sh" > "$LH/new.sh"
+mv "$LH/new.sh" "$LH/up/client/scripts/mac-release.sh"
 G -C "$LH/up" commit -qam new
 rc=0; run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
 chk "第二轮跑完" "$rc" 0
 chk "第二轮跑的是主干上的新脚本" "$(daylog "$L" | grep -c MARKER-NEW)" 1
 chk "第二轮报告上一轮还在跑" "$(daylog "$L" | grep -c 'a round or a build is still going')" 1
 chk "构建目录的提交和每个文件都没变" "$(snap)" "$before"
+chk "自身锁被占着时没有第二次查询草稿" "$(calls "$L" 'handover waiting')" 1
+chk "自身锁被占着时没有发布" "$(calls "$L" PUBLISH)" 0
 chk "状态：仍是进行中、构建 arm64，带上一轮的开始时间" "$(st "$L" state) $(st "$L" step) $(st "$L" started)" "running 构建 arm64 $started"
 chk "状态：带「下一轮看到它还在」" "$([ -n "$(st "$L" seen)" ] && echo yes || echo no)" yes
 # 取不到主干：用上次那份，构建目录照样不动
@@ -461,17 +488,17 @@ try_launch() {
   took0="$(daylog "$L" | grep -c "took main's mac-release.sh")"
   w0="$(ghn "$L" writes)"
   E='FAKE_JOB=' run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
-  chk "$what：退出码 0" "$rc" 0
-  chk "$what：进了取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 1
-  chk "$what：这一轮跑了（写了状态，结果「没有要做的」）" "$([ "$(ghn "$L" writes)" -gt "$w0" ] && st "$L" state)" nothing
-  chk "$what：两把锁都放掉了" "$([ -e "$LK" ] || [ -L "$LK" ] || [ -e "$RK" ] || [ -L "$RK" ] && echo left || echo gone)" gone
+  chk "${what}：退出码 0" "$rc" 0
+  chk "${what}：进了取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 1
+  chk "${what}：这一轮跑了（写了状态，结果「没有要做的」）" "$([ "$(ghn "$L" writes)" -gt "$w0" ] && st "$L" state)" nothing
+  chk "${what}：两把锁都放掉了" "$([ -e "$LK" ] || [ -L "$LK" ] || [ -e "$RK" ] || [ -L "$RK" ] && echo left || echo gone)" gone
 }
 # 先把上游修好，取脚本能成功
 G -C "$LH/up" revert --no-edit HEAD >/dev/null
 chk "上游的坏脚本已撤回" "$(grep -c '^if then$' "$LH/up/client/scripts/mac-release.sh")" 0
 dead_pid() { bash -c 'echo $$'; }
 # an old-style directory without a pid file, older than a minute (the old script wrote it right after mkdir)
-aged() { mkdir -p "$1"; touch -d '2 minutes ago' "$1"; }
+aged() { mkdir -p "$1"; "$REAL_NODE" -e 'const t = Date.now()/1000 - 120; require("fs").utimesSync(process.argv[1], t, t)' "$1"; }
 aged "$LK"; try_launch "启动器锁是旧式的空目录、建好已过一分钟（建目录后、写编号前断电）"
 mkdir -p "$LK"; echo 0 > "$LK/pid"; try_launch "旧式目录里编号是 0"
 ln -s garbage "$LK"; try_launch "启动器锁指向读不懂的东西"
@@ -518,15 +545,15 @@ unsure_launch() {
   took0="$(daylog "$L" | grep -c "took main's mac-release.sh")"
   local lines0; lines0="$(daylog "$L" | wc -l)"
   E="FAKE_JOB= $*" run "$L" "$INST" launch >/dev/null 2>&1 || rc=$?
-  chk "$what：退出码 0" "$rc" 0
-  chk "$what：锁原样留着" "$(ls -ld "$lk" | awk '{print $1}') $(readlink "$lk" 2>/dev/null; cat "$lk/pid" 2>/dev/null)" "$before"
+  chk "${what}：退出码 0" "$rc" 0
+  chk "${what}：锁原样留着" "$(ls -ld "$lk" | awk '{print $1}') $(readlink "$lk" 2>/dev/null; cat "$lk/pid" 2>/dev/null)" "$before"
   if [ "$which" = L ]; then
-    chk "$what：没有取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 0
-    chk "$what：日志说主人确认不了" "$(daylog "$L" | tail -n +$((lines0 + 1)) | grep -c 'launcher lock is not ours and its owner cannot be told')" 1
+    chk "${what}：没有取脚本" "$(( $(daylog "$L" | grep -c "took main's mac-release.sh") - took0 ))" 0
+    chk "${what}：日志说主人确认不了" "$(daylog "$L" | tail -n +$((lines0 + 1)) | grep -c 'launcher lock is not ours and its owner cannot be told')" 1
   else
-    chk "$what：日志说主人确认不了" "$(daylog "$L" | tail -n +$((lines0 + 1)) | grep -c 'checkout lock is not ours and its owner cannot be told')" 1
+    chk "${what}：日志说主人确认不了" "$(daylog "$L" | tail -n +$((lines0 + 1)) | grep -c 'checkout lock is not ours and its owner cannot be told')" 1
   fi
-  chk "$what：状态写「跳过」并说明确认不了" "$(st "$L" state) $(st "$L" note | grep -c '确认不了')" "skipped 1"
+  chk "${what}：状态写「跳过」并说明确认不了" "$(st "$L" state) $(st "$L" note | grep -c '确认不了')" "skipped 1"
 }
 bash "$HOLD_SH" & holder=$!; PIDS+=("$holder")
 sleep 0.2
