@@ -2,7 +2,7 @@
 # kind: e2e
 # 重测试排队在**真实的 systemd 用户实例**上的那一半（GitHub#343）。
 #
-# 跑法：bash tests/heavy-test-systemd.test.sh        （约 20 秒）
+# 跑法：bash tests/heavy-test-systemd.test.sh        （约 50 秒）
 # 依赖：Linux + cgroup v2 + 正在运行的 systemd 用户实例（`systemctl --user` 可用）、git、flock。
 #       GitHub 托管的 runner 没有用户实例，所以这份登记在 tests/ci-exclude.txt 里，只在本机跑。
 #
@@ -12,6 +12,7 @@
 #   · 停一个分组：组里所有进程（含脱离进程组的）都结束，组外的进程不受影响
 #   · 测试正常结束：留下的后台子进程被结束，分组消失
 #   · 真实清理入口：别的条目占着排队、本条目的测试在排队 → 先停后删，别的条目照常跑完
+#   · 上限 2（HEAVY_TEST_SLOTS，GitHub#931）：真实分组下最多同时两套；停一套只停那一套
 #   · 文档里「查看 / 手动停一套」的命令原样可用
 set -uo pipefail
 # shellcheck source=lib/report.sh
@@ -315,6 +316,29 @@ yes_ "测试被停了" pid_gone "$(cat "$M/own9.main")"
 yes_ "分组消失了" unit_gone "$u9"
 no_ "工作树删了" test -d "$WT9"
 wait "$p9" 2>/dev/null
+
+echo "── 10. 上限 2：五套同时来，真实分组下最多同时两套；停一套只停那一套 ──"
+rm -f "$M"/*
+pids=()
+for n in s1 s2 s3 s4 s5; do hw_bg "$n" CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job "$n" 2)"; pids+=("$HW_PID"); done
+rcs=""; for p in "${pids[@]}"; do wait "$p"; rcs="$rcs$?"; done
+chk "五套都正常跑完" "$rcs" 00000
+chk "最多同时两套，也确实到过两套" "$(for n in s1 s2 s3 s4 s5; do printf '%s 1\n%s -1\n' "$(cat "$M/$n.start")" "$(cat "$M/$n.end")"; done | sort -n | awk '{ c += $2; if (c > m) m = c } END { print m + 0 }')" 2
+hw_bg a CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job a 300)"; pa=$HW_PID
+hw_bg b CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job b 300)"; pb=$HW_PID
+wait_for 15 started a || bad "第一套没启动"
+wait_for 15 started b || bad "第二套没启动"
+ua="$(unit_of "$M/a.start")"; ub="$(unit_of "$M/b.start")"
+hw_bg c CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job c 0.3)"; pc=$HW_PID
+sleep 3
+no_ "两套在跑：第三套没有启动" started c
+hw --list > "$W/list.out" 2>&1
+chk "--list 里两套 running" "$(grep -c '  running  分组:active ' "$W/list.out")" 2
+hw --stop "$(basename "$(rec_of "$M/a.start")")" > /dev/null 2>&1; wait "$pa"
+wait "$pc"; chk "停掉一套后第三套接上、跑完" "$?" 0
+yes_ "停掉的那套分组消失了" unit_gone "$ua"
+no_ "另一套的分组还在" unit_gone "$ub"
+hw --stop "$(basename "$(rec_of "$M/b.start")")" > /dev/null 2>&1; wait "$pb"
 
 echo
 echo "通过 $pass，失败 $fail"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 重测试排队（GitHub#343）：同一个系统账号下，同一时间只放行一套「重测试」。
+# 重测试排队（GitHub#343）：同一个系统账号下，同一时间只放行有限的几套「重测试」，默认一套
+# （项目配置 HEAVY_TEST_SLOTS，GitHub#931；派工时经环境变量 CAVIL_HEAVY_SLOTS 传进来）。
 #
 # 用法：
 #   bash scripts/heavy-test.sh -- <命令…>     排队 → 轮到了再跑 → 原样返回命令的退出码
@@ -7,10 +8,12 @@
 #   bash scripts/heavy-test.sh --list         列出登记着的运行（谁在排队、谁在跑）
 #   bash scripts/heavy-test.sh --stop <编号>  停掉一套（--list 第一列的编号）
 #
-# 怎么保证不重叠（Linux + cgroup v2 + systemd 用户实例）：
+# 怎么保证不超过上限（Linux + cgroup v2 + systemd 用户实例）：
 #   1. 外层先用 systemd-run --user --scope 给这次运行建一个进程分组，自己的内层进到分组里；
 #   2. 内层确认自己在分组里之后才登记（排队中），所以「有记录」一定意味着「分组存在过」；
-#   3. 拿到排队锁后，把所有「运行中」记录的分组逐个查一遍，全部确认消失才启动；
+#   3. 拿到排队锁后，数「运行中」、分组还没确认消失的有几套；比上限少才把自己改成「运行中」，
+#      然后就放掉排队锁，让下一个排队的来数。数和改在同一把锁里，两套不会同时看上同一个空位。
+#      上限取自己和每套在跑的里最小的那个：填 1 的项目在跑时谁都进不来，它自己也等到机器空出来；
 #   4. 测试结束后内层把自己的分组整个停掉——留下的后台子进程一起结束。
 # 放行依据是「分组空了」，不是「谁还拿着锁」：包装命令被强杀、被测程序关掉继承来的文件、
 # 子进程脱离进程组，都逃不出分组，分组不空就不放行。
@@ -38,6 +41,10 @@ WAIT_LIMIT="${CAVIL_HEAVY_LOCK_WAIT:-0}"
 [[ "$WAIT_LIMIT" =~ ^[0-9]+$ ]] || WAIT_LIMIT=0
 PRINT_EVERY="${CAVIL_HEAVY_PRINT_SECS:-30}"
 [[ "$PRINT_EVERY" =~ ^[1-9][0-9]*$ ]] || PRINT_EVERY=30
+
+# 本次运行的上限。不合规按 1，并说一声（只在外层说一次）
+SLOTS="${CAVIL_HEAVY_SLOTS:-1}"; SLOTS_BAD=""
+heavy_slots_valid "$SLOTS" || { SLOTS_BAD="$SLOTS"; SLOTS=1; }
 
 say() { printf '[heavy-test] %s\n' "$*" >&2; }
 
@@ -74,7 +81,8 @@ cmd_list() {
             printf '%s  读不到  分组:%s  这条运行记录读不出来或内容不认识：%s\n' "$id" "$(heavy_scope_state "$(heavy_unit_name "$id")")" "$f"
         else
             since="$HR_SINCE"; [[ "$since" =~ ^[0-9]+$ ]] || since="$(date +%s)"
-            printf '%s  %s  分组:%s  %s  已 %s\n' "$id" "$HR_STATE" "$(heavy_scope_state "$HR_UNIT")" "$(describe_run)" "$(fmt_age "$since")"
+            printf '%s  %s  分组:%s  %s  已 %s%s\n' "$id" "$HR_STATE" "$(heavy_scope_state "$HR_UNIT")" "$(describe_run)" "$(fmt_age "$since")" \
+                "$([ "$HR_SLOTS" = 1 ] || printf '  上限 %s 套' "$HR_SLOTS")"
         fi
         n=$((n + 1))
     done
@@ -158,6 +166,7 @@ write_record() {   # <状态>
         printf 'pid=%s\n' "$$"
         printf 'since=%s\n' "$SINCE"
         printf 'cmd=%s\n' "$CMD_TEXT"
+        printf 'slots=%s\n' "$SLOTS"
     } > "$tmp"
     mv -f "$tmp" "$REC"
     # 写完用读的那一方的规则读一遍：写出去的记录必须是别人认得的，否则它会被当成「读不到」挡住所有人
@@ -176,10 +185,10 @@ register_queued() {
 mark_running() { item_check_if_item && write_record running; }
 item_check_if_item() { [ -z "$ITEM" ] || item_check; }
 
-# 还在跑的别的运行：分组确认消失的顺手删记录，其余的列出来。
+# 还在跑的别的运行：分组确认消失的顺手删记录，其余的列进 BLOCKERS；LIMIT = 此刻的上限（自己和它们里最小的）。
 others_running() {
     local f id rc
-    BLOCKERS=()
+    BLOCKERS=(); LIMIT="$SLOTS"
     for f in "$RUNS"/*; do
         [ -f "$f" ] || [ -L "$f" ] || continue
         id="${f##*/}"; heavy_is_run_id "$id" || continue
@@ -191,8 +200,12 @@ others_running() {
             gone) rm -f "$f"; continue ;;
         esac
         # 分组还在（或查不清）：明确写着「排队中」的不挡人（它也在等这把锁）；写着「运行中」的挡；
-        # 读不到 / 不认识的也挡——不知道它是不是在跑，就不能当它没在跑
-        if [ "$rc" = 2 ] || [ "$HR_STATE" = running ]; then BLOCKERS+=("$f"); fi
+        # 读不到 / 不认识的也挡——不知道它是不是在跑、它的上限是几，按在跑、上限 1 算
+        if [ "$rc" = 2 ]; then BLOCKERS+=("$f"); LIMIT=1
+        elif [ "$HR_STATE" = running ]; then
+            BLOCKERS+=("$f")
+            [ "$HR_SLOTS" -ge "$LIMIT" ] || LIMIT="$HR_SLOTS"
+        fi
     done
 }
 
@@ -211,6 +224,10 @@ print_waiting() {
         any=1
     done
     [ "$any" = 1 ] || say "排队中：另一套重测试正在检查或收尾"
+    if [ "$any" = 1 ] && [ "$SLOTS" -gt 1 ]; then
+        if [ "${#BLOCKERS[@]}" -lt "$LIMIT" ]; then say "  在跑 ${#BLOCKERS[@]} 套，没到上限 $LIMIT 套：前面还有别的重测试在等"
+        else say "  在跑 ${#BLOCKERS[@]} 套，此刻的上限是 $LIMIT 套（自己填的是 ${SLOTS}，取各套里最小的）"; fi
+    fi
 }
 
 give_up_waiting() {
@@ -260,24 +277,25 @@ run_inner() {
     WAITED=0
     until flock -w 1 "$qfd"; do tick_wait; done
 
-    # 4. 上一套的分组全部确认消失才往下
+    # 4. 在跑的比上限少才往下（上限 1 = 前面的分组全部确认消失）
     while :; do
         others_running
-        [ "${#BLOCKERS[@]}" -gt 0 ] || break
+        [ "${#BLOCKERS[@]}" -ge "$LIMIT" ] || break
         tick_wait
         sleep 1
     done
 
-    # 5. 再核对一次，改成运行中
+    # 5. 再核对一次，改成运行中；记录已经占住名额，排队锁就放掉，让下一个来数
     if ! with_item_lock mark_running; then rm -f "$REC"; finish 76; fi
+    exec {qfd}>&-
 
-    # 6. 跑。排队锁、版本租约的描述符都不传给被测命令：放行只看分组，不看谁拿着锁
+    # 6. 跑。版本租约的描述符不传给被测命令：放行只看分组，不看谁拿着锁
     (
         if [[ "${CODING_AGENT_RELEASE_LEASE_FD:-}" =~ ^[0-9]+$ ]]; then
             eval "exec ${CODING_AGENT_RELEASE_LEASE_FD}>&-" 2>/dev/null || true
         fi
         exec "$@"
-    ) {qfd}>&- || rc=$?
+    ) || rc=$?
 
     # 7. 收尾：先留下退出码，再把自己的分组整个停掉（连同留下的后台子进程）。
     #    记录不在这里删——分组没空之前它得挡着下一套；分组空了谁看到谁删。
@@ -313,15 +331,19 @@ any_run_records() {
     return 1
 }
 
+# 降级模式看不了分组。只要还有登记着的运行，就没法确认它们已经结束——不跑，而不是当它们不存在
+refuse_if_records() {
+    any_run_records || return 0
+    say "这台机器上还有登记着的重测试（${RUNS}），而现在用不了进程分组，没法确认它们已经结束：不跑"
+    say "确认它们都已结束后删掉那些记录，再重试"
+    exit 70
+}
+
 run_degraded() {
     local qfd rc=0 waited=0
-    # 降级模式看不了分组。只要还有登记着的运行，就没法确认它们已经结束——不跑，而不是当它们不存在
-    if any_run_records; then
-        say "这台机器上还有登记着的重测试（${RUNS}），而现在用不了进程分组，没法确认它们已经结束：不跑"
-        say "确认它们都已结束后删掉那些记录，再重试"
-        exit 70
-    fi
+    refuse_if_records
     say "这台机器没有可用的 systemd 用户实例（或不是 Linux / cgroup v2）：只排队这条命令本身，不管它留下的后台进程"
+    [ "$SLOTS" = 1 ] || say "没有进程分组就数不清有几套在跑：同时跑 $SLOTS 套的设置在这里不起作用，仍然一次一套"
     mkdir -p "$(dirname "$QUEUE_LOCK")"
     exec {qfd}<>"$QUEUE_LOCK"
     until flock -w 1 "$qfd"; do
@@ -331,6 +353,8 @@ run_degraded() {
         [ $((waited % PRINT_EVERY)) -ne 0 ] || say "排队中：另一套重测试正在运行"
         waited=$((waited + 1))
     done
+    # 拿到锁不等于没人在跑：用进程分组的运行开跑后就放锁，等锁期间可能有一套登记进来了
+    refuse_if_records
     "$@" {qfd}>&- || rc=$?
     exit "$rc"
 }
@@ -379,6 +403,7 @@ shift
 [ $# -gt 0 ] || usage
 
 if [ "$INNER" = 1 ]; then run_inner "$@"; fi
+[ -z "$SLOTS_BAD" ] || say "同时跑几套的设置要写 1 到 99 的整数，现在是「${SLOTS_BAD}」：按 1 套算"
 case "$(heavy_platform)" in
     full) run_outer "$@" ;;
     unsupported) run_degraded "$@" ;;

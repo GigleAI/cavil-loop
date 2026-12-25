@@ -23,7 +23,9 @@
 # (~2.5 min; the real wrapper, the real dispatch / cleanup scripts, real tmux on a private socket, a
 # stand-in for systemd) plus `tests/heavy-test-systemd.test.sh` (~20 s; real `systemd-run --user
 # --scope`, not in CI). The next run is let through when the previous run's scope is empty, not by who
-# holds a lock: a run record can only be written by a process already inside its own scope, so "scope
+# holds a lock (since GitHub#931 the queue lock is held only while counting and marking the own record
+# "running", never while the test runs; how many may run is the smallest `slots` among the run that asks
+# and the runs in progress, default 1): a run record can only be written by a process already inside its own scope, so "scope
 # not found" proves that run will never start; the command under test inherits no lock descriptor.
 # Scope state is read from explicit words only — a failed query, empty output or an unknown word
 # counts as still running (no record removed, nothing let through, nothing stopped, no worktree
@@ -67,11 +69,13 @@ heavy_field() {   # <记录文件> <键>
     return 0
 }
 
+heavy_slots_valid() { [[ "$1" =~ ^[1-9][0-9]?$ ]]; }     # 「同时最多几套」合规吗：1–99
+
 # 读一条运行记录。运行记录的每一个消费者（排队、列表、清理、每轮检查）都只通过它读，不各自拿
 # heavy_field 的空字符串去猜——空字符串分不出「这个字段写的就是空」和「文件读不到 / 这一行没有」。
 #
-#   返回 0  读到了，而且十个字段一个不缺、各自的值都合规：HR_STATE、HR_UNIT、HR_STATEDIR、HR_PROJECT、
-#           HR_ITEM、HR_GEN、HR_LAUNCH、HR_PID、HR_SINCE、HR_CMD 已填好
+#   返回 0  读到了，而且十个字段一个不缺、各自的值都合规（slots 可以没有，见字段表）：HR_STATE、HR_UNIT、HR_STATEDIR、HR_PROJECT、
+#           HR_ITEM、HR_GEN、HR_LAUNCH、HR_PID、HR_SINCE、HR_CMD、HR_SLOTS 已填好
 #   返回 1  文件已经不在了（别人刚删掉）——这条运行已经了结，跳过即可
 #   返回 2  文件在，但读不到、缺字段、字段重复、或值不合规。**不能**当成「不在跑」「不是我的」「手动
 #           运行」：调用方按文件名推出分组名（heavy_unit_name）去查分组，只有分组确认消失才能删这条
@@ -91,6 +95,7 @@ heavy_field() {   # <记录文件> <键>
 #   pid       只用于测试和排查                       不允许；数字
 #   since     只用于显示                             不允许；数字
 #   cmd       只用于显示                             可以空，但这一行必须在
+#   slots     排队：它在跑时整机最多几套（GitHub#931） 这一行可以没有（旧版写的记录）= 1；在就必须合规
 #
 # 「手动运行」= statedir、item、gen、launch 四行都在、而且都**明确写成空**。归属三项（statedir、item、gen）
 # 要么全有要么全空：只有一部分、或者哪一行干脆没有，都是返回 2——缺了归属的记录不能被推断成手动运行，
@@ -98,7 +103,7 @@ heavy_field() {   # <记录文件> <键>
 heavy_run_load() {   # <记录文件>
     local f="$1" content line k v seen=" "
     HR_STATE=""; HR_UNIT=""; HR_STATEDIR=""; HR_PROJECT=""; HR_ITEM=""; HR_GEN=""
-    HR_LAUNCH=""; HR_PID=""; HR_SINCE=""; HR_CMD=""
+    HR_LAUNCH=""; HR_PID=""; HR_SINCE=""; HR_CMD=""; HR_SLOTS=1
     if ! content="$(cat "$f" 2>/dev/null)"; then
         if [ -e "$f" ] || [ -L "$f" ]; then return 2; fi
         return 1
@@ -107,7 +112,7 @@ heavy_run_load() {   # <记录文件>
         case "$line" in *=*) ;; *) [ -z "$line" ] && continue; return 2 ;; esac
         k="${line%%=*}"; v="${line#*=}"
         case "$k" in
-            state|unit|statedir|project|item|gen|launch|pid|since|cmd) ;;
+            state|unit|statedir|project|item|gen|launch|pid|since|cmd|slots) ;;
             *) continue ;;      # 以后新加的字段：不认识的行不算错
         esac
         case "$seen" in *" $k "*) return 2 ;; esac      # 同一个字段出现两次：不知道该信哪个
@@ -123,6 +128,7 @@ heavy_run_load() {   # <记录文件>
             pid) HR_PID="$v" ;;
             since) HR_SINCE="$v" ;;
             cmd) HR_CMD="$v" ;;
+            slots) HR_SLOTS="$v" ;;
         esac
     done <<<"$content"
     for k in state unit statedir project item gen launch pid since cmd; do
@@ -130,6 +136,7 @@ heavy_run_load() {   # <记录文件>
     done
     case "$HR_STATE" in queued|running) ;; *) return 2 ;; esac
     [ "$HR_UNIT" = "$(heavy_unit_name "${f##*/}")" ] || return 2
+    heavy_slots_valid "$HR_SLOTS" || return 2
     [[ "$HR_PID" =~ ^[0-9]+$ && "$HR_SINCE" =~ ^[0-9]+$ ]] || return 2
     if [ -z "$HR_STATEDIR" ] && [ -z "$HR_ITEM" ] && [ -z "$HR_GEN" ]; then
         [ -z "$HR_LAUNCH" ] || return 2                      # 手动运行不会有 worker 启动编号

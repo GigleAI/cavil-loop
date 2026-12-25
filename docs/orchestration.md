@@ -327,7 +327,7 @@ The test chain goes into the prompt additions; when the full suite is heavy enou
 <details><summary>Details: three places</summary>
 
 - **Test chain**: in `new-issue.extra.md`, `issue-comment.extra.md` and `pr-comment.extra.md`, write what must have run before anything is handed over in this project: type check, unit tests, end-to-end tests, lint, and when running only the related part is enough.
-- **Heavy-test queue**: `HEAVY_TEST_COMMANDS` takes one command per line that counts as "heavy" (e.g. the full suite). With it set, the worker's prompt gains a section telling it to run those commands through the queue wrapper: one run at a time per system account, the rest wait; cleaning up an item stops its queued or running one. See [Heavy tests](operations.md#heavy-tests-one-at-a-time-optional-off-by-default) in the operations guide.
+- **Heavy-test queue**: `HEAVY_TEST_COMMANDS` takes one command per line that counts as "heavy" (e.g. the full suite). With it set, the worker's prompt gains a section telling it to run those commands through the queue wrapper: one run at a time per system account by default (`HEAVY_TEST_SLOTS` raises it), the rest wait; cleaning up an item stops its queued or running one. See [Heavy tests](operations.md#heavy-tests-one-at-a-time-optional-off-by-default) in the operations guide.
 - **Test time in the footer**: `COMMENT_FOOTER_EXTRA_CMD` is a command run in the worktree (30 s limit) whose first output line is `test_secs=<seconds>` or `test_secs=unknown`; the footer's summary line then shows test time separately. It deliberately lives in the local config rather than the repository: a script in the repository could be changed by any PR. The format is in that setting's comment in the config template.
 
 </details>

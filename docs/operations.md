@@ -2623,7 +2623,7 @@ produce a second comment.
 
 ## Heavy tests: one at a time (optional, **off by default**)
 
-Several workers running the full test suite at once stack memory and CPU until the machine stalls. With this on, the "heavy test" commands a project lists are let through one at a time under one system account and the rest wait; when an item is cleaned up, or the worker that started a test has ended, the tests it left behind are stopped. Off by default; turn it on by listing the heavy commands in the project's `cavil-loop.config`, one per line:
+Several workers running the full test suite at once stack memory and CPU until the machine stalls. With this on, the "heavy test" commands a project lists are let through one at a time under one system account (the number can be raised) and the rest wait; when an item is cleaned up, or the worker that started a test has ended, the tests it left behind are stopped. Off by default; turn it on by listing the heavy commands in the project's `cavil-loop.config`, one per line:
 
 ```bash
 HEAVY_TEST_COMMANDS="bash tests/run.sh"
@@ -2637,13 +2637,30 @@ From the next dispatch on, the worker prompt gets one more section telling the a
 
 </details>
 
+<details><summary>Let several run at the same time (<code>HEAVY_TEST_SLOTS</code>, default 1)</summary>
+
+```bash
+HEAVY_TEST_SLOTS=2
+```
+
+While a heavy test of this project runs, at most this many run on the whole machine. Any whole number from 1 to 99; anything else counts as 1 and a notice is printed. It can also be changed in the desktop client's project settings.
+
+- **Check first that the tests can overlap**: random ports, separate data (no shared test database), enough spare memory and CPU for that many full suites. If one of these does not hold, leave it at 1. Start with 2, and consider a memory cap per run (`HEAVY_TEST_SCOPE_PROPERTIES="MemoryMax=6G"`).
+- **When projects have different values, the smallest one counts** — among the runs in progress and the run that asks. A project left at 1 always runs alone, so it needs no extra "exclusive" switch; for two projects to run side by side, raise both. "One at a time within this project, but alongside other projects" is not available.
+- **It applies to workers started afterwards.** A worker already running keeps the value it was started with, and so do its tests.
+- Without systemd scopes (macOS, see Limits) it is always one at a time, whatever the value.
+- To see it working, run `--list` while several are queued: up to that many lines say `running`, and each run with a limit above 1 shows it (「上限 2 套」).
+- To go back, set `HEAVY_TEST_SLOTS=1` (or remove the line). Tests already running are not stopped.
+
+</details>
+
 <details><summary>How the queue works</summary>
 
-- Each run goes into its own systemd scope (`cavil-heavy-<id>.scope`). The next run starts only when every "running" scope ahead of it has no process left — a killed wrapper, a test that closes inherited descriptors, a child that backgrounds itself or leaves the process group cannot release it early. While waiting it prints, every 30 seconds, which project and item it waits for and for how long.
+- Each run goes into its own systemd scope (`cavil-heavy-<id>.scope`) and counts as running until that scope has no process left. The next run starts only when fewer are running than the limit (default 1) — a killed wrapper, a test that closes inherited descriptors, a child that backgrounds itself or leaves the process group cannot release it early. While waiting it prints, every 30 seconds, which project and item it waits for and for how long.
 - When the test's main process exits, the wrapper stops its own scope, so background children left behind end with it.
 - Scope state is read from explicit answers only: "not found / inactive" means ended; a failed query, empty output or an unknown word counts as still running.
-- A run record that cannot be read, or whose content is not recognised (any of its ten fields missing, a field given twice, a state other than queued / running, a scope name that does not match its id, only part of the project / item / generation ownership present), is not taken for "not running" either: its scope is looked up by the id, and the record is removed only once that scope is confirmed gone; while the scope is there it keeps blocking the queue and the worktree cleanup of items under this account, and the waiting notice and the poll log name the file. `--list` shows it as unreadable (「读不到」); once it is clear what that run is, `--stop <id>` stops it.
-- No first-come-first-served guarantee, only no overlap. `HEAVY_TEST_LOCK_WAIT=<seconds>` caps the wait (exit code 75); default 0 = wait as long as it takes.
+- A run record that cannot be read, or whose content is not recognised (any of its ten fields missing, a field given twice, a state other than queued / running, a limit that is not a number from 1 to 99, a scope name that does not match its id, only part of the project / item / generation ownership present), is not taken for "not running" either: its scope is looked up by the id, and the record is removed only once that scope is confirmed gone; while the scope is there it keeps blocking the queue and the worktree cleanup of items under this account, and the waiting notice and the poll log name the file. `--list` shows it as unreadable (「读不到」); once it is clear what that run is, `--stop <id>` stops it.
+- No first-come-first-served guarantee, only that the limit is never exceeded. A run whose turn it is keeps its place: later ones cannot start ahead of it, even when their own limit would allow it. `HEAVY_TEST_LOCK_WAIT=<seconds>` caps the wait (exit code 75); default 0 = wait as long as it takes.
 
 </details>
 

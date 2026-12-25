@@ -12,6 +12,7 @@
 # auto-assign-human (GitHub#839) likewise.
 # blocked-notice (GitHub#904) likewise.
 # project-patrol (GitHub#919) likewise.
+# heavy-test was split in three with GitHub#931: dev-box numbers, rounded up, likewise.
 agent-trust-paths 69
 auto-assign-human:1/2 65
 auto-assign-human:2/2 120
@@ -70,7 +71,9 @@ footer-ci-wait 10
 footer-listed-price 4
 footer-test-time 39
 greedy-dispatch 1
-heavy-test 173
+heavy-test:1/3 100
+heavy-test:2/3 50
+heavy-test:3/3 170
 heavy-test-systemd 35
 install-scripts 32
 item-events 20

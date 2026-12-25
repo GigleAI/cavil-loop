@@ -10549,8 +10549,8 @@ concurrent_work_fill() {   # <prompt 文件> <本次工作分支> <本次工作�
 # ── 重测试排队 + 条目结束时清掉它的测试（GitHub#343）──
 # 项目在 HEAVY_TEST_COMMANDS 里列出哪些命令算「重测试」（每行一条），空 = 不限制、本段什么都不做。
 # 非空时：
-#   · worker 的提示词多一段，要求这些命令通过 scripts/heavy-test.sh 跑（同一账号下一次只放行一套，
-#     放行依据是上一套的进程分组已清空，规则见那个脚本和 _heavy.sh）；
+#   · worker 的提示词多一段，要求这些命令通过 scripts/heavy-test.sh 跑（同一账号下最多同时跑 HEAVY_TEST_SLOTS
+#     套，默认 1，各项目不同时取最小的；一套算不算还在跑看它的进程分组空了没有，规则见那个脚本和 _heavy.sh）；
 #   · 派工和清理整段拿着同一把「条目锁」，两者只能一先一后——清理不会删掉正在启动的 worker 的
 #     工作树，也不会误停清理之后才起的测试；
 #   · 每个条目一个「代数」，清理一拿到锁就加一。worker 启动时带着当时的代数，测试登记和开跑前
@@ -10560,6 +10560,7 @@ concurrent_work_fill() {   # <prompt 文件> <本次工作分支> <本次工作�
 # 判断全部在 _heavy.sh，wrapper 和这里用的是同一份。「读不到」从不当成「没有 / 已停」。
 HEAVY_TEST_COMMANDS="${HEAVY_TEST_COMMANDS:-}"
 HEAVY_TEST_LOCK_WAIT="${HEAVY_TEST_LOCK_WAIT:-0}"
+HEAVY_TEST_SLOTS="${HEAVY_TEST_SLOTS:-1}"      # 原样传给排队命令，合不合规由它判（不合规按 1）
 HEAVY_TEST_SCOPE_PROPERTIES="${HEAVY_TEST_SCOPE_PROPERTIES:-}"
 ITEM_LOCK_WAIT_SECS="${ITEM_LOCK_WAIT_SECS:-60}"
 # 清理时停一个分组后最多等多久确认它消失（秒）。systemd 那边 10 秒后会强杀，30 秒足够
@@ -10808,6 +10809,8 @@ heavy_tmux_env_args() {
     printf -- '-e\0CAVIL_HEAVY_STATE_DIR=%s\0' "$STATE_DIR"
     printf -- '-e\0CAVIL_HEAVY_PROJECT=%s\0' "$REPO"
     printf -- '-e\0CAVIL_HEAVY_LOCK_WAIT=%s\0' "$HEAVY_TEST_LOCK_WAIT"
+    heavy_slots_valid "$HEAVY_TEST_SLOTS" || echo "[cavil-loop] WARN: HEAVY_TEST_SLOTS 要写 1 到 99 的整数，现在是「${HEAVY_TEST_SLOTS}」：排队命令按 1 套算" >&2
+    printf -- '-e\0CAVIL_HEAVY_SLOTS=%s\0' "$HEAVY_TEST_SLOTS"
     printf -- '-e\0CAVIL_HEAVY_SCOPE_PROPERTIES=%s\0' "$HEAVY_TEST_SCOPE_PROPERTIES"
 }
 

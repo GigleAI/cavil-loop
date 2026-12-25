@@ -327,7 +327,7 @@ CODING_AGENT_CONFIG="$PWD/cavil-loop.config" FORCE=1 bash "$HOME/.agents/skills/
 <details><summary>细节：三个地方</summary>
 
 - **测试链**：在 `new-issue.extra.md`、`issue-comment.extra.md`、`pr-comment.extra.md` 里写本项目「交出去之前必须跑过什么」：类型检查、单元测试、端到端测试、lint，以及什么时候只跑相关的一部分。
-- **重测试排队**：`HEAVY_TEST_COMMANDS` 每行一条算「重测试」的命令（例如整套测试）。设了之后，worker 的提示词多一段，要求这些命令通过排队包装命令跑：同一个系统账号同一时间只放行一套，其余排队；条目清理时会停掉它还在排队或在跑的那套。详见运维手册的[重测试排队](operations.zh.md#重测试排队可选默认关闭)一节。
+- **重测试排队**：`HEAVY_TEST_COMMANDS` 每行一条算「重测试」的命令（例如整套测试）。设了之后，worker 的提示词多一段，要求这些命令通过排队包装命令跑：同一个系统账号默认同一时间只放行一套（`HEAVY_TEST_SLOTS` 可调大），其余排队；条目清理时会停掉它还在排队或在跑的那套。详见运维手册的[重测试排队](operations.zh.md#重测试排队可选默认关闭)一节。
 - **测试耗时进 footer**：`COMMENT_FOOTER_EXTRA_CMD` 是一条在 worktree 里跑的命令（30 秒上限），第一行输出 `test_secs=<秒>` 或 `test_secs=unknown`，评论 footer 的总览就会拆出测试耗时。它故意放在本机配置而不是仓库里：仓库里的脚本任何 PR 都能改。写法见配置模板里这一项的注释。
 
 </details>

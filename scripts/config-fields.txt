@@ -135,4 +135,5 @@ POLL_RUN_LOG_SNAPSHOTS | 轮询 | int:2:9999999 | 20 | edit | 出问题时的快
 POLL_RUN_LOG_INFLIGHT | 轮询 | int:2:9999999 | 64 | edit | 进行中的轮询记录最多留几份 | 被中途打断的轮次留下的进度文件也算在内，超过就删掉最早的；记录每轮轮询关着时不用 | | advanced
 POLL_RUN_LOG_SLOW_SECS | 轮询 | int:1:9999999 | 600 | edit | 一步超过多少秒算慢 | 轮询里某一步或整轮超过这么久就留一份快照；记录每轮轮询关着时不用 | | advanced
 HEAVY_TEST_LOCK_WAIT | 其他 | int:0:9223372036854775807 | 0 | edit | 重测试排队最多等多少秒 | worker 经排队命令跑重测试时，排了这么久还轮不到就放弃；0 = 一直等；没配重测试命令时不用 | | advanced
+HEAVY_TEST_SLOTS | 其他 | int:1:99 | 1 | edit | 整机最多同时跑几套重测试 | 本项目的重测试在跑时，整台机器最多同时几套；几个项目填得不同时按最小的算；调大前先确认端口、数据互不冲突且内存够；没配重测试命令时不用 | | advanced
 LOG_LEVEL | 其他 | enum:info=常规,debug=排查（更详细） | info | edit | 日志详细程度 | 写进轮询日志的内容多少 | | advanced
