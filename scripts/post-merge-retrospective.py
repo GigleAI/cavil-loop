@@ -794,7 +794,11 @@ def review(repo, job, queue, root, *, directories):
                 command(['git', 'add', '-A', '--', '.'], checkout)
                 if directories:
                     book.recheck(sorted(showing | {p for p, text in changes.items() if text is not None}))
-            command(['git', 'add', '--', report_file, lessons_path, *changes], checkout)
+            # Deleted files apart: the `add -A` above, or the project command's own, may have staged
+            # the deletion already, and `git add` refuses a path it finds nowhere (GitHub#934).
+            gone = [p for p, text in changes.items() if text is None]
+            command(['git', 'add', '--', report_file, lessons_path, *(p for p in changes if p not in gone)], checkout)
+            command(['git', 'update-index', '--remove', '--', *gone], checkout)
             command(['git', 'commit', '-m', f'docs: learn from {repo}#{number}'], checkout)
             # Push is fast-forward only. Concurrent changes/conflicts remain pending.
             command(['git', 'push', 'origin', f'HEAD:{base}'], checkout)
