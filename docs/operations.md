@@ -5454,14 +5454,14 @@ Every check is a script comparison, never a model call:
   latest comment and label event, worker pane and agent); otherwise nothing is done this round
   and the clock restarts.
 - **Unreadable means hands off**: if tmux or GitHub cannot be read, the round neither advances
-  nor resets.
+  nor resets. The re-check before a nudge, a restart or a hand-over follows the same rule.
 - **Any anomaly half-way stops the item**: the restart / hand-over step is several GitHub writes
   (restart: add the trigger label → remove `doing/agent` → end the session; hand-over: comment →
   add `pending/human` → remove `doing/agent`), all done within one round. After the first write,
   a write that cannot be confirmed on the spot, a change found between two writes, or state that
   cannot be read makes the daemon stop on that item right there: nothing is rolled back, nothing
-  is retried, nothing is continued next round. A failed check before the first write only
-  restarts the clock.
+  is retried, nothing is continued next round. Before the first write, a change found only
+  restarts the clock, and state that cannot be read keeps it and is checked again next round.
 
 </details>
 

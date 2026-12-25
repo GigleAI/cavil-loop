@@ -137,7 +137,7 @@ stuck-worker:3/7 346
 stuck-worker:4/7 249
 stuck-worker:5/7 160
 stuck-worker:6/7 211
-stuck-worker:7/7 200
+stuck-worker:7/7 250
 sub-issue-split 4
 tmux-sandbox 25
 tmux-sandbox-guard 2

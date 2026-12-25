@@ -144,6 +144,10 @@ if [ -s "$CTL/fault" ]; then
     pat="\$(cat "$CTL/fault")"
     if [[ "\$*" == \$pat ]]; then echo "injected failure: \$*" >> "$CTL/fault.hits"; exit 1; fi
 fi
+# $CTL/caphook：一条命令，在接下来第二次抓画面之前执行一次（第一次 = 这一轮的取样，第二次 = 催促前复查）
+if [ -e "$CTL/caphook" ] && [[ "\$*" == "capture-pane -t "*" -p" ]]; then
+    if [ -e "$CTL/caphook.armed" ]; then bash "$CTL/caphook"; rm -f "$CTL/caphook" "$CTL/caphook.armed"; else : > "$CTL/caphook.armed"; fi
+fi
 exec "$REAL_TMUX" "\$@"
 SH
 # 被测脚本用的 jq：$CTL/jqfault 里写一个 glob，参数整串匹配上就返回 1（模拟一次本地状态读取失败）。
@@ -230,7 +234,7 @@ CONF
     echo '{}' > "$GD/items.json"; echo '{}' > "$GD/labels.json"; echo '{}' > "$GD/events.json"
     echo '{}' > "$GD/comments.json"; echo '{}' > "$GD/perms.json"; echo loop-bot > "$GD/me"
     echo '{"cleaned_prs":[],"cleaned_issues":[],"worker_hosts":{},"worker_trigger_labels":{},"worker_models":{}}' > "$STATE"
-    rm -f "$CTL"/screen.* "$CTL"/got.* "$CTL"/runs.* "$CTL"/die.* "$CTL/fault" "$CTL/fault.hits" "$CTL"/jqfault* "$CTL"/bg.* "$CTL"/unit.* "$CTL"/psfault*; rm -rf "$HOME/.local/state/cavil-loop/heavy-test"; : > "$CTL/tmux.log"
+    rm -f "$CTL"/screen.* "$CTL"/got.* "$CTL"/runs.* "$CTL"/die.* "$CTL/fault" "$CTL/fault.hits" "$CTL"/jqfault* "$CTL"/bg.* "$CTL"/unit.* "$CTL"/psfault* "$CTL"/caphook*; rm -rf "$HOME/.local/state/cavil-loop/heavy-test"; : > "$CTL/tmux.log"
     # 等旧 server 真的退干净再起新的：否则新会话连到正在退出的 server 上，窗格编号也不从头数
     T kill-server >/dev/null 2>&1
     local i; for ((i = 0; i < 50; i++)); do T list-sessions >/dev/null 2>&1 || break; sleep 0.1; done
@@ -325,14 +329,14 @@ want() {
         13b)   part_on 4 || return 1 ;;
         13xa)  part_on 5 || return 1 ;;
         13xb)  part_on 6 || return 1 ;;
-        14|14[a-f]) part_on 7 || return 1 ;;
+        14|14[a-g]) part_on 7 || return 1 ;;
         13)    part_on 2 || part_on 4 || return 1 ;;
         13x)   part_on 5 || part_on 6 || return 1 ;;
         *) echo "want：不认识的组 [$1]" >&2; exit 2 ;;
     esac
     local g="$1"; case "$g" in 13a|13b) g=13 ;; 13xa|13xb) g=13x ;; esac
-    # 14a–14f 各是独立场景，可以单独点名、同时跑几份；14 = 全部
-    case "$1" in 14) [[ ",${STUCK_ONLY:-}" != *,14[a-f]* ]] || return 0 ;; 14[a-f]) [[ ",${STUCK_ONLY:-}," != *",14,"* ]] || return 0 ;; esac
+    # 14a–14g 各是独立场景，可以单独点名、同时跑几份；14 = 全部
+    case "$1" in 14) [[ ",${STUCK_ONLY:-}" != *,14[a-g]* ]] || return 0 ;; 14[a-g]) [[ ",${STUCK_ONLY:-}," != *",14,"* ]] || return 0 ;; esac
     [ -z "${STUCK_ONLY:-}" ] || [[ ",$STUCK_ONLY," == *",$g,"* ]]
 }
 
@@ -571,6 +575,7 @@ pre_case() {
     local -a undo=() doit=()
     while [ "$1" != "--" ]; do undo+=("$1"); shift; done; shift
     doit=("$@")
+    pre_n=$((${pre_n:-10} + 1)); touch_item "$P" "$pre_n"   # 读不出的那几例计时留着，这里换一个新周期
     tick 0                                  # 新的空闲周期：记下身份串
     hook_next "$key" "${doit[@]}"
     local w0 a0; w0=$(writes_on "$P"); a0=$(acted)
@@ -603,6 +608,7 @@ pre_case "重读失败（PR 的标签事件读不到）" "issues_$P" rm -f "$GD/
 pre_case "重读失败（绑定的 issue 读不到）" "issues_$P" rm -f "$GD/F_issues_$N" -- \
                                    touch "$GD/F_issues_$N"
 # 对照：同样的节奏、什么都不改 → 这一轮确实动手了
+touch_item "$P" 59
 tick 0; tick 110
 chk "对照 · 什么都没变：到点真的结束会话、翻回触发标签" "$(alive "$N")/$(labels_of "$P")" "no/pending/agent"
 # 交人那一步同样要过复查
@@ -805,13 +811,15 @@ frz_case "9b 重派 · 写完读不到标签记录" restart "doing/agent,pending
 frz_case "9b 重派 · 写完多出别人的标签事件" restart "bug,doing/agent,pending/agent" eval 'hook_after_add "$N" "$FAKEBIN/hlabel" "$GD" "$N" add bug'
 frz_case "9b 重派 · 两次写入之间 agent 又忙了" restart "doing/agent,pending/agent" eval 'hook_after_add "$N" bash -c "printf \"%s\\n\" \"$BUSY_CLAUDE\" > \"$CTL/screen.issue-$N\"; sleep 0.8"'
 
-# 9c 第一次写入之前读不到 → 什么都没写，重新计时，不算停住；读得到之后照常重派
+# 9c 第一次写入之前读不到 → 什么都没写，计时留着，不算停住；读得到之后下一轮就重派
 is_scn nofrz
+S0=$(efield "$N" '.since')
 touch "$GD/F_issues_${N}_comments"
 tick 60
-chk "9c 动手前读不全：没写、没停住、重新计时" "$(writes_on "$N")/$(frozen "$N")/$(efield "$N" '.since')" "0/false/0"
+chk "9c 动手前读不全：没写、没停住、计时原样留着" "$(writes_on "$N")/$(frozen "$N")/$(efield "$N" '.since')" "0/false/$S0"
+chk "9c 夹具 · 之前确实在计时；到达性 · 确实走到动手前复查" "$([ "$S0" -gt 0 ] && echo yes || echo no)/$(plog '动手前复查：读不全')" "yes/1"
 rm -f "$GD/F_issues_${N}_comments"
-tick 0; tick 110
+tick 10
 chk "9c 对照 · 读得到之后：正常重派，没停住" "$(labels_of "$N")/$(alive "$N")/$(efield "$N" '.restarts')/$(frozen "$N")" "pending/agent/no/1/false"
 
 echo "【9】停住说明：发前两次读取、结果不明先确认、发出之后才记恢复起点"
@@ -1790,6 +1798,56 @@ $IDLE
     screen "$N" "$scr"; bg_on "$N"
     tick 0; tick 110
     chk "$v：催了" "$(yn "$(nudges "$N")")" "yes"
+done
+fi
+
+if want 14g; then
+echo "【14g】本轮取样是闲的，催促 / 重派 / 交人之前的复查却读不出 → 不动手、计时和进度留着；读得出了下一轮就做"
+# 让复查读不出：heavy = 冒出一条分组状态查不清的重测试记录；ps = 状态栏写着后台任务、进程表读不出
+fail_cmd() {   # <heavy|ps>
+    if [ "$1" = heavy ]; then
+        mk_run $RID queued "$N" unknown; mv "$RUNDIR/$RID" "$W/held"
+        printf 'mv %q %q\n' "$W/held" "$RUNDIR/$RID"
+    else
+        screen "$N" "$IDLE"; screen "$N" "$BAR1"      # 换两次：画面变了假 agent 才重画，盖掉回显的催促文字
+        printf 'touch %q\n' "$CTL/psfault"
+    fi
+}
+fail_off() { rm -f "$RUNDIR/$RID" "$CTL/psfault"; }
+prog() { efield "$N" '[.since, (.nudged_at // 0), (.restarts // 0), (.inflight != null), (.frozen != null)] | map(tostring) | join("/")'; }
+# 之后的一轮到点：复查读不出 → 什么都没动
+kept() {   # <名字> <哪次复查> <之前的进度>
+    chk "$1 · 到达性：确实是复查时读不出" "$(yn "$(plog "$2：\(查不清本条目\|状态栏显示有后台任务\)")")" "yes"
+    chk "$1：会话在、标签没变、没有新写入" "$(alive "$N")/$(labels_of "$N")/$(( $(writes_on "$N") - w0 ))" "yes/doing/agent/0"
+    chk "$1：计时和进度原样留着" "$(prog)" "$3"
+}
+for how in heavy ps; do
+    begin14 "recheck$how"
+    tick 0; w0=$(writes_on "$N"); P0=$(prog)
+    chk "$how · 夹具：在计时" "$P0" "$NOW/0/0/false/false"
+    fail_cmd $how > "$CTL/caphook"
+    tick 110
+    kept "$how 催促前" 催促前复查 "$P0"
+    chk "$how 催促前：没催" "$(nudges "$N")" "0"
+    fail_off; tick 10
+    chk "$how 对照 · 读得出了：这一轮就催" "$(yn "$(nudges "$N")")" "yes"
+
+    P0=$(prog); c="$(fail_cmd $how)"
+    hook_next "issues_$N" bash -c "$c"
+    tick 60
+    kept "$how 重派前" 动手前复查 "$P0"
+    fail_off; tick 10
+    chk "$how 对照 · 读得出了：这一轮就重派" "$(alive "$N")/$(labels_of "$N")/$(efield "$N" '.restarts')" "no/pending/agent/1"
+
+    screen "$N" "$IDLE"; tick 10; sleep 1; tick 10
+    : > "$W/state/poll.log"; w0=$(writes_on "$N"); P0=$(prog); c="$(fail_cmd $how)"
+    chk "$how · 夹具：重派后又在计时" "$(cut -d/ -f1,3 <<<"$P0")" "$NOW/1"
+    jset "$STATE" '.stuck_workers[$n].warned = ""' --arg n "$N"      # 同一原因只记一次日志，清掉才看得到这一次
+    hook_next "issues_$N" bash -c "$c"
+    tick 110
+    kept "$how 交人前" 动手前复查 "$P0"
+    fail_off; tick 10
+    chk "$how 对照 · 读得出了：这一轮就交人" "$(labels_of "$N")" "pending/human"
 done
 fi
 fi

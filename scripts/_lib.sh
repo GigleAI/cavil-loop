@@ -11252,7 +11252,8 @@ STUCK_ACTED=0
 # the POST response; for a label, the item's label events after the write show exactly one new event
 # with that action and label by the write account); "the label the daemon meant to add is on the item"
 # is never evidence. Before every side effect, one gate, `stuck_step_gate` (`stuck_doc` equals `.id`
-# whole). Failing it before the first write restarts the clock; **anything wrong after the first write
+# whole). A change found before the first write restarts the clock, an unreadable state there keeps
+# it (retried next round); **anything wrong after the first write
 # (a write not confirmed on the spot, a change between two writes, an unreadable state) stops the item
 # right there** (`stuck_freeze`): no rollback, no retry, nothing continued next round. All six rounds
 # of code review found their bugs in "half-finished state continued / rolled back across rounds" — do
@@ -11712,6 +11713,10 @@ stuck_nudge() {   # <工作编号> <kind> <num> <取样目标串>
     local n="$1" kind="$2" num="$3" key="$4" sess tpl text file rc=0 now
     sess="$(tmux_session_name "$n")"
     stuck_sample "$sess" "$n"
+    # 读不出 ≠ 变了：计时和进度都留着，下一轮再查（stuck_tick_one 里动手前那次复查同此）
+    if [ "$STUCK_S_STATE" = unknown ]; then
+        stuck_warn "$n" "$kind" "$num" "催促前复查：$STUCK_S_WHY"; return 0
+    fi
     if [ "$STUCK_S_STATE" != idle ] || [ "$(stuck_sample_key)" != "$key" ]; then
         log "卡住检测：$kind #$num 催促前复查变了（${STUCK_S_STATE}${STUCK_S_WHY:+：$STUCK_S_WHY}）→ 不催，重新计时"
         stuck_quiet_reset "$n"; return 0
@@ -11760,7 +11765,7 @@ stuck_nudge() {   # <工作编号> <kind> <num> <取样目标串>
 # 挂上 pending/human 和 daemon 加的长得一样，只有事件记录分得清。
 # 每一次副作用之前都是同一道核对（stuck_step_gate）：stuck_doc 全部重读，和 .id 整串相同才继续。
 #
-# 第一次写入之前核对不过 / 读不到：什么都没写，重新计时。
+# 第一次写入之前核对出变化：什么都没写，重新计时；读不到：什么都没写，计时留着，下一轮再查。
 # **第一次写入之后**，任何一次写入没当场确认成功、两次写入之间核对出变化、或读不到状态：
 # 当场停住（stuck_freeze）——不撤回、不重试、不留到下一轮接着做。前六轮代码复审的问题都出在
 # 「半成品状态跨轮续做 / 撤回」上：每多一种中间状态，就多一处能被别的流程当成正常标签消费的口子。
@@ -12650,10 +12655,12 @@ stuck_tick_one() {
     fi
     # ②③ 会结束会话 / 写 GitHub：全部重读，结论和身份串都要和周期开始时一样
     if ! doc=$(stuck_doc "$kind" "$num" "$n"); then
-        log "卡住检测：$kind #$num 动手前重读不全 → 不动手，重新计时"
-        stuck_quiet_reset "$n"; return 0
+        stuck_warn "$n" "$kind" "$num" "动手前复查：读不全条目或绑定条目"; return 0
     fi
     stuck_verdict "$doc"
+    if [ "$STUCK_V" = unknown ]; then
+        stuck_warn "$n" "$kind" "$num" "动手前复查：$STUCK_V_WHY"; return 0
+    fi
     eid=$(printf '%s' "$e" | jq -er '.id // ""' 2>/dev/null) || eid=""
     if [ "$STUCK_V" != stuck ] || [ -z "$eid" ] || [ "$doc" != "$eid" ]; then
         log "卡住检测：$kind #$num 动手前复查和开始计时时不一样（${STUCK_V}${STUCK_V_WHY:+：$STUCK_V_WHY}）→ 不动手，重新计时"
