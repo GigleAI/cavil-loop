@@ -467,9 +467,9 @@ CODEX_SHELL_SNAPSHOT="off"
 # Empty = off: prompts, dispatch, cleanup and local processes are exactly as before. When set:
 #   · every worker prompt gets one more section telling the agent to run these commands through
 #     scripts/heavy-test.sh (`bash …/heavy-test.sh -- <command>`); a single test file needs no queue;
-#   · under one system account only one such run is let through at a time, the rest wait and print who
-#     they are waiting for. Each run lives in its own systemd scope and the next one starts only when
-#     that scope has no process left — a killed wrapper, a closed descriptor or a detached child cannot
+#   · under one system account only HEAVY_TEST_SLOTS such runs (default 1) are let through at a time, the
+#     rest wait and print who they are waiting for. Each run lives in its own systemd scope and counts as
+#     running until that scope has no process left — a killed wrapper, a closed descriptor or a detached child cannot
 #     release it early. Needs Linux + cgroup v2 + a systemd user manager; elsewhere (macOS) only the
 #     wrapper itself is queued and a notice is printed;
 #   · dispatch and cleanup-issue.sh take one per-item lock, so they never interleave; cleaning an item
@@ -482,8 +482,8 @@ CODEX_SHELL_SNAPSHOT="off"
 # 以前一样。填了之后：
 #   · worker 的提示词多一段，要求这些命令通过 scripts/heavy-test.sh 跑（`bash …/heavy-test.sh -- <命令>`）；
 #     只跑一个测试文件不用排队；
-#   · 同一个系统账号下同一时间只放行一套，其余排队并打印在等谁。每套测试在自己的 systemd 进程分组里，
-#     分组里一个进程都不剩才放行下一套——包装命令被强杀、被测程序关掉继承的文件、子进程脱离进程组都不会
+#   · 同一个系统账号下同一时间只放行 HEAVY_TEST_SLOTS 套（默认 1），其余排队并打印在等谁。每套测试在自己的
+#     systemd 进程分组里，分组里一个进程都不剩才算跑完——包装命令被强杀、被测程序关掉继承的文件、子进程脱离进程组都不会
 #     提前放行。需要 Linux + cgroup v2 + systemd 用户实例；其余环境（macOS）只排队包装命令本身，并打印说明；
 #   · 派工和 cleanup-issue.sh 拿同一把「条目锁」，一先一后不交错；清理先把条目的代数加一，再停掉本条目
 #     还在排队 / 还在跑的重测试，确认分组消失后才删工作树（停不干净就保留工作树、下次再试）。每轮轮询还会
@@ -491,6 +491,14 @@ CODEX_SHELL_SNAPSHOT="off"
 # 只管通过包装命令起的测试。详见 docs/operations.zh.md →「重测试排队」。
 # 例 / e.g.：HEAVY_TEST_COMMANDS="bash tests/run.sh"
 HEAVY_TEST_COMMANDS=""
+# While a heavy test of this project runs, at most this many run machine-wide (1–99; anything else = 1).
+# Projects with different values: the smallest among the runs in progress and the one asking counts, so a
+# project left at 1 always runs alone. Raise it only when the tests can overlap (random ports, separate
+# data, spare memory / CPU). Takes effect for workers started afterwards; without systemd scopes always 1.
+# 本项目的重测试在跑时，整台机器最多同时几套（1–99，其他写法按 1）。各项目填得不同时，取在跑的和要跑的里最小的，
+# 所以留在 1 的项目总是独占。测试经得起同时跑（端口随机、数据隔离、内存和 CPU 有余量）才调大。
+# 之后启动的 worker 起生效；没有 systemd 进程分组的机器始终一次一套。
+HEAVY_TEST_SLOTS=1
 # Give up queueing after this many seconds (exit code 75); 0 = wait as long as it takes.
 # 排队最多等多少秒（到时退出码 75）；0 = 一直等。
 HEAVY_TEST_LOCK_WAIT=0

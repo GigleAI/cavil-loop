@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # kind: e2e
+# parts: 3
 # 重测试整机排队 + 条目结束时清掉它的测试（GitHub#343）。
 #
-# 跑法：bash tests/heavy-test.test.sh        （约 1.5 分钟，2026-11-12 本机实测 89 秒）
+# 跑法：bash tests/heavy-test.test.sh        （三段约 1.5 / 0.7 / 2.5 分钟，2026-12-25 本机高负载下实测）
 # 依赖：tmux（3.0+）、git、flock、Linux 的 /proc。
 #
 # 真跑 scripts/heavy-test.sh、两个派工脚本、cleanup-issue.sh 和真 tmux（私有 socket，不碰本机
@@ -18,16 +19,19 @@
 #   · 清理之前起的 worker 再来登记 / 再轮到 → 不启动；清理之后重新派工的 worker 照常跑
 #   · 派工和清理拿同一把条目锁，一先一后
 #   · worker 进程结束后，它起的测试被每轮检查停掉；worker 还在 / 认不清 → 不停
+#   · 同时最多几套（HEAVY_TEST_SLOTS，GitHub#931）：不超过上限、空位马上有人接；各套填得不同时取最小的
 #   · 没配重测试命令的项目：提示词、GitHub 调用、状态文件和改动前一样
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
+# shellcheck source=lib/parts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/parts.sh"
 
 # 干净环境重跑自己：worker 会话里带着真 GH_TOKEN / TMUX / CAVIL_HEAVY_* 等，漏进来会让被测脚本
 # 读到真值，或者让 tmux 命令连到外层 server。
 if [ -z "${HEAVY_TEST_CLEAN_ENV:-}" ]; then
     exec env -i HEAVY_TEST_CLEAN_ENV=1 HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}" \
-        ${KEEP_SANDBOX:+KEEP_SANDBOX="$KEEP_SANDBOX"} bash "${BASH_SOURCE[0]}" "$@"
+        ${KEEP_SANDBOX:+KEEP_SANDBOX="$KEEP_SANDBOX"} ${TEST_PART:+TEST_PART="$TEST_PART"} bash "${BASH_SOURCE[0]}" "$@"
 fi
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -184,12 +188,36 @@ no_overlap() {   # <甲> <乙>：两套的执行区间不相交
     as=$(cat "$M/$1.start"); ae=$(cat "$M/$1.end"); bs=$(cat "$M/$2.start"); be=$(cat "$M/$2.end")
     [ "$ae" -le "$bs" ] || [ "$be" -le "$as" ]
 }
+peak() {   # <名字…>：这几套的执行区间最多有几套同时在跑
+    local n; for n in "$@"; do printf '%s 1\n%s -1\n' "$(cat "$M/$n.start")" "$(cat "$M/$n.end")"; done \
+        | sort -n | awk '{ c += $2; if (c > m) m = c } END { print m + 0 }'
+}
 reset1() { rm -f "$M"/* "$W"/* "$RUNS"/* "$FAKE/calls"; faults_off; rm -rf "$SD"/*; }
 hold_queue() {   # 测试自己攥住排队锁（模拟「前面有人」），放开用 release_queue
     ( exec 7<>"$QLOCK"; flock 7; while [ -e "$CTL/qhold" ]; do sleep 0.1; done ) &
     QHOLD_PID=$!
 }
 
+# 把一条记录弄坏的几种办法；每种都记下原样，之后能恢复
+spoil() {   # <办法> <记录文件>
+    cp -p "$2" "$TMP/rec.bak"
+    case "$1" in
+        unreadable) chmod 000 "$2" ;;
+        garbage) echo "not a record at all" > "$2" ;;
+        empty) : > "$2" ;;
+        bad-state) sed -i 's/^state=.*/state=finished/' "$2" ;;
+        no-state) sed -i '/^state=/d' "$2" ;;
+        wrong-unit) sed -i 's/^unit=.*/unit=cavil-heavy-00000000000000000000000000000000.scope/' "$2" ;;
+        no-*) sed -i "/^${1#no-}=/d" "$2" ;;                      # 整行没了（不是写成空）
+        blank-*) sed -i "s|^${1#blank-}=.*|${1#blank-}=|" "$2" ;;  # 这一行在，值是空
+        dup-*) sed -n "/^${1#dup-}=/p" "$2" >> "$2" ;;             # 同一个字段出现两次
+    esac
+}
+unspoil() { chmod 600 "$1" 2>/dev/null; cp -p "$TMP/rec.bak" "$1"; }
+L=0123456789abcdef0123456789abcdef
+mystart="$(bash -c 'source "$1/scripts/_heavy.sh"; heavy_proc_start "$2"' _ "$NEW" "$$")"
+
+if part_on 1; then
 echo "── 1. 两套同时请求：一次一套，等的那套看得到在等谁；退出码原样返回 ──"
 reset1
 hw_bg a CAVIL_HEAVY_ITEM=5 CAVIL_HEAVY_GEN=0 CAVIL_HEAVY_STATE_DIR="$SD" CAVIL_HEAVY_PROJECT=example/p -- bash -c "$(job a 3 3)"
@@ -287,22 +315,6 @@ for fault in show-fail show-junk show-empty; do
 done
 
 echo "── 5b. 上一套的运行记录读不到 / 内容不认识：不能当它没在跑——不启动、不删记录；它结束后才启动 ──"
-# 把一条记录弄坏的几种办法；每种都记下原样，之后能恢复
-spoil() {   # <办法> <记录文件>
-    cp -p "$2" "$TMP/rec.bak"
-    case "$1" in
-        unreadable) chmod 000 "$2" ;;
-        garbage) echo "not a record at all" > "$2" ;;
-        empty) : > "$2" ;;
-        bad-state) sed -i 's/^state=.*/state=finished/' "$2" ;;
-        no-state) sed -i '/^state=/d' "$2" ;;
-        wrong-unit) sed -i 's/^unit=.*/unit=cavil-heavy-00000000000000000000000000000000.scope/' "$2" ;;
-        no-*) sed -i "/^${1#no-}=/d" "$2" ;;                      # 整行没了（不是写成空）
-        blank-*) sed -i "s|^${1#blank-}=.*|${1#blank-}=|" "$2" ;;  # 这一行在，值是空
-        dup-*) sed -n "/^${1#dup-}=/p" "$2" >> "$2" ;;             # 同一个字段出现两次
-    esac
-}
-unspoil() { chmod 600 "$1" 2>/dev/null; cp -p "$TMP/rec.bak" "$1"; }
 WAYS="garbage empty bad-state no-state wrong-unit"
 [ "$(id -u)" = 0 ] || WAYS="unreadable $WAYS"       # root 读得了权限 000 的文件，那一种测不出东西
 for way in $WAYS; do
@@ -351,8 +363,6 @@ no_ "记录被删" test -e "$rx"
 wait "$px" 2>/dev/null
 
 echo "── 5c. 运行记录逐字段核对：十个字段缺哪一行都算读不到；归属三项要么全有要么全空 ──"
-L=0123456789abcdef0123456789abcdef
-mystart="$(bash -c 'source "$1/scripts/_heavy.sh"; heavy_proc_start "$2"' _ "$NEW" "$$")"
 load_rc() { bash -c 'source "$1/scripts/_heavy.sh"; heavy_run_load "$2"; echo $?' _ "$NEW" "$1"; }
 reset1
 # 两条真记录：一条有条目归属，一条是手动运行——都由真的排队命令写出来
@@ -390,6 +400,14 @@ done
 chk "pid 不是数字：读不到" "$(cp "$TMP/own.rec" "$TMP/lt/${rown##*/}"; sed -i 's/^pid=.*/pid=abc/' "$TMP/lt/${rown##*/}"; load_rc "$TMP/lt/${rown##*/}")" 2
 chk "项目状态目录不是绝对路径：读不到" "$(cp "$TMP/own.rec" "$TMP/lt/${rown##*/}"; sed -i 's/^statedir=.*/statedir=relative\/dir/' "$TMP/lt/${rown##*/}"; load_rc "$TMP/lt/${rown##*/}")" 2
 chk "手动运行却带着启动编号：读不到" "$(cp "$TMP/man.rec" "$TMP/lt/${rman##*/}"; sed -i "s/^launch=.*/launch=$L/" "$TMP/lt/${rman##*/}"; load_rc "$TMP/lt/${rman##*/}")" 2
+slots_of() { bash -c 'source "$1/scripts/_heavy.sh"; heavy_run_load "$2" && echo "$HR_SLOTS"' _ "$NEW" "$1"; }
+chk "没写同时最多几套：记录里是 1" "$(field "$TMP/own.rec" slots)" 1
+chk "记录没有 slots 这一行（旧版写的）：读得到，按 1 算" "$(try_rec own no-slots) $(slots_of "$TMP/lt/${rown##*/}")" "0 1"
+chk "slots 写成空 / 出现两次：读不到" "$(try_rec own blank-slots)$(try_rec own dup-slots)" 22
+for v in 0 100 02 abc -1; do
+    chk "slots=$v：读不到" "$(cp "$TMP/own.rec" "$TMP/lt/${rown##*/}"; sed -i "s/^slots=.*/slots=$v/" "$TMP/lt/${rown##*/}"; load_rc "$TMP/lt/${rown##*/}")" 2
+done
+chk "slots=99：读得到" "$(cp "$TMP/own.rec" "$TMP/lt/${rown##*/}"; sed -i "s/^slots=.*/slots=99/" "$TMP/lt/${rown##*/}"; slots_of "$TMP/lt/${rown##*/}")" 99
 chk "文件不在：算已经了结" "$(load_rc "$TMP/lt/does-not-exist")" 1
 # 排队命令这一头：环境里的归属只给了一部分，不能悄悄当成手动运行
 reset1
@@ -524,6 +542,8 @@ wait "$pb"; rc=$?
 chk "恢复后：上一套结束才跑完" "$rc" 0
 yes_ "恢复后：确实跑到了结束" ended b
 
+fi
+if part_on 2; then
 echo "── 10. 查看谁在跑、手动停一套 ──"
 reset1
 hw_bg a CAVIL_HEAVY_ITEM=5 CAVIL_HEAVY_GEN=0 CAVIL_HEAVY_STATE_DIR="$SD" CAVIL_HEAVY_PROJECT=example/p -- bash -c "$(job a 300)"; pa=$HW_PID
@@ -539,6 +559,112 @@ no_ "被停的测试没有跑到结束" ended a
 no_ "记录被删" test -f "$ra"
 hw --list > "$W/list.out" 2>&1
 yes_ "--list 这时说没有登记着的重测试" grep -q "没有登记着的重测试" "$W/list.out"
+
+echo "── 10b. 上限 2、五套同时来：最多同时两套，确实到过两套，全部跑完 ──"
+reset1
+pids=()
+for n in s1 s2 s3 s4 s5; do hw_bg "$n" CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job "$n" 2)"; pids+=("$HW_PID"); done
+rcs=""; for p in "${pids[@]}"; do wait "$p"; rcs="$rcs$?"; done
+chk "五套都正常跑完" "$rcs" 00000
+chk "最多同时两套（不多也不少）" "$(peak s1 s2 s3 s4 s5)" 2
+chk "没有留下运行记录" "$(ls "$RUNS" | wc -l)" 0
+
+echo "── 10c. 上限 2、两套在跑：第三套等；列表看得到两套；停一套只停那一套，第三套马上接上 ──"
+reset1
+hw_bg a CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job a 300)"; pa=$HW_PID
+hw_bg b CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job b 300)"; pb=$HW_PID
+wait_for 8 started a || bad "第一套没启动"
+wait_for 8 started b || bad "第二套没启动"
+hw_bg c CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job c 0.3)"; pc=$HW_PID
+sleep 2.5
+no_ "两套在跑：第三套没有启动" started c
+yes_ "第三套说了在跑几套、上限几套" grep -q "在跑 2 套，此刻的上限是 2 套" "$W/c.out"
+hw --list > "$W/list.out" 2>&1
+chk "--list：两套 running、一套 queued，都写着上限 2 套" \
+    "$(grep -c '  running  分组:active .*  上限 2 套$' "$W/list.out") $(grep -c '  queued  分组:active .*  上限 2 套$' "$W/list.out")" "2 1"
+ra="$(rec_of "$M/a.start")"; ub="$(field "$(rec_of "$M/b.start")" unit)"
+hw --stop "${ra##*/}" > /dev/null 2>&1; wait "$pa"
+yes_ "停掉一套后第三套接上" wait_for 5 started c
+wait "$pc"; chk "第三套正常跑完" "$?" 0
+yes_ "另一套没被动" test -n "$(members "$ub")"
+chk "只停过第一套和跑完的第三套自己的分组" "$(grep '^stop ' "$FAKE/calls" | grep -c "$ub")" 0
+
+echo "── 10d. 上限 2：包装命令被强杀、测试还在跑的，仍占一个名额 ──"
+rb="$(rec_of "$M/b.start")"; mb="$(members "$ub")"
+kill -KILL "$pb" "$(field "$rb" pid)" 2>/dev/null; wait "$pb" 2>/dev/null
+yes_ "那套的测试还在跑" test -n "$(members "$ub")"
+rm -f "$M"/d.* "$M"/e.*
+hw_bg d CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job d 300)"; pd=$HW_PID
+yes_ "还有一个空位：下一套启动" wait_for 8 started d
+hw_bg e CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job e 0.3)"; pe=$HW_PID
+sleep 2.5
+no_ "没有空位了：再下一套等着" started e
+for p in $(members "$ub"); do kill -KILL "$p" 2>/dev/null; done
+wait "$pe"; chk "遗留的测试结束后它接上、跑完" "$?" 0
+yes_ "它确实跑到了结束" ended e
+hw --stop "$(basename "$(rec_of "$M/d.start")")" > /dev/null 2>&1; wait "$pd" 2>/dev/null
+
+echo "── 10e. 各套填得不同：取最小的；填 1 的轮到后不被插队 ──"
+reset1
+hw_bg two CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job two 5)"; p1=$HW_PID
+wait_for 5 started two || bad "上限 2 的没启动"
+hw_bg one CAVIL_HEAVY_SLOTS=1 -- bash -c "$(job one 2)"; p2=$HW_PID
+sleep 1.5
+no_ "上限 2 的在跑：上限 1 的不启动" started one
+hw_bg late CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job late 1)"; p3=$HW_PID
+hw_bg late2 CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job late2 1)"; p4=$HW_PID
+sleep 2
+no_ "上限 1 的已经在等：后来的上限 2 的不插到它前面" started late
+yes_ "后来的说了没到上限、前面还有人在等" grep -q "在跑 1 套，没到上限 2 套" "$W/late.out"
+wait_for 10 started one || bad "上限 1 的没轮到"
+sleep 1
+no_ "上限 1 的在跑：上限 2 的不启动" started late
+wait "$p1"; wait "$p2"; wait "$p3"; wait "$p4"
+yes_ "上限 1 的先于后来的跑完" test "$(cat "$M/one.end")" -le "$(cat "$M/late.start")"
+chk "上限 1 的和谁都不重叠" "$(peak two one) $(peak one late) $(peak one late2)" "1 1 1"
+chk "后来的两套随后一起跑" "$(peak late late2)" 2
+
+echo "── 10f. 在跑的是旧版写的记录（没有 slots）按上限 1 算；slots 不合规按读不出来算；都等它结束 ──"
+for how in old bad; do
+    reset1
+    id="$(fixed_id $RANDOM)"
+    env FAKE_UNIT="cavil-heavy-$id.scope" sleep 300 & s=$!
+    printf 'state=running\nunit=cavil-heavy-%s.scope\nstatedir=\nproject=\nitem=\ngen=\nlaunch=\npid=1\nsince=%s\ncmd=old run\n' "$id" "$(date +%s)" > "$RUNS/$id"
+    [ "$how" = old ] || echo "slots=many" >> "$RUNS/$id"
+    hw_bg b CAVIL_HEAVY_SLOTS=3 -- bash -c "$(job b 0.3)"; pb=$HW_PID
+    sleep 2.5
+    no_ "$how：上限 3 的也不启动" started b
+    yes_ "$how：说了此刻的上限是 1" grep -q "在跑 1 套，此刻的上限是 1 套" "$W/b.out"
+    kill "$s" 2>/dev/null; wait "$s" 2>/dev/null
+    wait "$pb"; yes_ "$how：它结束后启动并跑完" ended b
+done
+
+echo "── 10g. 上限不合规：说明原因、按 1 套算；没有进程分组的机器不管填几都一次一套 ──"
+for v in 0 abc 100; do
+    reset1
+    hw_bg a CAVIL_HEAVY_SLOTS="$v" -- bash -c "$(job a 0.5)"; pa=$HW_PID
+    hw_bg b CAVIL_HEAVY_SLOTS="$v" -- bash -c "$(job b 0.5)"; pb=$HW_PID
+    wait "$pa"; wait "$pb"
+    chk "填 $v：两套都跑了、一次一套，说明各打印一次" "$(peak a b) $(grep -c "现在是「$v」：按 1 套算" "$W/a.out")" "1 1"
+done
+reset1
+hw_bg a CAVIL_HEAVY_MODE=degraded CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job a 1)"; pa=$HW_PID
+hw_bg b CAVIL_HEAVY_MODE=degraded CAVIL_HEAVY_SLOTS=2 -- bash -c "$(job b 1)"; pb=$HW_PID
+wait "$pa"; wait "$pb"
+chk "没有进程分组：两套都跑了、一次一套" "$(peak a b)" 1
+yes_ "没有进程分组：说了这个设置不起作用" grep -q "同时跑 2 套的设置在这里不起作用" "$W/a.out"
+# 等锁期间有一套用进程分组的登记进来、开跑后放了锁：拿到锁也不能开始
+reset1
+touch "$CTL/qhold"; hold_queue
+hw_bg g CAVIL_HEAVY_MODE=degraded -- bash -c "$(job g 0.1)"; pg=$HW_PID
+wait_for 10 grep -q "排队中：另一套重测试正在运行" "$W/g.out" || bad "没有排队"
+id="$(fixed_id 78)"; printf 'state=running\n' > "$RUNS/$id"
+rm -f "$CTL/qhold"; wait "$QHOLD_PID" 2>/dev/null
+wait "$pg"; chk "没有进程分组、拿到锁时已有登记着的运行：退出码 70" "$?" 70
+no_ "没有启动" started g
+yes_ "确实排过队（不是一开始就拒绝）" grep -q "排队中：另一套重测试正在运行" "$W/g.out"
+
+fi
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 第二部分：派工、清理、每轮检查
@@ -660,6 +786,7 @@ lock_free() { flock -n "$D/state/item-locks/$N.lock" true 2>/dev/null; }
 # poll.lock 不算：人手动跑派工时先在本项目的轮询锁里重新起自己（GitHub#569），锁文件是轮询本来就有的，和本功能无关
 state_files() { (cd "$D/state" && find . -type f | grep -v -e 'poll.log' -e '^./prompt-composed' -e '^./poll.lock$' | sort); }
 
+if part_on 3; then
 echo "── 11. 派工（issue 评论入口）：worker 带着条目、代数、启动编号；记下了启动；锁用完就放 ──"
 setup2 on "$ON"
 dispatch "$NEW" issue; rc=$?
@@ -668,6 +795,7 @@ yes_ "worker 起来了" wait_for 5 test -s "$CTL/runs"
 chk "worker 环境里有条目号" "$(wenv CAVIL_HEAVY_ITEM)" "$N"
 chk "worker 环境里的代数是 0（没清理过）" "$(wenv CAVIL_HEAVY_GEN)" 0
 chk "worker 环境里有项目状态目录" "$(wenv CAVIL_HEAVY_STATE_DIR)" "$D/state"
+chk "没写同时最多几套：worker 环境里是 1" "$(wenv CAVIL_HEAVY_SLOTS)" 1
 L1="$(wenv CAVIL_HEAVY_LAUNCH)"
 yes_ "worker 环境里有启动编号" test -n "$L1"
 chk "启动记录里是 worker 窗格的进程号" "$(field "$D/state/worker-launch/$L1" pid)" "$(pane_pid)"
@@ -775,6 +903,47 @@ wait "$po"; rc=$?
 chk "别的条目的测试正常跑完" "$rc" 0
 yes_ "别的条目的测试跑到了结束" ended other
 no_ "本条目排队中的测试从没启动过" started mine
+
+echo "── 14b. 上限 2、两个条目各一套同时在跑：清理一个条目、或它的 worker 结束，只停它自己那套 ──"
+other_bg() {   # 别的条目的一套，上限 2；进程号在 po
+    env HOME="$D/home" CAVIL_HEAVY_MODE=full CAVIL_HEAVY_SLOTS=2 CAVIL_HEAVY_ITEM=777 CAVIL_HEAVY_GEN=0 CAVIL_HEAVY_STATE_DIR="$D/state" CAVIL_HEAVY_PROJECT=example/none \
+        bash "$NEW/scripts/heavy-test.sh" -- bash -c "$(job other 300)" > "$W/other.out" 2>&1 < /dev/null &
+    po=$!
+    wait_for 5 started other || bad "别的条目的测试没启动"
+    uo="$(field "$(rec_of "$M/other.start")" unit)"
+}
+for how in cleanup sweep; do
+    setup2 "two-$how" "$ON" "HEAVY_TEST_SLOTS=2"
+    dispatch "$NEW" issue
+    wait_for 5 test -s "$CTL/runs"
+    chk "$how：配置里的 2 进了 worker 的环境" "$(wenv CAVIL_HEAVY_SLOTS)" 2
+    other_bg
+    hw2_bg mine 300; pm=$HW_PID
+    yes_ "$how：本条目的测试和别的条目的同时在跑" wait_for 8 started mine
+    rm_="$(rec_of "$M/mine.start")"; um="$(field "$rm_" unit)"
+    if [ "$how" = cleanup ]; then
+        cleanup_item "$NEW" --force; chk "cleanup：清理成功" "$?" 0
+        no_ "cleanup：工作树删了" test -d "$WT"
+    else
+        wp="$(pane_pid)"; T kill-session -t "=$SESS"; kill -KILL "$wp" 2>/dev/null; kill -KILL $(awk '{print $2}' "$CTL/runs") 2>/dev/null
+        wait_for 5 pid_gone "$wp"
+        sweep
+    fi
+    yes_ "$how：本条目那套停了" wait_for 5 test -z "$(members "$um")"
+    no_ "$how：它的记录被删" test -f "$rm_"
+    yes_ "$how：别的条目那套还在跑" test -n "$(members "$uo")"
+    chk "$how：没有对别的条目发过停止请求" "$(grep -c "^stop $uo" "$FAKE/calls")" 0
+    wait "$pm" 2>/dev/null
+    env HOME="$D/home" CAVIL_HEAVY_MODE=full bash "$NEW/scripts/heavy-test.sh" --stop "$(basename "$(rec_of "$M/other.start")")" > /dev/null 2>&1; wait "$po" 2>/dev/null
+done
+setup2 slots-bad "$ON" "HEAVY_TEST_SLOTS=many"
+dispatch "$NEW" issue; rc=$?
+chk "上限写错：照常派工" "$rc" 0
+yes_ "上限写错：worker 起来了" wait_for 5 test -s "$CTL/runs"
+yes_ "上限写错：派工时说明按 1 套算" grep -q "HEAVY_TEST_SLOTS 要写 1 到 99 的整数，现在是「many」" "$D/dispatch.out"
+setup2 clean2 "$ON"      # 下一组接着用「清理过一次」的场景
+dispatch "$NEW" issue; wait_for 5 test -s "$CTL/runs"
+cleanup_item "$NEW" --force
 
 echo "── 15. 清理之前起的 worker 再来排队：代数对不上，不启动 ──"
 env HOME="$D/home" CAVIL_HEAVY_MODE=full CAVIL_HEAVY_ITEM="$N" CAVIL_HEAVY_GEN=0 CAVIL_HEAVY_STATE_DIR="$D/state" \
@@ -1088,6 +1257,8 @@ chk "三次 --list 行里：别的项目那套出现两次，文档那套只在�
 chk "文档自己那套没有留下记录" "$(ls "$DRUNS" | grep -c "$mine")" 0
 env HOME="$DH" CAVIL_HEAVY_MODE=probe bash "$NEW/scripts/heavy-test.sh" --stop "${ro##*/}" > /dev/null 2>&1
 wait "$po" 2>/dev/null
+
+fi
 
 echo
 compat_summary

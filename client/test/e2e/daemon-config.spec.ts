@@ -254,7 +254,7 @@ test('flow labels, label lists, a branch and a field name are read-only plain te
     await expect(row(page, name)).toHaveAttribute('data-editable', 'false');
     await expect(input(page, name)).toHaveCount(0);
   }
-  for (const name of ['FABLE_WORKER_AGENT', 'FABLE_MODEL', 'AUTOPILOT_CHECKS_TIMEOUT_HOURS', 'USAGE_LIMIT_FALLBACK_SECS', 'HEAVY_TEST_LOCK_WAIT', 'PENDING_HUMAN_CONFLICT_MAX_TRIES', 'CHECKOUT_STALE_ALERT_COMMITS', 'GREEDY_SCAN_LIMIT', 'CI_FAILURE_REPORT_MAX_FIX_ATTEMPTS']) {
+  for (const name of ['FABLE_WORKER_AGENT', 'FABLE_MODEL', 'AUTOPILOT_CHECKS_TIMEOUT_HOURS', 'USAGE_LIMIT_FALLBACK_SECS', 'HEAVY_TEST_LOCK_WAIT', 'HEAVY_TEST_SLOTS', 'PENDING_HUMAN_CONFLICT_MAX_TRIES', 'CHECKOUT_STALE_ALERT_COMMITS', 'GREEDY_SCAN_LIMIT', 'CI_FAILURE_REPORT_MAX_FIX_ATTEMPTS']) {
     await expect(row(page, name)).toHaveAttribute('data-editable', 'true');
   }
   await row(page, 'LABEL_AGENT_DOING').scrollIntoViewIfNeeded();
