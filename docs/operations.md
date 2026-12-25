@@ -3177,7 +3177,8 @@ of `lessons.md` and share `next-id`, but every sighting names where it happened:
 - No file is created for a directory that is gone, whose name starts with a dot, or whose `AGENTS.md`
   the ignore rules exclude; its lessons count for the nearest directory above. Directories with
   `public` or `static` in their path are usually published as they are, so nothing is written there
-  even when an instructions file exists.
+  even when an instructions file exists, nor to an instructions file that is a link into such a
+  directory or that a link in one leads to.
 
 The section goes between these two marks, and nothing outside them is touched; without marks it is
 added at the end of the file. To put it elsewhere, move the two lines:
@@ -3199,7 +3200,9 @@ added at the end of the file. To put it elsewhere, move the two lines:
 <details><summary>A retrospective held up by directory lessons: no model call, waiting for someone</summary>
 
 In these cases the retrospective stops before calling the model, does not count an attempt and looks
-again an hour later. The reason is in the `error` of `$STATE_DIR/retrospectives/pr-<number>.json` and in
+again an hour later. (Only when a directory the model has just reported turns out to be ignored does it
+stop after the call; from then on that place is checked first, with no further call until it is fixed.)
+The reason is in the `error` of `$STATE_DIR/retrospectives/pr-<number>.json` and in
 `retrospective.log`. Once fixed on the base branch, it carries on by itself.
 
 | `error` says | What to do |
@@ -3209,7 +3212,9 @@ again an hour later. The reason is in the `error` of `$STATE_DIR/retrospectives/
 | `pitfalls marks must be …` / `a pitfalls mark must be alone on its line` | The two marks in the file it names are unpaired, repeated or share a line with other text: leave one pair, or delete them all |
 | `a section written by the project's own script` | A script of the project writes such a section too (`<!-- pitfalls:begin`): stop using that script and delete its section |
 | `does not lead to a plain file tracked in this repository` | The instructions file is a link to something outside the repository or not tracked: point it at a file inside |
-| `is excluded by the ignore rules` | `.gitignore` excludes the root `AGENTS.md` or `lessons/`: remove that rule, or set the switch to `false` |
+| `is published as it is` | The root `AGENTS.md` is a link into `public` / `static`, or a link in there leads to it: give the root an instructions file of its own, or remove that link |
+| `is excluded by the ignore rules` | `.gitignore` excludes the file it names (the root `AGENTS.md`, or one that has to be written in `lessons/`): remove that rule, or set the switch to `false` |
+| `git … failed` / `git … could not be run` | git could not be asked, usually for a moment: nothing to do, it carries on once git works; if it stays, follow the git error after it |
 
 </details>
 

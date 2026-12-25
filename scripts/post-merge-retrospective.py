@@ -27,8 +27,8 @@ DEFAULT_PREAMBLE = '# 项目复盘经验\n\n以下经验仅适用于本项目，
 
 class NotReady(Exception):
     """This job cannot be judged yet — the project's lessons file is still in the old format,
-    or git cannot tell whether the PR already has a report: skip without calling the model,
-    and without counting an attempt, so the job waits as long as it takes (never `failed`)."""
+    or git cannot tell something it was asked: skip, without calling the model where that shows
+    before the call, and without counting an attempt, so the job waits as long as it takes (never `failed`)."""
 
 
 def command(args, cwd=None, stdin=None, timeout=120):
@@ -356,14 +356,17 @@ class DirectoryBook:
     and the instructions files showing them. Text rules are in retrospective_lessons.py.
 
     Built before the model is called; whatever it cannot make sense of is NotReady, so a file
-    a human has to look at costs neither money nor an attempt. `plan` then says what to write."""
+    a human has to look at costs neither money nor an attempt. `plan` then says what to write;
+    where the model's new lessons need a path that cannot be committed it raises NotReady too,
+    with the paths in `blocked`: the caller hands them back as `needed`, so the next rounds find
+    out before the model call."""
 
-    def __init__(self, checkout, lessons_path, lessons_text):
+    def __init__(self, checkout, lessons_path, lessons_text, needed=()):
         self.checkout, self.lessons_path = checkout, lessons_path
         self.store = f'{lessons_path.rpartition("/")[0]}/{lessons_format.STORE}'
         self.history = f'{lessons_path.rpartition("/")[0]}/{lessons_format.HISTORY_NAME}'
-        self.modes = {}
-        for item in filter(None, command(['git', 'ls-files', '-s', '-z'], checkout).split('\0')):
+        self.modes, self.blocked = {}, []
+        for item in filter(None, self._git('ls-files', '-s', '-z').split('\0')):
             meta, path = item.split('\t', 1)
             self.modes[path] = meta.split()[0]
         for path in self._stored():
@@ -376,9 +379,24 @@ class DirectoryBook:
         except lessons_format.LessonsError as error:
             raise NotReady(f'the directory lessons cannot be read: {error}')
         self._find_instructions()
-        ignored = self.ignored([f'{self.store}/lessons.md'] + ([] if '' in self.target else ['AGENTS.md']))
-        if ignored:
-            raise NotReady(f'{", ".join(sorted(ignored))} is excluded by the ignore rules of the repository, so '
+        self._committable([f'{self.store}/lessons.md', *([] if '' in self.target else ['AGENTS.md']), *needed])
+        self.plan(self.full)   # what storing and showing today's lessons writes must be committable too
+
+    def _git(self, *args, stdin=None, ok=(0,)):
+        """A read-only git query. Failing says nothing about the files: wait, never guess or give up."""
+        try:
+            result = subprocess.run(['git', *args], cwd=self.checkout, input=stdin, text=True,
+                                    capture_output=True, timeout=120)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise NotReady(f'git {args[0]} could not be run: {error}')
+        if result.returncode not in ok:
+            raise NotReady(f'git {args[0]} failed ({result.returncode}): {result.stderr[-3000:]}')
+        return result.stdout
+
+    def _committable(self, paths):
+        self.blocked = sorted(self.ignored(paths))
+        if self.blocked:
+            raise NotReady(f'{", ".join(self.blocked)} is excluded by the ignore rules of the repository, so '
                            'directory lessons cannot be committed; un-ignore it or set '
                            'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
 
@@ -394,24 +412,37 @@ class DirectoryBook:
         except (OSError, UnicodeDecodeError) as error:
             raise NotReady(f'cannot read {path}: {error}')
 
-    def _link(self, path):
-        """The tracked plain file a tracked symbolic link leads to, or None."""
+    def _real(self, path):
+        """Where a path leads inside the repository ('.' = its root), or None."""
         try:
-            real = (self.checkout / path).resolve(strict=True).relative_to(self.checkout.resolve()).as_posix()
+            return (self.checkout / path).resolve(strict=True).relative_to(self.checkout.resolve()).as_posix()
         except (OSError, ValueError, RuntimeError):
             return None
+
+    def _link(self, path):
+        """The tracked plain file a tracked symbolic link leads to, or None."""
+        real = self._real(path)
         return real if self._regular(real) else None
+
+    def _public(self, path):
+        """Whether a file is published as it is: in a PUBLISHED folder, or what a link in one leads to."""
+        return bool(set(path.split('/')) & set(PUBLISHED)) or any(
+            real in ('.', path) or path.startswith(f'{real}/') for real in self.served)
 
     def _find_instructions(self):
         """self.texts: every plain instructions file (and what a used link leads to), its marks
         checked. self.target: the file of each directory that has its own. self.made: files
-        this program created and nobody touched — as good as absent, `plan` makes them again."""
+        this program created and nobody touched — as good as absent, `plan` makes them again.
+        A published file is in none of them: nothing is written, emptied or deleted there."""
+        self.served = {self._real(p) for p, mode in self.modes.items()
+                       if mode == '120000' and set(p.split('/')) & set(PUBLISHED)} - {None}
         has = {}
         for path in self.modes:
             folder, _, name = path.rpartition('/')
             if name in INSTRUCTION_NAMES:
                 has.setdefault(folder, []).append(path)
-        self.texts = {p: self._read(p) for paths in has.values() for p in paths if self._regular(p)}
+        self.texts = {p: self._read(p) for paths in has.values() for p in paths
+                      if self._regular(p) and not self._public(p)}
         linked = {self._link(p) for paths in has.values() for p in paths if self.modes[p] == '120000'}
         self.made = {p for p, text in self.texts.items() if p not in linked and len(has[p.rpartition('/')[0]]) == 1
                      and p.endswith('AGENTS.md') and lessons_format.program_made(text, p.rpartition('/')[0])}
@@ -419,13 +450,19 @@ class DirectoryBook:
         # The root first, then plain files, then links: a file two directories lead to belongs to one.
         for folder in sorted(has, key=lambda d: (d != '', self.modes[min(has[d])] == '120000', d.count('/'), d)):
             path = min(has[folder])   # AGENTS.md before CLAUDE.md
-            if path in self.made:
+            if path in self.made or folder and self._public(path):
                 continue
             real = path if self._regular(path) else self._link(path)
             if real is None:
                 raise NotReady(f'{path} does not lead to a plain file tracked in this repository; '
                                'its directory lessons section cannot be written')
-            if real not in claimed and not set(folder.split('/')) & set(PUBLISHED):
+            if self._public(path) or self._public(real):
+                if folder:
+                    continue   # its lessons show one level up
+                raise NotReady(f'{path} is published as it is (it leads into, or is linked from, a '
+                               f'{" / ".join(PUBLISHED)} folder), so lessons cannot be shown in it; give the '
+                               'repository root an instructions file of its own')
+            if real not in claimed:
                 claimed.add(real)
                 self.target[folder] = real
                 self.texts.setdefault(real, None)
@@ -443,11 +480,8 @@ class DirectoryBook:
         """Those of `paths` the repository's ignore rules exclude (tracked files never are)."""
         if not paths:
             return set()
-        result = subprocess.run(['git', 'check-ignore', '-z', '--stdin'], cwd=self.checkout, text=True,
-                                input='\0'.join(paths) + '\0', capture_output=True, timeout=120)
-        if result.returncode not in (0, 1):
-            raise RuntimeError(f'git check-ignore failed: {result.stderr[-3000:]}')
-        return set(filter(None, result.stdout.split('\0')))
+        found = self._git('check-ignore', '-z', '--stdin', stdin='\0'.join(paths) + '\0', ok=(0, 1))
+        return set(filter(None, found.split('\0')))
 
     def nodes(self, entries):
         """Directories that show lessons of their own: the root, every one with instructions, and
@@ -455,8 +489,8 @@ class DirectoryBook:
         it is gone, hidden, PUBLISHED or ignored: then the closest directory above that will do."""
         seen = {parts[:k] for parts in lessons_format.recorded_directories(entries)
                 for k in range(1, len(parts) + 1)}
-        fresh = {'/'.join(p) for p in seen if not any(s.startswith('.') or s in PUBLISHED for s in p)}
-        fresh = {d for d in fresh & self.folders if d not in self.taken}
+        fresh = {'/'.join(p) for p in seen if not any(s.startswith('.') for s in p)}
+        fresh = {d for d in fresh & self.folders if d not in self.taken and not self._public(f'{d}/AGENTS.md')}
         fresh -= {p.rpartition('/')[0] for p in self.ignored([f'{d}/AGENTS.md' for d in sorted(fresh)])}
         nodes = {''} | set(self.target)
         for parts in lessons_format.recorded_directories(entries):
@@ -483,7 +517,9 @@ class DirectoryBook:
             if path not in showing:
                 want[path] = None if path in self.made else lessons_format.with_section(text, [])
         now = self.files | self.texts
-        return rest, {p: text for p, text in want.items() if now.get(p) != text}, showing
+        changes = {p: text for p, text in want.items() if now.get(p) != text}
+        self._committable([p for p, text in changes.items() if text is not None])
+        return rest, changes, showing
 
     def write(self, changes):
         for path, text in changes.items():
@@ -586,7 +622,7 @@ def review(repo, job, queue, root, *, directories):
             max_chars = rule_max_chars()
             if directories:
                 # Before the paid model call too: the store and the instructions files.
-                book = DirectoryBook(checkout, lessons_path, old_lessons)
+                book = DirectoryBook(checkout, lessons_path, old_lessons, job.get('needed_paths', ()))
                 shown, old_lessons = book.rest, book.full
 
                 def reattach(new):
@@ -642,6 +678,10 @@ def review(repo, job, queue, root, *, directories):
                     lessons, changes, showing = book.plan(lessons)
                 except lessons_format.LessonsError as error:
                     raise ValueError(f'lessons rejected: {error}')
+                except NotReady:
+                    # Paid for once: from now on these are looked at before the model call.
+                    job['needed_paths'] = sorted({*job.get('needed_paths', ()), *book.blocked})
+                    raise
                 note = lessons_format.counted_markdown(counted)
                 if note:
                     report = report.rstrip('\n') + '\n\n' + note

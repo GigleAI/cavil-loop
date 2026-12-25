@@ -200,7 +200,10 @@ class Book(base.Sandbox):
         n = job or self.n
         self.n = max(self.n, n) + 1
         self.prs[str(n)] = NEW
-        self.job(n, NEW)
+        if job:   # the same job, its state kept; only its hour has passed
+            (self.queue / f'pr-{n}.json').write_text(json.dumps({**self.read_job(n), 'retry_after': 0}) + '\n')
+        else:
+            self.job(n, NEW)
         (self.fake / 'plan.json').write_text(json.dumps({'hits': list(hits), 'new': list(new), 'watch': watch}))
         self.assertEqual(self.run_round(), 0, self.out)
         result = self.read_job(n)
@@ -224,13 +227,13 @@ class Book(base.Sandbox):
     def url(self, n):
         return f'{U}/pull/{n}#issuecomment-{n}00'
 
-    def waits(self, needle):
+    def waits(self, needle, **kw):
         """One round that must stop before the model, cost no attempt and change nothing."""
         before, calls = self.tree(), len(self.model_calls())
-        n, job = self.round(expect='pending')
+        n, job = self.round(expect='pending', **kw)
         self.assertIn(needle, job['error'])
         self.assertEqual((job['attempts'], len(self.model_calls()), self.tree()), (0, calls, before))
-        (self.queue / f'pr-{n}.json').unlink()
+        return n   # the job stays, not due for an hour; `round(job=n)` runs this very one again
 
 
 class Storing(Book):
@@ -283,6 +286,7 @@ class Storing(Book):
         self.assertNotIn(store('src/app'), tree)
         # The same PR again (its report was removed): counted once, nothing moves.
         self.change({f'docs/retrospectives/pr-{n}.md': None})
+        self.job(n, NEW)
         self.round(hits=[{'id': 1, 'dirs': [APP]}], job=n)
         self.assertIsNotNone(self.report(n))
         self.assertEqual(self.tree(), tree)
@@ -396,6 +400,26 @@ class Showing(Book):
         self.assertIn('规则 7', self.on_origin(store('b')))
 
 
+    def test_链接指向公开目录_或被公开目录链接_都不写_算到上层(self):
+        top = [block(n, [1, 2, 3], 'z/') for n in range(1, 6)]
+        rest = [block(n, [n], f'w/{d}/') for n, d in ((6, 'out'), (7, 'served'), (8, 'dir'))] + [block(9, [9], 'ok/')]
+        old = f'# 旧\n{rl.BEGIN}\n旧段\n{rl.END}\n'
+        self.seed(lessons(10, top + rest),
+                  {'z/x': 'x\n', 'web/public/out.md': '# 公开\n', 'w/served/AGENTS.md': '# 被链接\n', 'w/dir/x': 'x\n',
+                   'docs/ok.md': '# 正常\n', 'web/public/AGENTS.md': old, 'w/idle/AGENTS.md': old},
+                  {'w/out/AGENTS.md': '../../web/public/out.md', 'ok/AGENTS.md': '../docs/ok.md',
+                   'web/static/a.md': '../../w/served/AGENTS.md', 'web/static/dir': '../../w/dir'})
+        before = self.tree()
+        self.round()
+        tree = self.tree()
+        self.assertEqual(shown(tree['AGENTS.md']), [1, 2, 3, 4, 5])
+        self.assertEqual((shown(tree['w/AGENTS.md']), shown(tree['docs/ok.md'])), ([8, 7, 6], [9]))
+        for path in ('web/public/out.md', 'web/public/AGENTS.md', 'w/served/AGENTS.md'):
+            self.assertEqual(tree[path], before[path], path)
+        self.assertNotIn('w/dir/AGENTS.md', tree)
+        self.assertEqual(tree['w/idle/AGENTS.md'], f'# 旧\n{rl.BEGIN}\n{rl.END}\n')   # emptying does run elsewhere
+
+
 class Waiting(Book):
     """What a human has to look at first: no model call, no attempt, nothing written."""
     def test_目录经验文件读不懂或编号冲突(self):
@@ -419,20 +443,56 @@ class Waiting(Book):
                 self.seed(lessons(2), {}, {path: to})
                 self.waits('symbolic link')
 
-    def test_说明文件的标记坏了_项目脚本写的旧段_链接指到外面_去掉后同一任务继续(self):
-        cases = {'pitfalls marks': ({'src/AGENTS.md': f'# s\n{rl.BEGIN}\n'}, {}),
-                 "project's own script": ({'src/AGENTS.md': '# s\n<!-- pitfalls:begin 由 x 生成 -->\n<!-- pitfalls:end -->\n'}, {}),
-                 'does not lead to a plain file': ({}, {'src/AGENTS.md': '/etc/hostname'}),
-                 'excluded by the ignore rules': ({'.gitignore': '/AGENTS.md\n'}, {})}
-        for needle, (files, links) in cases.items():
+    def test_说明文件或忽略规则挡住_改好后同一任务继续(self):
+        old = lessons(2, [block(1, [1])])
+        cases = {'pitfalls marks': ({'src/AGENTS.md': f'# s\n{rl.BEGIN}\n'}, {}, {'src/AGENTS.md': '# s\n'}),
+                 "project's own script": ({'src/AGENTS.md': '# s\n<!-- pitfalls:begin 由 x 生成 -->\n<!-- pitfalls:end -->\n'},
+                                          {}, {'src/AGENTS.md': '# s\n'}),
+                 'does not lead to a plain file': ({}, {'src/AGENTS.md': '/etc/hostname'}, {'src/AGENTS.md': None}),
+                 'AGENTS.md is excluded by the ignore rules': ({'.gitignore': '/AGENTS.md\n'}, {}, {'.gitignore': ''}),
+                 # Only the folder one existing lesson has to move into.
+                 'lessons/src/app/lessons.md is excluded': ({'.gitignore': f'{PROMPTS}/lessons/src/\n'}, {},
+                                                            {'.gitignore': ''}),
+                 'AGENTS.md is published': ({'public/a.md': '# 公开\n'}, {'AGENTS.md': 'public/a.md'}, {'AGENTS.md': None}),
+                 'or is linked from': ({'AGENTS.md': '# r\n'}, {'public/a.md': '../AGENTS.md'}, {'public/a.md': None})}
+        for needle, (files, links, fix) in cases.items():
             with self.subTest(needle=needle):
-                self.seed(lessons(2, [block(1, [1])]), files, links)
-                self.waits(needle)
-        self.seed(lessons(2, [block(1, [1])]), cases['pitfalls marks'][0])
-        n, _ = self.round(expect='pending')
-        self.change({'src/AGENTS.md': '# s\n'})
-        self.round(job=n)
-        self.assertEqual(self.sections(), {'AGENTS.md': [1], 'src/AGENTS.md': None})
+                self.seed(old, files, links)
+                n = self.waits(needle)
+                self.change(fix)
+                self.round(job=n)
+                self.assertEqual(shown(self.on_origin('AGENTS.md')), [1])
+                self.assertIsNotNone(self.report(n))
+
+    def test_模型带出的新目录提交不了_只付一次钱_改好后同一任务继续(self):
+        self.seed(lessons(1), {'.gitignore': f'{PROMPTS}/lessons/src/\n'})
+        before = self.tree()
+        new = [{'rule': '新的', 'dirs': [APP]}]
+        n, job = self.round(new=new, expect='pending')
+        self.assertIn('lessons/src/app/lessons.md is excluded', job['error'])
+        self.assertEqual((job['attempts'], len(self.model_calls()), self.tree()), (0, 1, before))
+        self.waits('lessons/src/app/lessons.md is excluded', job=n, new=new)
+        self.change({'.gitignore': ''})
+        self.round(job=n, new=new)
+        self.assertEqual(len(self.model_calls()), 2)
+        self.assertIn('规则：新的', self.on_origin(store('src/app')))
+
+    def test_git查询连续失败_不耗次数_恢复后同一任务继续(self):
+        real = (self.bin / 'git').read_text()
+        for query in ('check-ignore', 'ls-files'):
+            with self.subTest(query=query):
+                self.seed(lessons(2, [block(1, [1])]))
+                fault = f'[ "$1" = {query} ] && {{ echo "fatal: injected" >&2; exit 128; }}\n'
+                (self.bin / 'git').write_text(real.replace('\n', '\n' + fault, 1))
+                n = None
+                for _ in range(4):   # more rounds than a job has attempts
+                    n = self.waits(f'git {query} failed (128): fatal: injected', job=n)
+                (self.bin / 'git').write_text(real)
+                calls = len(self.model_calls())
+                self.round(job=n)
+                self.assertEqual(len(self.model_calls()), calls + 1)
+                self.assertIsNotNone(self.report(n))
+                self.assertEqual(self.sections(), {'AGENTS.md': [1]})
 
 
 class ProjectCommand(Book):

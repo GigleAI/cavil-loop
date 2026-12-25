@@ -2635,7 +2635,8 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
   只算一次。次数相同时最近的 PR 在前，再按编号从小到大。次数不会过期。没写目录的记录算到根。
 - 从根往下，每个目录取 5 条上层都没取走的；兄弟目录互不排除。5 是固定值。没有可列的目录不写、不建文件。
 - 不给这些目录新建文件，它们的经验算到最近的上层：已经删除的、名字以点开头的、`AGENTS.md` 被忽略规则排除的。路径里有
-  `public` 或 `static` 的目录通常会原样发布到网站，已有说明文件也不写。
+  `public` 或 `static` 的目录通常会原样发布到网站，已有说明文件也不写；说明文件是链接、指到这种目录里，或被这种目录里的
+  链接指着，同样不写。
 
 写在这两行标记之间，标记以外的内容不动；没有标记就加在文件末尾。想换位置，把两行标记挪过去即可：
 
@@ -2652,7 +2653,8 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
 
 <details><summary>复盘停在目录经验上：不调模型，等人处理</summary>
 
-下面几种情况复盘在调模型之前停下，不计失败次数，一小时后再查；原因写在
+下面几种情况复盘在调模型之前停下，不计失败次数，一小时后再查（只有模型这次才报出的新目录恰好被忽略时，会在调完模型后停下；
+之后每次先查那个位置，改好前不再调模型）；原因写在
 `$STATE_DIR/retrospectives/pr-<编号>.json` 的 `error` 里，也在 `retrospective.log` 里。在主干上改好就会自动继续。
 
 | `error` 里写着 | 怎么处理 |
@@ -2662,7 +2664,9 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
 | `pitfalls marks must be …` / `a pitfalls mark must be alone on its line` | 点名的说明文件里两行标记不成对、重复或同一行有别的字：改成一对，或都删掉 |
 | `a section written by the project's own script` | 项目自己的脚本也在写踩坑段（`<!-- pitfalls:begin`）：先停用那个脚本，删掉它写的段 |
 | `does not lead to a plain file tracked in this repository` | 说明文件是链接，指到了仓库外或不受 git 管理的文件：改指仓库内的文件 |
-| `is excluded by the ignore rules` | `.gitignore` 排除了根目录的 `AGENTS.md` 或 `lessons/`：去掉那条规则，或把开关设为 `false` |
+| `is published as it is` | 根目录的 `AGENTS.md` 是链接、指进了 `public` / `static`，或被那里面的链接指着：给根目录一份独立的说明文件，或去掉那个链接 |
+| `is excluded by the ignore rules` | `.gitignore` 排除了点名的文件（根目录的 `AGENTS.md`，或 `lessons/` 里要写的某一份）：去掉那条规则，或把开关设为 `false` |
+| `git … failed` / `git … could not be run` | 读不到 git 的信息，多半是临时的：不用处理，恢复后自动继续；一直不好就照后面那句 git 报错排查 |
 
 </details>
 
