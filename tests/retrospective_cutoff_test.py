@@ -92,7 +92,10 @@ if dirs:
     text = text.replace(f'<!-- next-id: {nid} -->', f'<!-- next-id: {nid + 1} -->')
     text = text.rstrip('\n') + f'\n\n### L{nid}\n- 规则：目录规则 {pr}\n- Seen 1×: #{pr} {url} [{dirs[-1]}]\n'
 report = f'# 复盘 #{pr}\n\n来源：https://github.com/{os.environ["FAKE_REPO"]}/pull/{pr}\n\n' + '内容。' * 40
-print(json.dumps({'is_error': False, 'structured_output': {'report_markdown': report, 'lessons_markdown': text}}))
+output = {'report_markdown': report, 'lessons_markdown': text}
+if 'directory_history' in payload:
+    output['history_hits'] = []
+print(json.dumps({'is_error': False, 'structured_output': output}))
 '''
 
 FAKE_GIT = f'''#!/usr/bin/env bash

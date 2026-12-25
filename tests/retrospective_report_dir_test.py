@@ -82,6 +82,8 @@ class Default(_ReportDir):
                 self.on_origin('docs/retrospectives/pr-50.md'), self.pushed_files())
 
     def test_line_missing_writes_where_it_always_did(self):
+        # Directory lessons off: with them on the instruction and output changed in GitHub#927.
+        self.switch = 'false'
         new = self.round()
         self.assertIsNotNone(new[3])
         self.assertEqual(new[4], sorted(['docs/retrospectives/pr-50.md', base.LESSONS]))
@@ -92,6 +94,7 @@ class Default(_ReportDir):
             self.skipTest('BASELINE_RELEASE not set: no comparison with the pre-change commit')
         self.tearDown()
         self.setUp()
+        self.switch = 'false'
         self.assertEqual(self.run_round(release=Path(ref)), 0, self.out)
         old = (self.gh_calls(), self.model_calls(), self.on_origin(base.LESSONS),
                self.on_origin('docs/retrospectives/pr-50.md'), self.pushed_files())

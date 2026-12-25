@@ -539,7 +539,8 @@ class ReviewFlowTest(unittest.TestCase):
             self.model_calls += 1
             self.model_input = json.loads(stdin)
             self.model_instruction = args[args.index('--system-prompt') + 1]
-            return json.dumps({'is_error': False, 'structured_output': self.model_output})
+            hits = {'history_hits': []} if 'directory_history' in self.model_input else {}
+            return json.dumps({'is_error': False, 'structured_output': {**hits, **self.model_output}})
         return self.real_command(args, cwd=cwd, stdin=stdin, timeout=timeout)
 
     def evidence(self, number):
@@ -964,9 +965,11 @@ class DirectoryValidateTest(DirTree, Case):
         self.assertGreater(len(old), rl.MAX_CHARS)
         self.assertEqual(self.check(old, old), [])
 
-    def test_目录段自身超长被拒(self):
-        huge = entry(2, '锁账户再扣', [(3, None, (CRED,))], why='长' * rl.MAX_DIR_CHARS)
-        self.rejects(self.old, doc(watch=[self.watch], dirs=[huge]), 'length')
+    def test_目录段不限字数_其余部分仍限(self):
+        huge = entry(2, '锁账户再扣', [(3, None, (CRED,))], why='长' * (rl.MAX_CHARS + 1))
+        self.assertEqual(self.check(self.old, doc(watch=[self.watch], dirs=[huge])), [])
+        long_watch = entry(1, '判存活', [(1, None)], why='长' * (rl.MAX_CHARS + 1))
+        self.rejects(self.old, doc(watch=[long_watch], dirs=[huge]), 'length')
 
     def test_不写目录经验时合法追加也被拒(self):
         new = self.new_with([(9, C9, (CRED,))])
@@ -1032,7 +1035,7 @@ class DirectoryInstructionTest(unittest.TestCase):
         text = runner.render_instruction(self.template, 'auto', True)
         self.assertNotIn('${', text)
         for needle in ('## 目录经验', '[server/credits/ · server/usage/]', '`directories`',
-                       '留在本段', f'{rl.MAX_DIR_CHARS} 字符'):
+                       '留在本段', '本段不限字数', '`directory_history`', '`history_hits`'):
             self.assertIn(needle, text)
 
 

@@ -3140,7 +3140,41 @@ happened: `- Seen 2×: #1460 <url> [server/credits/] · #1471 <url> [server/cred
   the project, and prompt composition leaves the section out, so these lessons reach agents only
   through the project's own per-directory instructions.
 - The 24 000-character limit covers the whole file except this section (not the trimmed copy prompts
-  get); this section has its own 24 000.
+  get); this section is limited by entries instead (next block).
+
+</details>
+
+<details><summary>Which directory lessons stay: 5 per directory, the rest go to the history file</summary>
+
+After every retrospective that may write directory lessons, the program (not the model) ranks all of
+them and keeps the most counted ones:
+
+- Only the repository root and directories with a tracked `AGENTS.md` or `CLAUDE.md` take part. A
+  sighting in any other directory counts for the nearest one above it; one without a directory counts
+  for the root.
+- A lesson's count in a directory is the number of **different PRs** that hit it there or anywhere
+  below. One PR that hit it in two subdirectories counts once in their parent. Equal counts: the
+  latest PR first, then the lower id. Counts never expire.
+- From the root down, each directory takes 5 lessons no directory above it has taken. Sibling
+  directories do not exclude each other. The number 5 is fixed.
+
+Lessons nobody took move to `lessons-history.md`, in the same folder as `lessons.md`, with their text,
+id and sightings unchanged. An id is in only one of the two files. The history file is created the
+first time it is needed, is committed together with the report, and never goes into dispatch prompts.
+
+- Lessons in the history go on counting. The one model call of a retrospective gets the id, rule and
+  scope of **every** history entry and reports which ones this PR hit; the program checks the evidence
+  link and directories, adds the sighting, and lists the counted entries at the end of the report.
+  With enough sightings the lesson returns to `lessons.md`.
+- A new lesson whose rule and scope are word for word those of a history entry is merged into that
+  entry; its own id is not used again. A reworded repeat the model does not recognise becomes a new
+  lesson.
+- The model's input grows with the history, so the cost of a retrospective is not constant.
+- If the history file cannot be read, is malformed or shares an id with `lessons.md`, the
+  retrospective stops before calling the model, does not count an attempt and looks again an hour
+  later; the reason is in the job's `error`. Fix the file on the base branch. Do not delete it: its
+  lessons and counts would be lost.
+- With `RETROSPECTIVE_DIRECTORY_LESSONS=false` the history file is neither read nor changed.
 
 </details>
 

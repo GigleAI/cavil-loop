@@ -130,7 +130,7 @@ def changed_directories(paths, checkout):
 
 def accept(old_lessons, result, *, number, source, evidence, mode, repo_root=None,
            directories=None, reattach=None, max_chars=lessons_format.RULE_MAX_CHARS_DEFAULT,
-           summary=None):
+           summary=None, history=()):
     """Judge the model's output; return (report, lessons) or raise ValueError naming what failed.
 
     `reattach` puts back the 目录经验 section the model was not shown (directories=False).
@@ -156,7 +156,8 @@ def accept(old_lessons, result, *, number, source, evidence, mode, repo_root=Non
                                      evidence_urls=lessons_format.evidence_urls(evidence),
                                      repo_root=repo_root, directories=directories,
                                      max_chars=max_chars,
-                                     evidence_texts=lessons_format.evidence_texts(evidence))
+                                     evidence_texts=lessons_format.evidence_texts(evidence),
+                                     history=history)
     if errors:
         raise ValueError('lessons rejected: ' + '; '.join(errors[:12]))
     note = lessons_format.summary_markdown(placed)
@@ -271,7 +272,8 @@ def promotion_mode():
 DIRECTORY_RULES = '''
   - 本项目的经验文件末尾还有第四段 `## 目录经验`，记「只在某块代码里会踩的坑」；前三段记「改哪都会踩」的流程经验。先判断本 PR 暴露的问题属于哪一种：只有换到别的目录就不会发生的，才算目录经验。
   - 目录经验的条目格式和前三段一样，编号同样取 next-id；区别是 Seen 里每一次记录后面用方括号写明这次发生在哪些目录，多个用 ` · ` 分隔，例如 `#本PR号 <证据链接> [server/credits/ · server/usage/]`。目录是相对仓库根、以 `/` 结尾的目录，只从输入 `directories`（本 PR 改动所在、合并后仍存在的目录）里选；写不出目录就不记。
-  - 已有记录（包括它的目录）一字不改；同一条只加一次本 PR。目录经验够 3 次也留在本段，不挪去任何段；前三段的条目不能挪进来，本段的条目也不能挪出去。不要把前三段已有的规则原样抄进本段。本段单独计字数，上限 ${DIR_MAX_CHARS} 字符，前面说的全文上限不含本段。'''
+  - 已有记录（包括它的目录）一字不改；同一条只加一次本 PR。目录经验够 3 次也留在本段，不挪去任何段；前三段的条目不能挪进来，本段的条目也不能挪出去。不要把前三段已有的规则原样抄进本段。本段不限字数，前面说的全文上限不含本段；哪些条目留在本段由程序按次数决定，不要自己删减。
+  - 次数不够靠前的目录经验已由程序移进历史，全部列在输入 `directory_history`（编号、规则、适用）里。新开目录经验之前先逐条对照它：本 PR 的问题就是其中某一条说的那件事时，不要新开条目，也不要把它写回 lessons_markdown，只在输出 `history_hits` 里报 `id`（那条的编号）、`url`（证据链接，要求同上）、`directories`（发生的目录，要求同上），由程序给原条目加次数。一条都没踩到就输出空列表。报告「本次计次与转正」一节同样写明报了哪几条。'''
 
 
 # Only with a length limit (GitHub#600); with 0 the placeholder renders to nothing.
@@ -282,7 +284,7 @@ RULE_LIMIT = (' 升档有字数上限：要挪段的条目「规则」「适用�
 
 
 def render_instruction(template, mode, directories=False, max_chars=0, report_folder=REPORT_DIR_DEFAULT):
-    rules = DIRECTORY_RULES.replace('${DIR_MAX_CHARS}', str(lessons_format.MAX_DIR_CHARS)) if directories else ''
+    rules = DIRECTORY_RULES if directories else ''
     limit = RULE_LIMIT.replace('${RULE_MAX_CHARS}', str(max_chars)) if max_chars else ''
     return (template.replace('${PROMOTION_TARGET}', '硬规则' if mode == 'auto' else '待确认')
             .replace('${RULE_LIMIT}', limit)
@@ -294,14 +296,15 @@ def _tail(text):
     return text[-OUTPUT_TAIL:].strip()
 
 
-def run_project_command(cmd, checkout, *, number, report_path, lessons_path):
+def run_project_command(cmd, checkout, *, number, report_path, lessons_path, history_path):
     """Run POST_RETROSPECTIVE_PROJECT_CMD in the publish checkout; return its output tail.
 
     Raises RuntimeError when it fails, times out, rewrites the validated report /
-    lessons, or commits on its own — what gets pushed must be what was checked."""
+    lessons, or commits on its own — what gets pushed must be what was checked. `history_path`:
+    the lessons history when this run checked it too, None (目录经验 off) = not looked at."""
     def snapshot():
         return {p: (checkout / p).read_bytes() if (checkout / p).exists() else None
-                for p in (report_path, lessons_path)}
+                for p in (report_path, lessons_path, history_path) if p}
     head = command(['git', 'rev-parse', 'HEAD'], checkout).strip()
     before = snapshot()
     env = {k: v for k, v in os.environ.items() if k not in WITHHELD_ENV}
@@ -338,6 +341,25 @@ def baseline(text):
             raise NotReady(f'lessons file has a broken held-over-limit line: {error}')
         raise NotReady(f'lessons file is not in the counted-lessons format yet ({error})')
     return text
+
+
+def read_history_file(path):
+    """The history file's text, None when there is none. Anything that is there but cannot be
+    read as a file is NotReady: taking it for "no history" would drop every entry in it."""
+    if not os.path.lexists(path):
+        return None
+    try:
+        if path.is_symlink():
+            raise OSError('is a symbolic link')
+        return path.read_text()
+    except (OSError, UnicodeDecodeError) as error:
+        raise NotReady(f'cannot read {path.name}: {error}')
+
+
+def instruction_nodes(checkout):
+    """Directories (no trailing slash, '' = root) with a tracked AGENTS.md or CLAUDE.md."""
+    listed = command(['git', 'ls-files', '-z', '--', ':(glob)**/AGENTS.md', ':(glob)**/CLAUDE.md'], checkout)
+    return {path.rpartition('/')[0] for path in listed.split('\0') if path}
 
 
 TERMINAL = ('done', 'failed', 'skipped')
@@ -414,6 +436,8 @@ def review(repo, job, queue, root, *, directories):
         try:
             lessons_path = project_lessons_path(checkout)
             lessons_file = checkout / lessons_path
+            history_file = lessons_file.with_name(lessons_format.HISTORY_NAME)
+            history_path = str(history_file.relative_to(checkout))
             # Before the paid model call, like the lessons check below.
             target = checked_report_target(checkout, report_file)
             # Before the paid model call: an old-format file can't be judged.
@@ -426,9 +450,16 @@ def review(repo, job, queue, root, *, directories):
                 # The runner opens the section, so a model adding it is still rejected.
                 old_lessons = lessons_format.with_directory_section(old_lessons)
                 shown, reattach = old_lessons, None
+                old_history = read_history_file(history_file)
+                try:
+                    history, _ = lessons_format.read_history(old_lessons, old_history)
+                except lessons_format.LessonsError as error:
+                    raise NotReady(f'the directory lessons cannot be read: {error}')
+                nodes = instruction_nodes(checkout)
             else:
                 # Not shown at all, put back unchanged, and checked byte for byte.
                 shown, reattach = lessons_format.detach_directory_section(old_lessons)
+                history = ()
             instruction = render_instruction((root / 'prompts/retrospective.template.md').read_text(),
                                              mode, directories, max_chars, report_folder)
             # The held-over-limit line is the program's own (GitHub#600): never shown.
@@ -436,10 +467,20 @@ def review(repo, job, queue, root, *, directories):
             payload = {'evidence': evidence, 'templates': templates, 'lessons_markdown': shown}
             if directories:
                 payload['directories'] = changed_directories(changed_files(repo, number), checkout)
+                # All of them, never a selection: one left out could not be counted again.
+                payload['directory_history'] = [{'id': e.id, 'rule': e.rule, 'applies': e.applies}
+                                                for e in history]
             payload = json.dumps(payload, ensure_ascii=False)
             schema = {'type': 'object', 'properties': {
                 'report_markdown': {'type': 'string'}, 'lessons_markdown': {'type': 'string'}},
                 'required': ['report_markdown', 'lessons_markdown'], 'additionalProperties': False}
+            if directories:
+                schema['properties']['history_hits'] = {'type': 'array', 'items': {
+                    'type': 'object', 'properties': {
+                        'id': {'type': 'integer'}, 'url': {'type': 'string'},
+                        'directories': {'type': 'array', 'items': {'type': 'string'}}},
+                    'required': ['id', 'url', 'directories'], 'additionalProperties': False}}
+                schema['required'].append('history_hits')
             output = command(['claude', '-p', '--safe-mode', '--tools', '',
                               '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                               '--model', os.environ['RETROSPECTIVE_MODEL'], '--output-format', 'json',
@@ -453,7 +494,24 @@ def review(repo, job, queue, root, *, directories):
                                      source=f'https://github.com/{repo}/pull/{number}',
                                      evidence=evidence, mode=mode, repo_root=checkout,
                                      directories=directories, reattach=reattach,
-                                     max_chars=max_chars, summary=placed)
+                                     max_chars=max_chars, summary=placed, history=history)
+            new_history = None   # None = leave the history file as it is
+            if directories:
+                try:
+                    lessons, new_history, moved = lessons_format.settle(
+                        old_lessons, lessons, old_history, response['structured_output']['history_hits'],
+                        pr=number, evidence_urls=lessons_format.evidence_urls(evidence),
+                        repo_root=checkout, nodes=nodes)
+                except lessons_format.LessonsError as error:
+                    raise ValueError(f'lessons rejected: {error}')
+                if new_history == old_history:
+                    new_history = None
+                note = lessons_format.history_markdown(moved)
+                if note:
+                    report = report.rstrip('\n') + '\n\n' + note
+                if lessons_format.history_log(moved):
+                    print(f'{utcnow()} [{repo}] retrospective PR #{number} '
+                          f'{lessons_format.history_log(moved)}', flush=True)
             if lessons_format.summary_log(placed):
                 print(f'{utcnow()} [{repo}] retrospective PR #{number} '
                       f'{lessons_format.summary_log(placed)}', flush=True)
@@ -461,16 +519,20 @@ def review(repo, job, queue, root, *, directories):
             target.write_text(report.rstrip() + '\n')
             lessons_file.parent.mkdir(parents=True, exist_ok=True)
             lessons_file.write_text(lessons.rstrip() + '\n')
+            if new_history is not None:
+                history_file.write_text(new_history.rstrip() + '\n')
             project_cmd = os.environ.get('POST_RETROSPECTIVE_PROJECT_CMD', '').strip()
             if project_cmd:
                 output = run_project_command(project_cmd, checkout, number=number,
-                                             report_path=report_file, lessons_path=lessons_path)
+                                             report_path=report_file, lessons_path=lessons_path,
+                                             history_path=history_path if directories else None)
                 print(f'{utcnow()} [{repo}] retrospective PR #{number} project command ok'
                       + (f': {output}' if output else ''), flush=True)
                 # Everything it changed or created goes into the same commit, except what
                 # the repository's ignore rules exclude (decided on #152).
                 command(['git', 'add', '-A', '--', '.'], checkout)
-            command(['git', 'add', '--', report_file, lessons_path], checkout)
+            command(['git', 'add', '--', report_file, lessons_path]
+                    + ([history_path] if new_history is not None else []), checkout)
             command(['git', 'commit', '-m', f'docs: learn from {repo}#{number}'], checkout)
             # Push is fast-forward only. Concurrent changes/conflicts remain pending.
             command(['git', 'push', 'origin', f'HEAD:{base}'], checkout)
