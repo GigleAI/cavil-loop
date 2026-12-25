@@ -99,7 +99,7 @@ Helper: `encoded_cwd "$cwd"` converts `/foo/bar` to `-foo-bar` (encoding used by
 
 #### `agent_is_busy <tmux_session>`
 Return 0 if the agent is actively thinking / running a tool; non-zero if idle / dead.
-Drivers with noninteractive tasks and no idle prompt can set `AGENT_BUSY_WHILE_ALIVE=1`; the stuck-worker check treats a confirmed live task pane as busy, independently of printed output.
+Drivers with noninteractive tasks and no idle prompt can set `AGENT_BUSY_WHILE_ALIVE=1`; the stuck-worker check treats a confirmed live task pane as busy, independently of printed output. A driver whose status bar shows running background tasks can set `AGENT_BACKGROUND_RE` (matched against the last non-empty line of the pane): while it matches and a shell is alive below the agent, an idle screen counts as busy.
 Typical: `tmux capture-pane -t $sess -p | grep -q "<stable keyword>"`.
 
 #### `agent_command_new` / `agent_command_resume`
