@@ -99,7 +99,7 @@ stdout 写 CLI 可执行名。setup.sh 用它 `command -v` 检查依赖、并把
 
 #### `agent_is_busy <tmux_session>`
 返回 0 = agent 正在 thinking / tool-use；非 0 = idle / dead。
-没有空闲输入提示符的非交互 driver 可设 `AGENT_BUSY_WHILE_ALIVE=1`；卡住检测把已确认存活的任务窗格视为忙碌，不依据打印过的文字。
+没有空闲输入提示符的非交互 driver 可设 `AGENT_BUSY_WHILE_ALIVE=1`；卡住检测把已确认存活的任务窗格视为忙碌，不依据打印过的文字。状态栏会显示后台任务数的 driver 可设 `AGENT_BACKGROUND_RE`（只和窗格最后一个非空行比）：匹配上、而且 agent 下面有活着的 shell 时，画面空闲也算在忙。
 通常实现：`tmux capture-pane -t $sess -p | grep -q "<某个稳定关键字>"`。
 
 #### `agent_command_new` / `agent_command_resume`

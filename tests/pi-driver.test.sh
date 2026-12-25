@@ -103,7 +103,7 @@ tmux new-session -d -s pi-test 'printf "thinking\n"; sleep 30'
 check lib 'agent_is_busy pi-test'
 tmux set-option -t pi-test @worker_agent pi
 tmux set-option -t pi-test @worker_role worker
-check test "$(lib 'stuck_sample pi-test; echo "$STUCK_S_STATE"')" = busy
+check test "$(lib 'stuck_sample pi-test 1; echo "$STUCK_S_STATE"')" = busy
 check bash -c '! "$@"' bash env CODING_AGENT_CONFIG="$T/config" ROOT="$ROOT" bash -c 'source "$ROOT/scripts/_lib.sh"; agent_inject_prompt pi-test /unused'
 check bash -c '! "$@"' bash tmux has-session -t pi-test
 tmux new-session -d -s pi-dead 'sleep 1; echo thinking'

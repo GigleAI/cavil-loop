@@ -5432,8 +5432,18 @@ Self-heal only acts when the session is gone and the reaper skips anything label
 | still nothing `STUCK_WORKER_STEP_GAP_SECS` after the reminder | swaps `doing/agent` for the label that triggered the dispatch, ends the session once the swap is confirmed, redispatches next round; at most `STUCK_WORKER_MAX_RESTARTS` times |
 | stuck again for `STUCK_WORKER_QUIET_SECS` after the redispatch | posts a comment (how long, what was tried, how to continue), flips to `pending/human`; the session is kept |
 
-"Idle" is read off the screen: an agent that pushed work to the background and waits looks idle too. Hence the
-30-minute default and the harmless first step. Progress lives in `stuck_workers` in `state.json`, so a daemon
+An agent waiting for work it started counts as busy, however long that takes; when the work ends and the agent does
+not go on, a full new period starts from there:
+
+- the item has a [heavy test](#heavy-tests-one-at-a-time-optional-off-by-default) queued or running (any agent)
+- Claude Code's status bar shows a background shell and that shell is still alive. Background tasks of other agents
+  are not recognised and still look idle
+
+⚠️ The daemon cannot detect two cases; the item keeps its concurrency slot until someone looks at the session on the
+machine: a worker that stopped but left a background program that never ends (a dev server), and a heavy test that
+hangs.
+
+Progress lives in `stuck_workers` in `state.json`, so a daemon
 restart continues where it was; it is cleared once the item is handed on normally (leaves `doing/agent`).
 
 </details>
@@ -5444,7 +5454,9 @@ Every check is a script comparison, never a model call:
 
 - **Busy or not** is read off the recorded worker pane, with the rules of the agent that session
   actually runs (the review agent and the development agent show "busy" differently). Compacting
-  counts as busy; sitting on a dialog counts as idle.
+  counts as busy; sitting on a dialog counts as idle. When the screen is idle, the heavy-test run
+  records and the background shell's process are checked too; if they cannot be read, this round
+  neither advances nor resets the clock.
 - **Activity**: labels, comments and commits on the item and on the item bound to it (the issue
   behind a PR, the PRs of an issue), plus the local work branch's head. Any change, or one round
   that sees the agent busy, resets the clock.
@@ -5459,14 +5471,14 @@ Every check is a script comparison, never a model call:
   latest comment and label event, worker pane and agent); otherwise nothing is done this round
   and the clock restarts.
 - **Unreadable means hands off**: if tmux or GitHub cannot be read, the round neither advances
-  nor resets.
+  nor resets. The re-check before a nudge, a restart or a hand-over follows the same rule.
 - **Any anomaly half-way stops the item**: the restart / hand-over step is several GitHub writes
   (restart: add the trigger label → remove `doing/agent` → end the session; hand-over: comment →
   add `pending/human` → remove `doing/agent`), all done within one round. After the first write,
   a write that cannot be confirmed on the spot, a change found between two writes, or state that
   cannot be read makes the daemon stop on that item right there: nothing is rolled back, nothing
-  is retried, nothing is continued next round. A failed check before the first write only
-  restarts the clock.
+  is retried, nothing is continued next round. Before the first write, a change found only
+  restarts the clock, and state that cannot be read keeps it and is checked again next round.
 
 </details>
 

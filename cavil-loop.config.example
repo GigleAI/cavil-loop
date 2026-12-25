@@ -1248,9 +1248,11 @@ SELFHEAL_MAX_RETRIES=3
 # confirmed, a change in between, an unreadable state), the daemon stops on that item: no
 # rollback, no retry, no dispatch / relabel / merge of it, and a comment on the item says how
 # to resume (docs/operations.md, "After the daemon has stopped on an item").
-# Limits: "idle" is read off the screen, so an agent waiting on a background job looks
-# idle too (hence the long default and the harmless first step); a session with no agent
-# record, or with several panes and no recorded worker pane, is never touched.
+# An agent waiting on a queued / running heavy test of the item (HEAVY_TEST_COMMANDS), or on a
+# background shell shown in Claude Code's status bar, counts as busy however long it takes.
+# Limits: a worker that stops but leaves a never-ending background program (a dev server) is
+# not detected; background jobs of other agents look idle; a session with no agent record, or
+# with several panes and no recorded worker pane, is never touched.
 # Empty or 0 = off (the behaviour before this existed). A config without this line is off.
 #
 # 条目可能永远停在 doing/agent：worker 没发评论、没翻标签就停下了（自己判断「不该我做」
@@ -1269,8 +1271,10 @@ SELFHEAL_MAX_RETRIES=3
 # 第 2、3 步在第一次写 GitHub 之后遇到任何意外（写入确认不了、中间有变化、状态读不出），daemon
 # 就对这一条停手：不撤回、不重试，不再对它派工 / 改标签 / 合并，并在条目上留言说明怎么恢复
 # （docs/operations.zh.md「daemon 对一条停手之后」）。
-# 限制：「空闲」是看屏幕判断的，agent 把活放到后台等结果时看起来也是空闲（所以默认值给得
-# 长、第一步也无害）；会话上没有 agent 记录、或有多个窗格又没登记工作窗格的，一律不处理。
+# agent 在等本条目排队中 / 运行中的重测试（HEAVY_TEST_COMMANDS），或在等 Claude Code 状态栏上
+# 显示的后台 shell 时，等多久都算在忙。
+# 限制：worker 停下了却留着不会自己结束的后台程序（如开发服务器）时发现不了；别的 agent 的后台
+# 任务看起来仍是空闲；会话上没有 agent 记录、或有多个窗格又没登记工作窗格的，一律不处理。
 # 留空或 0 = 关闭（和没有这个功能时一样）。配置里没有这一行也是关闭。
 STUCK_WORKER_QUIET_SECS=1800
 STUCK_WORKER_STEP_GAP_SECS=900

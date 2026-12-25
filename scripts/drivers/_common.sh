@@ -175,10 +175,13 @@ AGENT_MODAL_RE="${AGENT_MODAL_RE:-Esc to cancel|Enter to continue}"
 _AGENT_BUSY_RE_BASE="$AGENT_BUSY_RE"
 _AGENT_BUSY_TAIL_BASE="$AGENT_BUSY_TAIL"
 _AGENT_MODAL_RE_BASE="$AGENT_MODAL_RE"
+# 底部状态栏上「有后台任务在跑」的样子（可选，GitHub#929）。空 = 这个 agent 不认；要照真实画面写。
+AGENT_BACKGROUND_RE=""
 agent_screen_rules_reset() {
     AGENT_BUSY_RE="$_AGENT_BUSY_RE_BASE"
     AGENT_BUSY_TAIL="$_AGENT_BUSY_TAIL_BASE"
     AGENT_MODAL_RE="$_AGENT_MODAL_RE_BASE"
+    AGENT_BACKGROUND_RE=""
 }
 
 # 画面四态判据，单一来源：注入（default_inject_prompt）和卡住检测（stuck_sample）都用它。
@@ -195,6 +198,14 @@ agent_screen_state() {
     elif grep -qiE "compacting|running stop hook" <<<"$t"; then echo wait
     elif grep -qiE "$AGENT_BUSY_RE" <<<"$t"; then echo busy
     else echo idle; fi
+}
+
+# 整屏从 stdin 读：状态栏（最后一个非空行）写着有后台任务 → 0。只认这一行：上方正文里的
+# 「N shell still running」是上一轮结束时留下的字，任务结束后还在屏幕上。
+agent_screen_background() {
+    local t
+    t=$(awk 'NF { last = $0 } END { print last }')
+    [ -n "$AGENT_BACKGROUND_RE" ] && grep -qE "$AGENT_BACKGROUND_RE" <<<"$t"
 }
 
 agent_pane_tail() {
