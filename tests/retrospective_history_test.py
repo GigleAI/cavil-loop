@@ -400,37 +400,43 @@ class Showing(Book):
         self.assertIn('规则 7', self.on_origin(store('b')))
 
 
+    # Each folder below is at the top: under a shared parent, one folder turned away would make the
+    # parent show the lessons of all of them and hide what happens to the others.
+    TOP = [block(n, [1, 2, 3], 'z/') for n in range(1, 6)]
+
     def test_链接指向公开目录_或被公开目录链接_都不写_算到上层(self):
-        top = [block(n, [1, 2, 3], 'z/') for n in range(1, 6)]
-        rest = [block(n, [n], f'w/{d}/') for n, d in ((6, 'out'), (7, 'served'), (8, 'dir'))] + [block(9, [9], 'ok/')]
+        rest = [block(n, [n], f'{d}/') for n, d in ((6, 'out'), (7, 'served'), (8, 'dir'), (9, 'ok'))]
         old = f'# 旧\n{rl.BEGIN}\n旧段\n{rl.END}\n'
-        self.seed(lessons(10, top + rest),
-                  {'z/x': 'x\n', 'web/public/out.md': '# 公开\n', 'w/served/AGENTS.md': '# 被链接\n', 'w/dir/x': 'x\n',
-                   'docs/ok.md': '# 正常\n', 'web/public/AGENTS.md': old, 'w/idle/AGENTS.md': old},
-                  {'w/out/AGENTS.md': '../../web/public/out.md', 'ok/AGENTS.md': '../docs/ok.md',
-                   'web/static/a.md': '../../w/served/AGENTS.md', 'web/static/dir': '../../w/dir'})
+        self.seed(lessons(10, self.TOP + rest),
+                  {'z/x': 'x\n', 'web/public/out.md': '# 公开\n', 'served/AGENTS.md': '# 被链接\n', 'dir/x': 'x\n',
+                   'docs/ok.md': '# 正常\n', 'web/public/AGENTS.md': old, 'idle/AGENTS.md': old},
+                  {'out/AGENTS.md': '../web/public/out.md', 'ok/AGENTS.md': '../docs/ok.md',
+                   'web/static/a.md': '../../served/AGENTS.md', 'web/static/dir': '../../dir'})
         before = self.tree()
         self.round()
         tree = self.tree()
-        self.assertEqual(shown(tree['AGENTS.md']), [1, 2, 3, 4, 5])
-        self.assertEqual((shown(tree['w/AGENTS.md']), shown(tree['docs/ok.md'])), ([8, 7, 6], [9]))
-        for path in ('web/public/out.md', 'web/public/AGENTS.md', 'w/served/AGENTS.md'):
+        self.assertEqual((shown(tree['AGENTS.md']), shown(tree['docs/ok.md'])), ([1, 2, 3, 4, 5], [9]))
+        for path in ('web/public/out.md', 'web/public/AGENTS.md', 'served/AGENTS.md'):
             self.assertEqual(tree[path], before[path], path)
-        self.assertNotIn('w/dir/AGENTS.md', tree)
-        self.assertEqual(tree['w/idle/AGENTS.md'], f'# 旧\n{rl.BEGIN}\n{rl.END}\n')   # emptying does run elsewhere
+        self.assertNotIn('dir/AGENTS.md', tree)
+        self.assertEqual(tree['idle/AGENTS.md'], f'# 旧\n{rl.BEGIN}\n{rl.END}\n')   # emptying does run elsewhere
+        for n, d in ((6, 'out'), (7, 'served'), (8, 'dir')):   # not shown, but kept
+            self.assertIn(rest[n - 6], tree[store(d)])
 
-    def test_公开目录的链接指向还没建的说明文件_不建_算到上层_别的照建(self):
-        top = [block(n, [1, 2, 3], 'z/') for n in range(1, 6)]
-        rest = [block(n, [n], f'w/{d}/') for n, d in ((6, 'file'), (7, 'hop'), (8, 'far'), (9, 'folder'))]
-        self.seed(lessons(11, top + rest + [block(10, [10], 'ok/')]),
-                  {f'{d}/x': 'x\n' for d in ('z', 'w/file', 'w/hop', 'w/far', 'w/folder', 'ok', 'shared')},
-                  {'public/file.md': '../w/file/AGENTS.md',                            # straight
-                   'public/hop.md': '../mid.md', 'mid.md': 'w/hop/AGENTS.md',          # link to a link
-                   'public/shared': '../shared', 'shared/far.md': '../w/far/AGENTS.md',   # by way of a folder
-                   'static': 'w/folder',                                               # the folder itself a link
-                   'public/out.md': '/nonexistent/x.md', 'public/loop.md': 'loop.md'})
-        self.round()
-        self.assertEqual(self.sections(), {'AGENTS.md': [1, 2, 3, 4, 5], 'w/AGENTS.md': [9, 8, 7, 6], 'ok/AGENTS.md': [10]})
+    def test_公开目录的链接指向还没建的说明文件_不建_别的照建(self):
+        cases = {'straight': {'public/a.md': '../a/AGENTS.md'},
+                 'link to a link': {'public/a.md': '../mid.md', 'mid.md': 'a/AGENTS.md'},
+                 'by way of a folder': {'public/shared': '../shared', 'shared/a.md': '../a/AGENTS.md'},
+                 'the published folder is a link': {'static': 'a'}}
+        for name, links in cases.items():
+            with self.subTest(name=name):
+                self.seed(lessons(8, self.TOP + [block(6, [6], 'a/'), block(7, [7], 'ok/')]),
+                          {f'{d}/x': 'x\n' for d in ('z', 'a', 'ok', 'shared')},
+                          # leading out of the repository or nowhere: no reason to stop
+                          {**links, 'public/out.md': '/nonexistent/x.md', 'public/loop.md': 'loop.md'})
+                self.round()
+                self.assertEqual(self.sections(), {'AGENTS.md': [1, 2, 3, 4, 5], 'ok/AGENTS.md': [7]})
+                self.assertIn('规则 6', self.on_origin(store('a')))
 
 
 class Waiting(Book):
