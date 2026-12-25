@@ -2666,7 +2666,8 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
 | `does not lead to a plain file tracked in this repository` | 说明文件是链接，指到了仓库外或不受 git 管理的文件：改指仓库内的文件 |
 | `is published as it is` | 点名的文件（根目录的说明文件，或 `lessons/` 里要写的）在 `public` / `static` 里，或被那里面的链接指着，不管它现在有没有：去掉那个链接，根目录的说明文件不要链进去 |
 | `leads out of the repository` | `public` / `static` 里有链接通到仓库外，而那个位置在本机不存在，或在某个 git 工作树里，或旁边有 `AGENTS.md` / `CLAUDE.md` / `lessons.md`，可能是本项目的另一份：改指一个存在且与项目无关的位置，或去掉那个链接 |
-| `after the project command:` | `POST_RETROSPECTIVE_PROJECT_CMD` 里的命令让写了经验的文件变成公开或被忽略，后半句写着是哪份：改好那条命令。这一种会计失败次数，最多 3 次 |
+| `after the project command:` | `POST_RETROSPECTIVE_PROJECT_CMD` 里的命令让写了经验的文件变成公开或被忽略，后半句写着是哪份：改好那条命令。这一种会计失败次数，最多 3 次。命令跑完后只是没读到的，`error` 不带这个前缀，照常等待、不计次数 |
+| `cannot tell where … leads` | 链接通到的位置读不了（没权限、磁盘没挂上）：让它能读，或去掉那个链接 |
 | `is excluded by the ignore rules` | `.gitignore` 排除了点名的文件（根目录的 `AGENTS.md`，或 `lessons/` 里要写的某一份）：去掉那条规则，或把开关设为 `false` |
 | `git … failed` / `git … could not be run` | 读不到 git 的信息，多半是临时的：不用处理，恢复后自动继续；一直不好就照后面那句 git 报错排查 |
 

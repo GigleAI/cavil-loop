@@ -31,6 +31,10 @@ class NotReady(Exception):
     before the call, and without counting an attempt, so the job waits as long as it takes (never `failed`)."""
 
 
+class Unfit(NotReady):
+    """Seen for certain, not merely unreadable: lessons must not be written with things as they are."""
+
+
 def command(args, cwd=None, stdin=None, timeout=120):
     result = subprocess.run(args, cwd=cwd, input=stdin, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
@@ -365,7 +369,7 @@ class DirectoryBook:
         self.checkout, self.lessons_path = checkout, lessons_path
         self.store = f'{lessons_path.rpartition("/")[0]}/{lessons_format.STORE}'
         self.history = f'{lessons_path.rpartition("/")[0]}/{lessons_format.HISTORY_NAME}'
-        self.blocked = []
+        self.blocked, self.passed = [], {}
         # Every place this repository is checked out on this machine: what is committed here arrives there.
         self.homes = [Path(line[9:]) for line in self._git('worktree', 'list', '--porcelain').splitlines()
                       if line.startswith('worktree ')]
@@ -404,14 +408,14 @@ class DirectoryBook:
         """The one gate every path passes before it is written, whether it exists yet or not."""
         self.blocked = sorted(p for p in paths if self._public(p))
         if self.blocked:
-            raise NotReady(f'{", ".join(self.blocked)} is published as it is (it lies in a {" / ".join(PUBLISHED)} '
-                           'folder, or a link in one leads to it), so directory lessons cannot be written there; '
-                           'remove the link that makes it public or set RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+            raise Unfit(f'{", ".join(self.blocked)} is published as it is (it lies in a {" / ".join(PUBLISHED)} '
+                        'folder, or a link in one leads to it), so directory lessons cannot be written there; '
+                        'remove the link that makes it public or set RETROSPECTIVE_DIRECTORY_LESSONS="false"')
         self.blocked = sorted(self.ignored(paths))
         if self.blocked:
-            raise NotReady(f'{", ".join(self.blocked)} is excluded by the ignore rules of the repository, so '
-                           'directory lessons cannot be committed; un-ignore it or set '
-                           'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+            raise Unfit(f'{", ".join(self.blocked)} is excluded by the ignore rules of the repository, so '
+                        'directory lessons cannot be committed; un-ignore it or set '
+                        'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
 
     def _stored(self):
         return [p for p in self.modes if p in (self.store, self.history) or p.startswith(f'{self.store}/')]
@@ -461,15 +465,15 @@ class DirectoryBook:
         """The path in the repository `path` leads to, or None."""
         return next((end for end in self._ends(path) if isinstance(end, str)), None)
 
-    def _apart(self, places):
+    def _apart(self, path, places):
         """Whether places outside every home are known to have nothing to do with this project: there,
         and neither in nor holding what may be another copy of it. Not there = cannot tell."""
         marks = ('.git', *INSTRUCTION_NAMES, 'lessons.md')
         try:
             there = [p for p in places if p.exists()]
             return bool(there) and not any((q / m).exists() for p in there for q in (p, *p.parents) for m in marks)
-        except OSError:
-            return False
+        except OSError as error:
+            raise NotReady(f'cannot tell where {path} leads: {error}')
 
     def _link(self, path):
         """The tracked plain file a tracked symbolic link leads to, or None."""
@@ -483,12 +487,16 @@ class DirectoryBook:
             size, ends = len(self.served), {p: self._ends(p) for p in links if self._exposed(p)}
             self.served |= {end for found in ends.values() for end in found if isinstance(end, str)}
         unsure = [p for p, found in ends.items() if isinstance(found[0], Path)
-                  and not any(isinstance(end, str) for end in found) and not self._apart(found)]
+                  and not any(isinstance(end, str) for end in found) and not self._apart(p, found)]
         if unsure:
-            raise NotReady(f'{", ".join(sorted(unsure))} is in a {" / ".join(PUBLISHED)} folder and leads out of the '
-                           'repository to a place that is not there or may be another copy of this project, so '
-                           'directory lessons could become public; point it elsewhere, remove it or set '
-                           'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+            # A link that passed before and leads where it did: that place changed, not the repository.
+            moved = any(self.passed.get(p) == ends[p] for p in unsure)
+            raise (NotReady if moved else Unfit)(
+                f'{", ".join(sorted(unsure))} is in a {" / ".join(PUBLISHED)} folder and leads out of the '
+                'repository to a place that is not there or may be another copy of this project, so '
+                'directory lessons could become public; point it elsewhere, remove it or set '
+                'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+        self.passed = ends
 
     def _exposed(self, path):
         # A name inside the store stands for a code folder: lessons/web/public/ is not published.
@@ -595,13 +603,14 @@ class DirectoryBook:
                 file.write_bytes(text.encode())
 
     def recheck(self, paths):
-        """The project command may have added links: the gate once more, on what is staged now. Not a
-        wait: only another paid round would show whether the command stopped doing it."""
+        """The project command may have added links: the gate once more, on what is staged now. What it
+        did for certain costs an attempt: only another paid round would show whether it stopped. What
+        could not be read says nothing about the command and waits like anywhere else."""
         self._list()
         try:
             self._served()
             self._writable(paths)
-        except NotReady as error:
+        except Unfit as error:
             raise ValueError(f'after the project command: {error}')
 
     def protected(self, changes, showing):

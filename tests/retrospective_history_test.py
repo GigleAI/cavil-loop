@@ -583,9 +583,50 @@ class ProjectCommand(Book):
                 self.assertIn('after the project command: ', job['error'])
                 self.assertEqual((job['attempts'], self.tree()), (1, before))
                 (self.queue / f'pr-{n}.json').unlink()
+        for cmd, needle in (('mkdir public && ln -s ../docs public/docs', 'docs/out is in a public'),
+                            ('echo /AGENTS.md > .gitignore', None)):   # an old link becomes public; a tracked file stays
+            with self.subTest(cmd=cmd):
+                self.seed(lessons(2, [block(1, [1])]), {'AGENTS.md': '# r\n'}, {'docs/out': '/nonexistent'})
+                self.extra_cfg = [f"POST_RETROSPECTIVE_PROJECT_CMD='{cmd}'"]
+                n, job = self.round(expect='pending' if needle else 'done')
+                self.assertEqual(job.get('attempts', 0), 1 if needle else 0)
+                self.assertIn(needle or '', job.get('error') or '')
+                (self.queue / f'pr-{n}.json').unlink()
         self.extra_cfg = ["POST_RETROSPECTIVE_PROJECT_CMD='echo ran > ran.txt'"]
         self.round()
         self.assertEqual((self.on_origin('ran.txt'), self.sections()), ('ran\n', {'AGENTS.md': [1]}))
+
+    def test_命令跑完后查不清_不耗次数_恢复后同一任务继续(self):
+        real, media = (self.bin / 'git').read_text(), self.project.parent / 'media'
+        media.mkdir()
+        # `.after` is what the command leaves: git fails only from then on, in that checkout.
+        self.extra_cfg = ["POST_RETROSPECTIVE_PROJECT_CMD='touch .after'"]
+        for query in ('check-ignore', 'ls-files'):
+            with self.subTest(query=query):
+                self.seed(lessons(2, [block(1, [1])]))
+                before, calls, n = self.tree(), len(self.model_calls()), None
+                fault = f'[ -e .after ] && [ "$1" = {query} ] && {{ echo "fatal: injected" >&2; exit 128; }}\n'
+                (self.bin / 'git').write_text(real.replace('\n', '\n' + fault, 1))
+                for _ in range(4):   # more rounds than a job has attempts
+                    n, job = self.round(expect='pending', job=n)
+                    self.assertIn(f'git {query} failed (128): fatal: injected', job['error'])
+                    self.assertEqual((job['attempts'], self.tree()), (0, before))
+                self.assertEqual(len(self.model_calls()), calls + 4)   # it did get past the model and the command
+                (self.bin / 'git').write_text(real)
+                self.round(job=n)
+                self.assertEqual((self.on_origin('.after'), self.sections()), ('', {'AGENTS.md': [1]}))
+        # A place outside that was there before the command and is not afterwards: not the repository's doing.
+        self.seed(lessons(2, [block(1, [1])]), {}, {'public/media': str(media)})
+        before = self.tree()
+        self.extra_cfg = [f"POST_RETROSPECTIVE_PROJECT_CMD='mv {media} {media}.away'"]
+        n, job = self.round(expect='pending')
+        self.assertIn('public/media is in a public / static folder and leads out', job['error'])
+        self.assertEqual((job['attempts'], self.tree()), (0, before))
+        self.waits('public/media is in a public / static folder and leads out', job=n)   # found before the model now
+        media.with_name('media.away').rename(media)
+        self.extra_cfg = []
+        self.round(job=n)
+        self.assertEqual(self.sections(), {'AGENTS.md': [1]})
 
 
 class Off(Book):
