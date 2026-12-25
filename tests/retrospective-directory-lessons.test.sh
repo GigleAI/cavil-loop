@@ -308,7 +308,7 @@ for kind in new-issue issue-comment pr-comment review; do
     chk "$kind：硬规则 / 待确认逐条在，证据与观察中不在" "$(tail -1 <<<"$res")" "0"
     [ "$(tail -1 <<<"$res")" = 0 ] || head -n -1 <<<"$res" | sed 's/^/      /'
 done
-full=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[2]); import retrospective_lessons as rl; print(len(rl.outside_directory_text(open(sys.argv[1], encoding="utf-8").read())))' "$PROMPTS/lessons.md" "$REPO_DIR/scripts")
+full=$(python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read()))' "$PROMPTS/lessons.md")
 trim=$(lessons_for_prompt "$PROMPTS/lessons.md" | python3 -c 'import sys; print(len(sys.stdin.read()))')
 echo "    （实测：本仓库项目经验整份 $full 字 → 进派工说明 $trim 字）"
 chk "进派工说明的比整份短" "$([ "$trim" -lt "$full" ] && echo yes)" "yes"

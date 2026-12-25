@@ -118,11 +118,11 @@ requester-bot-wait 30
 requester-bot:1/2 84
 requester-bot:2/2 170
 retrospective-directory-cutoff 19
-retrospective-directory-history 50
+retrospective-directory-history 36
 retrospective-directory-lessons 2
 retrospective-global-lock 2
 retrospective-lessons 3
-retrospective-rule-limit 9
+retrospective-rule-limit 29
 review-converge 70
 review-max-rounds-default 1
 review-verdict-emoji 1

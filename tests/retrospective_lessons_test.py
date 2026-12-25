@@ -1,6 +1,6 @@
 """Unit tests for scripts/retrospective_lessons.py (run via tests/retrospective-lessons.test.sh).
 
-The validator is the only thing standing between a model's free-form rewrite and
+The merge and the validator are the only things standing between what a model reports and
 the rules every later worker and reviewer is told to enforce. Each rejection rule
 below has its own case, and the shell wrapper re-runs the suite with every check
 switched off one at a time to prove each case actually depends on its check.
@@ -290,10 +290,9 @@ class PromotionTest(Case):
 
 
 class LengthTest(Case):
-    def test_超长被拒(self):
-        old = doc(watch=[entry(1, '判存活', [(1, None)])])
-        new = doc(watch=[entry(1, '判存活', [(1, None)], why='很长' * rl.MAX_CHARS)])
-        self.rejects(old, new, 'length')
+    def test_总长度没有上限(self):
+        old = doc(watch=[entry(1, '判存活', [(1, None)], why='很长' * 20000)])
+        self.assertEqual(check(old, old.replace('Seen 1×: #1', f'Seen 2×: #1 · #9 {C9}')), [])
 
 
 class EvidenceUrlsTest(Case):
@@ -321,6 +320,26 @@ def _load_runner():
 
 runner = _load_runner()
 SOURCE = f'{U}/pull/9'
+
+
+def said(report=None, **lists):
+    """A model's output: nothing to report but what is named."""
+    return {'report_markdown': REPORT if report is None else report, 'lesson_hits': [], 'new_lessons': [],
+            'lesson_rewrites': [], **lists}
+
+
+def hit(n, url=C9, **more):
+    return {'id': n, 'url': url, **more}
+
+
+def new_lesson(rule, url=C9, applies='', why='', example='', **more):
+    return {'rule': rule, 'applies': applies, 'why': why, 'example': example, 'url': url, **more}
+
+
+def rewrite(n, field, text):
+    return {'id': n, 'field': field, 'text': text}
+
+
 REPORT = f'# PR #9 复盘\n\n来源：{SOURCE}\n' + '正文' * 60
 
 
@@ -330,27 +349,113 @@ class AcceptTest(Case):
         self.evidence = {'pr': {'html_url': SOURCE}, 'issues': [], 'reviews': [], 'inline_comments': [],
                          'conversation': [{'html_url': C9}]}
 
-    def accept(self, lessons, report=REPORT, mode='auto'):
-        return runner.accept(self.old, {'report_markdown': report, 'lessons_markdown': lessons},
-                             number=9, source=SOURCE, evidence=self.evidence, mode=mode)
+    def accept(self, output, mode='auto', old=None):
+        return runner.accept(old or self.old, output, number=9, source=SOURCE, evidence=self.evidence, mode=mode)
 
-    def test_合法输出原样返回(self):
-        new = doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9)])])
-        self.assertEqual(self.accept(new), (REPORT, new))
+    def test_命中第三次_程序计次并转正_报告写明(self):
+        report, lessons, full = self.accept(said(lesson_hits=[hit(1)]))
+        self.assertEqual(lessons, doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9)])]))
+        self.assertIsNone(full)
+        self.assertTrue(report.startswith(REPORT + '\n\n## 程序附注：本次计次\n'), report)
+        self.assertIn(f'- L1：现在共 3 次，转入「硬规则」，证据 {C9}\n', report)
 
-    def test_经验校验不过整体拒绝(self):
-        new = doc(watch=[entry(1, '改了意思', [(1, None), (2, None)])])
-        with self.assertRaisesRegex(ValueError, r'\[locked\]'):
-            self.accept(new)
+    def test_什么都不提_经验逐字节不变_报告不加附注(self):
+        self.assertEqual(self.accept(said()), (REPORT, self.old, None))
 
     def test_报告缺来源链接被拒(self):
         with self.assertRaisesRegex(ValueError, 'report'):
-            self.accept(self.old, report='太短')
+            self.accept(said(report='太短'))
 
     def test_链接只认本次采集到的评论(self):
-        new = doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9B)])])
-        with self.assertRaisesRegex(ValueError, r'\[seen_url\]'):
-            self.accept(new)
+        for lists in ({'lesson_hits': [hit(1, C9B)]}, {'new_lessons': [new_lesson('新', C9B)]}):
+            with self.assertRaisesRegex(ValueError, r'\[seen_url\]'):
+                self.accept(said(**lists))
+
+
+class MergeTest(Case):
+    """What the program makes of the model's three lists."""
+    def setUp(self):
+        self.old = doc(hard=[entry(1, '判存活', [(1, None), (2, None), (3, None)], why='旧原因')],
+                       watch=[entry(2, '列去向', [(4, None)], applies=None)],
+                       dirs=[entry(3, '锁账户', [(5, None, ('src/',))])], next_id=7)
+
+    def merge(self, old=None, **lists):
+        text, blocks, counted = rl.merge_output(old or self.old, said(**lists), pr=9, evidence_urls=EVIDENCE)
+        self.assertIsNone(blocks)
+        self.assertEqual(rl.validate(old or self.old, text, pr=9, evidence_urls=EVIDENCE, mode='auto',
+                                     directories=False), [])
+        return text, counted
+
+    def refuses(self, name, **lists):
+        with self.assertRaises(rl.LessonsError) as ctx:
+            rl.merge_output(self.old, said(**lists), pr=9, evidence_urls=EVIDENCE)
+        self.assertIn(f'[{name}]', str(ctx.exception))
+
+    def test_命中只改那一行(self):
+        text, counted = self.merge(lesson_hits=[hit(2)])
+        self.assertEqual(text, self.old.replace('- Seen 1×: #4', f'- Seen 2×: #4 · #9 {C9}'))
+        self.assertEqual(counted, [(2, 2, C9, None, False)])
+
+    def test_同一条报两次只算一次_本PR已记过就不再加(self):
+        once, counted = self.merge(lesson_hits=[hit(2), hit(2, C9B)])
+        self.assertEqual((once.count('#9 '), len(counted)), (1, 1))
+        self.assertEqual(self.merge(once, lesson_hits=[hit(2)]), (once, []))
+
+    def test_出现记录为空或没有这一行也能计次(self):
+        for old in (doc(watch=[entry(1, '甲', [])]), doc(watch=[entry(1, '甲', []), entry(2, '乙', [(4, None)])])):
+            for text in (old, old.replace('- Seen 0×:\n', '', 1)):
+                self.assertEqual(self.merge(text, lesson_hits=[hit(1)])[0],
+                                 old.replace('- Seen 0×:', f'- Seen 1×: #9 {C9}'))
+
+    def test_新增两条_编号从next_id连续分配_放在观察中末尾_目录段不动(self):
+        text, counted = self.merge(new_lessons=[new_lesson('先查后写', applies='写库', why='丙', example='丁'),
+                                                new_lesson(' 只有规则 ', C9B)])
+        fresh = (f'\n### L7\n- 规则：先查后写\n- 适用：写库\n- 为什么：丙\n- 这样做是对的：丁\n- Seen 1×: #9 {C9}\n'
+                 f'\n### L8\n- 规则：只有规则\n- Seen 1×: #9 {C9B}\n')
+        self.assertEqual(text, self.old.replace('next-id: 7', 'next-id: 9')
+                         .replace('- Seen 1×: #4\n', '- Seen 1×: #4\n' + fresh))
+        self.assertEqual(counted, [(7, 1, C9, None, True), (8, 1, C9B, None, True)])
+
+    def test_新增与旧的一字不差_算命中旧条目_不占编号_两条相同只开一条(self):
+        text, counted = self.merge(new_lessons=[new_lesson('列 去向')])
+        self.assertEqual((text, counted), self.merge(lesson_hits=[hit(2)]))
+        text, counted = self.merge(new_lessons=[new_lesson('新的'), new_lesson('新 的', C9B)])
+        self.assertEqual((rl.parse(text).next_id, [c[0] for c in counted]), (8, [7]))
+
+    def test_新增与目录经验一字不差被校验拒绝(self):
+        text, _, _ = rl.merge_output(self.old, said(new_lessons=[new_lesson('锁账户', applies='异步回调')]),
+                                     pr=9, evidence_urls=EVIDENCE)
+        self.rejects(self.old, text, 'dup_rule')
+
+    def test_改写两栏_原来没有的按固定顺序插入_其余不动(self):
+        text, counted = self.merge(lesson_rewrites=[rewrite(1, 'why', ' 新原因 '), rewrite(2, 'example', '好例子'),
+                                                    rewrite(2, 'why', '补的原因')])
+        self.assertEqual(text, self.old.replace('旧原因', '新原因').replace(
+            '- 规则：列去向\n', '- 规则：列去向\n- 为什么：补的原因\n- 这样做是对的：好例子\n'))
+        self.assertEqual(counted, [])
+        self.assertEqual(self.merge(lesson_rewrites=[rewrite(1, 'why', '旧原因')])[0], self.old)
+
+    def test_改规则适用_编号不存在或是目录经验_逐项被拒(self):
+        for field in ('rule', 'applies', 'section'):
+            self.refuses('locked', lesson_rewrites=[rewrite(1, field, '改了意思')])
+        for n in (3, 6, 99):   # a directory lesson, an id nobody holds, one above next-id
+            self.refuses('hit_id', lesson_hits=[hit(n)])
+            self.refuses('hit_id', lesson_rewrites=[rewrite(n, 'why', '原因')])
+        self.refuses('hit_id', new_lessons=[new_lesson('新的')], lesson_hits=[hit(7)])
+
+    def test_写法不对的新增和改写被拒(self):
+        for bad in ('', '  ', '两\n行', '两\r行', '分隔\u2028符', '跳出 -->', '<!-- 没关'):
+            self.refuses('new_text', lesson_rewrites=[rewrite(1, 'why', bad)])
+            self.refuses('new_text', new_lessons=[new_lesson(bad)])
+        self.refuses('new_text', new_lessons=[new_lesson('好的', why='两\n行')])
+        self.refuses('new_text', lesson_rewrites=[rewrite(1, 'why', '一'), rewrite(1, 'why', '二')])
+
+    def test_换行符各式各样_拆开再拼回逐字节相同_解析结果相同(self):
+        for text in ('', 'a', 'a\n', 'a\r\n\rb\n\n', '\r\r\n\n\r'):
+            self.assertEqual(rl.join_lines(rl.split_lines(text)), text)
+        for end in ('\r\n', '\r'):
+            self.assertEqual(rl.parse(self.old.replace('\n', end)), rl.parse(self.old))
+        self.assertEqual([x for x, _ in rl.split_lines(self.old)], self.old.split('\n'))
 
 
 class BaselineTest(unittest.TestCase):
@@ -375,8 +480,10 @@ class InstructionTest(unittest.TestCase):
         self.assertIn('挪到 `硬规则` 段', runner.render_instruction(self.template, 'auto'))
         self.assertIn('挪到 `待确认` 段', runner.render_instruction(self.template, 'confirm'))
 
-    def test_模板写明的字数上限与程序一致(self):
-        self.assertIn(f'{rl.MAX_CHARS} 字符', self.template)
+    def test_模板不再要整份文件_也没有总字数上限(self):
+        for text in (self.template, runner.render_instruction(self.template, 'auto', True, 300)):
+            self.assertNotIn('lessons_markdown', text)
+            self.assertNotRegex(text, r'24[ ,]?000|不超过 \d{4,} 字')
 
     def test_review与自审模板都要求逐条核对硬规则(self):
         prompts = Path(__file__).resolve().parent.parent / 'prompts'
@@ -539,7 +646,10 @@ class ReviewFlowTest(unittest.TestCase):
             self.model_calls += 1
             self.model_input = json.loads(stdin)
             self.model_instruction = args[args.index('--system-prompt') + 1]
-            none = {'directory_hits': [], 'new_directory_lessons': []} if 'directory_lessons' in self.model_input else {}
+            fields = json.loads(args[args.index('--json-schema') + 1])['properties']
+            for name in fields:   # everything asked for is explained
+                self.assertIn(name, self.model_instruction)
+            none = {name: [] for name in fields if name != 'report_markdown'}
             return json.dumps({'is_error': False, 'structured_output': {**none, **self.model_output}})
         return self.real_command(args, cwd=cwd, stdin=stdin, timeout=timeout)
 
@@ -570,44 +680,40 @@ class ReviewFlowTest(unittest.TestCase):
 
     old = doc(watch=[entry(1, '判存活', [(1, None), (2, None)])])
 
-    def test_合法输出_第三次升级_报告与经验一起推上去(self):
+    def test_第三次升级_报告与经验一起推上去(self):
         self.publish(self.old)
-        new = doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9)])])
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': new}
+        self.model_output = said(lesson_hits=[hit(1)])
         self.review()
         self.assertEqual(self.model_calls, 1)
         self.assertEqual(rl.parse(self.on_origin(self.LESSONS)).by_id()[1].section, '硬规则')
         self.assertIn(SOURCE, self.on_origin('docs/retrospectives/pr-9.md'))
 
-    def test_模型把已有经验的反斜杠翻倍_推上去的是原文_报告记换回(self):
-        old = doc(watch=[entry(1, '判存活', [(1, None), (2, None)], why='写 `\\^L` 匹配换页')])
-        self.publish(old)
-        doubled = old.replace('`\\^L`', '`\\\\^L`')
-        self.assertNotEqual(doubled, old)
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': doubled}
+    def test_给模型的是全部条目_有原文和次数_没有链接(self):
+        self.publish(doc(hard=[entry(1, '判存活', [(1, f'{U}/pull/1#x'), (2, None), (3, None)], why='写 `\\^L`')],
+                         watch=[entry(2, '列去向', [(4, None)], applies=None)]))
+        self.model_output = said()
         self.review()
-        self.assertEqual(self.on_origin(self.LESSONS), old)
-        self.assertIn('## 程序附注：换回被重复转义的行', self.on_origin('docs/retrospectives/pr-9.md'))
-
-    def test_模型改字又翻倍_什么都不推(self):
-        old = doc(watch=[entry(1, '判存活', [(1, None), (2, None)], why='写 `\\^L` 匹配换页')])
-        self.publish(old)
-        self.model_output = {'report_markdown': REPORT,
-                             'lessons_markdown': old.replace('写 `\\^L` 匹配换页', '改写 `\\\\^L`')}
-        with self.assertRaisesRegex(ValueError, r'\[backslash\]'):
-            self.review()
-        self.assertEqual(self.on_origin(self.LESSONS), old)
-        self.assertIsNone(self.on_origin('docs/retrospectives/pr-9.md'))
+        self.assertEqual(self.model_input['lessons'], [
+            {'id': 1, 'section': '硬规则', 'rule': '判存活', 'applies': '异步回调', 'why': '写 `\\^L`',
+             'example': None, 'count': 3},
+            {'id': 2, 'section': '观察中', 'rule': '列去向', 'applies': None, 'why': None, 'example': None, 'count': 1}])
 
     def test_校验不过什么都不推(self):
-        self.publish(self.old)
-        dup = doc(watch=[entry(1, '判存活', [(1, None), (2, None)]), entry(2, '判存活', [(9, C9)])], next_id=3)
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': dup}
-        with self.assertRaises(ValueError) as ctx:
-            self.review()
-        self.assertIn('[dup_rule]', str(ctx.exception))
-        self.assertEqual(self.on_origin(self.LESSONS), self.old)
-        self.assertIsNone(self.on_origin('docs/retrospectives/pr-9.md'))
+        old = doc(watch=[entry(1, '判存活', [(1, None), (2, None)], why='写 `\\^L` 匹配换页')])
+        self.publish(old)
+        for name, lists in (('backslash', {'lesson_rewrites': [rewrite(1, 'why', '改写 `\\\\^L`')]}),
+                            ('locked', {'lesson_rewrites': [rewrite(1, 'rule', '改了意思')]}),
+                            ('locked', {'lesson_rewrites': [rewrite(1, 'applies', '所有场景')]}),
+                            ('hit_id', {'lesson_hits': [hit(5)]})):
+            with self.subTest(name=name):
+                self.model_output = said(**lists)
+                with self.assertRaisesRegex(ValueError, rf'\[{name}\]'):
+                    self.review()
+                self.assertEqual(self.on_origin(self.LESSONS), old)
+                self.assertIsNone(self.on_origin('docs/retrospectives/pr-9.md'))
+        self.model_output = said(lesson_rewrites=[rewrite(1, 'why', '用 `\\^L` 匹配')])
+        self.review()
+        self.assertEqual(self.on_origin(self.LESSONS), old.replace('写 `\\^L` 匹配换页', '用 `\\^L` 匹配'))
 
     def test_旧格式文件不调模型就停下(self):
         self.publish('# 项目复盘经验\n\n1. **一条大规则** (#1、#2)\n')
@@ -636,31 +742,29 @@ class ReviewFlowTest(unittest.TestCase):
 
     def test_不配项目命令时提交只有报告和经验(self):
         self.publish(self.old)
-        self.model_output = {'report_markdown': REPORT,
-                             'lessons_markdown': doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9)])])}
+        self.model_output = said(lesson_hits=[hit(1)])
         self.review()
         self.assertEqual(self.last_commit_files(), (f'docs: learn from {self.REPO}#9',
                                                     sorted(['docs/retrospectives/pr-9.md', self.LESSONS])))
 
     def test_不写目录经验时不取改动文件_输入与提示词不带目录(self):
         self.publish(self.old)
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old}
+        self.model_output = said()
         self.review()
         self.assertEqual(self.model_calls, 1)
         self.assertEqual(self.files_calls, 0)
-        self.assertEqual(sorted(self.model_input), ['evidence', 'lessons_markdown', 'templates'])
+        self.assertEqual(sorted(self.model_input), ['evidence', 'lessons', 'templates'])
         self.assertNotIn('目录经验', self.model_instruction)
 
     def test_写目录经验时给出改动目录并推上带目录的新记录(self):
         self.directories = True
         self.publish(self.old, {'server/credits/charge.ts': 'x\n', 'server/usage/meter.ts': 'y\n'})
         self.pr_files = ['server/credits/charge.ts', 'server/removed/old.ts']
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old,
-                             'new_directory_lessons': [self.lesson('server/credits/')]}
+        self.model_output = said(new_directory_lessons=[self.lesson('server/credits/')])
         self.review()
         self.assertEqual(self.files_calls, 1)
         self.assertEqual(self.model_input['directories'], ['server/', 'server/credits/'])
-        self.assertEqual((self.model_input['lessons_markdown'], self.model_input['directory_lessons']), (self.old, []))
+        self.assertEqual(self.model_input['directory_lessons'], [])
         self.assertIn('`new_directory_lessons`', self.model_instruction)
         # The id comes from the program; lessons.md itself only gets the next-id.
         self.assertEqual(self.on_origin(self.LESSONS), self.old.replace('next-id: 2', 'next-id: 3'))
@@ -669,59 +773,39 @@ class ReviewFlowTest(unittest.TestCase):
                                         f'- Seen 1×: #9 {C9} [server/credits/]\n'), stored)
 
     def lesson(self, *dirs):
-        return {'rule': '锁账户再扣', 'applies': '异步回调', 'why': '', 'example': '', 'url': C9, 'directories': list(dirs)}
+        return new_lesson('锁账户再扣', applies='异步回调', directories=list(dirs))
 
     def test_目录不在合并后的树里整份不推(self):
         self.directories = True
         self.publish(self.old)
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old,
-                             'new_directory_lessons': [self.lesson('server/credits/')]}
+        self.model_output = said(new_directory_lessons=[self.lesson('server/credits/')])
         before = self.commits_on_origin()
         with self.assertRaisesRegex(ValueError, r'\[dir_valid\]'):
             self.review()
         self.assertEqual(self.commits_on_origin(), before)
 
-    def test_写目录经验时模型自己加目录段被拒_什么都不推(self):
-        self.directories = True
-        self.publish(self.old)
-        before = self.commits_on_origin()
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': self.old + '\n## 目录经验\n'}
-        with self.assertRaisesRegex(ValueError, r'\[dir_section\]'):
-            self.review()
-        self.assertEqual(self.commits_on_origin(), before)
-
-    def test_不写目录经验时目录段不给模型_写回后原样接上(self):
+    def test_不写目录经验时目录段不给模型_原样留着_不能命中(self):
         dirs = [entry(2, '锁账户再扣', [(3, f'{U}/pull/3#a', ('server/credits/',))], why='原文')]
         old = doc(watch=[entry(1, '判存活', [(1, None), (2, None)])], dirs=dirs)
         self.publish(old)
-        rest = rl.split_directory_section(old)[0]
-        third = doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9)])], next_id=3)
-        self.model_output = {'report_markdown': REPORT, 'lessons_markdown': third}
-        self.review()
-        self.assertEqual(self.files_calls, 0)
-        self.assertEqual(self.model_input['lessons_markdown'], rest)
-        self.assertNotIn('目录经验', self.model_input['lessons_markdown'])
-        self.assertNotIn('目录经验', self.model_instruction)
-        pushed = self.on_origin(self.LESSONS)
-        self.assertEqual(rl.split_directory_section(pushed)[1], rl.split_directory_section(old)[1])
-        self.assertEqual(rl.parse(pushed).by_id()[1].section, '硬规则')
-
-    def test_不写目录经验时模型自己加目录段被拒_什么都不推(self):
-        self.publish(self.old)
         before = self.commits_on_origin()
-        self.model_output = {'report_markdown': REPORT,
-                             'lessons_markdown': doc(watch=[entry(1, '判存活', [(1, None), (2, None)])],
-                                                     dirs=[entry(2, '锁账户再扣', [(9, C9, ('docs/',))])])}
-        with self.assertRaisesRegex(ValueError, r'\[dir_section\]'):
+        self.model_output = said(lesson_hits=[hit(2)])
+        with self.assertRaisesRegex(ValueError, r'\[hit_id\]'):
             self.review()
         self.assertEqual(self.commits_on_origin(), before)
+        self.model_output = said(lesson_hits=[hit(1)])
+        self.review()
+        self.assertEqual(self.files_calls, 0)
+        self.assertEqual([e['id'] for e in self.model_input['lessons']], [1])
+        self.assertNotIn('目录经验', self.model_instruction)
+        third = entry(1, '判存活', [(1, None), (2, None), (9, C9)])
+        self.assertEqual(self.on_origin(self.LESSONS), doc(hard=[third], dirs=dirs))
 
     def run_with_command(self, cmd, tracked=None):
         self.publish(self.old, tracked or {'server/credits/AGENTS.md': '# credits\n'})
         os.environ['POST_RETROSPECTIVE_PROJECT_CMD'] = cmd
         os.environ['GH_TOKEN'] = 'secret-token-for-test'
-        self.model_output = {'report_markdown': REPORT,
-                             'lessons_markdown': doc(hard=[entry(1, '判存活', [(1, None), (2, None), (9, C9)])])}
+        self.model_output = said(lesson_hits=[hit(1)])
         return self.commits_on_origin()
 
     def test_项目命令的改动与新文件和复盘同一个提交(self):
@@ -821,10 +905,6 @@ class DirectoryParseTest(Case):
         with self.assertRaisesRegex(rl.LessonsError, 'directories only belong'):
             rl.parse(doc(watch=[entry(1, '判存活', [(1, None, (CRED,))])]))
 
-    def test_没有目录段的文件计长范围是整份(self):
-        text = doc(hard=[entry(1, '判存活', [(1, None), (2, None), (3, None)])])
-        self.assertEqual(rl.outside_directory_text(text), text)
-
     def test_派工只带要照做的部分(self):
         # GitHub#208：硬规则 / 待确认留编号、规则、适用、为什么；观察中整段、举例、出现记录都不进
         hard = entry(1, 'HARD-判存活', [(1, None), (2, None), (3, None)], why='WHY-硬')
@@ -839,20 +919,10 @@ class DirectoryParseTest(Case):
         for gone in ('EXAMPLE-硬', '- Seen', '## 观察中', 'WATCH-观察', 'WHY-观察', '## 目录经验'):
             self.assertNotIn(gone, out)
         self.assertTrue(out.endswith('\n\n' + rl.PROMPT_NOTE + '\n'))
-        # 计长仍按整份（减目录经验）算：观察中和举例都算在内
-        self.assertIn('WATCH-观察', rl.outside_directory_text(text))
-        self.assertIn('EXAMPLE-硬', rl.outside_directory_text(text))
 
     def test_非计次格式的文件不裁字段(self):
         text = '# 通用经验\n\n### L1\n- Seen 3×: 普通文本\n- 这样做是对的：也是普通文本\n\n## 观察中\n- 留着\n'
         self.assertEqual(rl.prompt_text(text), text)
-
-    def test_裁剪后长度上限不放宽(self):
-        # 整份超限、裁剪后不超限：复盘仍须拒收（上限管的是模型读写的整份文件）
-        old = doc()
-        new = doc(watch=[entry(1, '判存活', [(1, None)], why='长' * rl.MAX_CHARS)])
-        self.assertLess(len(rl.prompt_text(new)), rl.MAX_CHARS)
-        self.rejects(old, new, 'length')
 
 
 class DirectoryValidateTest(DirTree, Case):
@@ -959,18 +1029,6 @@ class DirectoryValidateTest(DirTree, Case):
                   dirs=[entry(2, '锁账户再扣', [(3, None, (CRED,))])], next_id=4)
         self.rejects(self.old, new, 'section')
 
-    def test_目录段单独计字数_不挤占流程经验(self):
-        long_dir = entry(2, '锁账户再扣', [(3, None, (CRED,))], why='长' * (rl.MAX_CHARS - 1000))
-        old = doc(watch=[entry(1, '判存活', [(1, None)], why='短' * (rl.MAX_CHARS - 1000))], dirs=[long_dir])
-        self.assertGreater(len(old), rl.MAX_CHARS)
-        self.assertEqual(self.check(old, old), [])
-
-    def test_目录段不限字数_其余部分仍限(self):
-        huge = entry(2, '锁账户再扣', [(3, None, (CRED,))], why='长' * (rl.MAX_CHARS + 1))
-        self.assertEqual(self.check(self.old, doc(watch=[self.watch], dirs=[huge])), [])
-        long_watch = entry(1, '判存活', [(1, None)], why='长' * (rl.MAX_CHARS + 1))
-        self.rejects(self.old, doc(watch=[long_watch], dirs=[huge]), 'length')
-
     def test_不写目录经验时合法追加也被拒(self):
         new = self.new_with([(9, C9, (CRED,))])
         self.assertEqual(rl.validate(self.old, new, pr=9, evidence_urls=EVIDENCE, mode='auto',
@@ -999,16 +1057,13 @@ class DirectoryValidateTest(DirTree, Case):
                                      repo_root=self.root, directories=True)
                 self.assertTrue(any(e.startswith(f'[{name}]') for e in errors), errors)
 
-    def test_切段接回逐字节还原(self):
-        for text in (self.old, doc(watch=[self.watch]), self.old.rstrip('\n'), self.old + '\n\n'):
-            rest, reattach = rl.detach_directory_section(text)
-            self.assertEqual(reattach(rest), text)
-            self.assertNotIn('## 目录经验', rest)
-
-    def test_流程部分超长仍被拒(self):
-        new = doc(watch=[entry(1, '判存活', [(1, None)], why='长' * rl.MAX_CHARS)],
-                  dirs=[entry(2, '锁账户再扣', [(3, None, (CRED,))])])
-        self.rejects(self.old, new, 'length')
+    def test_切掉目录段_只少这一段和隔开它的一个空行(self):
+        plain = doc(watch=[self.watch], next_id=3)
+        for text, rest in ((self.old, plain), (plain, plain), (self.old.rstrip('\n'), plain),
+                           (self.old.replace('\n\n## 目录', '\n\n\n## 目录') + '\n\n', plain + '\n'),
+                           (self.old.replace('\n\n## 目录', '\n## 目录'), plain)):
+            for end in ('\n', '\r\n', '\r'):
+                self.assertEqual(rl.split_directory_section(text.replace('\n', end))[0], rest.replace('\n', end))
 
 
 class DirectoryInputTest(DirTree, unittest.TestCase):
@@ -1034,7 +1089,7 @@ class DirectoryInstructionTest(unittest.TestCase):
     def test_开启时写明格式_目录来源与不升级(self):
         text = runner.render_instruction(self.template, 'auto', True)
         self.assertNotIn('${', text)
-        for needle in ('目录经验', '`server/credits/`', '`directories`', '不写进 lessons_markdown',
+        for needle in ('目录经验', '`server/credits/`', '`directories`', '不写进 `new_lessons`',
                        '`directory_lessons`', '`directory_hits`', '`new_directory_lessons`'):
             self.assertIn(needle, text)
 
@@ -1063,7 +1118,7 @@ class RuleLimitParseTest(Case):
         text = held(doc(watch=[long_entry(1, 301, [(1, None), (2, None), (3, None)])]), 1)
         self.assertEqual(rl.parse(text).held, (1,))
         self.assertNotIn('held-over-limit', rl.prompt_text(text))
-        self.assertEqual(rl.prompt_text(text), rl.prompt_text(rl.strip_held(text)))
+        self.assertEqual(rl.prompt_text(text), rl.prompt_text(text.replace('<!-- held-over-limit: L1 -->\n', '')))
 
     def test_没有标记行就是空(self):
         self.assertEqual(rl.parse(doc()).held, ())
@@ -1072,7 +1127,8 @@ class RuleLimitParseTest(Case):
         text = doc(watch=[entry(1, 'x', [(4, None)])]).replace(
             '<!-- next-id: 2 -->', '<!-- next-id: 2 -->\n<!-- held-over-limit: -->')
         self.assertEqual(rl.parse(text).held, ())
-        self.assertEqual(rl.place(text, rl.strip_held(text), mode='auto', max_chars=300)[0], rl.strip_held(text))
+        self.assertEqual(rl.place(text, text, mode='auto', max_chars=300)[0],
+                         text.replace('<!-- held-over-limit: -->\n', ''))
 
     def test_标记行写坏_重复_放进段里_重复编号都解析失败并写明哪一行(self):
         base = doc(watch=[entry(1, 'x', [(4, None)])])
@@ -1101,7 +1157,6 @@ class RuleLimitParseTest(Case):
         text = doc(watch=[entry(1, 'x', [(4, None)])], pre=pre)
         self.assertEqual(rl.parse(text).held, ())
         self.assertIn('Maintenance note', rl.prompt_text(text))
-        self.assertFalse(rl.has_held_line(text))
 
     def test_过长的数字一律是格式错误_不是程序异常(self):
         base = doc(watch=[entry(1, 'x', [(4, None)])])
@@ -1159,7 +1214,7 @@ class RuleLimitTest(Case):
         for chars, limit in ((300, 300), (301, 301), (301, 0)):
             with self.subTest(chars=chars, limit=limit):
                 old = held(doc(watch=[long_entry(1, chars, three())]), 1)
-                text, summary = self.place(old, rl.strip_held(old), max_chars=limit)
+                text, summary = self.place(old, old, max_chars=limit)
                 got = rl.parse(text)
                 self.assertEqual((got.by_id()[1].section, got.held), ('硬规则', ()))
                 self.assertEqual(self.check(old, text, max_chars=limit), [])
@@ -1176,7 +1231,7 @@ class RuleLimitTest(Case):
         old = held(doc(hard=[entry(5, '硬', [(1, None), (2, None), (3, None)])],
                        watch=[long_entry(1, 301, three()), long_entry(2, 300, three(), rule='短'),
                               long_entry(3, 300, [(4, None)], rule='一')], next_id=8), 1, 2, 3, 5, 7)
-        text, summary = self.place(old, rl.strip_held(old))
+        text, summary = self.place(old, old)
         got = rl.parse(text)
         self.assertEqual({i: e.section for i, e in got.by_id().items()},
                          {1: '观察中', 2: '硬规则', 3: '观察中', 5: '硬规则'})
@@ -1206,8 +1261,8 @@ class RuleLimitTest(Case):
 
     def test_编号带前导零的条目照解析认出的位置搬段(self):
         old = held(doc(watch=[long_entry(1, 300, three())]), 1)
-        new = rl.strip_held(old).replace('### L1\n', '### L01\n')
-        text, summary = self.place(old, new)
+        old = old.replace('### L1\n', '### L01\n')
+        text, summary = self.place(old, old)
         self.assertEqual(rl.parse(text).by_id()[1].section, '硬规则')
         self.assertIn('### L01', text)
         self.assertEqual(self.check(old, text), [])
@@ -1215,7 +1270,7 @@ class RuleLimitTest(Case):
     def test_序言里举例的条目标题和段标题不会被当成真的_序言原样保留(self):
         pre = PRE + '\n举例：\n\n```\n## 硬规则\n### L1\n- 规则：示例\n```\n'
         old = held(doc(watch=[long_entry(1, 300, three())], pre=pre), 1)
-        text, summary = self.place(old, rl.strip_held(old))
+        text, summary = self.place(old, old)
         got = rl.parse(text)
         self.assertEqual((got.by_id()[1].section, got.held, got.preamble), ('硬规则', (), rl.parse(old).preamble))
         self.assertEqual(self.check(old, text), [])
@@ -1226,26 +1281,17 @@ class RuleLimitTest(Case):
 
 
 class RuleLimitRunnerTest(Case):
-    def accept(self, old, lessons, **kw):
-        evidence = {'pr': {'html_url': SOURCE}, 'issues': [], 'reviews': [], 'inline_comments': [],
-                    'conversation': [{'html_url': C9}]}
-        return runner.accept(old, {'report_markdown': REPORT, 'lessons_markdown': lessons},
-                             number=9, source=SOURCE, evidence=evidence, mode='auto', **kw)
-
-    def test_模型输出自带标记行整份作废(self):
-        old = doc(watch=[long_entry(1, 301, [(1, None), (2, None)])])
-        with self.assertRaisesRegex(ValueError, r'\[held\]'):
-            self.accept(old, held(doc(watch=[long_entry(1, 301, three())]), 1), max_chars=300)
-
     def test_挡下时报告末尾追加程序附注_并交出摘要(self):
         old = doc(watch=[long_entry(1, 301, [(1, None), (2, None)])])
+        evidence = {'pr': {'html_url': SOURCE}, 'issues': [], 'reviews': [], 'inline_comments': [],
+                    'conversation': [{'html_url': C9}]}
         summary = {}
-        report, lessons = self.accept(old, doc(hard=[long_entry(1, 301, three())]), max_chars=300,
-                                      summary=summary)
+        report, lessons, _ = runner.accept(old, said(lesson_hits=[hit(1)]), number=9, source=SOURCE,
+                                           evidence=evidence, mode='auto', max_chars=300, summary=summary)
         self.assertTrue(report.startswith(REPORT.rstrip('\n')))
         self.assertIn('## 程序附注：升档字数上限', report)
         self.assertEqual(rl.parse(lessons).held, (1,))
-        self.assertEqual(summary['held'], [(1, 301)])
+        self.assertEqual((summary['held'], summary['counted']), ([(1, 301)], [(1, 3, C9, None, False)]))
 
     def test_标记行写坏时基线未就绪_不调模型不计次(self):
         bad = doc(watch=[entry(1, 'x', [(4, None)])]).replace(
@@ -1304,85 +1350,24 @@ class BackslashBase(Case):
                 'conversation': [{'html_url': C9, 'body': None}]
                 + [{'html_url': C9, 'body': b} for b in bodies[1:]]}
 
-    def accept(self, old, lessons, *bodies, summary=None, **kw):
-        return runner.accept(old, {'report_markdown': REPORT, 'lessons_markdown': lessons},
-                             number=9, source=SOURCE, evidence=self.evidence(*bodies), mode='auto',
-                             summary=summary, **kw)
+    def errors(self, old, new, *bodies):
+        return rl.validate(old, new, pr=9, evidence_urls=EVIDENCE, mode='auto',
+                           evidence_texts=rl.evidence_texts(self.evidence(*bodies)))
 
-    def rejected(self, old, lessons, *bodies):
-        with self.assertRaisesRegex(ValueError, r'\[backslash\]'):
-            self.accept(old, lessons, *bodies)
-
-
-class BackslashUnfoldTest(BackslashBase):
-    def test_整句照抄翻倍_2_4_32个都换回原文1个_报告记换回行数(self):
-        old = doc(watch=[bs_entry(1, why='按键解析出错', example=f'用 `{bs(1)}^L` 匹配换页')])
-        for k in (2, 4, 32):
-            new = old.replace(f'`{bs(1)}^L`', f'`{bs(k)}^L`')
-            self.assertNotEqual(new, old)
-            summary = {}
-            report, lessons = self.accept(old, new, summary=summary)
-            self.assertEqual(lessons, old, k)
-            self.assertIn('## 程序附注：换回被重复转义的行', report)
-            self.assertIn('- L1：1 行', report)
-            self.assertIn('共换回 1 行。', report)
-            self.assertEqual(summary['unfolded'], [(1, 1)])
-            self.assertIn('put back doubled backslashes L1(1) = 1 lines', rl.summary_log(summary))
-
-    def test_两个反斜杠的路径翻成4个_折一次就换回(self):
-        old = doc(watch=[bs_entry(1, example=f'路径 C:{bs(2)}tmp 原样')])
-        new = old.replace(f'C:{bs(2)}tmp', f'C:{bs(4)}tmp')
-        self.assertEqual(self.accept(old, new)[1], old)
-
-    def test_同一行里一段2个一段1个_都翻倍后整行换回(self):
-        old = doc(watch=[bs_entry(1, example=f'C:{bs(2)}tmp 与 {bs(1)}^L')])
-        new = old.replace(f'C:{bs(2)}tmp 与 {bs(1)}^L', f'C:{bs(4)}tmp 与 {bs(2)}^L')
-        self.assertEqual(self.accept(old, new)[1], old)
-
-    def test_目录经验段的条目同样换回(self):
-        import tempfile
-        import shutil
-        root = Path(tempfile.mkdtemp(prefix='retro-bs-'))
-        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        item = bs_entry(1, example=f'`{bs(1)}d+`', seen=((1, None),))
-        old = doc(dirs=[item])
-        new = old.replace(f'`{bs(1)}d+`', f'`{bs(8)}d+`')
-        self.assertEqual(self.accept(old, new, repo_root=root, directories=False)[1], old)
-
-    def test_不跨条目借行_别处另有4个反斜杠也不换回(self):
-        # L2 的那一行折叠后正好等于 L1 翻倍后的样子；按编号配对，L1 不会借 L2 的行。
-        old = doc(watch=[bs_entry(1, example=f'写 {bs(1)}^L'),
-                         bs_entry(2, example=f'写 {bs(4)}^L', rule='列去向')])
-        new = old.replace(f'### L1\n- 规则：判存活\n- 适用：异步回调\n- 这样做是对的：写 {bs(1)}^L',
-                          f'### L1\n- 规则：判存活\n- 适用：异步回调\n- 这样做是对的：改写 {bs(2)}^L')
-        self.assertNotEqual(new, old)
-        self.rejected(old, new)
-        self.assertEqual(rl.unfold(old, new), (new, []))
-
-    def test_原样保留只改周围文字_不换回不拒收(self):
-        old = doc(watch=[bs_entry(1, why='旧原因', example=f'路径 C:{bs(2)}tmp 原样')])
-        new = old.replace('旧原因', '改写后的原因').replace('路径 C:', '换个说法：C:')
-        summary = {}
-        report, lessons = self.accept(old, new, summary=summary)
-        self.assertEqual((report, lessons), (REPORT, new))
-        self.assertEqual(summary['unfolded'], [])
-        self.assertEqual(rl.summary_log(summary), '')
-
-    def test_没有反斜杠的正常输出_报告与经验逐字节不变(self):
-        old = doc(watch=[bs_entry(1, why='旧原因', example='普通举例', seen=((1, None), (2, None)))])
-        new = doc(hard=[bs_entry(1, why='新原因', example='普通举例', seen=((1, None), (2, None), (9, C9)))])
-        summary = {}
-        self.assertEqual(self.accept(old, new, summary=summary), (REPORT, new))
-        self.assertEqual(rl.summary_markdown(summary), '')
-        self.assertEqual(rl.unfold(old, new), (new, []))
-
-    def test_解析不了的输出原样交给校验(self):
-        old = doc(watch=[bs_entry(1, example=f'{bs(1)}^L')])
-        self.assertEqual(rl.unfold(old, 'broken'), ('broken', []))
+    def rejected(self, old, new, *bodies):
+        self.assertRegex('\n'.join(self.errors(old, new, *bodies)), r'(?m)^\[backslash\]')
 
 
 class BackslashCheckTest(BackslashBase):
-    def test_改字并翻倍被拒_文件不写入(self):
+    def test_原样保留只改周围文字_通过(self):
+        old = doc(watch=[bs_entry(1, why='旧原因', example=f'路径 C:{bs(2)}tmp 原样')])
+        self.assertEqual(self.errors(old, old.replace('旧原因', '改写后的').replace('路径 C:', '换个说法：C:')), [])
+
+    def test_只把反斜杠翻倍也被拒(self):
+        old = doc(watch=[bs_entry(1, example=f'用 `{bs(1)}^L` 匹配换页')])
+        self.rejected(old, old.replace(f'`{bs(1)}^L`', f'`{bs(2)}^L`'))
+
+    def test_改字并翻倍被拒(self):
         old = doc(watch=[bs_entry(1, example=f'用 `{bs(1)}^L` 匹配换页')])
         new = old.replace(f'用 `{bs(1)}^L` 匹配换页', f'改用 `{bs(2)}^L` 匹配')
         self.rejected(old, new)
@@ -1421,8 +1406,7 @@ class BackslashCheckTest(BackslashBase):
         old = doc(watch=[bs_entry(1)])
         new = doc(watch=[bs_entry(1), bs_entry(2, rule='新规则', example=f'用 `{bs(1)}x` 转义',
                                                seen=((9, C9),))])
-        report, lessons = self.accept(old, new, f'正文里写了 `{bs(1)}x`')
-        self.assertEqual(lessons, new)
+        self.assertEqual(self.errors(old, new, f'正文里写了 `{bs(1)}x`'), [])
 
     def test_讨论只有1个_新经验写成2个被拒(self):
         old = doc(watch=[bs_entry(1)])
@@ -1435,7 +1419,7 @@ class BackslashCheckTest(BackslashBase):
         new = doc(watch=[bs_entry(1), bs_entry(2, rule='新规则', why=f'{bs(1)}x 一次',
                                                example=f'{bs(1)}x 两次', seen=((9, C9),))])
         self.rejected(old, new, f'只贴过一次 {bs(1)}x')
-        self.accept(old, new, f'第一次 {bs(1)}x', f'第二次 {bs(1)}x')
+        self.assertEqual(self.errors(old, new, f'第一次 {bs(1)}x', f'第二次 {bs(1)}x'), [])
 
     def test_截取讨论里一段路径的半段不算出现过(self):
         old = doc(watch=[bs_entry(1)])
@@ -1463,7 +1447,7 @@ class BackslashCheckTest(BackslashBase):
         self.assertEqual(rl.entry_spellings(parsed), want)
         old = doc(watch=[bs_entry(1)])
         new = doc(watch=[bs_entry(1), bs_entry(2, rule='新规则', example=text, seen=((9, C9),))])
-        self.assertEqual(self.accept(old, new, text)[1], new)
+        self.assertEqual(self.errors(old, new, text), [])
 
     def test_validate不给讨论原文时新经验不许带反斜杠(self):
         old = doc(watch=[bs_entry(1)])

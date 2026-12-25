@@ -132,46 +132,41 @@ def changed_directories(paths, checkout):
     return sorted(found)
 
 
-def accept(old_lessons, result, *, number, source, evidence, mode, repo_root=None,
-           directories=None, reattach=None, max_chars=lessons_format.RULE_MAX_CHARS_DEFAULT,
-           summary=None):
-    """Judge the model's output; return (report, lessons) or raise ValueError naming what failed.
+def accept(lessons, result, *, number, source, evidence, mode, full=None, repo_root=None,
+           max_chars=lessons_format.RULE_MAX_CHARS_DEFAULT, summary=None):
+    """Merge the model's output into `lessons` (lessons.md as it is) and check the result; return
+    (report, lessons.md, every lesson as one text) or raise ValueError naming what failed.
 
-    `reattach` adds the 目录经验 section, which the model is never shown, to its three sections.
-    Promotions are placed by the program (`lessons_format.place`, GitHub#600) before the
-    check; what the length limit held back or promoted late, and the lines `unfold` put
-    back, are appended to the report and, when `summary` is a dict, copied into it for the log."""
-    report, lessons = result['report_markdown'], result['lessons_markdown']
-    if lessons_format._on('held') and lessons_format.has_held_line(lessons):
-        raise ValueError('lessons rejected: [held] the held-over-limit line is written by the program only')
-    if reattach is not None:
-        try:
-            lessons = reattach(lessons)
-        except lessons_format.LessonsError as error:
-            raise ValueError(f'lessons rejected: {error}')
+    `full`: every lesson, directory ones included, when this run may write those; without it a
+    目录经验 section in `lessons` must stay as it is, and the third value is None. Promotions are
+    placed by the program (`lessons_format.place`, GitHub#600) before the check. What was counted
+    and what the length limit held back is appended to the report and, when `summary` is a dict,
+    copied into it for the log."""
+    report = result['report_markdown']
     if len(report.strip()) < 100 or source not in report:
         raise ValueError('report missing content/source')
-    # A line that only came back with its backslashes doubled is put back (GitHub#750);
-    # any other change to a backslash spelling is rejected by validate's [backslash].
-    restored = []
-    if lessons_format._on('unfold'):
-        lessons, restored = lessons_format.unfold(old_lessons, lessons)
-    lessons, placed = lessons_format.place(old_lessons, lessons, mode=mode, max_chars=max_chars)
-    placed['unfolded'] = restored
-    # The model only writes prose; ids, locked fields, counts and evidence are checked here.
-    errors = lessons_format.validate(old_lessons, lessons, pr=number, mode=mode,
-                                     evidence_urls=lessons_format.evidence_urls(evidence),
-                                     repo_root=repo_root, directories=directories,
-                                     max_chars=max_chars,
+    urls = lessons_format.evidence_urls(evidence)
+    try:
+        new, blocks, counted = lessons_format.merge_output(lessons, result, pr=number, evidence_urls=urls,
+                                                           repo_root=repo_root, full=full)
+    except lessons_format.LessonsError as error:
+        raise ValueError(f'lessons rejected: {error}')
+    new, placed = lessons_format.place(lessons, new, mode=mode, max_chars=max_chars)
+    new_full = None if full is None else lessons_format.with_blocks(new, blocks)
+    # The merge above is ours, but what it wrote is checked like anyone else's.
+    errors = lessons_format.validate(lessons if full is None else full, new if full is None else new_full,
+                                     pr=number, mode=mode, evidence_urls=urls, repo_root=repo_root,
+                                     directories=full is not None, max_chars=max_chars,
                                      evidence_texts=lessons_format.evidence_texts(evidence))
     if errors:
         raise ValueError('lessons rejected: ' + '; '.join(errors[:12]))
-    note = lessons_format.summary_markdown(placed)
-    if note:
-        report = report.rstrip('\n') + '\n\n' + note
+    for note in (lessons_format.counted_markdown(counted, placed['promoted'], placed['target']),
+                 lessons_format.summary_markdown(placed)):
+        if note:
+            report = report.rstrip('\n') + '\n\n' + note
     if summary is not None:
-        summary.update(placed)
-    return report, lessons
+        summary.update(placed, counted=counted)
+    return report, new, new_full
 
 
 def rule_max_chars():
@@ -276,18 +271,17 @@ def promotion_mode():
 # Only while the run may write directory lessons. Otherwise the placeholder renders to nothing,
 # so the instruction stays byte for byte what it was.
 DIRECTORY_RULES = '''
-  - 本项目另有「目录经验」，记「只在某块代码里会踩的坑」；上面三段记「改哪都会踩」的流程经验。先判断本 PR 暴露的问题属于哪一种：只有换到别的目录就不会发生的，才算目录经验。目录经验不写进 lessons_markdown，由程序存进各目录的文件、计次、排名并显示；已有的全部列在输入 `directory_lessons`（编号、规则、适用）里。
+  - 本项目另有「目录经验」，记「只在某块代码里会踩的坑」；上面三段记「改哪都会踩」的流程经验。先判断本 PR 暴露的问题属于哪一种：只有换到别的目录就不会发生的，才算目录经验。目录经验不写进 `new_lessons`，由程序存进各目录的文件、计次、排名并显示；已有的全部列在输入 `directory_lessons`（编号、规则、适用）里。
   - 新开之前先逐条对照 `directory_lessons`：本 PR 的问题就是其中某一条说的那件事时，不要新开，只在输出 `directory_hits` 里报 `id`（那条的编号）、`url`（证据链接，要求同上）、`directories`（这次发生在哪些目录）。一个 PR 对同一条只报一次。一条都没踩到就输出空列表。
-  - 确实是新的坑，写进输出 `new_directory_lessons`：`rule`（规则，必填）、`applies`（适用）、`why`（为什么）、`example`（这样做是对的）、`url`、`directories`；可选的几栏没有就写空字符串。每栏只写一行，不许有换行，也不许有 HTML 注释的开头或结尾标记。编号由程序分配，不占用 lessons_markdown 的 next-id。没有就输出空列表。不要把前三段已有的规则原样抄成目录经验。
+  - 确实是新的坑，写进输出 `new_directory_lessons`：`rule`（规则，必填）、`applies`（适用）、`why`（为什么）、`example`（这样做是对的）、`url`、`directories`；可选的几栏没有就写空字符串。每栏只写一行，不许有换行，也不许有 HTML 注释的开头或结尾标记。没有就输出空列表。不要把 `lessons` 里已有的规则原样抄成目录经验。
   - `directories` 是相对仓库根、以 `/` 结尾的目录，例如 `server/credits/`，只从输入 `directories`（本 PR 改动所在、合并后仍存在的目录）里选，写最贴近问题的那一层；写不出目录就不记。
-  - 报告「本次计次与转正」一节同样写明踩到了哪几条目录经验、新开了哪些（新开的还没有编号，写规则）。'''
+  - 报告「本次计次」一节同样写明踩到了哪几条目录经验、新开了哪些。'''
 
 
 # Only with a length limit (GitHub#600); with 0 the placeholder renders to nothing.
-RULE_LIMIT = (' 升档有字数上限：要挪段的条目「规则」「适用」「为什么」三栏合计（不算「- 规则：」这类前缀，'
-              '一个汉字算 1）不超过 ${RULE_MAX_CHARS} 字符；超了程序会把它留在 `## 观察中`、在报告末尾点名，'
-              '等人压缩或调高上限后再补升。可以把「为什么」改写短让它达标（「规则」「适用」照旧一字不能改）。'
-              '挪段最后由程序按这条规则摆放；报告里说某条转正之前先数一下字数。')
+RULE_LIMIT = (' 转正有字数上限：「规则」「适用」「为什么」三栏合计（一个汉字算 1）不超过 ${RULE_MAX_CHARS} 字符；'
+              '超了程序会把它留在 `观察中`、在报告末尾点名，等人压缩或调高上限后再补升。'
+              '本次会满 3 次的条目超了上限，可以用 `lesson_rewrites` 把它的「为什么」改写短让它达标。')
 
 
 def render_instruction(template, mode, directories=False, max_chars=0, report_folder=REPORT_DIR_DEFAULT):
@@ -336,7 +330,7 @@ def run_project_command(cmd, checkout, *, number, report_path, lessons_path, pro
 
 
 def baseline(text):
-    """The lessons the model will rewrite. A missing file starts empty; an old-format
+    """The lessons this run adds to. A missing file starts empty; an old-format
     one raises NotReady so the job waits (uncounted) until the project migrates it."""
     if text is None:
         return lessons_format.empty_lessons(DEFAULT_PREAMBLE)
@@ -348,6 +342,14 @@ def baseline(text):
             raise NotReady(f'lessons file has a broken held-over-limit line: {error}')
         raise NotReady(f'lessons file is not in the counted-lessons format yet ({error})')
     return text
+
+
+def read_exact(checkout, path):
+    """A file as it is, line ends included. Not readable, or not UTF-8: wait, never guess."""
+    try:
+        return (checkout / path).read_bytes().decode()
+    except (OSError, UnicodeDecodeError) as error:
+        raise NotReady(f'cannot read {path}: {error}')
 
 
 INSTRUCTION_NAMES = ('AGENTS.md', 'CLAUDE.md')   # which one of a directory gets the section: the first it has
@@ -378,7 +380,7 @@ class DirectoryBook:
             if not self._regular(path):
                 raise NotReady(f'{path} is a symbolic link or not a file; directory lessons must be '
                                'plain files in the repository')
-        self.files = {p: self._read(p).replace('\r\n', '\n') for p in self._stored() if p == self.history or p.endswith('/lessons.md')}
+        self.files = {p: lessons_format.plain(self._read(p)) for p in self._stored() if p == self.history or p.endswith('/lessons.md')}
         try:
             self.rest, self.full = lessons_format.read_directory_lessons(lessons_text, self.files)
         except lessons_format.LessonsError as error:
@@ -424,10 +426,7 @@ class DirectoryBook:
         return self.modes.get(path) in ('100644', '100755') and path != self.store
 
     def _read(self, path):
-        try:
-            return (self.checkout / path).read_bytes().decode()   # bytes: line ends are kept as they are
-        except (OSError, UnicodeDecodeError) as error:
-            raise NotReady(f'cannot read {path}: {error}')
+        return read_exact(self.checkout, path)
 
     def _walk(self, path, home):
         """Where `path` leads once this commit is checked out at `home`: a path in the repository
@@ -571,8 +570,9 @@ class DirectoryBook:
         return nodes
 
     def plan(self, full):
-        """(lessons.md, {path: text, or None = delete}, paths showing a section) for a full text."""
-        rest, stored = lessons_format.store_texts(full)
+        """({path: text, or None = delete}, paths showing a section) for a full text; lessons.md
+        is not among them: the runner writes its own bytes, not a copy taken out of `full`."""
+        stored = lessons_format.store_texts(full)
         folder = self.store.rpartition('/')[0]
         want = dict.fromkeys(self.files) | {f'{folder}/{name}': text for name, text in stored.items()}
         entries = [e for e in lessons_format.parse(full).entries if e.section == lessons_format.DIRS]
@@ -591,7 +591,7 @@ class DirectoryBook:
         now = self.files | self.texts
         changes = {p: text for p, text in want.items() if now.get(p) != text}
         self._writable([p for p, text in changes.items() if text is not None])
-        return rest, changes, showing
+        return changes, showing
 
     def write(self, changes):
         for path, text in changes.items():
@@ -698,49 +698,41 @@ def review(repo, job, queue, root, *, directories):
             # Before the paid model call, like the lessons check below.
             target = checked_report_target(checkout, report_file)
             # Before the paid model call: an old-format file can't be judged.
-            old_lessons = baseline(lessons_file.read_text() if lessons_file.exists() else None)
+            lessons = baseline(read_exact(checkout, lessons_path) if lessons_file.exists() else None)
             templates = {p.name: p.read_text() for p in (root / 'prompts').glob('*.template.md')
                          if p.name != 'retrospective.template.md'}
             mode = promotion_mode()
             max_chars = rule_max_chars()
+            full = None
             if directories:
                 # Before the paid model call too: the store and the instructions files.
-                book = DirectoryBook(checkout, lessons_path, old_lessons, job.get('needed_paths', ()))
-                shown, old_lessons = book.rest, book.full
-
-                def reattach(new):
-                    full, counted[:] = lessons_format.add_directory_output(
-                        old_lessons, new, output['directory_hits'], output['new_directory_lessons'], pr=number,
-                        evidence_urls=lessons_format.evidence_urls(evidence), repo_root=checkout)
-                    return full
-            else:
-                # Not shown at all, put back unchanged, and checked byte for byte.
-                shown, reattach = lessons_format.detach_directory_section(old_lessons)
+                book = DirectoryBook(checkout, lessons_path, lessons, job.get('needed_paths', ()))
+                lessons, full = book.rest, book.full
             instruction = render_instruction((root / 'prompts/retrospective.template.md').read_text(),
                                              mode, directories, max_chars, report_folder)
-            # The held-over-limit line is the program's own (GitHub#600): never shown.
-            shown = lessons_format.strip_held(shown)
-            payload = {'evidence': evidence, 'templates': templates, 'lessons_markdown': shown}
+            entries = lessons_format.parse(full or lessons).entries
+            # All of them, never a selection: one left out could not be counted again. With its text,
+            # which may be rewritten, but without its links, which only the program uses.
+            payload = {'evidence': evidence, 'templates': templates, 'lessons': [
+                {'id': e.id, 'section': e.section, 'rule': e.rule, 'applies': e.applies, 'why': e.why,
+                 'example': e.example, 'count': len(e.seen)} for e in entries if e.section != lessons_format.DIRS]}
+            text, whole, places = {'type': 'string'}, {'type': 'integer'}, {'type': 'array', 'items': {'type': 'string'}}
+
+            def items(**fields):
+                return {'type': 'array', 'items': {'type': 'object', 'properties': fields,
+                                                   'required': list(fields), 'additionalProperties': False}}
+            entry = dict(rule=text, applies=text, why=text, example=text, url=text)
+            fields = {'report_markdown': text, 'lesson_hits': items(id=whole, url=text), 'new_lessons': items(**entry),
+                      'lesson_rewrites': items(id=whole, text=text, field={
+                          'type': 'string', 'enum': list(lessons_format.REWRITABLE)})}
             if directories:
                 payload['directories'] = changed_directories(changed_files(repo, number), checkout)
-                # All of them, never a selection: one left out could not be counted again.
                 payload['directory_lessons'] = [{'id': e.id, 'rule': e.rule, 'applies': e.applies}
-                                                for e in lessons_format.parse(old_lessons).entries
-                                                if e.section == lessons_format.DIRS]
+                                                for e in entries if e.section == lessons_format.DIRS]
+                fields['directory_hits'] = items(id=whole, url=text, directories=places)
+                fields['new_directory_lessons'] = items(**entry, directories=places)
             payload = json.dumps(payload, ensure_ascii=False)
-            schema = {'type': 'object', 'properties': {
-                'report_markdown': {'type': 'string'}, 'lessons_markdown': {'type': 'string'}},
-                'required': ['report_markdown', 'lessons_markdown'], 'additionalProperties': False}
-            if directories:
-                def items(**fields):
-                    fields.update(url={'type': 'string'}, directories={'type': 'array', 'items': {'type': 'string'}})
-                    return {'type': 'array', 'items': {'type': 'object', 'properties': fields,
-                                                       'required': list(fields), 'additionalProperties': False}}
-                text = {'type': 'string'}
-                schema['properties'].update(
-                    directory_hits=items(id={'type': 'integer'}),
-                    new_directory_lessons=items(rule=text, applies=text, why=text, example=text))
-                schema['required'] += ['directory_hits', 'new_directory_lessons']
+            schema = {'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}
             answer = command(['claude', '-p', '--safe-mode', '--tools', '',
                               '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                               '--model', os.environ['RETROSPECTIVE_MODEL'], '--output-format', 'json',
@@ -749,37 +741,32 @@ def review(repo, job, queue, root, *, directories):
             response = json.loads(answer)
             if response.get('is_error'):
                 raise ValueError('retrospective model returned an error')
-            output, placed, counted = response['structured_output'], {}, []
-            report, lessons = accept(old_lessons, output, number=number,
-                                     source=f'https://github.com/{repo}/pull/{number}',
-                                     evidence=evidence, mode=mode, repo_root=checkout,
-                                     directories=directories, reattach=reattach,
-                                     max_chars=max_chars, summary=placed)
-            changes, showing = {}, set()
+            placed = {}
+            report, lessons, full = accept(lessons, response['structured_output'], number=number,
+                                           source=f'https://github.com/{repo}/pull/{number}',
+                                           evidence=evidence, mode=mode, full=full, repo_root=checkout,
+                                           max_chars=max_chars, summary=placed)
+            changes, showing, wrote = {}, set(), ''
             if directories:
                 try:
-                    lessons, changes, showing = book.plan(lessons)
+                    changes, showing = book.plan(full)
                 except lessons_format.LessonsError as error:
                     raise ValueError(f'lessons rejected: {error}')
                 except NotReady:
                     # Paid for once: from now on these are looked at before the model call.
                     job['needed_paths'] = sorted({*job.get('needed_paths', ()), *book.blocked})
                     raise
-                note = lessons_format.counted_markdown(counted)
-                if note:
-                    report = report.rstrip('\n') + '\n\n' + note
-                print(f'{utcnow()} [{repo}] retrospective PR #{number} directory lessons: counted '
-                      + (' '.join(f'L{c[0]}' for c in counted) or 'none')
-                      + f'; {len(showing)} directories show theirs; files changed: '
-                      + (' '.join(('-' if text is None else '') + p for p, text in sorted(changes.items())) or 'none'),
-                      flush=True)
+                wrote = (f'; {len(showing)} directories show theirs; files changed: '
+                         + (' '.join(('-' if t is None else '') + p for p, t in sorted(changes.items())) or 'none'))
+            print(f'{utcnow()} [{repo}] retrospective PR #{number} lessons: counted '
+                  + (' '.join(f'L{c[0]}' for c in placed['counted']) or 'none') + wrote, flush=True)
             if lessons_format.summary_log(placed):
                 print(f'{utcnow()} [{repo}] retrospective PR #{number} '
                       f'{lessons_format.summary_log(placed)}', flush=True)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(report.rstrip() + '\n')
             lessons_file.parent.mkdir(parents=True, exist_ok=True)
-            lessons_file.write_text(lessons.rstrip() + '\n')
+            lessons_file.write_bytes(lessons.encode())   # bytes: what no one touched stays as it was
             if directories:
                 book.write(changes)
             project_cmd = os.environ.get('POST_RETROSPECTIVE_PROJECT_CMD', '').strip()
