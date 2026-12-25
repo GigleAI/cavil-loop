@@ -293,7 +293,7 @@ CODING_AGENT_CONFIG="$PWD/cavil-loop.config" FORCE=1 bash "$HOME/.agents/skills/
 
 - **在哪跑**：复盘用的临时 checkout 的根目录，以 daemon 的系统账号，最长 10 分钟。
 - **环境变量**：`RETROSPECTIVE_PR`（PR 编号）、`RETROSPECTIVE_LESSONS_FILE`（经验文件）、`RETROSPECTIVE_REPORT_FILE`（这次的复盘报告）。GitHub 令牌不传给它（本机已保存的登录仍然可用），所以只写信得过的命令。
-- **算失败**：非零退出、超时、改了复盘报告或经验文件、自己提交——这次复盘失败，什么都不推送。
+- **算失败**：非零退出、超时、改了复盘报告、经验文件或显示[目录经验](operations.zh.md#目录经验与只复盘哪些-pr)的 `AGENTS.md` / `CLAUDE.md`、自己提交——这次复盘失败，什么都不推送。
 - **和清理的关系**：复盘队列独立于清理，清理失败不挡复盘。
 - 例：`POST_RETROSPECTIVE_PROJECT_CMD="node scripts/rank-lessons.mjs --write"`
 

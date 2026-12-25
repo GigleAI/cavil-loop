@@ -293,7 +293,7 @@ After every merged PR the daemon queues a retrospective in the background (`POST
 
 - **Where**: at the root of the retrospective's temporary checkout, as the daemon's user, for at most 10 minutes.
 - **Environment**: `RETROSPECTIVE_PR` (PR number), `RETROSPECTIVE_LESSONS_FILE` (the lessons file), `RETROSPECTIVE_REPORT_FILE` (this retrospective's report). The GitHub tokens are not passed on (logins stored on the machine still work), so only put trusted commands here.
-- **Failure**: a non-zero exit, a timeout, changing the report or the lessons file, or committing on its own — this retrospective fails and nothing is pushed.
+- **Failure**: a non-zero exit, a timeout, changing the report, a lessons file or an `AGENTS.md` / `CLAUDE.md` that shows [directory lessons](operations.md#directory-lessons-and-which-prs-get-retrospected), or committing on its own — this retrospective fails and nothing is pushed.
 - **Relation to cleanup**: the retrospective queue is independent of cleanup; a failed cleanup does not hold it up.
 - Example: `POST_RETROSPECTIVE_PROJECT_CMD="node scripts/rank-lessons.mjs --write"`
 

@@ -27,8 +27,12 @@ DEFAULT_PREAMBLE = '# 项目复盘经验\n\n以下经验仅适用于本项目，
 
 class NotReady(Exception):
     """This job cannot be judged yet — the project's lessons file is still in the old format,
-    or git cannot tell whether the PR already has a report: skip without calling the model,
-    and without counting an attempt, so the job waits as long as it takes (never `failed`)."""
+    or git cannot tell something it was asked: skip, without calling the model where that shows
+    before the call, and without counting an attempt, so the job waits as long as it takes (never `failed`)."""
+
+
+class Unfit(NotReady):
+    """Seen for certain, not merely unreadable: lessons must not be written with things as they are."""
 
 
 def command(args, cwd=None, stdin=None, timeout=120):
@@ -130,10 +134,10 @@ def changed_directories(paths, checkout):
 
 def accept(old_lessons, result, *, number, source, evidence, mode, repo_root=None,
            directories=None, reattach=None, max_chars=lessons_format.RULE_MAX_CHARS_DEFAULT,
-           summary=None, history=()):
+           summary=None):
     """Judge the model's output; return (report, lessons) or raise ValueError naming what failed.
 
-    `reattach` puts back the 目录经验 section the model was not shown (directories=False).
+    `reattach` adds the 目录经验 section, which the model is never shown, to its three sections.
     Promotions are placed by the program (`lessons_format.place`, GitHub#600) before the
     check; what the length limit held back or promoted late, and the lines `unfold` put
     back, are appended to the report and, when `summary` is a dict, copied into it for the log."""
@@ -141,7 +145,10 @@ def accept(old_lessons, result, *, number, source, evidence, mode, repo_root=Non
     if lessons_format._on('held') and lessons_format.has_held_line(lessons):
         raise ValueError('lessons rejected: [held] the held-over-limit line is written by the program only')
     if reattach is not None:
-        lessons = reattach(lessons)
+        try:
+            lessons = reattach(lessons)
+        except lessons_format.LessonsError as error:
+            raise ValueError(f'lessons rejected: {error}')
     if len(report.strip()) < 100 or source not in report:
         raise ValueError('report missing content/source')
     # A line that only came back with its backslashes doubled is put back (GitHub#750);
@@ -156,8 +163,7 @@ def accept(old_lessons, result, *, number, source, evidence, mode, repo_root=Non
                                      evidence_urls=lessons_format.evidence_urls(evidence),
                                      repo_root=repo_root, directories=directories,
                                      max_chars=max_chars,
-                                     evidence_texts=lessons_format.evidence_texts(evidence),
-                                     history=history)
+                                     evidence_texts=lessons_format.evidence_texts(evidence))
     if errors:
         raise ValueError('lessons rejected: ' + '; '.join(errors[:12]))
     note = lessons_format.summary_markdown(placed)
@@ -267,13 +273,14 @@ def promotion_mode():
     return mode
 
 
-# Only for a project whose lessons already carry the 目录经验 heading. Without it the
-# placeholder renders to nothing, so the instruction stays byte for byte what it was.
+# Only while the run may write directory lessons. Otherwise the placeholder renders to nothing,
+# so the instruction stays byte for byte what it was.
 DIRECTORY_RULES = '''
-  - 本项目的经验文件末尾还有第四段 `## 目录经验`，记「只在某块代码里会踩的坑」；前三段记「改哪都会踩」的流程经验。先判断本 PR 暴露的问题属于哪一种：只有换到别的目录就不会发生的，才算目录经验。
-  - 目录经验的条目格式和前三段一样，编号同样取 next-id；区别是 Seen 里每一次记录后面用方括号写明这次发生在哪些目录，多个用 ` · ` 分隔，例如 `#本PR号 <证据链接> [server/credits/ · server/usage/]`。目录是相对仓库根、以 `/` 结尾的目录，只从输入 `directories`（本 PR 改动所在、合并后仍存在的目录）里选；写不出目录就不记。
-  - 已有记录（包括它的目录）一字不改；同一条只加一次本 PR。目录经验够 3 次也留在本段，不挪去任何段；前三段的条目不能挪进来，本段的条目也不能挪出去。不要把前三段已有的规则原样抄进本段。本段不限字数，前面说的全文上限不含本段；哪些条目留在本段由程序按次数决定，不要自己删减。
-  - 次数不够靠前的目录经验已由程序移进历史，全部列在输入 `directory_history`（编号、规则、适用）里。新开目录经验之前先逐条对照它：本 PR 的问题就是其中某一条说的那件事时，不要新开条目，也不要把它写回 lessons_markdown，只在输出 `history_hits` 里报 `id`（那条的编号）、`url`（证据链接，要求同上）、`directories`（发生的目录，要求同上），由程序给原条目加次数。一条都没踩到就输出空列表。报告「本次计次与转正」一节同样写明报了哪几条。'''
+  - 本项目另有「目录经验」，记「只在某块代码里会踩的坑」；上面三段记「改哪都会踩」的流程经验。先判断本 PR 暴露的问题属于哪一种：只有换到别的目录就不会发生的，才算目录经验。目录经验不写进 lessons_markdown，由程序存进各目录的文件、计次、排名并显示；已有的全部列在输入 `directory_lessons`（编号、规则、适用）里。
+  - 新开之前先逐条对照 `directory_lessons`：本 PR 的问题就是其中某一条说的那件事时，不要新开，只在输出 `directory_hits` 里报 `id`（那条的编号）、`url`（证据链接，要求同上）、`directories`（这次发生在哪些目录）。一个 PR 对同一条只报一次。一条都没踩到就输出空列表。
+  - 确实是新的坑，写进输出 `new_directory_lessons`：`rule`（规则，必填）、`applies`（适用）、`why`（为什么）、`example`（这样做是对的）、`url`、`directories`；可选的几栏没有就写空字符串。每栏只写一行，不许有换行，也不许有 HTML 注释的开头或结尾标记。编号由程序分配，不占用 lessons_markdown 的 next-id。没有就输出空列表。不要把前三段已有的规则原样抄成目录经验。
+  - `directories` 是相对仓库根、以 `/` 结尾的目录，例如 `server/credits/`，只从输入 `directories`（本 PR 改动所在、合并后仍存在的目录）里选，写最贴近问题的那一层；写不出目录就不记。
+  - 报告「本次计次与转正」一节同样写明踩到了哪几条目录经验、新开了哪些（新开的还没有编号，写规则）。'''
 
 
 # Only with a length limit (GitHub#600); with 0 the placeholder renders to nothing.
@@ -296,15 +303,15 @@ def _tail(text):
     return text[-OUTPUT_TAIL:].strip()
 
 
-def run_project_command(cmd, checkout, *, number, report_path, lessons_path, history_path):
+def run_project_command(cmd, checkout, *, number, report_path, lessons_path, protected=tuple):
     """Run POST_RETROSPECTIVE_PROJECT_CMD in the publish checkout; return its output tail.
 
     Raises RuntimeError when it fails, times out, rewrites the validated report /
-    lessons, or commits on its own — what gets pushed must be what was checked. `history_path`:
-    the lessons history when this run checked it too, None (目录经验 off) = not looked at."""
+    lessons, or commits on its own — what gets pushed must be what was checked. `protected()`:
+    the other files this run checked, listed again afterwards so a new one counts too."""
     def snapshot():
-        return {p: (checkout / p).read_bytes() if (checkout / p).exists() else None
-                for p in (report_path, lessons_path, history_path) if p}
+        return {p: (checkout / p).read_bytes() if (checkout / p).is_file() else None
+                for p in (report_path, lessons_path, *protected())}
     head = command(['git', 'rev-parse', 'HEAD'], checkout).strip()
     before = snapshot()
     env = {k: v for k, v in os.environ.items() if k not in WITHHELD_ENV}
@@ -324,7 +331,7 @@ def run_project_command(cmd, checkout, *, number, report_path, lessons_path, his
     if lessons_format._on('cmd_head') and command(['git', 'rev-parse', 'HEAD'], checkout).strip() != head:
         raise RuntimeError('project command made its own commit; refusing to publish')
     if lessons_format._on('cmd_files') and snapshot() != before:
-        raise RuntimeError('project command changed the validated report or lessons file; refusing to publish')
+        raise RuntimeError('project command changed the validated report, a lessons file or a file showing directory lessons; refusing to publish')
     return _tail(output)
 
 
@@ -343,23 +350,275 @@ def baseline(text):
     return text
 
 
-def read_history_file(path):
-    """The history file's text, None when there is none. Anything that is there but cannot be
-    read as a file is NotReady: taking it for "no history" would drop every entry in it."""
-    if not os.path.lexists(path):
-        return None
-    try:
-        if path.is_symlink():
-            raise OSError('is a symbolic link')
-        return path.read_text()
-    except (OSError, UnicodeDecodeError) as error:
-        raise NotReady(f'cannot read {path.name}: {error}')
+INSTRUCTION_NAMES = ('AGENTS.md', 'CLAUDE.md')   # which one of a directory gets the section: the first it has
+PUBLISHED = ('public', 'static')   # folders web projects serve as they are: a lesson there would be public
 
 
-def instruction_nodes(checkout):
-    """Directories (no trailing slash, '' = root) with a tracked AGENTS.md or CLAUDE.md."""
-    listed = command(['git', 'ls-files', '-z', '--', ':(glob)**/AGENTS.md', ':(glob)**/CLAUDE.md'], checkout)
-    return {path.rpartition('/')[0] for path in listed.split('\0') if path}
+class DirectoryBook:
+    """The files directory lessons live in, in one fresh checkout (GitHub#927): the store
+    (`lessons/<directory>/lessons.md` next to lessons.md, plus the older lessons-history.md)
+    and the instructions files showing them. Text rules are in retrospective_lessons.py.
+
+    Built before the model is called; whatever it cannot make sense of is NotReady, so a file
+    a human has to look at costs neither money nor an attempt. `plan` then says what to write;
+    where the model's new lessons need a path that cannot be committed it raises NotReady too,
+    with the paths in `blocked`: the caller hands them back as `needed`, so the next rounds find
+    out before the model call."""
+
+    def __init__(self, checkout, lessons_path, lessons_text, needed=()):
+        self.checkout, self.lessons_path = checkout, lessons_path
+        self.store = f'{lessons_path.rpartition("/")[0]}/{lessons_format.STORE}'
+        self.history = f'{lessons_path.rpartition("/")[0]}/{lessons_format.HISTORY_NAME}'
+        self.blocked, self.passed = [], {}
+        # Every place this repository is checked out on this machine: what is committed here arrives there.
+        self.homes = [Path(line[9:]) for line in self._git('worktree', 'list', '--porcelain').splitlines()
+                      if line.startswith('worktree ')]
+        self._list()
+        for path in self._stored():
+            if not self._regular(path):
+                raise NotReady(f'{path} is a symbolic link or not a file; directory lessons must be '
+                               'plain files in the repository')
+        self.files = {p: self._read(p).replace('\r\n', '\n') for p in self._stored() if p == self.history or p.endswith('/lessons.md')}
+        try:
+            self.rest, self.full = lessons_format.read_directory_lessons(lessons_text, self.files)
+        except lessons_format.LessonsError as error:
+            raise NotReady(f'the directory lessons cannot be read: {error}')
+        self._find_instructions()
+        self._writable([f'{self.store}/lessons.md', self.target.get('', 'AGENTS.md'), *needed])
+        self.plan(self.full)   # what storing and showing today's lessons writes must pass too
+
+    def _git(self, *args, stdin=None, ok=(0,)):
+        """A read-only git query. Failing says nothing about the files: wait, never guess or give up."""
+        try:
+            result = subprocess.run(['git', *args], cwd=self.checkout, input=stdin, text=True,
+                                    capture_output=True, timeout=120)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise NotReady(f'git {args[0]} could not be run: {error}')
+        if result.returncode not in ok:
+            raise NotReady(f'git {args[0]} failed ({result.returncode}): {result.stderr[-3000:]}')
+        return result.stdout
+
+    def _list(self):
+        self.modes = {}
+        for item in filter(None, self._git('ls-files', '-s', '-z').split('\0')):
+            meta, path = item.split('\t', 1)
+            self.modes[path] = meta.split()[0]
+
+    def _writable(self, paths):
+        """The one gate every path passes before it is written, whether it exists yet or not."""
+        self.blocked = sorted(p for p in paths if self._public(p))
+        if self.blocked:
+            raise Unfit(f'{", ".join(self.blocked)} is published as it is (it lies in a {" / ".join(PUBLISHED)} '
+                        'folder, or a link in one leads to it), so directory lessons cannot be written there; '
+                        'remove the link that makes it public or set RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+        self.blocked = sorted(self.ignored(paths))
+        if self.blocked:
+            raise Unfit(f'{", ".join(self.blocked)} is excluded by the ignore rules of the repository, so '
+                        'directory lessons cannot be committed; un-ignore it or set '
+                        'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+
+    def _stored(self):
+        return [p for p in self.modes if p in (self.store, self.history) or p.startswith(f'{self.store}/')]
+
+    def _regular(self, path):
+        return self.modes.get(path) in ('100644', '100755') and path != self.store
+
+    def _read(self, path):
+        try:
+            return (self.checkout / path).read_bytes().decode()   # bytes: line ends are kept as they are
+        except (OSError, UnicodeDecodeError) as error:
+            raise NotReady(f'cannot read {path}: {error}')
+
+    def _walk(self, path, home):
+        """Where `path` leads once this commit is checked out at `home`: a path in the repository
+        ('.' = all of it), an absolute Path outside, or None for a loop. Whether anything is there
+        yet does not matter. In any of `homes` the links read are this commit's, not what lies there."""
+        at, todo, hops = home, list(Path(path).parts), 0
+        while todo:
+            part = todo.pop(0)
+            at = at.parent if part == '..' else at / part   # an absolute part starts over
+            inside = next((h for h in (at, *at.parents) if h in self.homes), None)
+            here = self.checkout / at.relative_to(inside) if inside else at
+            if here.is_symlink():
+                hops += 1
+                if hops > 40:
+                    return None
+                todo[:0], at = Path(os.readlink(here)).parts, at.parent
+            elif not inside and at.exists():   # the same folder under another name (a mount)
+                at = next((h for h in self.homes if h.exists() and h.samefile(at)), at)
+        inside = next((h for h in (at, *at.parents) if h in self.homes), None)
+        if inside:
+            return at.relative_to(inside).as_posix()
+        return '.' if any(at in h.parents for h in self.homes) else at
+
+    def _ends(self, path):
+        """Everything `path` leads to; seen from each home, for a link that leaves the repository."""
+        try:
+            ends = [self._walk(path, self.homes[0])]
+            if isinstance(ends[0], Path):
+                ends += [self._walk(path, home) for home in self.homes[1:]]
+        except OSError as error:
+            raise NotReady(f'cannot tell where {path} leads: {error}')
+        return ends
+
+    def _real(self, path):
+        """The path in the repository `path` leads to, or None."""
+        return next((end for end in self._ends(path) if isinstance(end, str)), None)
+
+    def _apart(self, path, places):
+        """Whether places outside every home are known to have nothing to do with this project: there,
+        and neither in nor holding what may be another copy of it. Not there = cannot tell."""
+        marks = ('.git', *INSTRUCTION_NAMES, 'lessons.md')
+        try:
+            there = [p for p in places if p.exists()]
+            return bool(there) and not any((q / m).exists() for p in there for q in (p, *p.parents) for m in marks)
+        except OSError as error:
+            raise NotReady(f'cannot tell where {path} leads: {error}')
+
+    def _link(self, path):
+        """The tracked plain file a tracked symbolic link leads to, or None."""
+        real = self._real(path)
+        return real if self._regular(real) else None
+
+    def _served(self):
+        """What links lead to from a PUBLISHED folder, also by way of a folder such a link leads to."""
+        links, self.served, size = [p for p, mode in self.modes.items() if mode == '120000'], set(), -1
+        while size < len(self.served):
+            size, ends = len(self.served), {p: self._ends(p) for p in links if self._exposed(p)}
+            self.served |= {end for found in ends.values() for end in found if isinstance(end, str)}
+        unsure = [p for p, found in ends.items() if isinstance(found[0], Path)
+                  and not any(isinstance(end, str) for end in found) and not self._apart(p, found)]
+        if unsure:
+            # A link that passed before and leads where it did: that place changed, not the repository.
+            moved = any(self.passed.get(p) == ends[p] for p in unsure)
+            raise (NotReady if moved else Unfit)(
+                f'{", ".join(sorted(unsure))} is in a {" / ".join(PUBLISHED)} folder and leads out of the '
+                'repository to a place that is not there or may be another copy of this project, so '
+                'directory lessons could become public; point it elsewhere, remove it or set '
+                'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
+        self.passed = ends
+
+    def _exposed(self, path):
+        # A name inside the store stands for a code folder: lessons/web/public/ is not published.
+        named = not path.startswith(f'{self.store}/') and set(path.split('/')) & set(PUBLISHED)
+        return bool(named) or any(at in ('.', path) or path.startswith(f'{at}/') for at in self.served)
+
+    def _public(self, path):
+        """Whether a file, there already or not, is or would be published as it is."""
+        return self._exposed(path) or self._exposed(self._real(path) or path)
+
+    def _find_instructions(self):
+        """self.texts: every plain instructions file (and what a used link leads to), its marks
+        checked. self.target: the file of each directory that has its own. self.made: files
+        this program created and nobody touched — as good as absent, `plan` makes them again.
+        A published file is in none of them: nothing is written, emptied or deleted there. Only
+        the root's stays, because lessons have nowhere above to go: `_writable` stops at it."""
+        self._served()
+        has = {}
+        for path in self.modes:
+            folder, _, name = path.rpartition('/')
+            if name in INSTRUCTION_NAMES:
+                has.setdefault(folder, []).append(path)
+        self.texts = {p: self._read(p) for paths in has.values() for p in paths
+                      if self._regular(p) and not self._public(p)}
+        linked = {self._link(p) for paths in has.values() for p in paths if self.modes[p] == '120000'}
+        self.made = {p for p, text in self.texts.items() if p not in linked and len(has[p.rpartition('/')[0]]) == 1
+                     and p.endswith('AGENTS.md') and lessons_format.program_made(text, p.rpartition('/')[0])}
+        self.target, claimed = {}, set()
+        # The root first, then plain files, then links: a file two directories lead to belongs to one.
+        for folder in sorted(has, key=lambda d: (d != '', self.modes[min(has[d])] == '120000', d.count('/'), d)):
+            path = min(has[folder])   # AGENTS.md before CLAUDE.md
+            if path in self.made or folder and self._public(path):
+                continue
+            real = path if self._regular(path) else self._link(path)
+            if real is None:
+                raise NotReady(f'{path} does not lead to a plain file tracked in this repository; '
+                               'its directory lessons section cannot be written')
+            if real not in claimed:
+                claimed.add(real)
+                self.target[folder] = real
+                self.texts.setdefault(real, None)
+        for path, text in self.texts.items():
+            self.texts[path] = text = self._read(path) if text is None else text
+            try:
+                lessons_format.find_section(text)
+            except lessons_format.LessonsError as error:
+                raise NotReady(f'{path}: {error}')
+        self.taken = {d for d, paths in has.items() if not set(paths) <= self.made}
+        self.folders = {'/'.join(p.split('/')[:k]) for p in self.modes if p not in self.made
+                        for k in range(1, p.count('/') + 1)}
+
+    def ignored(self, paths):
+        """Those of `paths` the repository's ignore rules exclude (tracked files never are)."""
+        if not paths:
+            return set()
+        found = self._git('check-ignore', '-z', '--stdin', stdin='\0'.join(paths) + '\0', ok=(0, 1))
+        return set(filter(None, found.split('\0')))
+
+    def nodes(self, entries):
+        """Directories that show lessons of their own: the root, every one with instructions, and
+        every one an entry was seen in. One of the latter without instructions gets a file, unless
+        it is gone, hidden, PUBLISHED or ignored: then the closest directory above that will do."""
+        seen = {parts[:k] for parts in lessons_format.recorded_directories(entries)
+                for k in range(1, len(parts) + 1)}
+        fresh = {'/'.join(p) for p in seen if not any(s.startswith('.') for s in p)}
+        fresh = {d for d in fresh & self.folders if d not in self.taken and not self._public(f'{d}/AGENTS.md')}
+        fresh -= {p.rpartition('/')[0] for p in self.ignored([f'{d}/AGENTS.md' for d in sorted(fresh)])}
+        nodes = {''} | set(self.target)
+        for parts in lessons_format.recorded_directories(entries):
+            nodes.add(next((d for d in ('/'.join(parts[:k]) for k in range(len(parts), 0, -1))
+                            if d in fresh or d in self.target), ''))
+        return nodes
+
+    def plan(self, full):
+        """(lessons.md, {path: text, or None = delete}, paths showing a section) for a full text."""
+        rest, stored = lessons_format.store_texts(full)
+        folder = self.store.rpartition('/')[0]
+        want = dict.fromkeys(self.files) | {f'{folder}/{name}': text for name, text in stored.items()}
+        entries = [e for e in lessons_format.parse(full).entries if e.section == lessons_format.DIRS]
+        rules, showing = {e.id: e.rule for e in entries}, set()
+        shown = lessons_format.top_entries(entries, self.nodes(entries))
+        for node, rows in shown.items():
+            path = self.target.get(node) or f'{node}/AGENTS.md'.lstrip('/')
+            inside = lessons_format.section_lines(rows, rules, self.store,
+                                                  [] if node else sorted(d for d in shown if d))
+            want[path] = lessons_format.with_section(
+                self.texts.get(path, lessons_format.new_instructions(node)), inside)
+            showing.add(path)
+        for path, text in self.texts.items():
+            if path not in showing:
+                want[path] = None if path in self.made else lessons_format.with_section(text, [])
+        now = self.files | self.texts
+        changes = {p: text for p, text in want.items() if now.get(p) != text}
+        self._writable([p for p, text in changes.items() if text is not None])
+        return rest, changes, showing
+
+    def write(self, changes):
+        for path, text in changes.items():
+            file = self.checkout / path
+            if text is None:
+                file.unlink()
+            else:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(text.encode())
+
+    def recheck(self, paths):
+        """The project command may have added links: the gate once more, on what is staged now. What it
+        did for certain costs an attempt: only another paid round would show whether it stopped. What
+        could not be read says nothing about the command and waits like anywhere else."""
+        self._list()
+        try:
+            self._served()
+            self._writable(paths)
+        except Unfit as error:
+            raise ValueError(f'after the project command: {error}')
+
+    def protected(self, changes, showing):
+        """Files a project command must leave alone: the store as it is on disk now, and every
+        file that shows a section or was changed."""
+        store = [p.relative_to(self.checkout).as_posix() for p in (self.checkout / self.store).rglob('*')
+                 if not p.is_dir()]
+        return sorted({*store, *changes, *showing})
 
 
 TERMINAL = ('done', 'failed', 'skipped')
@@ -436,8 +695,6 @@ def review(repo, job, queue, root, *, directories):
         try:
             lessons_path = project_lessons_path(checkout)
             lessons_file = checkout / lessons_path
-            history_file = lessons_file.with_name(lessons_format.HISTORY_NAME)
-            history_path = str(history_file.relative_to(checkout))
             # Before the paid model call, like the lessons check below.
             target = checked_report_target(checkout, report_file)
             # Before the paid model call: an old-format file can't be judged.
@@ -447,19 +704,18 @@ def review(repo, job, queue, root, *, directories):
             mode = promotion_mode()
             max_chars = rule_max_chars()
             if directories:
-                # The runner opens the section, so a model adding it is still rejected.
-                old_lessons = lessons_format.with_directory_section(old_lessons)
-                shown, reattach = old_lessons, None
-                old_history = read_history_file(history_file)
-                try:
-                    history, _ = lessons_format.read_history(old_lessons, old_history)
-                except lessons_format.LessonsError as error:
-                    raise NotReady(f'the directory lessons cannot be read: {error}')
-                nodes = instruction_nodes(checkout)
+                # Before the paid model call too: the store and the instructions files.
+                book = DirectoryBook(checkout, lessons_path, old_lessons, job.get('needed_paths', ()))
+                shown, old_lessons = book.rest, book.full
+
+                def reattach(new):
+                    full, counted[:] = lessons_format.add_directory_output(
+                        old_lessons, new, output['directory_hits'], output['new_directory_lessons'], pr=number,
+                        evidence_urls=lessons_format.evidence_urls(evidence), repo_root=checkout)
+                    return full
             else:
                 # Not shown at all, put back unchanged, and checked byte for byte.
                 shown, reattach = lessons_format.detach_directory_section(old_lessons)
-                history = ()
             instruction = render_instruction((root / 'prompts/retrospective.template.md').read_text(),
                                              mode, directories, max_chars, report_folder)
             # The held-over-limit line is the program's own (GitHub#600): never shown.
@@ -468,50 +724,55 @@ def review(repo, job, queue, root, *, directories):
             if directories:
                 payload['directories'] = changed_directories(changed_files(repo, number), checkout)
                 # All of them, never a selection: one left out could not be counted again.
-                payload['directory_history'] = [{'id': e.id, 'rule': e.rule, 'applies': e.applies}
-                                                for e in history]
+                payload['directory_lessons'] = [{'id': e.id, 'rule': e.rule, 'applies': e.applies}
+                                                for e in lessons_format.parse(old_lessons).entries
+                                                if e.section == lessons_format.DIRS]
             payload = json.dumps(payload, ensure_ascii=False)
             schema = {'type': 'object', 'properties': {
                 'report_markdown': {'type': 'string'}, 'lessons_markdown': {'type': 'string'}},
                 'required': ['report_markdown', 'lessons_markdown'], 'additionalProperties': False}
             if directories:
-                schema['properties']['history_hits'] = {'type': 'array', 'items': {
-                    'type': 'object', 'properties': {
-                        'id': {'type': 'integer'}, 'url': {'type': 'string'},
-                        'directories': {'type': 'array', 'items': {'type': 'string'}}},
-                    'required': ['id', 'url', 'directories'], 'additionalProperties': False}}
-                schema['required'].append('history_hits')
-            output = command(['claude', '-p', '--safe-mode', '--tools', '',
+                def items(**fields):
+                    fields.update(url={'type': 'string'}, directories={'type': 'array', 'items': {'type': 'string'}})
+                    return {'type': 'array', 'items': {'type': 'object', 'properties': fields,
+                                                       'required': list(fields), 'additionalProperties': False}}
+                text = {'type': 'string'}
+                schema['properties'].update(
+                    directory_hits=items(id={'type': 'integer'}),
+                    new_directory_lessons=items(rule=text, applies=text, why=text, example=text))
+                schema['required'] += ['directory_hits', 'new_directory_lessons']
+            answer = command(['claude', '-p', '--safe-mode', '--tools', '',
                               '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                               '--model', os.environ['RETROSPECTIVE_MODEL'], '--output-format', 'json',
                               '--json-schema', json.dumps(schema), '--system-prompt', instruction],
                              cwd=folder, stdin=payload, timeout=1800)
-            response = json.loads(output)
+            response = json.loads(answer)
             if response.get('is_error'):
                 raise ValueError('retrospective model returned an error')
-            placed = {}
-            report, lessons = accept(old_lessons, response['structured_output'], number=number,
+            output, placed, counted = response['structured_output'], {}, []
+            report, lessons = accept(old_lessons, output, number=number,
                                      source=f'https://github.com/{repo}/pull/{number}',
                                      evidence=evidence, mode=mode, repo_root=checkout,
                                      directories=directories, reattach=reattach,
-                                     max_chars=max_chars, summary=placed, history=history)
-            new_history = None   # None = leave the history file as it is
+                                     max_chars=max_chars, summary=placed)
+            changes, showing = {}, set()
             if directories:
                 try:
-                    lessons, new_history, moved = lessons_format.settle(
-                        old_lessons, lessons, old_history, response['structured_output']['history_hits'],
-                        pr=number, evidence_urls=lessons_format.evidence_urls(evidence),
-                        repo_root=checkout, nodes=nodes)
+                    lessons, changes, showing = book.plan(lessons)
                 except lessons_format.LessonsError as error:
                     raise ValueError(f'lessons rejected: {error}')
-                if new_history == old_history:
-                    new_history = None
-                note = lessons_format.history_markdown(moved)
+                except NotReady:
+                    # Paid for once: from now on these are looked at before the model call.
+                    job['needed_paths'] = sorted({*job.get('needed_paths', ()), *book.blocked})
+                    raise
+                note = lessons_format.counted_markdown(counted)
                 if note:
                     report = report.rstrip('\n') + '\n\n' + note
-                if lessons_format.history_log(moved):
-                    print(f'{utcnow()} [{repo}] retrospective PR #{number} '
-                          f'{lessons_format.history_log(moved)}', flush=True)
+                print(f'{utcnow()} [{repo}] retrospective PR #{number} directory lessons: counted '
+                      + (' '.join(f'L{c[0]}' for c in counted) or 'none')
+                      + f'; {len(showing)} directories show theirs; files changed: '
+                      + (' '.join(('-' if text is None else '') + p for p, text in sorted(changes.items())) or 'none'),
+                      flush=True)
             if lessons_format.summary_log(placed):
                 print(f'{utcnow()} [{repo}] retrospective PR #{number} '
                       f'{lessons_format.summary_log(placed)}', flush=True)
@@ -519,20 +780,21 @@ def review(repo, job, queue, root, *, directories):
             target.write_text(report.rstrip() + '\n')
             lessons_file.parent.mkdir(parents=True, exist_ok=True)
             lessons_file.write_text(lessons.rstrip() + '\n')
-            if new_history is not None:
-                history_file.write_text(new_history.rstrip() + '\n')
+            if directories:
+                book.write(changes)
             project_cmd = os.environ.get('POST_RETROSPECTIVE_PROJECT_CMD', '').strip()
             if project_cmd:
-                output = run_project_command(project_cmd, checkout, number=number,
-                                             report_path=report_file, lessons_path=lessons_path,
-                                             history_path=history_path if directories else None)
+                said = run_project_command(
+                    project_cmd, checkout, number=number, report_path=report_file, lessons_path=lessons_path,
+                    **({'protected': lambda: book.protected(changes, showing)} if directories else {}))
                 print(f'{utcnow()} [{repo}] retrospective PR #{number} project command ok'
-                      + (f': {output}' if output else ''), flush=True)
+                      + (f': {said}' if said else ''), flush=True)
                 # Everything it changed or created goes into the same commit, except what
                 # the repository's ignore rules exclude (decided on #152).
                 command(['git', 'add', '-A', '--', '.'], checkout)
-            command(['git', 'add', '--', report_file, lessons_path]
-                    + ([history_path] if new_history is not None else []), checkout)
+                if directories:
+                    book.recheck(sorted(showing | {p for p, text in changes.items() if text is not None}))
+            command(['git', 'add', '--', report_file, lessons_path, *changes], checkout)
             command(['git', 'commit', '-m', f'docs: learn from {repo}#{number}'], checkout)
             # Push is fast-forward only. Concurrent changes/conflicts remain pending.
             command(['git', 'push', 'origin', f'HEAD:{base}'], checkout)
