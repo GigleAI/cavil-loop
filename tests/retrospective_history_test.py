@@ -432,11 +432,40 @@ class Showing(Book):
             with self.subTest(name=name):
                 self.seed(lessons(8, self.TOP + [block(6, [6], 'a/'), block(7, [7], 'ok/')]),
                           {f'{d}/x': 'x\n' for d in ('z', 'a', 'ok', 'shared')},
-                          # leading out of the repository or nowhere: no reason to stop
-                          {**links, 'public/out.md': '/nonexistent/x.md', 'public/loop.md': 'loop.md'})
+                          {**links, 'public/loop.md': 'loop.md'})   # leading nowhere: no reason to stop
                 self.round()
                 self.assertEqual(self.sections(), {'AGENTS.md': [1, 2, 3, 4, 5], 'ok/AGENTS.md': [7]})
                 self.assertIn('规则 6', self.on_origin(store('a')))
+
+    def test_公开链接绕出仓库又指回项目_更新到新提交后也读不到_无关的位置不受影响(self):
+        out = self.project.parent
+        (out / 'alias').symlink_to(self.project)
+        (out / 'media/pics').mkdir(parents=True)
+        (out / 'media/logo.txt').write_text('logo\n')
+        self.git('worktree', 'add', '-q', '--detach', str(out / 'other/tree'), cwd=self.project)
+        cases = {'absolute': f'{self.project}/a/AGENTS.md', 'by way of a link outside': f'{out}/alias/a/AGENTS.md',
+                 'relative, seen from the project': f'../../{self.project.name}/a/AGENTS.md',
+                 'another worktree': f'{out}/other/tree/a/AGENTS.md', 'the folder': f'{self.project}/a',
+                 # `via` is new in this commit: the project's own folder does not have it yet
+                 'a link only the commit has': f'{self.project}/via/AGENTS.md'}
+        for name, to in cases.items():
+            for there in ({}, {'a/AGENTS.md': '# 人写的\n'}):
+                with self.subTest(name=name, there=bool(there)):
+                    self.seed(lessons(8, self.TOP + [block(6, [6], 'a/'), block(7, [7], 'ok/')]),
+                              {**{f'{d}/x': 'x\n' for d in ('z', 'a', 'ok')}, **there},
+                              {'public/a': to, 'public/logo.txt': f'{out}/media/logo.txt', 'public/pics': f'{out}/media/pics',
+                               **({'via': 'a'} if '/via/' in to else {})})
+                    if '/via/' in to:
+                        (self.project / 'via').unlink()
+                    self.round()
+                    self.change({'touched': f'{name} {len(there)}\n'})   # the project moves on to what was pushed
+                    self.git('checkout', '-q', '--detach', 'origin/main', cwd=out / 'other/tree')
+                    link = self.project / 'public/a'
+                    readable = [p.read_text() for p in ([link] if link.is_file() else link.glob('*.md'))]
+                    self.assertEqual([t for t in readable if '规则 6' in t], [])
+                    self.assertEqual(self.sections(), {'AGENTS.md': [1, 2, 3, 4, 5], 'ok/AGENTS.md': [7],
+                                                       **dict.fromkeys(there)})
+                    self.assertIn('规则 6', self.on_origin(store('a')))
 
 
 class Waiting(Book):
@@ -488,6 +517,22 @@ class Waiting(Book):
                 self.assertEqual(shown(self.on_origin('AGENTS.md')), [1])
                 self.assertIsNotNone(self.report(n))
 
+    def test_公开链接通到仓库外说不清的地方_改好后同一任务继续(self):
+        out = self.project.parent
+        self.git('clone', '-q', str(self.origin), str(out / 'clone'), cwd=out)
+        (out / 'copy/src').mkdir(parents=True)
+        (out / 'copy/AGENTS.md').write_text('# 部署出来的一份\n')
+        (out / 'media').mkdir()
+        cases = {'not there': '/nonexistent/x.md', 'another clone': f'{out}/clone',
+                 'a folder of a copy without git': f'{out}/copy/src'}
+        for name, to in cases.items():
+            with self.subTest(name=name):
+                self.seed(lessons(2, [block(1, [1])]), {}, {'public/a': to, 'public/media': f'{out}/media'})
+                n = self.waits('public/a is in a public / static folder and leads out of the repository')
+                self.change({'public/a': None})
+                self.round(job=n)
+                self.assertEqual(shown(self.on_origin('AGENTS.md')), [1])
+
     def test_模型带出的新目录提交不了_只付一次钱_改好后同一任务继续(self):
         self.seed(lessons(1), {'.gitignore': f'{PROMPTS}/lessons/src/\n'})
         before = self.tree()
@@ -530,6 +575,13 @@ class ProjectCommand(Book):
                 n, job = self.round(expect='pending')
                 self.assertIn('changed the validated', job['error'])
                 self.assertEqual(self.tree(), before)
+                (self.queue / f'pr-{n}.json').unlink()
+        for to in ('../AGENTS.md', f'{self.project}/AGENTS.md', '/nonexistent'):   # a new link publishes it
+            with self.subTest(to=to):
+                self.extra_cfg = [f"POST_RETROSPECTIVE_PROJECT_CMD='mkdir public && ln -s {to} public/a'"]
+                n, job = self.round(expect='pending')
+                self.assertIn('after the project command: ', job['error'])
+                self.assertEqual((job['attempts'], self.tree()), (1, before))
                 (self.queue / f'pr-{n}.json').unlink()
         self.extra_cfg = ["POST_RETROSPECTIVE_PROJECT_CMD='echo ran > ran.txt'"]
         self.round()

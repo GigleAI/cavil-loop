@@ -365,10 +365,11 @@ class DirectoryBook:
         self.checkout, self.lessons_path = checkout, lessons_path
         self.store = f'{lessons_path.rpartition("/")[0]}/{lessons_format.STORE}'
         self.history = f'{lessons_path.rpartition("/")[0]}/{lessons_format.HISTORY_NAME}'
-        self.modes, self.blocked = {}, []
-        for item in filter(None, self._git('ls-files', '-s', '-z').split('\0')):
-            meta, path = item.split('\t', 1)
-            self.modes[path] = meta.split()[0]
+        self.blocked = []
+        # Every place this repository is checked out on this machine: what is committed here arrives there.
+        self.homes = [Path(line[9:]) for line in self._git('worktree', 'list', '--porcelain').splitlines()
+                      if line.startswith('worktree ')]
+        self._list()
         for path in self._stored():
             if not self._regular(path):
                 raise NotReady(f'{path} is a symbolic link or not a file; directory lessons must be '
@@ -392,6 +393,12 @@ class DirectoryBook:
         if result.returncode not in ok:
             raise NotReady(f'git {args[0]} failed ({result.returncode}): {result.stderr[-3000:]}')
         return result.stdout
+
+    def _list(self):
+        self.modes = {}
+        for item in filter(None, self._git('ls-files', '-s', '-z').split('\0')):
+            meta, path = item.split('\t', 1)
+            self.modes[path] = meta.split()[0]
 
     def _writable(self, paths):
         """The one gate every path passes before it is written, whether it exists yet or not."""
@@ -418,13 +425,51 @@ class DirectoryBook:
         except (OSError, UnicodeDecodeError) as error:
             raise NotReady(f'cannot read {path}: {error}')
 
-    def _real(self, path):
-        """Where a path leads inside the repository ('.' = its root), whether or not anything is there
-        yet. None: outside it, or a loop of links; neither can lead to a file written here."""
+    def _walk(self, path, home):
+        """Where `path` leads once this commit is checked out at `home`: a path in the repository
+        ('.' = all of it), an absolute Path outside, or None for a loop. Whether anything is there
+        yet does not matter. In any of `homes` the links read are this commit's, not what lies there."""
+        at, todo, hops = home, list(Path(path).parts), 0
+        while todo:
+            part = todo.pop(0)
+            at = at.parent if part == '..' else at / part   # an absolute part starts over
+            inside = next((h for h in (at, *at.parents) if h in self.homes), None)
+            here = self.checkout / at.relative_to(inside) if inside else at
+            if here.is_symlink():
+                hops += 1
+                if hops > 40:
+                    return None
+                todo[:0], at = Path(os.readlink(here)).parts, at.parent
+            elif not inside and at.exists():   # the same folder under another name (a mount)
+                at = next((h for h in self.homes if h.exists() and h.samefile(at)), at)
+        inside = next((h for h in (at, *at.parents) if h in self.homes), None)
+        if inside:
+            return at.relative_to(inside).as_posix()
+        return '.' if any(at in h.parents for h in self.homes) else at
+
+    def _ends(self, path):
+        """Everything `path` leads to; seen from each home, for a link that leaves the repository."""
         try:
-            return (self.checkout / path).resolve().relative_to(self.checkout.resolve()).as_posix()
-        except (OSError, ValueError, RuntimeError):
-            return None
+            ends = [self._walk(path, self.homes[0])]
+            if isinstance(ends[0], Path):
+                ends += [self._walk(path, home) for home in self.homes[1:]]
+        except OSError as error:
+            raise NotReady(f'cannot tell where {path} leads: {error}')
+        return ends
+
+    def _real(self, path):
+        """The path in the repository `path` leads to, or None."""
+        return next((end for end in self._ends(path) if isinstance(end, str)), None)
+
+    def _apart(self, places):
+        """Whether places outside every home are known to have nothing to do with this project: there,
+        and neither in nor holding what may be another copy of it. Not there = cannot tell."""
+        marks = ('.git', *INSTRUCTION_NAMES, 'lessons.md')
+        try:
+            there = [p for p in places if p.exists()]
+            return bool(there) and not any((q / m).exists() for p in there for q in (p, *p.parents) for m in marks)
+        except OSError:
+            return False
 
     def _link(self, path):
         """The tracked plain file a tracked symbolic link leads to, or None."""
@@ -435,8 +480,15 @@ class DirectoryBook:
         """What links lead to from a PUBLISHED folder, also by way of a folder such a link leads to."""
         links, self.served, size = [p for p, mode in self.modes.items() if mode == '120000'], set(), -1
         while size < len(self.served):
-            size = len(self.served)
-            self.served |= {self._real(p) for p in links if self._exposed(p)} - {None}
+            size, ends = len(self.served), {p: self._ends(p) for p in links if self._exposed(p)}
+            self.served |= {end for found in ends.values() for end in found if isinstance(end, str)}
+        unsure = [p for p, found in ends.items() if isinstance(found[0], Path)
+                  and not any(isinstance(end, str) for end in found) and not self._apart(found)]
+        if unsure:
+            raise NotReady(f'{", ".join(sorted(unsure))} is in a {" / ".join(PUBLISHED)} folder and leads out of the '
+                           'repository to a place that is not there or may be another copy of this project, so '
+                           'directory lessons could become public; point it elsewhere, remove it or set '
+                           'RETROSPECTIVE_DIRECTORY_LESSONS="false"')
 
     def _exposed(self, path):
         # A name inside the store stands for a code folder: lessons/web/public/ is not published.
@@ -541,6 +593,16 @@ class DirectoryBook:
             else:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(text.encode())
+
+    def recheck(self, paths):
+        """The project command may have added links: the gate once more, on what is staged now. Not a
+        wait: only another paid round would show whether the command stopped doing it."""
+        self._list()
+        try:
+            self._served()
+            self._writable(paths)
+        except NotReady as error:
+            raise ValueError(f'after the project command: {error}')
 
     def protected(self, changes, showing):
         """Files a project command must leave alone: the store as it is on disk now, and every
@@ -721,6 +783,8 @@ def review(repo, job, queue, root, *, directories):
                 # Everything it changed or created goes into the same commit, except what
                 # the repository's ignore rules exclude (decided on #152).
                 command(['git', 'add', '-A', '--', '.'], checkout)
+                if directories:
+                    book.recheck(sorted(showing | {p for p, text in changes.items() if text is not None}))
             command(['git', 'add', '--', report_file, lessons_path, *changes], checkout)
             command(['git', 'commit', '-m', f'docs: learn from {repo}#{number}'], checkout)
             # Push is fast-forward only. Concurrent changes/conflicts remain pending.
