@@ -300,10 +300,11 @@ def run_project_command(cmd, checkout, *, number, report_path, lessons_path, his
     """Run POST_RETROSPECTIVE_PROJECT_CMD in the publish checkout; return its output tail.
 
     Raises RuntimeError when it fails, times out, rewrites the validated report /
-    lessons / lessons history, or commits on its own — what gets pushed must be what was checked."""
+    lessons, or commits on its own — what gets pushed must be what was checked. `history_path`:
+    the lessons history when this run checked it too, None (目录经验 off) = not looked at."""
     def snapshot():
         return {p: (checkout / p).read_bytes() if (checkout / p).exists() else None
-                for p in (report_path, lessons_path, history_path)}
+                for p in (report_path, lessons_path, history_path) if p}
     head = command(['git', 'rev-parse', 'HEAD'], checkout).strip()
     before = snapshot()
     env = {k: v for k, v in os.environ.items() if k not in WITHHELD_ENV}
@@ -524,7 +525,7 @@ def review(repo, job, queue, root, *, directories):
             if project_cmd:
                 output = run_project_command(project_cmd, checkout, number=number,
                                              report_path=report_file, lessons_path=lessons_path,
-                                             history_path=history_path)
+                                             history_path=history_path if directories else None)
                 print(f'{utcnow()} [{repo}] retrospective PR #{number} project command ok'
                       + (f': {output}' if output else ''), flush=True)
                 # Everything it changed or created goes into the same commit, except what

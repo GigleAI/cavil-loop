@@ -113,7 +113,7 @@ class History(base.Sandbox):
         if hist is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(hist)
-        elif path.exists():
+        elif path.is_file():
             path.unlink()
         self.publish(text)
 
@@ -318,6 +318,24 @@ class Broken(History):
         self.assertNotIn('history', model['instruction'])
         self.assertEqual(self.files(), (lessons(blocks, 9), '坏的历史\n'))
         self.assertIsNotNone(self.on_origin(f'docs/retrospectives/pr-{n}.md'))
+
+    def off_round(self, hist, files, cmd):
+        """目录经验 off (GitHub#928 问题 1): one round with a project command, which must go
+        through at the first try."""
+        self.switch = 'false'
+        self.extra_cfg = [f"POST_RETROSPECTIVE_PROJECT_CMD='{cmd}'"]
+        self.seed(lessons([block(n, [n]) for n in range(1, 8)], 9), hist, files)
+        n, job = self.round()
+        self.assertEqual(job['attempts'], 0)
+        self.assertIn(f'{U}/pull/{n}', self.on_origin(f'docs/retrospectives/pr-{n}.md'))
+
+    def test_开关关掉_历史位置是同名目录_复盘后命令照跑(self):
+        self.off_round(None, [f'{HISTORY}/a.txt'], 'echo ran > ran.txt')
+        self.assertEqual((self.on_origin('ran.txt'), self.on_origin(f'{HISTORY}/a.txt')), ('ran\n', 'x\n'))
+
+    def test_开关关掉_复盘后命令可以改同名文件(self):
+        self.off_round('项目自己的文件\n', [], f'echo x >> {HISTORY}')
+        self.assertEqual(self.on_origin(HISTORY), '项目自己的文件\nx\n')
 
 
 if __name__ == '__main__':
