@@ -999,7 +999,10 @@ RETROSPECTIVE_PROMOTION="auto"
 RETROSPECTIVE_RULE_MAX_CHARS=300
 # 目录经验 (directory lessons, GitHub#152 / #168): pitfalls that only bite in one part
 # of the code, kept in a `## 目录经验` section at the end of lessons.md; every sighting
-# names its directories, it never promotes, and dispatch prompts leave it out.
+# names its directories, it never promotes, and dispatch prompts leave it out. Each
+# directory with an AGENTS.md / CLAUDE.md (and the repository root) keeps its 5 most
+# counted entries; the rest move to lessons-history.md next to lessons.md, go on being
+# counted, and come back once their count is high enough.
 #   true  (default) = retrospect only PRs merged at or after the moment this switch took
 #           effect on this machine; older PRs still waiting in the queue are marked
 #           `skipped` and never retrospected (no report, not counted). The handled PRs
