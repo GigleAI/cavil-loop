@@ -3041,6 +3041,12 @@ Project lessons are a counted error book (format and checks: `scripts/retrospect
 Each rule has a permanent id `L<n>`; the section it sits in (`硬规则` hard rules / `待确认` awaiting
 confirmation / `观察中` watching) is its state, and `Seen N×` lists the distinct PRs it occurred in.
 
+- The model gets every entry (id, section, the four text fields, count) and reports only what changes:
+  which entries this PR hit, new entries, and a new wording for an entry's 为什么 (why) or
+  这样做是对的 (good example). The program merges that into the file: it counts, assigns ids and
+  promotes. Lines nobody changed keep their exact bytes, line ends included, and the file has no
+  length limit. The report ends with a section the program writes, listing what was counted, the ids
+  of new entries and what was promoted.
 - A run may only add **this PR** to a rule, once, citing the URL of a comment / review collected for
   this PR. A rule's 规则/适用 (rule/applies) fields, its id and its earlier sightings are locked; a
   different meaning is a new rule starting from one.
@@ -3048,17 +3054,14 @@ confirmation / `观察中` watching) is its state, and `Seen N×` lists the dist
   over-long one waits in `观察中`): `RETROSPECTIVE_PROMOTION=auto` (default) moves it into `硬规则`,
   `confirm` only into `待确认`, from where a human edit moves it on. Any violation voids the whole
   output. The self-review and cross-review templates check every hard rule one by one.
-- While a project's lessons.md is in an old, uncounted format the run is skipped before the model
-  call, without counting an attempt, and retried hourly until the project migrates it.
+- While a project's lessons.md is in an old, uncounted format, or is not valid UTF-8, the run is
+  skipped before the model call, without counting an attempt, and retried hourly until it is fixed.
+- The model reads all of these entries every time, so its input, and the cost of a retrospective,
+  grows with them.
 - Backslashes in existing entries are protected (a *spelling* is a run of visible ASCII without
-  blanks or backticks that holds a backslash, such as `\^L` or `C:\tmp`). A line that comes back
-  with only its backslashes doubled (2, 4, 32 for 1) is put back as it was, and the report ends with
-  a section the program writes saying how many lines (plus one `retrospective.log` line). Any other
-  change to an existing entry's spellings voids the output — the program cannot tell "deleted one,
-  kept the other" from "deleted the other, doubled this one" — so to change one, edit the file by
-  hand. A new entry may use a spelling only as often as this PR's discussion has it, whole (half of a
-  quoted path does not count). Text already doubled before this check stays as it is; fix it once
-  by hand on the base branch, and the next run takes that as the baseline.
+  blanks or backticks that holds a backslash, such as `\^L` or `C:\tmp`): a new wording that changes,
+  drops or adds one voids the output, so to change one, edit the file by hand. A new entry may use a
+  spelling only as often as this PR's discussion has it, whole (half of a quoted path does not count).
 
 </details>
 
@@ -3068,8 +3071,7 @@ For a file in the counted format (it has the `<!-- next-id: N -->` line), dispat
 carry the preamble plus each `硬规则` / `待确认` entry's id, 规则, 适用 and 为什么; the whole `观察中`
 section, every 这样做是对的 example and every `Seen` line stay in the file only, and one closing line
 tells the agent where to read them. A file without the `next-id` line (the skill's public lessons, a
-hand-written file) goes in as it is. The file itself is unchanged and the retrospective reads and
-rewrites all of it.
+hand-written file) goes in as it is. The file itself is unchanged.
 
 </details>
 
@@ -3095,11 +3097,10 @@ promoted: its 规则 + 适用 + 为什么 together, counted in characters (a CJK
 - Ids on the line that do not qualify (no such entry, not in `观察中`, fewer than 3 PRs — typing an id
   there never promotes it) are dropped and listed in the report. Entries already in `硬规则` /
   `待确认` are never measured and never moved back.
-- The line is never shown to the model and never goes into dispatch prompts; a model output that
-  carries it is rejected (one attempt). A line a human edit broke (not of that form, given twice,
-  moved above next-id or into a section) holds the retrospective before the model call, without
-  counting an attempt, retried hourly, with the line number in the job's error — fix or delete the
-  line.
+- The line is never shown to the model and never goes into dispatch prompts. A line a human edit
+  broke (not of that form, given twice, moved above next-id or into a section) holds the retrospective
+  before the model call, without counting an attempt, retried hourly, with the line number in the
+  job's error — fix or delete the line.
 
 </details>
 
@@ -3165,8 +3166,7 @@ of `lessons.md` and share `next-id`, but every sighting names where it happened:
   least one, each must be a real directory in the merged tree (no absolute paths, `..`, `.git`, or
   links out of the repository).
 - Old entries and sightings, directories included, never change; a PR is counted once per entry.
-  Directory lessons never promote, never go into dispatch prompts, and do not use up the
-  24 000-character limit of `lessons.md`.
+  Directory lessons never promote and never go into dispatch prompts.
 - The model only gets the id, rule and scope of every directory lesson, and reports which ones this PR
   hit and which are new. Checking evidence and directories, counting, numbering and writing the files
   is the program's work; the end of the report lists what was counted and added. A new lesson that is

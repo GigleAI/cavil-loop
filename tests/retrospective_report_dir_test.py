@@ -6,9 +6,7 @@ tests/retrospective_cutoff_test.py: fake `gh` and `claude`, real git, the projec
 local bare repository, pushes are real. What a round did is read back from origin, the job
 file, the model's recorded input and the round's output.
 
-- line missing: the round is byte for byte the one of the fixed pre-change commit
-  (BASELINE_RELEASE, set by the wrapper): GitHub calls, model input and instruction, what
-  was pushed
+- line missing: the report goes to docs/retrospectives, and the instruction says so
 - a configured directory: the report lands there and nowhere else, the instruction and the
   project command name it, the commit holds exactly the report and the lessons file
 - "already retrospected": a report in the configured directory or in the default one counts,
@@ -78,30 +76,13 @@ class _ReportDir(base.Sandbox):
 
 
 class Default(_ReportDir):
-    def round(self):
+    def test_line_missing_writes_where_it_always_did(self):
         self.assertEqual(self.run_round(), 0, self.out)
         self.assertEqual(self.read_job(50)['status'], 'done', self.out)
-        return (self.gh_calls(), self.model_calls(), self.on_origin(base.LESSONS),
-                self.on_origin('docs/retrospectives/pr-50.md'), self.pushed_files())
-
-    def test_line_missing_writes_where_it_always_did(self):
-        # Directory lessons off: with them on the instruction and output changed in GitHub#927.
-        self.switch = 'false'
-        new = self.round()
-        self.assertIsNotNone(new[3])
-        self.assertEqual(new[4], sorted(['docs/retrospectives/pr-50.md', base.LESSONS]))
-        self.assertIn('报告路径为 docs/retrospectives/pr-N.md', new[1][0]['instruction'])
-        self.assertNotIn('${', new[1][0]['instruction'])
-        ref = os.environ.get('BASELINE_RELEASE')
-        if not ref:
-            self.skipTest('BASELINE_RELEASE not set: no comparison with the pre-change commit')
-        self.tearDown()
-        self.setUp()
-        self.switch = 'false'
-        self.assertEqual(self.run_round(release=Path(ref)), 0, self.out)
-        old = (self.gh_calls(), self.model_calls(), self.on_origin(base.LESSONS),
-               self.on_origin('docs/retrospectives/pr-50.md'), self.pushed_files())
-        self.assertEqual(new, old)
+        self.assertEqual(self.pushed_files(), sorted(['docs/retrospectives/pr-50.md', *WITH_LESSONS]))
+        text = self.model_calls()[0]['instruction']
+        self.assertIn('报告路径为 docs/retrospectives/pr-N.md', text)
+        self.assertNotIn('${', text)
 
     def test_empty_value_is_the_default(self):
         self.configure('')

@@ -70,10 +70,8 @@ out([[]] if slurp else [])
 '''
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, sys
 d = os.environ['FAKE_DIR']
-sys.path.insert(0, os.environ['RL_DIR'])
-import retrospective_lessons as rl
 args = sys.argv[1:]
 payload = json.loads(sys.stdin.read())
 n = len([p for p in os.listdir(d) if p.startswith('model-')]) + 1
@@ -82,12 +80,10 @@ json.dump({'instruction': args[args.index('--system-prompt') + 1], 'input': payl
 ev = payload['evidence']
 pr = int(ev['pr']['html_url'].rsplit('/', 1)[1])
 url = ev['conversation'][0]['html_url']
-text = payload['lessons_markdown']
 # A well-behaved model: count this PR on L1, and file one directory lesson when it got directories.
-text = re.sub(r'^(- Seen )(\d+)(×:.*)$',
-              lambda m: f'{m[1]}{int(m[2]) + 1}{m[3]} · #{pr} {url}', text, count=1, flags=re.M)
 report = f'# 复盘 #{pr}\n\n来源：https://github.com/{os.environ["FAKE_REPO"]}/pull/{pr}\n\n' + '内容。' * 40
-output = {'report_markdown': report, 'lessons_markdown': text}
+output = {'report_markdown': report, 'new_lessons': [], 'lesson_rewrites': [],
+          'lesson_hits': [{'id': 1, 'url': url}] if payload['lessons'] else []}
 dirs = payload.get('directories')
 if dirs is not None:
     output['directory_hits'] = []
@@ -175,7 +171,7 @@ class Sandbox(unittest.TestCase):
     def publish(self, text, report_for=None):
         path = self.project / LESSONS
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
         (self.project / 'src/app').mkdir(parents=True, exist_ok=True)
         (self.project / 'src/app/main.py').write_text('x\n')
         if report_for:
@@ -214,7 +210,7 @@ class Sandbox(unittest.TestCase):
         cfg.write_text('\n'.join(lines) + '\n')
         env = {'HOME': str(self.t / 'home'), 'PATH': f'{self.bin}:/usr/bin:/bin',
                'CODING_AGENT_CONFIG': str(cfg), 'FAKE_DIR': str(self.fake), 'FAKE_REPO': REPO,
-               'RL_DIR': str(REPO_DIR / 'scripts'), 'PYTHONPATH': str(self.site), 'FAULTS': faults}
+               'PYTHONPATH': str(self.site), 'FAULTS': faults}
         rel = release or RELEASE
         self.round_cmd = ['env', '-i'] + [f'{k}={v}' for k, v in env.items()] + \
             ['bash', str(rel / 'scripts/post-merge-retrospective.sh')]
@@ -231,10 +227,13 @@ class Sandbox(unittest.TestCase):
         log = self.fake / 'gh.log'
         return log.read_text().splitlines() if log.exists() else []
 
-    def on_origin(self, path):
-        r = subprocess.run([REAL_GIT, '--git-dir', str(self.origin), 'show', f'main:{path}'],
-                           capture_output=True, text=True)
+    def bytes_on_origin(self, path):
+        r = subprocess.run([REAL_GIT, '--git-dir', str(self.origin), 'show', f'main:{path}'], capture_output=True)
         return r.stdout if r.returncode == 0 else None
+
+    def on_origin(self, path):
+        raw = self.bytes_on_origin(path)
+        return None if raw is None else raw.decode()
 
     def marker(self):
         p = self.queue / 'directory-lessons.json'
@@ -289,15 +288,12 @@ class Cutoff(Sandbox):
         self.prs = {'56': NEW}
         self.job(56, NEW)
         self.assertEqual(self.run_round(), 0, self.out)
-        self.assertNotIn('目录经验', self.model_calls()[0]['input']['lessons_markdown'])
+        self.assertEqual(self.model_calls()[0]['input']['directory_lessons'], [])
         self.assertNotIn('目录经验', self.on_origin(LESSONS))
         self.assertIn('目录规则 56', self.on_origin(LESSONS.replace('lessons.md', 'lessons/src/app/lessons.md')))
 
-    def test_B3_开关关掉_不跳过_不写目录经验_与改动前一致(self):
+    def test_B3_开关关掉_不跳过_不写目录经验(self):
         self.switch = 'false'
-        # Without a length limit on promotions (GitHub#600) the round is the old one byte for byte;
-        # the limit's own cases are in tests/retrospective_rule_limit_test.py.
-        self.extra_cfg = ['RETROSPECTIVE_RULE_MAX_CHARS=0']
         self.publish(lessons(dirs=False))
         self.prs = {'41': OLD}
         self.job(41, OLD)
@@ -308,22 +304,18 @@ class Cutoff(Sandbox):
         self.assertEqual(len(model), 1)
         self.assertNotIn('directories', model[0]['input'])
         self.assertNotIn('目录经验', model[0]['instruction'])
-        self.assertNotIn('## 目录经验', self.on_origin(LESSONS))
-        new = (self.gh_calls(), model, self.on_origin(LESSONS), self.on_origin('docs/retrospectives/pr-41.md'))
-        base = os.environ.get('BASELINE_RELEASE')
-        if not base:
-            return
-        # The same round on the fixed pre-change commit (954a294).
-        self.tearDown()
-        self.setUp()
-        self.switch = 'false'
-        self.publish(lessons(dirs=False))
-        self.prs = {'41': OLD}
-        self.job(41, OLD)
-        self.assertEqual(self.run_round(release=Path(base)), 0, self.out)
-        old = (self.gh_calls(), self.model_calls(), self.on_origin(LESSONS),
-               self.on_origin('docs/retrospectives/pr-41.md'))
-        self.assertEqual(new, old)
+        # What the round asked GitHub, and exactly what it pushed.
+        api = f'api repos/{REPO}/'
+        self.assertEqual([c for c in self.gh_calls() if '?state=closed' not in c], [
+            f'{api}pulls/41', f'pr view 41 --repo {REPO} --json closingIssuesReferences',
+            *(f'{api}{path}?per_page=100 --paginate --slurp'
+              for path in ('issues/41/comments', 'pulls/41/reviews', 'pulls/41/comments'))])
+        url = f'{U}/pull/41#issuecomment-4100'
+        self.assertEqual(self.on_origin(LESSONS), lessons(dirs=False).replace('Seen 1×: #1', f'Seen 2×: #1 · #41 {url}'))
+        self.assertEqual(self.on_origin('docs/retrospectives/pr-41.md'),
+                         f'# 复盘 #41\n\n来源：{U}/pull/41\n\n' + '内容。' * 40 + '\n\n## 程序附注：本次计次\n\n'
+                         '本段由复盘程序追加，不是模型写的；编号、次数和转正以本段为准。\n\n'
+                         f'- L1：现在共 2 次，证据 {url}\n')
 
     def test_关掉时已有目录段_不交给模型_推上去一字不变_全局照常(self):
         self.switch = 'false'
@@ -331,7 +323,8 @@ class Cutoff(Sandbox):
         self.job(42, OLD)
         self.assertEqual(self.run_round(), 0, self.out)
         model = self.model_calls()[0]
-        self.assertNotIn('目录经验', model['input']['lessons_markdown'])
+        self.assertEqual([e['id'] for e in model['input']['lessons']], [1])
+        self.assertNotIn('旧目录规则', json.dumps(model['input'], ensure_ascii=False))
         pushed = self.on_origin(LESSONS)
         self.assertEqual(rl.split_directory_section(pushed)[1], rl.split_directory_section(lessons())[1])
         self.assertEqual(rl.parse(pushed).by_id()[1].seen_prs, [1, 42])

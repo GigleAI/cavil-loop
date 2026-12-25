@@ -11,20 +11,15 @@
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
+# shellcheck source=lib/unittest-classes.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/unittest-classes.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUITE="$TEST_DIR/retrospective_history_test.py"
 pass=0; fail=0
 
 echo "── 用例（排名规则 + 真实入口）──"
-if out=$(QUIET=1 python3 "$SUITE" 2>&1); then
-    echo "  ✅ $(printf '%s\n' "$out" | grep -E '^Ran ')"
-    pass=$((pass+1))
-else
-    printf '%s\n' "$out" | tail -60
-    echo "  ❌ 用例有红"
-    fail=$((fail+1))
-fi
+unittest_classes "$SUITE"
 
 echo "通过 $pass，失败 $fail"
 report_counts "$pass" "$fail"

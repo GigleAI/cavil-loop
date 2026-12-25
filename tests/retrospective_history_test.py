@@ -32,13 +32,11 @@ json.dump({'instruction': args[args.index('--system-prompt') + 1], 'input': payl
           open(os.path.join(d, f'model-{n}.json'), 'w'), ensure_ascii=False)
 plan = json.load(open(os.path.join(d, 'plan.json')))
 url = payload['evidence']['conversation'][0]['html_url']
-text = payload['lessons_markdown']
-if plan.get('watch'):   # a new entry in 观察中 takes the next id before any directory lesson does
-    pr = payload['evidence']['pr']['html_url'].rsplit('/', 1)[1]
-    text = text.replace(f'next-id: {plan["watch"]} ', f'next-id: {plan["watch"] + 1} ').rstrip('\n')
-    text += f'\n\n### L{plan["watch"]}\n- 规则：流程规则\n- Seen 1×: #{pr} {url}\n'
 output = {'report_markdown': f'# 复盘\n\n来源：{payload["evidence"]["pr"]["html_url"]}\n\n' + '内容。' * 40,
-          'lessons_markdown': text}
+          'lesson_hits': [], 'lesson_rewrites': [],
+          # Numbered before any directory lesson of the same run.
+          'new_lessons': [{'rule': plan['watch'], 'applies': '', 'why': '', 'example': '', 'url': url}]
+          if plan.get('watch') else []}
 if 'directory_lessons' in payload:
     output['directory_hits'] = [{'id': h['id'], 'url': h.get('url', url), 'directories': h['dirs']}
                                 for h in plan['hits']]
@@ -250,7 +248,7 @@ class Storing(Book):
                           store('src'): stored('src', [blocks[1]]), store('src/app'): stored('src/app', [blocks[2]]),
                           store('gone/deep'): stored('gone/deep', [blocks[4]])})
         self.assertEqual(self.commits(), before + 1)
-        self.assertNotIn('程序附注：目录经验', self.report(n))
+        self.assertNotIn('程序附注', self.report(n))
         self.assertIn(f'-{HISTORY}', self.out)
         self.round()
         self.assertEqual(self.tree(), tree)
@@ -259,7 +257,7 @@ class Storing(Book):
     def test_踩到旧的加次数_搬到共同上层_新开的由程序编号(self):
         old = [block(1, [1]), block(2, [2])]
         self.seed(lessons(3), {store('src/app'): stored('src/app', old), 'src/lib/x': 'x\n'})
-        n, _ = self.round(hits=[{'id': 2, 'dirs': ['src/lib/']}], watch=3,
+        n, _ = self.round(hits=[{'id': 2, 'dirs': ['src/lib/']}], watch='流程规则',
                           new=[{'rule': '新的 `a b`', 'applies': '甲', 'why': '乙', 'dirs': [APP]}])
         self.assertEqual(self.model_calls()[0]['input']['directory_lessons'],
                          [{'id': i, 'rule': f'规则 {i}', 'applies': f'场景 {i}'} for i in (1, 2)])
@@ -271,9 +269,10 @@ class Storing(Book):
             f'{old[1].replace("Seen 1×", "Seen 2×")} · {at} [src/lib/]']))
         self.assertIn('next-id: 5 ', tree[LESSONS])
         self.assertIn('### L3\n- 规则：流程规则', tree[LESSONS])
-        self.assertIn(f'- L2：现在共 2 次，证据 {self.url(n)}，目录 `src/lib/`', self.report(n))
-        self.assertIn(f'- L4：新开，证据 {self.url(n)}，目录 `{APP}`', self.report(n))
-        self.assertIn('counted L2 L4', self.out)
+        self.assertIn(f'- 目录经验 L2：现在共 2 次，证据 {self.url(n)}，目录 `src/lib/`', self.report(n))
+        self.assertIn(f'- L3：新开，证据 {self.url(n)}\n', self.report(n))
+        self.assertIn(f'- 目录经验 L4：新开，证据 {self.url(n)}，目录 `{APP}`', self.report(n))
+        self.assertIn('counted L3 L2 L4', self.out)
 
     def test_一字不差的新经验并回原编号_同时上报也只加一次_目录合并_不占编号(self):
         old = [block(1, [50], rule='写 `\\^L` 匹配换页')]
@@ -667,8 +666,8 @@ class Off(Book):
         before = self.tree()
         n, _ = self.round()
         model = self.model_calls()[0]
-        self.assertEqual(sorted(model['input']), ['evidence', 'lessons_markdown', 'templates'])
-        self.assertEqual(sorted(model['schema']['properties']), ['lessons_markdown', 'report_markdown'])
+        self.assertEqual(sorted(model['input']), ['evidence', 'lessons', 'templates'])
+        self.assertEqual(sorted(model['schema']['properties']), ['lesson_hits', 'lesson_rewrites', 'new_lessons', 'report_markdown'])
         self.assertNotIn('directory_', model['instruction'])
         self.assertEqual(self.tree(), before)
         self.assertIsNotNone(self.report(n))

@@ -9,24 +9,23 @@
 # (~1 s, real shell entry on a non-git and a git copy). Prompt composition leaves the directory
 # section out through one function, `lessons_for_prompt` in `_lib.sh`, used by both lessons entry
 # points; for a counted-format file (it has a `next-id` line) the same function also drops the whole
-# `观察中` section and every entry's `这样做是对的` / `Seen` lines, then appends one pointer line (GitHub#208)
-# — the 24 000-character limit is still measured on the full file minus the directory section
-# (`outside_directory_text`), never on that trimmed copy. Its Python twin (`prompt_text`) must stay
-# byte-identical to it — the test diffs the two on one set of fixtures (LF, CRLF and lone-CR files:
+# `观察中` section and every entry's `这样做是对的` / `Seen` lines, then appends one pointer line (GitHub#208).
+# Its Python twin (`prompt_text`) must stay byte-identical to it — the test diffs the
+# two on one set of fixtures (LF, CRLF and lone-CR files:
 # the shell side reads line breaks the way Python's text mode does, since that is how the
 # retrospective decides the section exists), and with no heading the composed prompt must match the
 # merge-base copy byte for byte. Any new check goes into `CHECKS` and gets its own case in
 # `tests/retrospective_lessons_test.py`. The length limit on promotions (GitHub#600:
 # `RETROSPECTIVE_RULE_MAX_CHARS`, the `<!-- held-over-limit: … -->` line under next-id) →
-# `tests/retrospective-rule-limit.test.sh` (~10 s, real entry in the cutoff sandbox) plus the
+# `tests/retrospective-rule-limit.test.sh` (~30 s, real entry in the cutoff sandbox) plus the
 # `RuleLimit*` cases there and the registered-default check in `tests/project_config_retro_test.py`.
 # Who may promote is decided by one function, `promotion_plan`: `place` (run by the program before
 # validation — promotions are no longer the model's job) and `validate` both use it, so never add a
 # second eligibility rule next to it. Eligible = in 观察中 in the previous version, 3+ sightings now, and
 # either just crossed 3 or on the previous held line — a human typing an id onto the line never
-# promotes it. The line is the program's alone: stripped before the model sees it, a model output
-# carrying it is rejected, a broken one makes the baseline `NotReady` (uncounted), and prompt
-# composition drops it in both `lessons_for_prompt` and `prompt_text`. Every edit `place` makes
+# promotes it. The line is the program's alone: the model neither sees nor can write it, a broken one
+# makes the baseline `NotReady` (uncounted), and prompt composition drops it in
+# both `lessons_for_prompt` and `prompt_text`. Every edit `place` makes
 # (moving an entry, removing / inserting the line) uses the positions `parse` returned for that very
 # text (`Entry.at` / `.end`, `sections_at`, `marker_at`, `held_at`) — never a search for a heading,
 # which picked up a `### L1` quoted in the preamble (PR #601 review round 2). Which lines are the
@@ -36,13 +35,17 @@
 # `LessonsError` (numbers over 9 digits included), so a broken baseline is always `NotReady` and never
 # costs an attempt. The limit accepts exactly what the settings dialog saves (plain decimal, no
 # leading zeros; `tests/project_config_retro_test.py` runs one batch through both). A mistyped limit
-# stops `main()` before the queue is touched. With the limit at 0 and no held line a round is
-# byte-identical to before (the cutoff test's comparison with `954a294` runs that way) Which PRs a run
+# stops `main()` before the queue is touched. The model reports only what changes and the program
+# merges it (GitHub#936): `merge_output` is the one place that counts, numbers and words entries, for
+# both kinds of lessons. Every edit of lessons.md keeps the bytes of all lines it does not name, line
+# ends and trailing blanks included — go through `split_lines` / `join_lines`, never
+# `text.split('\n')`, and never write a normalised text back → `Shape` in
+# `tests/retrospective_rule_limit_test.py` (real pushes, raw bytes). Which PRs a run
 # may touch (GitHub#168: `RETROSPECTIVE_DIRECTORY_LESSONS`, default true; the start-time file
 # `retrospectives/directory-lessons.json`, never `cursor.json`; `sync_directory_state` / `classify` in
 # the runner) → `tests/retrospective-directory-cutoff.test.sh` (~7 s; real shell entry in `env -i`,
-# local bare origin, single-file faults injected from a `sitecustomize`, the switch-off case diffed
-# against the fixed commit `954a294`). While on, every unfinished job merged before the start time is
+# local bare origin, single-file faults injected from a `sitecustomize`). While on,
+# every unfinished job merged before the start time is
 # marked `skipped` *before* at most one is retrospected — never stop classifying at the first eligible
 # job, never look at retry times while classifying; a start time that cannot be read or written pauses
 # the whole queue (it cannot tell what to skip), and turning the switch off must leave evidence
@@ -50,20 +53,23 @@
 # an unreadable start-time file is never taken for "off", and the start recorded for a `cursor.json`
 # note keeps it as `consumed` so a note that could not be cleared is not a new off; "is the report
 # already on the base branch" is unknown, not "no", when the branch or tree cannot be read. When the
-# run may not write directory lessons the section is cut out before the model sees it and put back
-# byte for byte (`detach_directory_section`, checked by `dir_frozen`). The recovery steps in
+# run may not write directory lessons the model is not shown them and an old section stays
+# byte for byte (checked by `dir_frozen`). The recovery steps in
 # `docs/operations{,.zh}.md` (behind `<!-- retro-dir-recovery:begin -->`) are run verbatim by the
 # test; keep the two copies identical. Directory lessons live one file per directory and the top
 # few are shown in each directory's AGENTS.md (GitHub#927): text rules in the "Directory lessons"
 # part below, git and files in `DirectoryBook` in the runner → `tests/retrospective-directory-history.test.sh`
-# (~50 s; real entry in the cutoff sandbox plus unit cases)
+# (~25 s; real entry in the cutoff sandbox plus unit cases)
 #
-"""Project lessons file: parse it, and judge a model's rewrite of it.
+"""Project lessons file: parse it, merge a model's report into it, and check the result.
 
-The retrospective model rewrites the whole lessons file after every merged PR,
-and whatever lands in its "hard rules" section becomes something every later
-self-review and cross review must check line by line. So the model is trusted
-with prose only; identity, meaning, counts and evidence are checked here.
+After every merged PR the retrospective model reports which lessons the PR hit, new
+ones, and better wording for two free fields; `merge_output` puts that into the previous
+version. Whatever lands in the "hard rules" section becomes something every later
+self-review and cross review must check line by line. So the model is trusted with
+prose only: ids, counts and promotions are written here, and `validate` checks the
+merged file against the previous one once more, whoever made the mistake. The model
+never copies an entry, so the file needs no limit on its length (GitHub#936).
 
 File shape (one file, the section an entry sits in *is* its state):
 
@@ -94,7 +100,8 @@ is simply the next baseline):
   every added sighting must link to a comment/review collected for that PR.
 * A new entry may not copy an existing one's 规则 + 适用 under a fresh id —
   that would restart the count at one and dodge the promotion the existing
-  entry is owed. Only verbatim copies (any whitespace ignored) are caught; telling
+  entry is owed. `merge_output` counts such a copy on the existing entry.
+  Only verbatim copies (any whitespace ignored) are caught; telling
   paraphrases apart is beyond a program and is left to review.
 * Promotion is mechanical: crossing 3 sightings moves an entry out of 观察中 —
   into 硬规则 (`auto`) or 待确认 (`confirm`). Nothing else moves; in
@@ -106,19 +113,15 @@ is simply the next baseline):
   shortened it, or raised the limit) the next run promotes it. Who may promote is
   decided by `promotion_plan` alone — `place` puts the entries there and
   `validate` checks the result against the same plan. The line is the program's:
-  the model never sees it, and a model output carrying it is rejected. Entries
-  already in 硬规则 / 待确认 are never measured.
-* Backslash spellings (GitHub#750): a model reading the file as a JSON string can copy
-  `\\` as two real characters and double every backslash on each run. A *spelling* is a
+  the model never sees it. Entries already in 硬规则 / 待确认 are never measured.
+* Backslash spellings (GitHub#750): a model reading a text as a JSON string can copy
+  `\\` as two real characters and double every backslash. A *spelling* is a
   maximal run of visible ASCII but backtick (`SPELLING`) holding at least one backslash.
-  `unfold` (run by the runner before `place`) puts back an entry line that equals a
-  line of the same entry in the previous version once its even backslash runs are
-  halved, repeatedly; then `validate` requires an existing entry's spellings, field by
-  field in order, to be exactly the previous version's, and a new entry's spellings to
-  occur no more often than in this run's evidence texts (`evidence_texts`, cut by the
-  same `spellings`). The program cannot tell "dropped A, kept B" from "dropped B,
-  doubled A", so any change to an existing entry's spellings is rejected; a human edits
-  the file instead.
+  `validate` requires an existing entry's spellings, field by field in order, to be
+  exactly the previous version's — a rewritten 为什么 / 这样做是对的 has to keep them —
+  and a new entry's spellings to occur no more often than in this run's evidence texts
+  (`evidence_texts`, cut by the same `spellings`). To change an existing one, a human
+  edits the file.
 
 Directory lessons (GitHub#152, #927): pitfalls that only bite in one part of the code.
 Whether a run may write them is decided outside this module
@@ -133,7 +136,7 @@ the same and share next-id, but every sighting names the directories it happened
   Older projects have that section in lessons.md itself and in lessons-history.md: both
   are read too, and gone after the next run, which writes everything to its place.
 * The model never writes entries: it gets the id / 规则 / 适用 of all of them and returns
-  hits and new lessons; `add_directory_output` counts, allocates ids and words the entry.
+  hits and new lessons; `merge_output` counts, allocates ids and words the entry.
 * They never promote and never move in or out of the other three sections, new sightings
   name directories of the merged tree, old ones stay byte for byte. Prompt composition
   leaves them out.
@@ -151,7 +154,6 @@ SECTIONS = ('硬规则', '待确认', '观察中')
 WATCH = '观察中'
 DIRS = '目录经验'
 THRESHOLD = 3
-MAX_CHARS = 24000       # the whole file but 目录经验 (prompts get a trimmed part of it)
 KEEP_PER_NODE = 5       # directory lessons shown per directory
 FIELDS = {'规则': 'rule', '适用': 'applies', '为什么': 'why', '这样做是对的': 'example'}
 
@@ -181,11 +183,9 @@ STORE = 'lessons'                     # folder next to lessons.md holding one fi
 # Every check can be switched off by name (RETRO_LESSONS_DISABLE=a,b) so the
 # test wrapper can prove each test case really depends on the check it names.
 CHECKS = ('count', 'dup_pr', 'dup_id', 'preamble', 'next_id', 'keep_ids', 'locked',
-          'seen_prefix', 'seen_pr', 'seen_url', 'new_entry', 'dup_rule', 'section', 'length',
+          'seen_prefix', 'seen_pr', 'seen_url', 'new_entry', 'dup_rule', 'section',
           'dir_section', 'dir_required', 'dir_valid', 'dir_frozen', 'held', 'backslash',
           'hit_id', 'new_text',
-          # Applied by the runner before `place` (not a rejection, a repair):
-          'unfold',
           # Checked by post-merge-retrospective.py around the project command:
           'cmd_files', 'cmd_head')
 
@@ -231,6 +231,32 @@ class Lessons:
         return {e.id: e for e in self.entries}
 
 
+LINE_END = re.compile(r'\r\n|\n|\r')
+
+
+def split_lines(text):
+    """[[line, its line end]]; joined again (`join_lines`) they are `text` byte for byte. Indexes are
+    those of `text.split('\\n')` in a file with only `\\n`: the last line has the end ''."""
+    out, at = [], 0
+    for m in LINE_END.finditer(text):
+        out.append([text[at:m.start()], m.group()])
+        at = m.end()
+    return out + [[text[at:], '']]
+
+
+def join_lines(lines):
+    return ''.join(line + end for line, end in lines)
+
+
+def line_texts(text):
+    return [line for line, _ in split_lines(text)]
+
+
+def plain(text):
+    """`text` with every line end written as `\\n`."""
+    return '\n'.join(line_texts(text))
+
+
 def empty_lessons(preamble):
     body = [preamble.rstrip('\n'), '', '<!-- next-id: 1 -->', '']
     for name in SECTIONS:
@@ -254,15 +280,16 @@ def held_like(line):
 
 def parse(text):
     """Parse a lessons file; anything malformed is a LessonsError (never another exception),
-    so the runner can tell a broken baseline from a failed run."""
-    lines = text.split('\n')
+    so the runner can tell a broken baseline from a failed run. Every kind of line end counts,
+    mixed ones too; positions are indexes into `split_lines(text)`."""
+    lines = line_texts(text)
     marker = next((i for i, line in enumerate(lines) if NEXT_ID.match(line)), None)
     if marker is None:
         raise LessonsError('missing <!-- next-id: N --> marker (old-format lessons file?)')
     for n, line in enumerate(lines[:marker], 1):
         if held_like(line):
-            # Caught here, before the model call: strip_held would otherwise hide it and the
-            # preamble check would reject the model's output instead (one attempt wasted).
+            # Caught here, before the model call: as part of the preamble it would never be
+            # rewritten, and the entries it names would wait forever.
             raise LessonsError(f'line {n}: held-over-limit line above next-id: {line[:80]!r}; {HELD_FIX}')
     preamble = '\n'.join(lines[:marker]).strip('\n')
     next_id = _int(NEXT_ID.match(lines[marker])[1], marker + 1, 'next-id')
@@ -377,40 +404,14 @@ def _split_sightings(text):
 
 
 def split_directory_section(text):
-    """(rest, section): the 目录经验 section cut out of the file, heading included.
-
-    Same cut as `lessons_for_prompt` in scripts/_lib.sh: from the heading line to the
-    next `## ` heading or the end of the file."""
-    lines = text.split('\n')
-    kept, cut, inside = [], [], False
-    for line in lines:
-        if line == DIR_HEADING:
-            inside = True
-        elif inside and line.startswith('## '):
-            inside = False
-        (cut if inside else kept).append(line)
-    return '\n'.join(kept), '\n'.join(cut)
-
-
-def detach_directory_section(text):
-    """(rest, reattach): `rest` is what the model may see; `reattach(new_rest)` puts the
-    original section back unchanged, so `reattach(rest) == text` byte for byte."""
-    rest, cut = split_directory_section(text)
-    if DIR_HEADING not in text.split('\n'):
-        return text, lambda new: new
-    gap = rest[len(rest.rstrip('\n')):] + '\n'
-    return rest, lambda new: new.rstrip('\n') + gap + cut
-
-
-def outside_directory_text(text):
-    """The whole file except 目录经验 — what the MAX_CHARS limit is measured on.
-
-    Deliberately the full text, not the trimmed `prompt_text`: the retrospective model
-    reads and rewrites all of it, so trimming what prompts get must not loosen this."""
-    if DIR_HEADING not in text.split('\n'):
-        return text
-    rest = split_directory_section(text)[0].rstrip('\n')
-    return rest + '\n' if rest else ''
+    """(rest, section): the 目录经验 section (always the last one) from its heading to the end of
+    the file, and everything before it but the one blank line separating them, byte for byte."""
+    parsed = parse(text)
+    if not parsed.has_dirs:
+        return text, ''
+    lines, at = split_lines(text), parsed.sections_at[DIRS][0]
+    before = at - 1 if not lines[at - 1][0].strip() else at
+    return join_lines(lines[:before]), join_lines(lines[at:])
 
 
 # Appended after a trimmed counted-format file; same text as LESSONS_PROMPT_NOTE in _lib.sh.
@@ -501,7 +502,6 @@ def evidence_urls(evidence):
 
 # Visible ASCII but backtick: Chinese text, blanks and backticks all cut a spelling.
 SPELLING = re.compile(r'[\x21-\x5f\x61-\x7e]+')
-BACKSLASHES = re.compile(r'\\+')
 
 
 def spellings(text):
@@ -524,46 +524,6 @@ def evidence_texts(evidence):
     for key in ('conversation', 'reviews', 'inline_comments'):
         texts += [c.get('body') for c in evidence.get(key, [])]
     return [t for t in texts if t]
-
-
-def _folds(line):
-    """`line` with every even backslash run halved, again and again until no run is even."""
-    while True:
-        folded = BACKSLASHES.sub(lambda m: m.group()[:len(m.group()) // 2]
-                                 if len(m.group()) % 2 == 0 else m.group(), line)
-        if folded == line:
-            return
-        yield folded
-        line = folded
-
-
-def unfold(old_text, new_text):
-    """(text, restored): `new_text` with every entry line that is not in the previous
-    version's same entry, but folds (see `_folds`) into one of its lines, put back as that
-    line. restored = [(id, lines put back)]. Entries are paired by id and positions come
-    from `parse` (never a search), so a line elsewhere in the file is never borrowed. A
-    text that does not parse comes back unchanged for `validate` to reject."""
-    try:
-        old, new = parse(old_text), parse(new_text)
-    except LessonsError:
-        return new_text, []
-    old_lines, lines = old_text.split('\n'), new_text.split('\n')
-    old_ids, restored = old.by_id(), []
-    for e in new.entries:
-        before = old_ids.get(e.id)
-        if before is None:
-            continue
-        known = set(old_lines[before.at:before.end])
-        count = 0
-        for k in range(e.at, e.end):
-            if lines[k] in known:
-                continue
-            match = next((f for f in _folds(lines[k]) if f in known), None)
-            if match is not None:
-                lines[k], count = match, count + 1
-        if count:
-            restored.append((e.id, count))
-    return ('\n'.join(lines) if restored else new_text), restored
 
 
 def _check_spellings(old, new, added, evidence):
@@ -597,7 +557,7 @@ def _check_spellings(old, new, added, evidence):
 
 def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, directories=None,
              max_chars=RULE_MAX_CHARS_DEFAULT, evidence_texts=()):
-    """Return a list of human-readable violations; empty means the rewrite is acceptable.
+    """Return a list of human-readable violations; empty means the new version is acceptable.
 
     `new_text` is what will be written — after `place` — so entries a promotion
     concerns must already sit where `promotion_plan` says, and the held-over-limit
@@ -619,9 +579,6 @@ def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, dir
     except LessonsError as error:
         return [str(error) if str(error).startswith('[') else f'[parse] {error}']
     errors = []
-    prompt_part = outside_directory_text(new_text)
-    if _on('length') and len(prompt_part) > MAX_CHARS:
-        errors.append(f'[length] file has {len(prompt_part)} chars outside {DIRS}, limit {MAX_CHARS}')
     if _on('dir_section') and new.has_dirs and not old.has_dirs:
         errors.append(f'[dir_section] {DIRS} may only be started by a human edit')
     if (_on('dir_frozen') and directories is False
@@ -749,26 +706,23 @@ def store_head(directory):
 """
 
 
-def _with_blocks(rest, blocks):
+def with_blocks(rest, blocks):
+    """Every lesson as one text: lessons.md without its 目录经验 section, and that section."""
     return rest.rstrip('\n') + f'\n\n{DIR_HEADING}\n' + ''.join(f'\n{blocks[i]}\n' for i in sorted(blocks))
 
 
-def cut_directory_lessons(text):
-    """(text without the 目录经验 section, {id: its block}). Positions come from `parse`."""
-    parsed, lines = parse(text), text.split('\n')
-    if not parsed.has_dirs:
-        return text, {}
-    return ('\n'.join(lines[:parsed.sections_at[DIRS][0]]).rstrip('\n') + '\n',
-            {e.id: '\n'.join(lines[e.at:e.end]) for e in parsed.entries if e.section == DIRS})
+def directory_blocks(text):
+    """{id: its lines as one text, line ends as `\\n`} of every directory lesson in `text`."""
+    lines = line_texts(text)
+    return {e.id: '\n'.join(lines[e.at:e.end]) for e in parse(text).entries if e.section == DIRS}
 
 
 def read_directory_lessons(lessons_text, files):
-    """(rest, full): lessons.md without a 目录经验 section, and the same text with every
-    directory lesson of lessons.md and `files` ({name: text}) in that section. An id in two
-    places, an id not below next-id or anything malformed is a LessonsError."""
-    rest, _ = cut_directory_lessons(lessons_text)
-    own = lessons_text.split('\n')[parse(lessons_text).sections_at[DIRS][0] + 1:] if rest != lessons_text else []
-    empty, bodies = _with_blocks(rest, {}), ['\n'.join(own)]
+    """(rest, full): lessons.md without a 目录经验 section (`split_directory_section`), and the
+    same text with every directory lesson of lessons.md and `files` ({name: text}) in that section.
+    An id in two places, an id not below next-id or anything malformed is a LessonsError."""
+    rest, own = split_directory_section(lessons_text)
+    empty, bodies = with_blocks(rest, {}), ['\n'.join(line_texts(own)[1:])]
     for name, text in files.items():
         lines = text.split('\n')
         if DIR_HEADING not in lines:
@@ -791,98 +745,209 @@ def read_directory_lessons(lessons_text, files):
 
 
 def store_texts(full):
-    """(lessons.md, {store file: text}) for a full text; read back and compared before returning."""
-    rest, blocks = cut_directory_lessons(full)
+    """{store file: text} for a full text; read back and compared before returning."""
+    rest, blocks = split_directory_section(full)[0], directory_blocks(full)
     homes = {}
     for e in parse(full).entries:
         if e.section == DIRS:
             homes.setdefault(home_of(e), {})[e.id] = blocks[e.id]
     files = {store_file(d): store_head(d) + ''.join(f'\n{held[i]}\n' for i in sorted(held))
              for d, held in homes.items()}
-    if cut_directory_lessons(read_directory_lessons(rest, files)[1])[1] != blocks:
+    if directory_blocks(read_directory_lessons(rest, files)[1]) != blocks:
         raise LessonsError('the directory lessons files would not hold exactly the entries they must')
-    return rest, files
+    return files
 
+
+# ── The model's output merged into the previous version (GitHub#152, #936) ───
 
 # One line per field, and nothing that could open or close a comment in the file it is shown in.
 UNSAFE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]|<!--|-->')
 
 
-def add_directory_output(full_old, lessons, hits, new, *, pr, evidence_urls, repo_root):
-    """(full, counted): the model's `lessons` (three sections) plus every directory lesson of
-    `full_old`, with its `hits` [{'id', 'url', 'directories'}] counted and its `new` lessons
-    [{'rule', 'applies', 'why', 'example', 'url', 'directories'}] added under the next free ids.
-    A new one saying exactly (blanks ignored) what an existing one says is a hit on that one.
-    This PR counts once per entry. counted: [(id, count, url, dirs, is new)].
+REWRITABLE = ('why', 'example')
+
+
+def merge_output(lessons, output, *, pr, evidence_urls, repo_root=None, full=None):
+    """(lessons, blocks, counted): what the model reported, put into the previous version.
+
+    `lessons` is lessons.md as it is. `output['lesson_hits']` [{'id', 'url'}] count this PR on an
+    entry; `['new_lessons']` [{'rule', 'applies', 'why', 'example', 'url'}] go to the end of 观察中
+    under the next free ids; `['lesson_rewrites']` [{'id', 'field', 'text'}] replace 为什么 or
+    这样做是对的. With `full` (every lesson, `read_directory_lessons`) `['directory_hits']` and
+    `['new_directory_lessons']` do the same for the directory lessons, each item with its
+    `directories`; `blocks` is then {id: text} of all of them, otherwise None.
+
+    A new one saying exactly (blanks ignored) what an existing one of its kind says is a hit on that
+    one. This PR counts once per entry. counted: [(id, count, url, dirs or None, is new)].
     Raises LessonsError when any of it does not hold up."""
-    parsed = parse(lessons)
-    if parsed.has_dirs:
-        raise LessonsError(f'[dir_section] lessons_markdown must not carry {DIR_HEADING!r}')
-    known = {e.id: e for e in parse(full_old).entries if e.section == DIRS}
-    blocks = cut_directory_lessons(full_old)[1]
-    same = {_meaning(e): i for i, e in reversed(known.items())}
-    errors, found, added, next_id = [], {}, set(), parsed.next_id
+    parsed, errors = parse(lessons), []
+    next_id = parsed.next_id
+    general = {e.id: e for e in parsed.entries if e.section != DIRS}
+    rewrites = _checked_rewrites(general, output['lesson_rewrites'], errors)
 
-    def sighting(label, item):
-        value = (pr, item['url'], tuple(item['directories']))
-        errors.extend(_check_sightings(label, [value], pr, evidence_urls)
-                      + _check_directories(label, DIRS, [value], repo_root))
-        return value
+    def gather(known, section, what, hits, new):
+        """[(id, its entry, count, url, dirs, is new)] of this kind, in id order."""
+        nonlocal next_id
+        known, same = dict(known), {_meaning(e): i for i, e in reversed(known.items())}
+        found, added = {}, set()
 
-    for hit in hits:
-        if hit['id'] in known:
-            found.setdefault(hit['id'], []).append(sighting(f'L{hit["id"]}', hit))
-        elif _on('hit_id'):
-            errors.append(f'[hit_id] L{hit["id"]}: not a directory lesson')
-    for k, item in enumerate(new, 1):
-        texts = {attr: (item.get(attr) or '').strip() for attr in FIELDS.values()}
-        if not texts['rule']:
-            errors.append(f'[new_text] new directory lesson {k}: 规则 is empty')
-            continue
-        if _on('new_text') and any(UNSAFE.search(v) for v in texts.values()):
-            errors.append(f'[new_text] new directory lesson {k}: every field is one line without <!-- or -->')
-            continue
-        value = sighting(f'new directory lesson {k}', item)
-        entry = Entry(next_id, DIRS, **{attr: v or None for attr, v in texts.items()})
-        i = same.setdefault(_meaning(entry), next_id)
-        if i == next_id:
-            known[i], next_id = entry, next_id + 1
-            added.add(i)
-            blocks[i] = '\n'.join([f'### L{i}'] + [f'- {name}：{texts[attr]}'
-                                                   for name, attr in FIELDS.items() if texts[attr]])
-        found.setdefault(i, []).append(value)
+        def sighting(label, item):
+            value = (pr, item['url'], tuple(item['directories']) if section == DIRS else None)
+            errors.extend(_check_sightings(label, [value], pr, evidence_urls)
+                          + _check_directories(label, section, [value], repo_root))
+            return value
+
+        for hit in hits:
+            if hit['id'] in known:
+                found.setdefault(hit['id'], []).append(sighting(f'L{hit["id"]}', hit))
+            elif _on('hit_id'):
+                errors.append(f'[hit_id] L{hit["id"]}: not a {what}')
+        for k, item in enumerate(new, 1):
+            texts = {attr: (item.get(attr) or '').strip() for attr in FIELDS.values()}
+            if not texts['rule']:
+                errors.append(f'[new_text] new {what} {k}: 规则 is empty')
+                continue
+            if _on('new_text') and any(UNSAFE.search(v) for v in texts.values()):
+                errors.append(f'[new_text] new {what} {k}: every field is one line without <!-- or -->')
+                continue
+            value = sighting(f'new {what} {k}', item)
+            entry = Entry(next_id, section, **{attr: v or None for attr, v in texts.items()})
+            i = same.setdefault(_meaning(entry), next_id)
+            if i == next_id:
+                known[i], next_id = entry, next_id + 1
+                added.add(i)
+            found.setdefault(i, []).append(value)
+        rows = []
+        for i, sightings in sorted(found.items()):
+            if pr not in known[i].seen_prs:
+                dirs = list(dict.fromkeys(d for _, _, ds in sightings for d in ds)) if section == DIRS else None
+                rows.append((i, known[i], len(known[i].seen) + 1, sightings[0][1], dirs, i in added))
+        return rows
+
+    rows = gather(general, WATCH, 'lesson of the first three sections', output['lesson_hits'], output['new_lessons'])
+    blocks, dir_rows = None, []
+    if full is not None:
+        blocks = directory_blocks(full)
+        dir_rows = gather({e.id: e for e in parse(full).entries if e.section == DIRS}, DIRS, 'directory lesson',
+                          output['directory_hits'], output['new_directory_lessons'])
     if errors:
         raise LessonsError('; '.join(errors[:12]))
-    counted = []
-    for i, sightings in sorted(found.items()):
-        if pr in known[i].seen_prs:
-            continue
-        url, dirs = sightings[0][1], list(dict.fromkeys(d for _, _, ds in sightings for d in ds))
-        blocks[i] = _add_sighting(blocks[i], f'#{pr} {url} [{" · ".join(dirs)}]')
-        counted.append((i, len(known[i].seen) + 1, url, dirs, i in added))
-    lines = lessons.split('\n')
-    lines[parsed.marker_at] = f'<!-- next-id: {next_id} -->'
-    return _with_blocks('\n'.join(lines), blocks), counted
+
+    text = _with_next_id(lessons, next_id)
+    for i, attr, value in rewrites:
+        text = _with_field(text, i, attr, value)
+    for i, entry, _, url, _, new in rows:
+        if new:
+            text = _with_entry(text, _sighted(_entry_lines(entry), f'#{pr} {url}'))
+        else:
+            text = _with_sighting(text, i, f'#{pr} {url}')
+    for i, entry, _, url, dirs, new in dir_rows:
+        before = _entry_lines(entry) if new else blocks[i].split('\n')
+        blocks[i] = '\n'.join(_sighted(before, f'#{pr} {url} [{" · ".join(dirs)}]'))
+    return text, blocks, [(i, count, url, dirs, new) for i, _, count, url, dirs, new in rows + dir_rows]
 
 
-def _add_sighting(block, item):
-    """`block` with one more sighting on its Seen line; every other byte stays."""
-    lines = block.split('\n')
+def _checked_rewrites(general, rewrites, errors):
+    """[(id, field, text)]; what may not be rewritten goes to `errors`."""
+    out, seen = [], set()
+    for item in rewrites:
+        i, attr, value = item['id'], item['field'], item['text'].strip()
+        if i not in general:
+            errors.append(f'[hit_id] L{i}: not a lesson of the first three sections, cannot be rewritten')
+        elif attr not in REWRITABLE:
+            errors.append(f'[locked] L{i}: {attr} may not be rewritten, only {" / ".join(REWRITABLE)}')
+        elif (i, attr) in seen:
+            errors.append(f'[new_text] L{i}: {attr} rewritten twice')
+        elif not value or UNSAFE.search(value):
+            errors.append(f'[new_text] L{i}: {attr} must be one non-empty line without <!-- or -->')
+        elif value != getattr(general[i], attr):
+            out.append((i, attr, value))
+        seen.add((i, attr))
+    return out
+
+
+# Each edit below takes its position from `parse` of the very text it changes, touches only the
+# lines it names and leaves every other byte, line ends included, as it was.
+
+def _insert(lines, at, texts, eol):
+    """New lines before index `at`; a last line without a line end gets one first."""
+    if at and not lines[at - 1][1]:
+        lines[at - 1][1] = eol
+    lines[at:at] = [[text, eol] for text in texts]
+
+
+def _eol(lines, parsed):
+    """The line end new lines get: the one of the next-id line."""
+    return lines[parsed.marker_at][1]
+
+
+def _with_next_id(text, next_id):
+    parsed, lines = parse(text), split_lines(text)
+    if next_id != parsed.next_id:
+        lines[parsed.marker_at][0] = f'<!-- next-id: {next_id} -->'
+    return join_lines(lines)
+
+
+def _with_field(text, entry_id, attr, value):
+    """The entry's `attr` line rewritten, or put in after the fields that come before it."""
+    parsed, lines = parse(text), split_lines(text)
+    e, order = parsed.by_id()[entry_id], list(FIELDS.values())
+    after = e.at
+    for k in range(e.at, e.end):
+        if m := FIELD.match(lines[k][0]):
+            if FIELDS[m[1]] == attr:
+                lines[k][0] = f'- {m[1]}：{value}'
+                return join_lines(lines)
+            if order.index(FIELDS[m[1]]) < order.index(attr):
+                after = k
+    name = next(name for name, a in FIELDS.items() if a == attr)
+    _insert(lines, after + 1, [f'- {name}：{value}'], _eol(lines, parsed))
+    return join_lines(lines)
+
+
+def _with_sighting(text, entry_id, item):
+    parsed, lines = parse(text), split_lines(text)
+    e = parsed.by_id()[entry_id]
+    before = [line for line, _ in lines[e.at:e.end]]
+    after = _sighted(before, item)
+    for k, line in enumerate(after[:len(before)]):
+        lines[e.at + k][0] = line
+    if len(after) > len(before):
+        _insert(lines, e.end, after[len(before):], _eol(lines, parsed))
+    return join_lines(lines)
+
+
+def _with_entry(text, entry_lines):
+    """A new entry after the last non-blank line of 观察中; blanks at the end stay at the end."""
+    parsed, lines = parse(text), split_lines(text)
+    _insert(lines, parsed.sections_at[WATCH][1] + 1, ['', *entry_lines], _eol(lines, parsed))
+    return join_lines(lines)
+
+
+def _entry_lines(entry):
+    return [f'### L{entry.id}'] + [f'- {name}：{getattr(entry, attr)}'
+                                   for name, attr in FIELDS.items() if getattr(entry, attr)]
+
+
+def _sighted(lines, item):
+    """An entry's lines with one more sighting on its Seen line, added at the end if there is none."""
     for k, line in enumerate(lines):
         if m := SEEN.match(line):
-            lines[k] = f'- Seen {int(m[1]) + 1}×:{m[2].rstrip()}{" ·" if m[2].strip() else ""} {item}'
-            return '\n'.join(lines)
-    return '\n'.join(lines + [f'- Seen 1×: {item}'])
+            seen = f'- Seen {int(m[1]) + 1}×:{m[2].rstrip()}{" ·" if m[2].strip() else ""} {item}'
+            return lines[:k] + [seen] + lines[k + 1:]
+    return lines + [f'- Seen 1×: {item}']
 
 
-def counted_markdown(counted):
+def counted_markdown(counted, promoted=(), target=''):
     """The paragraph the runner appends to the report; '' when nothing was counted. The model
-    cannot write it: it does not know the ids its new lessons get."""
+    cannot write it: it does not know the ids its new lessons get, nor who is promoted."""
     if not counted:
         return ''
-    out = ['## 程序附注：目录经验计次', '', '本段由复盘程序追加，不是模型写的。', '']
-    out += [f'- L{i}：{"新开" if new else f"现在共 {count} 次"}，证据 {url}，目录 '
-            + ' · '.join(f'`{d}`' for d in dirs) for i, count, url, dirs, new in counted]
+    out = ['## 程序附注：本次计次', '', '本段由复盘程序追加，不是模型写的；编号、次数和转正以本段为准。', '']
+    for i, count, url, dirs, new in counted:
+        out.append(f'- {"目录经验 " if dirs is not None else ""}L{i}：{"新开" if new else f"现在共 {count} 次"}'
+                   + (f'，转入「{target}」' if i in promoted else '') + f'，证据 {url}'
+                   + ('，目录 ' + ' · '.join(f'`{d}`' for d in dirs) if dirs is not None else ''))
     return '\n'.join(out) + '\n'
 
 
@@ -1040,30 +1105,44 @@ def _move(text, entry_id, section):
     """`text` with entry `entry_id` moved to the end of `section`. Positions come from `parse`
     of this very text — never from searching for a heading (a `### L1` or `## 硬规则` quoted in
     the preamble is not the entry or the section)."""
-    lines = text.split('\n')
-    e = parse(text).by_id()[entry_id]
+    parsed, lines = parse(text), split_lines(text)
+    e, eol = parsed.by_id()[entry_id], _eol(lines, parsed)
     block = lines[e.at:e.end]
     del lines[e.at:e.end]
-    if 0 < e.at < len(lines) and not lines[e.at - 1].strip() and not lines[e.at].strip():
+    if e.at > 0 and not lines[e.at - 1][0].strip() and (e.at == len(lines) or not lines[e.at][0].strip()):
         del lines[e.at - 1]
-    elif e.at == len(lines) and e.at > 0 and not lines[e.at - 1].strip():
-        del lines[e.at - 1]
-    text = '\n'.join(lines)
-    last = parse(text).sections_at[section][1]
-    lines[last + 1:last + 1] = [''] + block
-    return '\n'.join(lines)
+    last = parse(join_lines(lines)).sections_at[section][1]
+    _insert(lines, last + 1, [''], eol)
+    lines[last + 2:last + 2] = [[line, end or eol] for line, end in block]
+    return join_lines(lines)
+
+
+def _with_held(text, ids):
+    """`text` with the held-over-limit line listing exactly `ids`; no ids, no line."""
+    parsed, lines = parse(text), split_lines(text)
+    line = HELD_PREFIX + ''.join(f' L{i}' for i in ids) + ' -->'
+    if parsed.held_at < 0:
+        if ids:
+            _insert(lines, parsed.marker_at + 1, [line], _eol(lines, parsed))
+    elif not ids:
+        del lines[parsed.held_at]
+    elif sorted(parsed.held) != ids:
+        lines[parsed.held_at][0] = line
+    return join_lines(lines)
 
 
 def place(old_text, new_text, *, mode, max_chars):
     """(text, summary): `new_text` with every entry up for promotion put where
     `promotion_plan` says and the held-over-limit line rewritten to the ids held back.
 
-    Nothing else is touched, so a rewrite that already has everything in place (and
-    holds nothing back) comes back byte for byte. A text that does not parse comes back
+    Nothing else is touched, so a text that already has everything in place comes back
+    byte for byte. A text that does not parse comes back
     unchanged for `validate` to reject. summary: {'held': [(id, chars)], 'still': [...],
-    'late': [(id, chars)], 'dropped': [(id, reason)], 'target': section, 'max': max_chars}."""
+    'late': [(id, chars)], 'promoted': [id], 'dropped': [(id, reason)], 'target': section,
+    'max': max_chars}."""
     target = '硬规则' if mode == 'auto' else '待确认'
-    summary = {'held': [], 'still': [], 'late': [], 'dropped': [], 'target': target, 'max': max_chars}
+    summary = {'held': [], 'still': [], 'late': [], 'promoted': [], 'dropped': [], 'target': target,
+               'max': max_chars}
     try:
         old, new = parse(old_text), parse(new_text)
     except LessonsError:
@@ -1078,55 +1157,20 @@ def place(old_text, new_text, *, mode, max_chars):
         chars = (i, rule_chars(new_ids[i]))
         if decision == 'hold':
             summary['still' if i in old.held else 'held'].append(chars)
-        elif i in old.held:
-            summary['late'].append(chars)
+        else:
+            summary['promoted'].append(i)
+            if i in old.held:
+                summary['late'].append(chars)
     summary['dropped'] = sorted(dropped.items())
     held = sorted(i for i, d in plan.items() if d == 'hold')
-    text = strip_held(text)
-    if held:
-        lines = text.split('\n')
-        lines.insert(parse(text).marker_at + 1, HELD_PREFIX + ''.join(f' L{i}' for i in held) + ' -->')
-        text = '\n'.join(lines)
+    text = _with_held(text, held)
     return (new_text if text == new_text else text), summary
 
 
-def strip_held(text):
-    """The lessons without the held-over-limit line — what the model is shown. Removes the
-    one line `parse` found there (callers pass a text that parses); a text that does not
-    parse is returned as it is."""
-    try:
-        at = parse(text).held_at
-    except LessonsError:
-        return text
-    if at < 0:
-        return text
-    lines = text.split('\n')
-    del lines[at]
-    return '\n'.join(lines)
-
-
-def has_held_line(text):
-    """Whether a model output carries anything meant as the held-over-limit line."""
-    return any(held_like(line) for line in text.split('\n'))
-
-
 def summary_markdown(summary):
-    """The fixed paragraphs the runner appends to the report; '' when nothing concerns the
-    limit and no line was put back (`summary['unfolded']`, from `unfold`)."""
-    limit_part = _limit_markdown(summary) if any(summary.get(k) for k in ('held', 'still', 'late', 'dropped')) else ''
-    restored = summary.get('unfolded') or []
-    if not restored:
-        return limit_part
-    out = ['## 程序附注：换回被重复转义的行', '',
-           '本段由复盘程序追加，不是模型写的。模型交回的经验里，下面这些行只是比上一版多了成倍的反斜杠'
-           '（每段连续反斜杠多次对半折叠后与上一版同一条的某一行完全相同），程序已换回上一版的原文：', '']
-    out += [f'- L{i}：{n} 行' for i, n in restored]
-    out += ['', f'共换回 {sum(n for _, n in restored)} 行。']
-    unfold_part = '\n'.join(out) + '\n'
-    return limit_part + '\n' + unfold_part if limit_part else unfold_part
-
-
-def _limit_markdown(summary):
+    """The fixed paragraph the runner appends to the report; '' when nothing concerns the limit."""
+    if not any(summary.get(k) for k in ('held', 'still', 'late', 'dropped')):
+        return ''
     target, limit = summary['target'], summary['max']
     limit_text = f'{limit} 字' if limit else '不限'
     out = ['## 程序附注：升档字数上限', '',
@@ -1151,17 +1195,11 @@ def _limit_markdown(summary):
 
 
 def summary_log(summary):
-    """One log line for the same facts; '' when nothing concerns the limit and nothing was put back."""
+    """One log line for the same facts; '' when nothing concerns the limit."""
     parts = []
     for key, word in (('held', 'held back'), ('still', 'still held'), ('late', 'promoted late')):
         if summary.get(key):
             parts.append(word + ' ' + ' '.join(f'L{i}({c})' for i, c in summary[key]))
     if summary.get('dropped'):
         parts.append('dropped from the held line ' + ' '.join(f'L{i}({w})' for i, w in summary['dropped']))
-    line = f'rule length limit {summary["max"]}: ' + '; '.join(parts) if parts else ''
-    restored = summary.get('unfolded') or []
-    if restored:
-        unfolded = ('put back doubled backslashes ' + ' '.join(f'L{i}({n})' for i, n in restored)
-                    + f' = {sum(n for _, n in restored)} lines')
-        line = line + '; ' + unfolded if line else unfolded
-    return line
+    return f'rule length limit {summary["max"]}: ' + '; '.join(parts) if parts else ''
