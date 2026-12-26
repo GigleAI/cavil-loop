@@ -53,3 +53,10 @@
 - 为什么：新按钮与刷新按钮源码相同，已有负对照改错了按钮而没有变红。
 - 这样做是对的：改写新按钮的写法后，单独复跑该项变红。
 - Seen 2×: #254 https://github.com/GigleAI/cavil-loop/pull/254 [client/src/renderer/ · client/test/] · #288 https://github.com/GigleAI/cavil-loop/pull/288 [client/test/]
+
+### L237
+- 规则：客户端安装说明不抄首次打开的终端放行命令，指向安装包窗口里的说明。
+- 适用：client/ 下及 README 里写客户端下载、安装步骤时。
+- 为什么：维护者在 PR 上要求不写这条命令（未说明原因），因此多一次返工提交。
+- 这样做是对的：第 3 步写「把 App 拖进应用程序，第一次打开照 dmg 窗口里写的办法做」。
+- Seen 1×: #347 https://github.com/GigleAI/cavil-loop/pull/347#issuecomment-6764816896 [client/]

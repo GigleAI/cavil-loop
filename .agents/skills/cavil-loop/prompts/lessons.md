@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 236 -->
+<!-- next-id: 238 -->
 
 ## 硬规则
 
@@ -59,8 +59,8 @@
 - 规则：写给人照做的恢复或运维步骤，要在干净环境按文档字面逐条执行验证，覆盖进入、操作、退出、检查到回退的完整生命周期，且不由夹具额外导出变量；文档承诺的回退条件必须在回退时点仍成立。
 - 适用：文档里新增人工处理步骤或恢复命令时。
 - 为什么：文档步骤按字面执行时，出过变量传不进、重复派发、备份失败仍继续、命令报错。
-- 这样做是对的：#170 返工后每步失败门控，逐字执行并逐步注入失败；#620 在只有 HOME/PATH 的环境跑真实刷新脚本核对产物；#925、#933 文档命令由测试照字面执行；#189 返工后测试原样取 README 命令，从仓库根起步在伪终端走完正常、输错密码重跑、换钥匙三条路径；#290 返工后查看命令只需填实例名，测试原样抽出中英文两份，在 `env -i` 下按首次、有缺项、补齐后三个时刻执行；#321 复审指出走不通的操作建议后直接删掉、只陈述查到的事实，代码侧补「已在主干且远端仍旧」的真实窗口回归。
-- Seen 12×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #105 https://github.com/GigleAI/cavil-loop/pull/105#issuecomment-6551408884 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676403154 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055027968 · #930 https://github.com/GigleAI/cavil-loop/issues/929#issuecomment-8055496397 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685356503 · #240 https://github.com/GigleAI/cavil-loop/issues/229#issuecomment-6704014001 · #282 https://github.com/GigleAI/cavil-loop/issues/279#issuecomment-6731660870 · #290 https://github.com/GigleAI/cavil-loop/pull/290#issuecomment-6734065112 · #312 https://github.com/GigleAI/cavil-loop/pull/312#issuecomment-6739299995 · #321 https://github.com/GigleAI/cavil-loop/issues/320#issuecomment-6754036758
+- 这样做是对的：#170 返工后每步失败门控，逐字执行并逐步注入失败；#620 在只有 HOME/PATH 的环境跑真实刷新脚本核对产物；#925、#933 文档命令由测试照字面执行；#189 返工后测试原样取 README 命令，从仓库根起步在伪终端走完正常、输错密码重跑、换钥匙三条路径；#290 返工后查看命令只需填实例名，测试原样抽出中英文两份，在 `env -i` 下按首次、有缺项、补齐后三个时刻执行；#321 复审指出走不通的操作建议后直接删掉、只陈述查到的事实，代码侧补「已在主干且远端仍旧」的真实窗口回归；#347 目标平台拿不到时照实标未做到，把实机补走、加未验证声明、撤掉步骤列成勾选题交人（合并时未见书面选择，步骤仍未实走）。
+- Seen 13×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #105 https://github.com/GigleAI/cavil-loop/pull/105#issuecomment-6551408884 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676403154 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055027968 · #930 https://github.com/GigleAI/cavil-loop/issues/929#issuecomment-8055496397 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685356503 · #240 https://github.com/GigleAI/cavil-loop/issues/229#issuecomment-6704014001 · #282 https://github.com/GigleAI/cavil-loop/issues/279#issuecomment-6731660870 · #290 https://github.com/GigleAI/cavil-loop/pull/290#issuecomment-6734065112 · #312 https://github.com/GigleAI/cavil-loop/pull/312#issuecomment-6739299995 · #321 https://github.com/GigleAI/cavil-loop/issues/320#issuecomment-6754036758 · #347 https://github.com/GigleAI/cavil-loop/pull/347#issuecomment-6763475835
 
 ### L95
 - 规则：验收标准里有合并后才能确认的项时，PR 正文的合并后待办要登记谁做、核对什么、怎么触发；失败时会自动开单不能代替登记。
@@ -130,7 +130,7 @@
 - 适用：实现经复审的方案后写 PR 正文或交付评论时。
 - 为什么：换掉的验收方式只散在细节里，读者无法判断约定的验证是否做过。
 - 这样做是对的：#221 PR 正文按验收标准逐条写怎么验与结果，未跑的负对照、只取样一次的 CI 等未验证项单列；#235 正文按验收项逐条列实测结果与命令，真实多仓库部署和 PDF 出图写明没跑。
-- Seen 14×: #196 https://github.com/GigleAI/cavil-loop/pull/196 · #200 https://github.com/GigleAI/cavil-loop/pull/200#issuecomment-6686295046 · #227 https://github.com/GigleAI/cavil-loop/pull/227 · #239 https://github.com/GigleAI/cavil-loop/pull/239 · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 · #255 https://github.com/GigleAI/cavil-loop/pull/255 · #263 https://github.com/GigleAI/cavil-loop/pull/263 · #265 https://github.com/GigleAI/cavil-loop/pull/265 · #269 https://github.com/GigleAI/cavil-loop/pull/269 · #272 https://github.com/GigleAI/cavil-loop/pull/272 · #282 https://github.com/GigleAI/cavil-loop/pull/282 · #292 https://github.com/GigleAI/cavil-loop/pull/292 · #306 https://github.com/GigleAI/cavil-loop/pull/306 · #308 https://github.com/GigleAI/cavil-loop/pull/308#issuecomment-6738427542
+- Seen 15×: #196 https://github.com/GigleAI/cavil-loop/pull/196 · #200 https://github.com/GigleAI/cavil-loop/pull/200#issuecomment-6686295046 · #227 https://github.com/GigleAI/cavil-loop/pull/227 · #239 https://github.com/GigleAI/cavil-loop/pull/239 · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 · #255 https://github.com/GigleAI/cavil-loop/pull/255 · #263 https://github.com/GigleAI/cavil-loop/pull/263 · #265 https://github.com/GigleAI/cavil-loop/pull/265 · #269 https://github.com/GigleAI/cavil-loop/pull/269 · #272 https://github.com/GigleAI/cavil-loop/pull/272 · #282 https://github.com/GigleAI/cavil-loop/pull/282 · #292 https://github.com/GigleAI/cavil-loop/pull/292 · #306 https://github.com/GigleAI/cavil-loop/pull/306 · #308 https://github.com/GigleAI/cavil-loop/pull/308#issuecomment-6738427542 · #347 https://github.com/GigleAI/cavil-loop/pull/347
 
 ### L145
 - 规则：发评论和 PR 正文前搜「你」「我」「我们」及指人的代称，换成「人」「维护者」「agent」（引文、代码、命令输出除外）。
@@ -213,7 +213,7 @@
 - 适用：worker 开 PR、改正文，以及代码复审读 PR 正文时。
 - 为什么：限制写在总结段外，自动合并留言就没带上；首行、结论和待办标记不合版式，复审也未指出。
 - 这样做是对的：总结段先写一句结论和未验证的平台范围，再放三个折叠块；无待办也写明无待办标记，检查通过后才发。
-- Seen 8×: #317 https://github.com/GigleAI/cavil-loop/pull/317 · #318 https://github.com/GigleAI/cavil-loop/pull/318 · #319 https://github.com/GigleAI/cavil-loop/pull/319 · #321 https://github.com/GigleAI/cavil-loop/pull/321 · #325 https://github.com/GigleAI/cavil-loop/pull/325 · #326 https://github.com/GigleAI/cavil-loop/pull/326 · #330 https://github.com/GigleAI/cavil-loop/pull/330 · #334 https://github.com/GigleAI/cavil-loop/pull/334
+- Seen 9×: #317 https://github.com/GigleAI/cavil-loop/pull/317 · #318 https://github.com/GigleAI/cavil-loop/pull/318 · #319 https://github.com/GigleAI/cavil-loop/pull/319 · #321 https://github.com/GigleAI/cavil-loop/pull/321 · #325 https://github.com/GigleAI/cavil-loop/pull/325 · #326 https://github.com/GigleAI/cavil-loop/pull/326 · #330 https://github.com/GigleAI/cavil-loop/pull/330 · #334 https://github.com/GigleAI/cavil-loop/pull/334 · #347 https://github.com/GigleAI/cavil-loop/pull/347
 
 ### L216
 - 规则：发评论前逐个核对 ⚠️：只留要人采取行动或会影响人判断的事项，普通配置说明去掉标识并收进折叠块。
@@ -780,3 +780,10 @@
 - 为什么：首版为让一个快捷键生效而放开全部单键，改变了此前选定的 Esc 行为，被方案复审打回。
 - 这样做是对的：修订版只转发需求用到的一个键，接收端也只接受对应结果，其余按键保持原行为并配回归。
 - Seen 1×: #325 https://github.com/GigleAI/cavil-loop/issues/322#issuecomment-6754699912
+
+### L236
+- 规则：硬规则核对表里有适用却无法做到的项时，当轮带处理选项交人，不送复审。
+- 适用：worker 交付时发现某项强制验证受平台或权限限制做不到。
+- 为什么：明知未做到仍送审，复审只能原样打回，人也被告知无需动手。
+- 这样做是对的：返工后写明阻塞未解除、不再送复审，并给出补验、标注未验证、缩小交付三个选项。
+- Seen 1×: #347 https://github.com/GigleAI/cavil-loop/issues/338#issuecomment-6763419891
