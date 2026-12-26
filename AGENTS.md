@@ -786,5 +786,5 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L115**（踩过 2 次，最近 PR 224）用伪终端驱动交互命令的测试，对每个提示只应答一次并记录应答的是哪个提示；交付前连跑多次确认稳定。
 - **L100**（踩过 1 次，最近 PR 924）客户端界面测试靠重启客户端验证设置仍在时，重启前先读真实后端，等最后一次改动确实存下（来回切换的中间值也先等到）；不能以界面已切换为准。
 
-改下面这些目录前，先看它们自己的说明文件：`client/src-tauri/`、`client/src/app/`、`client/src/renderer/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/src-tauri/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
