@@ -122,7 +122,7 @@
 - 适用：scripts/ 下给子进程设时限、处理停止信号或调起 gh 的 daemon 代码。
 - 为什么：超时、人工停止、强制结束三条路径先后留下后代进程，在入口返回后仍开了报告。
 - 这样做是对的：主轮询与人工入口共用一个整组停止函数；让后代延迟发请求并冻住检查程序，停入口后请求数不变。
-- Seen 1×: #393 https://github.com/GigleAI/cavil-loop/pull/393#issuecomment-6814598749 [scripts/]
+- Seen 2×: #393 https://github.com/GigleAI/cavil-loop/pull/393#issuecomment-6814598749 [scripts/] · #409 https://github.com/GigleAI/cavil-loop/pull/409#issuecomment-6814477833 [scripts/]
 
 ### L286
 - 规则：daemon 新增运行路径不依赖安装脚本未要求的系统命令或 GNU 专用参数；用不含它们的命令目录经真实入口验证。
@@ -137,3 +137,17 @@
 - 为什么：同一秒内同长度原位改坏的记录命中旧缓存，仍被放行。
 - 这样做是对的：删掉缓存、每次现问同一个校验函数，并在同一进程里先问后改再问。
 - Seen 1×: #393 https://github.com/GigleAI/cavil-loop/pull/393#issuecomment-6812417119 [scripts/]
+
+### L300
+- 规则：改外部内容剥离的链接或代码认法时，把新写法同时加进容器×写法矩阵和剥离端×副本端矩阵，并含删掉原评论后再读。
+- 适用：scripts/ 下剥离外部账号内容、记指纹、清除旧回复副本的代码。
+- 为什么：只按复审样本补认法，引用块、参考式链接和跨行代码的副本先后漏出。
+- 这样做是对的：两端共用同一组识别与规范化函数，矩阵逐格放哨兵词，用真实读取命令断言没有残留。
+- Seen 1×: #409 https://github.com/GigleAI/cavil-loop/pull/409#issuecomment-6815591039 [scripts/]
+
+### L301
+- 规则：向 agent 展示授权时的旧版本时，仍对观察到的每个外部修改版本分别记过滤指纹。
+- 适用：scripts/ 下处理授权后被外部账号改过的正文或评论的代码。
+- 为什么：用旧版本替换原文后才记指纹，外部后加的链接经旧回复原样带出。
+- 这样做是对的：展示内容与指纹来源分开传递；外部先加链接再删掉，旧回复里的引用仍被剥掉。
+- Seen 1×: #409 https://github.com/GigleAI/cavil-loop/pull/409#issuecomment-6814477833 [scripts/]
