@@ -38,7 +38,7 @@
 - 适用：tests/ 下经真实派工脚本渲染提示词的测试。
 - 为什么：同机另一工作区跑同名测试时互相覆盖提示词文件，结果随并发时机变红。
 - 这样做是对的：复审用进程派生的夹具编号隔离后 22 项全过；切换测试换掉编号后两份并跑均通过。
-- Seen 2×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/]
+- Seen 3×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 [tests/]
 
 ### L138
 - 规则：测试入口按单位名收集并行结果时，启动任何子进程前先去重（含整文件与其中一段重叠），或给每次执行独立标识并分别检查退出码。
@@ -52,7 +52,7 @@
 - 适用：tests/ 下会读取 DISPATCH_ 一类派工变量、可能由 worker 会话直接运行的测试。
 - 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
 - 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
-- Seen 2×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/]
+- Seen 3×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/]
 
 ### L142
 - 规则：给测试文件加负对照时，负对照结论另行记录，或在进入负对照前保存回归计数；只有回归计数确实不含负对照结果的文件才声明 REPORT_REGRESS_ONLY=1。
@@ -60,3 +60,10 @@
 - 为什么：负对照常给同一组通过、失败变量加数，开启负对照后结果会同时进入回归栏和负对照栏。
 - 这样做是对的：冒烟测试保存并恢复正式回归计数，入口自测把负对照结论单独记录，之后才声明只含回归。
 - Seen 1×: #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701193503 [tests/]
+
+### L154
+- 规则：与改动前版本对拍拼装输出时，先把两边各自的脚本目录换成同一占位符，并断言两边都出现占位符后再比较。
+- 适用：tests/ 下把改动前脚本取到临时目录、与当前版本对拍提示词或交接段的测试。
+- 为什么：输出里的命令带脚本所在目录，新旧目录不同会让 CI 变红；本机因安装目录变量使两边指向同一处而一直是绿的。
+- 这样做是对的：两边在同一隔离环境渲染，各自目录规范化后逐字节比较，缺占位符判红。
+- Seen 1×: #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/]
