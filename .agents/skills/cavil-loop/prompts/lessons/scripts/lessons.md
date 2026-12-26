@@ -18,3 +18,10 @@
 - 为什么：PR #900 首版把字段末尾属于内容的竖线一并删掉；修复时新的判空又把只含竖线加制表符或全角空格的字段当成已填，连续两轮打回。
 - 这样做是对的：PR #900 终版两条规则收在一个拆分函数里，并枚举空白、分隔符与正文的组合，复审通过（https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938204218）。
 - Seen 1×: #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937470988 [scripts/]
+
+### L102
+- 规则：在 `||`、`&&`、`if` 条件里调用含多步写入或删除的 shell 函数时，不依赖 `set -e` 中止；函数内逐步检查返回值，并注入前一步失败验证后一步没有执行。
+- 适用：scripts/ 下复用带副作用的 shell 函数、并在调用处自行处理返回值时。
+- 为什么：这类调用上下文里函数内部的失败不会中止执行，退役名单写失败后仍删掉了当前对话登记。
+- 这样做是对的：返工后改用逐步检查返回值并读回确认的退役函数，名单写不进时返回失败、登记原样保留。
+- Seen 1×: #740 https://github.com/GigleAI/cavil-loop/pull/740#issuecomment-7215051943 [scripts/]
