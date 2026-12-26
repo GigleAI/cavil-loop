@@ -17,7 +17,7 @@
 - 适用：client/src/renderer/ 里顶栏、工具条等数量可变的横向布局。
 - 为什么：PR #188 把来源区设为不换行、可收缩且 overflow:hidden，20 个来源时末尾复选框落在裁切区外，其中心实际命中搜索框；原有的顶栏宽度检查只测外层容器，示例只有 2 个来源，没有拦下。
 - 这样做是对的：PR #188 返工后来源条可横向滚动、胶囊不收缩，新测试 20→19→20，套到旧样式上变红（https://github.com/GigleAI/cavil-loop/pull/188#issuecomment-6684794762）。
-- Seen 1×: #188 https://github.com/GigleAI/cavil-loop/pull/188#issuecomment-6684429031 [client/src/renderer/]
+- Seen 2×: #188 https://github.com/GigleAI/cavil-loop/pull/188#issuecomment-6684429031 [client/src/renderer/] · #410 https://github.com/GigleAI/cavil-loop/pull/410#issuecomment-6814559633 [client/src/renderer/]
 
 ### L68
 - 规则：给客户端快捷键表里已有动作再追加一个带修饰键的触发键时，输入框内是否放行要按本次实际匹配的键判断，不能按动作整体判断；单元测试逐项列举「动作 × 键 × 光标位置」，窗口测试在搜索、回复、设置三类输入框打字确认文字完整且不触发动作。
@@ -137,3 +137,10 @@
 - 为什么：撤销和移除失败后提示被重读或无条件清理抹掉，记录还在却看不到原因。
 - 这样做是对的：用真实窗口制造写入失败，等重读结束后断言提示仍在，解除故障后重试成功。
 - Seen 1×: #400 https://github.com/GigleAI/cavil-loop/pull/400#issuecomment-6816440647 [client/src/renderer/]
+
+### L302
+- 规则：在新建 issue 窗口里新增需要键盘操作的按钮时，单独接普通回车（窗口默认拦掉所有按钮上的回车），并用真实键盘断言回车与空格生效且不提交表单。
+- 适用：client/src/renderer/NewIssueDialog.tsx 里的按钮与折叠标题行。
+- 为什么：窗口为防误提交而拦掉按钮上的普通回车，新按钮不会自动支持回车操作。
+- 这样做是对的：折叠标题行单独处理回车，其他按钮规则不变，端到端测试用回车展开、空格收起。
+- Seen 1×: #410 https://github.com/GigleAI/cavil-loop/pull/410 [client/src/renderer/]
