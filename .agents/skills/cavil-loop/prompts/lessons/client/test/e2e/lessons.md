@@ -58,7 +58,7 @@
 - 适用：client/test/e2e/ 里在表格视图下验证点外部收起详情的用例。
 - 为什么：方案指定点不可编辑列来收起详情，实现时发现除标题格外的列在详情打开时都被盖住。
 - 这样做是对的：改为点左侧仓库列表标题收起，并保留「收起后点不可编辑格子不打开详情」的断言。
-- Seen 1×: #262 https://github.com/GigleAI/cavil-loop/pull/262 [client/test/e2e/]
+- Seen 2×: #262 https://github.com/GigleAI/cavil-loop/pull/262 [client/test/e2e/] · #371 https://github.com/GigleAI/cavil-loop/pull/371 [client/test/e2e/]
 
 ### L186
 - 规则：客户端界面测试要验证 HTTP 跳转时，不用 Playwright 请求拦截当假网络；改用本机代理加本机 TLS 服务应答 302，断言起始与目标请求都到达该服务、同一元素最终呈现，且没有请求出本机。
