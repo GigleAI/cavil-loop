@@ -53,3 +53,10 @@
 - 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
 - 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
 - Seen 1×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/]
+
+### L142
+- 规则：给测试文件加负对照时，负对照结论另行记录，或在进入负对照前保存回归计数；只有回归计数确实不含负对照结果的文件才声明 REPORT_REGRESS_ONLY=1。
+- 适用：tests/ 下用 report_counts 汇报计数且带负对照的测试文件。
+- 为什么：负对照常给同一组通过、失败变量加数，开启负对照后结果会同时进入回归栏和负对照栏。
+- 这样做是对的：冒烟测试保存并恢复正式回归计数，入口自测把负对照结论单独记录，之后才声明只含回归。
+- Seen 1×: #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701193503 [tests/]
