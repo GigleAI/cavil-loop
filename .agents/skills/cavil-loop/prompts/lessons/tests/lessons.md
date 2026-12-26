@@ -18,3 +18,10 @@
 - 为什么：PR #900 查明，卡住检测测试的假 agent 在一行读到一半时超时会丢掉前半行，催促标记可能丢失；问题不是该 PR 引入的，旧 CI 红灯是否仅由此造成属于推断。
 - 这样做是对的：PR #900 只改测试接收端，不放宽断言、不加重试，复审用拆行输入对拍新旧读法（https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938686606）。
 - Seen 1×: #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7938505597 [tests/]
+
+### L101
+- 规则：测试在假服务处理写请求期间杀掉被测进程后，断言「写入已生效」前先等假服务给出该次写入落盘完成的信号，不用立即断言或固定睡眠。
+- 适用：tests/ 里用假 GitHub 的请求钩子注入进程中断的端到端用例。
+- 为什么：等到被测进程退出不代表假服务已写完，默认回归曾因此偶发失败。
+- 这样做是对的：假 GitHub 在加标签完整落盘后留下完成记号，测试等到记号再断言；请求确实没写成的恢复场景另设用例。
+- Seen 1×: #394 https://github.com/GigleAI/cavil-loop/pull/394#issuecomment-6812307865 [tests/]
