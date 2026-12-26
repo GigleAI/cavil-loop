@@ -30,7 +30,7 @@
 - 适用：client/test/e2e/ 里「改设置 → 重启 → 核对」的用例。
 - 为什么：界面先切换、设置稍后逐条存盘，机器忙时立刻重启会读到旧值；PR #924 复审跑出两条这类旧用例失败。问题不是该 PR 引入的，记的是在该 PR 查明并修复。
 - 这样做是对的：PR #924 把同一文件四处重启一次补齐（含没红过的一条），只改测试并保留重启后的原断言；复审独立复跑 28 项通过。
-- Seen 1×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/]
+- Seen 2×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/]
 
 ### L123
 - 规则：开着详情面板的窗口测试要操作面板外控件、后续步骤又依赖详情时，用键盘激活该控件，保留原断言。

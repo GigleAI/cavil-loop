@@ -66,7 +66,7 @@
 - 适用：client/ 下改动界面的方案、PR 正文和交付评论，尤其是本机 WebKit 起不来时。
 - 为什么：方案、PR 正文和交付评论都写 WebKit 以本 PR 的 CI 为准，实际该任务在 PR 上跳过，代码复审打回。
 - 这样做是对的：更正后写明只在本机 Chromium 跑过、PR 的 CI 不运行 WebKit，并把这项限制放在折叠区外。
-- Seen 2×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/]
+- Seen 3×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/]
 
 ### L294
 - 规则：解析 GitHub Release 下载地址时，`releases/download/` 之后最后一段作文件名、中间全部作标签（斜杠可能原样或写成 `%2F`），附件比对用解析结果而非转义文字。

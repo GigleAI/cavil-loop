@@ -783,8 +783,8 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L67**（踩过 9 次，最近 PR 307）重构把某段被负对照（mutations.mjs）当作替换原文的代码抽成共享函数或删除时，在同一提交里把对应变异改指向新调用点，并在交付前跑 `node test/mutation/run.mjs --check`；不得靠删掉该条保护消除检查错误。
 - **L139**（踩过 7 次，最近 PR 389）经派工脚本的测试在开头清掉派工会话带入的环境变量，并在带这些变量的环境与干净环境各跑一次，结果须一致。
 - **L135**（踩过 5 次，最近 PR 352）运行派工脚本的测试，按夹具编号生成的固定 /tmp 路径不得与真实条目或其他测试相撞；编号按进程派生或隔离路径，并两份同时跑验证。
-- **L293**（踩过 2 次，最近 PR 406）写客户端改动的验收或未验证范围时，不把 PR 的 CI 当作 WebKit 界面验证：先核对 .github/workflows/client.yml 的触发条件与本 PR 检查状态，跳过就写明 WebKit 与真实 Mac 窗口未验证。
-- **L242**（踩过 2 次，最近 PR 385）客户端合并同一条目的多份副本时，取决于其他条目状态的关联数据按实际读到它的时刻比新旧，不用条目自身的 updatedAt。
+- **L293**（踩过 3 次，最近 PR 408）写客户端改动的验收或未验证范围时，不把 PR 的 CI 当作 WebKit 界面验证：先核对 .github/workflows/client.yml 的触发条件与本 PR 检查状态，跳过就写明 WebKit 与真实 Mac 窗口未验证。
+- **L100**（踩过 2 次，最近 PR 924）客户端界面测试靠重启客户端验证设置仍在时，重启前先读真实后端，等最后一次改动确实存下（来回切换的中间值也先等到）；不能以界面已切换为准。
 
 改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/remote-access/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
