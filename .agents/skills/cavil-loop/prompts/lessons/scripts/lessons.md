@@ -151,3 +151,10 @@
 - 为什么：用旧版本替换原文后才记指纹，外部后加的链接经旧回复原样带出。
 - 这样做是对的：展示内容与指纹来源分开传递；外部先加链接再删掉，旧回复里的引用仍被剥掉。
 - Seen 1×: #409 https://github.com/GigleAI/cavil-loop/pull/409#issuecomment-6814477833 [scripts/]
+
+### L314
+- 规则：shell 脚本里变量后紧跟非 ASCII 字符一律写 `${VAR}`（注释和原样文字同样处理），并跑 `bash tests/bash-multibyte-vars.test.sh`。
+- 适用：scripts/ 下新增或修改含中文等非 ASCII 文字的 shell 脚本。
+- 为什么：macOS 自带 bash 3.2 把多字节字符首字节读进变量名，set -u 下脚本中途退出，Linux UTF-8 环境下测试仍是绿的。
+- 这样做是对的：写成 `${label}：`；单字节区域设置下真跑客户端会调用的入口，断言最终结果、落盘文件和加载状态。
+- Seen 1×: #417 https://github.com/GigleAI/cavil-loop/pull/417 [scripts/]
