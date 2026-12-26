@@ -66,7 +66,7 @@
 - 适用：client/ 下改动界面的方案、PR 正文和交付评论，尤其是本机 WebKit 起不来时。
 - 为什么：方案、PR 正文和交付评论都写 WebKit 以本 PR 的 CI 为准，实际该任务在 PR 上跳过，代码复审打回。
 - 这样做是对的：更正后写明只在本机 Chromium 跑过、PR 的 CI 不运行 WebKit，并把这项限制放在折叠区外。
-- Seen 4×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/] · #410 https://github.com/GigleAI/cavil-loop/pull/410#issuecomment-6814672886 [client/]
+- Seen 5×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/] · #410 https://github.com/GigleAI/cavil-loop/pull/410#issuecomment-6814672886 [client/] · #419 https://github.com/GigleAI/cavil-loop/pull/419 [client/]
 
 ### L294
 - 规则：解析 GitHub Release 下载地址时，`releases/download/` 之后最后一段作文件名、中间全部作标签（斜杠可能原样或写成 `%2F`），附件比对用解析结果而非转义文字。
@@ -81,3 +81,10 @@
 - 为什么：登录后改了 Client ID 但没重新登录，授权按钮打开了另一个应用的页面。
 - 这样做是对的：后台按登录记录里的 ID 生成地址；界面测试改设置并保存后点按钮，打开的仍是当前登录应用。
 - Seen 1×: #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6815425429 [client/src/renderer/ · client/src-tauri/crates/core/src/]
+
+### L318
+- 规则：给客户端单测指定并发数时运行 `npx vitest run --maxWorkers N`，不用 `npm test -- --maxWorkers N`。
+- 适用：client/ 下 worker 或复审按指定并发跑单测并记录结果时。
+- 为什么：该参数没有传给 vitest 而是传给后面的 shell 脚本，单测实际按默认并发跑，组合命令退出 2。
+- 这样做是对的：复审发现后如实记为默认并发的结果，另用正确命令单独运行 shell 入口。
+- Seen 1×: #419 https://github.com/GigleAI/cavil-loop/pull/419#issuecomment-6817031207 [client/]
