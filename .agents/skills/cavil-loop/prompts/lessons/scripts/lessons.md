@@ -25,3 +25,17 @@
 - 为什么：这类调用上下文里函数内部的失败不会中止执行，退役名单写失败后仍删掉了当前对话登记。
 - 这样做是对的：返工后改用逐步检查返回值并读回确认的退役函数，名单写不进时返回失败、登记原样保留。
 - Seen 1×: #740 https://github.com/GigleAI/cavil-loop/pull/740#issuecomment-7215051943 [scripts/]
+
+### L132
+- 规则：在可能被人分屏的 tmux 会话里定位 worker 窗格，用创建时记录的 pane id 并核对所属会话，不按排列顺序；认不出时不挑某一个窗格动手。
+- 适用：scripts/ 下对会话内某个窗格换程序、停进程、判活或挂日志的派工代码。
+- 为什么：split-window -b 让人的窗格排到前面，人的程序被终止，旧 worker 和新程序同时运行。
+- 这样做是对的：记录 pane id 后，用真实 tmux 在 worker 前方分屏再切换，断言旧 worker 已停、人的程序存活、新程序在原窗格。
+- Seen 1×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699378605 [scripts/]
+
+### L133
+- 规则：开启 tmux 会话日志不用 pipe-pane -o 充当幂等开启：它对已开的管道是关闭；只在明确读到未开启时开，且开启命令不带 -o。
+- 适用：scripts/ 下可能对同一窗格重复挂会话日志的代码。
+- 为什么：重复调用或状态误读会关掉正在写的日志，后续输出不再落盘。
+- 这样做是对的：状态读取连续两轮失败后逐轮断言管道仍开、日志仍增长，恢复后重复调用也不关闭。
+- Seen 1×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6700381995 [scripts/]
