@@ -19,6 +19,13 @@
 - 这样做是对的：用例让派工请求落地但应答丢失、daemon 摘标签且事件读取失败，断言各入口都发不出第二次派工。
 - Seen 1×: #255 https://github.com/GigleAI/cavil-loop/issues/250#issuecomment-6708496768 [client/src/data/ · client/src/shared/]
 
+### L198
+- 规则：客户端把事后处理挂到同步轮次时，分别写明并测试「读到新数据」「确认没有变化」「连不上 GitHub」三种轮次是否执行，不把挂载点只放在新快照落盘处。
+- 适用：client/src/app/ 里依赖后续同步补读、清理或收尾的逻辑。
+- 为什么：来源没有变化的成功轮次不产生新快照，只挂在落盘处会让恢复后的提示迟迟不清。
+- 这样做是对的：#282 方案修订后两种成功轮次都补读，「没有变化」本身不清除说明，并用只发版本检查的轮次做用例。
+- Seen 2×: #282 https://github.com/GigleAI/cavil-loop/issues/279#issuecomment-6731716438 [client/src/app/] · #415 https://github.com/GigleAI/cavil-loop/pull/415#issuecomment-6816520701 [client/src/renderer/ · client/src/app/]
+
 ### L200
 - 规则：客户端让操作提示从读取失败中恢复时，逐项核对自动收起判据读取的字段（含超时写下的卡住标记），回归要跨过超时阈值后再恢复。
 - 适用：client/src/shared/ 与 client/src/app/ 里操作记录的读取结清、问题说明和自动收起判断。
