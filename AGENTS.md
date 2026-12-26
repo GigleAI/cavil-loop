@@ -786,5 +786,5 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L132**（踩过 2 次，最近 PR 354）在可能被人分屏的 tmux 会话里定位 worker 窗格，用创建时记录的 pane id 并核对所属会话，不按排列顺序；认不出时不挑某一个窗格动手。
 - **L114**（踩过 2 次，最近 PR 326）客户端新增会读取源码目录以外文件（如 README）的测试时，同一提交把该文件加进负对照沙盘的复制清单，并确认不改坏时基线是绿的。
 
-改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->

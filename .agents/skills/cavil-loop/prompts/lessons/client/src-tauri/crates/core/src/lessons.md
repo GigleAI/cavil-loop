@@ -32,3 +32,10 @@
 - 为什么：只查外层结构时，数组元素里的空值原样进了窗口，点开后渲染报错、页面变空。
 - 这样做是对的：各层缺字段与类型不对的坏样本都要求不显示，另配形状正确的样本和一次真实写入后重启读回。
 - Seen 1×: #351 https://github.com/GigleAI/cavil-loop/pull/351#issuecomment-6765832799 [client/src-tauri/crates/core/src/]
+
+### L253
+- 规则：用 ureq 判断请求是否尚未发出时，解析器和连接器都要在自身失败处记录本次请求的证据，不按错误类型或文字推断阶段。
+- 适用：client/src-tauri/crates/core/src/ 里发送 GitHub 请求与决定重试的代码。
+- 为什么：ureq 3.5.1 先解析域名再走连接器，解析暂时失败报普通 IO 错误，只包连接器会让修改请求漏重试。
+- 这样做是对的：两处写同一个按线程隔离、每次尝试前清零的标记，并用首次解析失败的写请求和跨请求不串用例验证。
+- Seen 1×: #366 https://github.com/GigleAI/cavil-loop/pull/366#issuecomment-6770259303 [client/src-tauri/crates/core/src/]
