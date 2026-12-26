@@ -10,7 +10,7 @@
 - 适用：client/test/mutation/ 的负对照清单与被它引用的 client/src/ 代码一起被重构时。
 - 为什么：PR #222 抽出共享的里程碑选择函数后，一条旧负对照仍寻找已删除的内联代码，静态检查退出码 1；默认 `npm test` 只跳过负对照，578 条单元测试全绿也发现不了，会让每周发版门禁因准备失败变红。PR #268 改了后端账号名写入的源码结构，两条旧负对照（第 20、89 项）同样失去替换原文，由复审实跑静态检查发现。
 - 这样做是对的：PR #222 返工后把变异改到详情里的真实调用点，保留「无同名里程碑则拒绝」的覆盖，静态检查 317 项原文都在（https://github.com/GigleAI/cavil-loop/pull/222#issuecomment-6699647411）。PR #268 返工后两条变异改指向新代码、故障含义不变，静态检查 498 项原文都在，并用 `cargo check` 确认变异后能编译（https://github.com/GigleAI/cavil-loop/pull/268#issuecomment-6715870629）。
-- Seen 7×: #222 https://github.com/GigleAI/cavil-loop/pull/222#issuecomment-6699572556 [client/test/mutation/] · #268 https://github.com/GigleAI/cavil-loop/pull/268#issuecomment-6715849560 [client/test/mutation/] · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686628999 [client/test/ · client/src/renderer/] · #216 https://github.com/GigleAI/cavil-loop/pull/216#issuecomment-6698958881 [client/src/renderer/ · client/test/] · #227 https://github.com/GigleAI/cavil-loop/pull/227#issuecomment-6701631563 [client/test/ · client/src/renderer/] · #230 https://github.com/GigleAI/cavil-loop/pull/230#issuecomment-6703667231 [client/scripts/ · client/test/] · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6707740324 [client/test/]
+- Seen 8×: #222 https://github.com/GigleAI/cavil-loop/pull/222#issuecomment-6699572556 [client/test/mutation/] · #268 https://github.com/GigleAI/cavil-loop/pull/268#issuecomment-6715849560 [client/test/mutation/] · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686628999 [client/test/ · client/src/renderer/] · #216 https://github.com/GigleAI/cavil-loop/pull/216#issuecomment-6698958881 [client/src/renderer/ · client/test/] · #227 https://github.com/GigleAI/cavil-loop/pull/227#issuecomment-6701631563 [client/test/ · client/src/renderer/] · #230 https://github.com/GigleAI/cavil-loop/pull/230#issuecomment-6703667231 [client/scripts/ · client/test/] · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6707740324 [client/test/] · #288 https://github.com/GigleAI/cavil-loop/pull/288 [client/test/]
 
 ### L69
 - 规则：从 GitHub 渲染后的 HTML 还原代码块要复制的原文时，不得无条件裁掉末尾换行，也不得按 DOM 结构猜来源；以 GitHub 自带的复制内容属性为准，仅当它与显示文字只差末尾一个换行时采用，其余复制显示的全部文字，并把「渲染结果逐字相同的不同作者输入」录成真实样例读回剪贴板比较。
@@ -52,4 +52,4 @@
 - 适用：client/src/renderer/ 里新增与现有按钮、处理函数相似的代码，且 client/test/mutation/ 按原文做替换时。
 - 为什么：新按钮与刷新按钮源码相同，已有负对照改错了按钮而没有变红。
 - 这样做是对的：改写新按钮的写法后，单独复跑该项变红。
-- Seen 1×: #254 https://github.com/GigleAI/cavil-loop/pull/254 [client/src/renderer/ · client/test/]
+- Seen 2×: #254 https://github.com/GigleAI/cavil-loop/pull/254 [client/src/renderer/ · client/test/] · #288 https://github.com/GigleAI/cavil-loop/pull/288 [client/test/]
