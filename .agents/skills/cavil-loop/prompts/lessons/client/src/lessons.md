@@ -32,3 +32,10 @@
 - 为什么：队列在前一项失败后仍执行下一项且调用方拿不到结果（复审按代码路径推导，未注入故障实测）。
 - 这样做是对的：本次取消了依赖两次写入的迁移与完成标记，只改缺字段时的默认值，写入路径不变。
 - Seen 1×: #306 https://github.com/GigleAI/cavil-loop/issues/298#issuecomment-6737274915 [client/src/]
+
+### L249
+- 规则：客户端用「标签列表里没有」证明摘除成功前，确认该次读取的标签列表完整（总数一致，或返回数未达查询上限）。
+- 适用：client/src/shared/ 与 client/src/data/ 里凭单条快照或看板重读判断摘标签结果的代码。
+- 为什么：核对读取只取前 100 个、看板重读只取前 50 个标签，目标标签被省略时曾误报已摘掉并解锁。
+- 这样做是对的：快照单独记标签列表完整性；假 GitHub 按查询的 first 截断，断言未知且锁定，之后由摘除事件证实。
+- Seen 1×: #365 https://github.com/GigleAI/cavil-loop/pull/365#issuecomment-6770014828 [client/src/shared/ · client/src/data/]
