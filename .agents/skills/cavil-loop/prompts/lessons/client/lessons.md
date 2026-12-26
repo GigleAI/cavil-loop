@@ -66,4 +66,11 @@
 - 适用：client/ 下改动界面的方案、PR 正文和交付评论，尤其是本机 WebKit 起不来时。
 - 为什么：方案、PR 正文和交付评论都写 WebKit 以本 PR 的 CI 为准，实际该任务在 PR 上跳过，代码复审打回。
 - 这样做是对的：更正后写明只在本机 Chromium 跑过、PR 的 CI 不运行 WebKit，并把这项限制放在折叠区外。
-- Seen 1×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/]
+- Seen 2×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/]
+
+### L294
+- 规则：解析 GitHub Release 下载地址时，`releases/download/` 之后最后一段作文件名、中间全部作标签（斜杠可能原样或写成 `%2F`），附件比对用解析结果而非转义文字。
+- 适用：client/ 里识别、改写、查询或比对 Release 附件地址的代码及假 GitHub 夹具。
+- 为什么：解析只接受单段标签时，`client/v1` 这类标签下的附件图绕过带登录取图，仍是破图。
+- 这样做是对的：两种斜杠写法解析成同一标签；假 GitHub 按原始斜杠生成下载地址，端到端用例用带斜杠的标签走到显示。
+- Seen 1×: #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6813408532 [client/src/shared/ · client/test/fake-github/]
