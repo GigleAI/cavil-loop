@@ -46,3 +46,10 @@
 - 为什么：「合并方式」下拉框上限写死 210px，部分字体下放不下；原测试在字体较窄的机器上只差 1px、落在容差内。缺陷不是 PR #909 引入的，记的是在该 PR 查明并修复。
 - 这样做是对的：PR #909 把上限改为所在行宽度，测试用 15px 字号；旧样式变红为作者自报，复审只用 Chromium 复跑了修复后的通过结果。
 - Seen 1×: #909 https://github.com/GigleAI/cavil-loop/issues/907 [client/src/renderer/ · client/test/e2e/]
+
+### L165
+- 规则：新增界面代码后，确认它没有与已有负对照的替换原文一字不差；重复时区分写法或让变异锚定唯一位置，并单跑受影响项确认变红。
+- 适用：client/src/renderer/ 里新增与现有按钮、处理函数相似的代码，且 client/test/mutation/ 按原文做替换时。
+- 为什么：新按钮与刷新按钮源码相同，已有负对照改错了按钮而没有变红。
+- 这样做是对的：改写新按钮的写法后，单独复跑该项变红。
+- Seen 1×: #254 https://github.com/GigleAI/cavil-loop/pull/254 [client/src/renderer/ · client/test/]
