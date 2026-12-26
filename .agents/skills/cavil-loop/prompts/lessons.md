@@ -67,7 +67,7 @@
 - 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
 - 为什么：漏登记则上线后的验收没人跟进。
 - 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914、#916、#923、#925、#928、#930、#933、#937 首版即登记待办。
-- Seen 14×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918 · #179 https://github.com/GigleAI/cavil-loop/pull/179 · #200 https://github.com/GigleAI/cavil-loop/pull/200 · #201 https://github.com/GigleAI/cavil-loop/pull/201 · #203 https://github.com/GigleAI/cavil-loop/pull/203 · #210 https://github.com/GigleAI/cavil-loop/pull/210 · #219 https://github.com/GigleAI/cavil-loop/pull/219 · #220 https://github.com/GigleAI/cavil-loop/pull/220 · #221 https://github.com/GigleAI/cavil-loop/pull/221 · #224 https://github.com/GigleAI/cavil-loop/pull/224 · #225 https://github.com/GigleAI/cavil-loop/pull/225 · #227 https://github.com/GigleAI/cavil-loop/pull/227
+- Seen 15×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918 · #179 https://github.com/GigleAI/cavil-loop/pull/179 · #200 https://github.com/GigleAI/cavil-loop/pull/200 · #201 https://github.com/GigleAI/cavil-loop/pull/201 · #203 https://github.com/GigleAI/cavil-loop/pull/203 · #210 https://github.com/GigleAI/cavil-loop/pull/210 · #219 https://github.com/GigleAI/cavil-loop/pull/219 · #220 https://github.com/GigleAI/cavil-loop/pull/220 · #221 https://github.com/GigleAI/cavil-loop/pull/221 · #224 https://github.com/GigleAI/cavil-loop/pull/224 · #225 https://github.com/GigleAI/cavil-loop/pull/225 · #227 https://github.com/GigleAI/cavil-loop/pull/227 · #230 https://github.com/GigleAI/cavil-loop/pull/230
 
 ### L2
 - 规则：根因排查、方案设计和复核复审意见时，先实测「看似显然」的前提，再据此定方案或下结论。
@@ -114,7 +114,7 @@
 - 规则：返工改变行为或执行时点后，交付前重读 PR 正文全文，改掉仍描述旧安排的风险、范围和验证说明。
 - 适用：开 PR 之后因人工新决定或复审意见改变实现时。
 - 为什么：负对照改到每周发版后，正文仍称主干推送会执行，维护者可能误以为合并后即可验证。
-- 这样做是对的：返工后正文改为主干只验证打包与默认回归，负对照由每周发版门禁验证。
+- 这样做是对的：返工后正文改为主干只验证打包与默认回归，负对照由每周发版门禁验证；#230 按人工要求删负对照后同步更正正文里的说明与条数，复审在同一提交核对剩余清单。
 - Seen 7×: #201 https://github.com/GigleAI/cavil-loop/pull/201#issuecomment-6686766215 · #203 https://github.com/GigleAI/cavil-loop/pull/203#issuecomment-6687658839 · #219 https://github.com/GigleAI/cavil-loop/pull/219 · #220 https://github.com/GigleAI/cavil-loop/pull/220 · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 · #225 https://github.com/GigleAI/cavil-loop/pull/225 · #227 https://github.com/GigleAI/cavil-loop/pull/227
 
 ### L110
@@ -150,7 +150,7 @@
 ### L11
 - 规则：测试全绿、复审「实测通过」、PR 合并、生产已实际执行分别声明，不互相代替；「实测过的 / 没跑过的」分栏披露。改到复审/派工自己运行时依赖的脚本或模板时，同时声明「合并部署前仍用旧版」的验证滞后。
 - 适用：交人评论、复审结论、复盘里提到验证或上线状态。
-- 这样做是对的：#64 起多个 PR 单列「还没验证的」并区分自报与复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试自发信号；#923 写明新范围部署后才生效；#928 写明只用假模型、真实模型行为未验证；#933 写明真实并行负载未验证；#173 把系统接受通知与屏幕显示分开写，真机验收缺口单列。
+- 这样做是对的：#64 起多个 PR 单列「还没验证的」并区分自报与复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试自发信号；#923 写明新范围部署后才生效；#928 写明只用假模型、真实模型行为未验证；#933 写明真实并行负载未验证；#173 把系统接受通知与屏幕显示分开写，真机验收缺口单列；#230 复审把同一提交的 CI 通过与本机完整回归退出码 1 分开写，原因标为未定位。
 - Seen 1×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052
 
 ### L29
@@ -490,7 +490,7 @@
 - 适用：写或修订方案的测试计划、决定某类测试是否需要时。
 - 为什么：含去重计数的改动被整体当作纯展示，漏掉负对照计划，方案被复审打回。
 - 这样做是对的：#213 修订版补计算层与界面层的计数负对照，普通回归同时断言同一条目两处出现、只计一次。
-- Seen 1×: #216 https://github.com/GigleAI/cavil-loop/issues/213#issuecomment-6698510430
+- Seen 2×: #216 https://github.com/GigleAI/cavil-loop/issues/213#issuecomment-6698510430 · #230 https://github.com/GigleAI/cavil-loop/pull/230#issuecomment-6703916719
 
 ### L136
 - 规则：写方案前把 issue 正文与全部人工评论的诉求逐项列清，每项写明行为、验收与交付去向；未经人确认不得把其中任何一项划进「不做」后仍关闭整个 issue。
@@ -525,4 +525,4 @@
 - 适用：worker、复审或 daemon 写 issue、PR 评论与正文时。
 - 为什么：同一条目里人和多个 agent 都留言，第一、二人称分不清指哪一方。
 - 这样做是对的：复审结论用「人」「worker agent」「复审 agent」指代各方。
-- Seen 1×: #227 https://github.com/GigleAI/cavil-loop/pull/227#issuecomment-6701698576
+- Seen 2×: #227 https://github.com/GigleAI/cavil-loop/pull/227#issuecomment-6701698576 · #230 https://github.com/GigleAI/cavil-loop/pull/230#issuecomment-6703866624
