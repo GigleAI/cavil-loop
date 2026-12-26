@@ -25,3 +25,17 @@
 - 为什么：PR #379 首版方案给「新建」再挂 ⌘N 后，原判断按动作里是否含带修饰键的键放行整个动作，输入框里打普通 C 也会触发新建；复审在判断函数层面复现，方案改为按实际匹配键判断。
 - 这样做是对的：PR #379 最终实现按实际键判断，并补三类输入框打字与修饰键新建的窗口测试；作者手动改回旧写法后单元测试 3 项和窗口测试变红（该结果来自 PR 正文自述，非仓库登记负对照）。
 - Seen 1×: #379 https://github.com/GigleAI/cavil-loop/issues/372#issuecomment-6808838871 [client/src/renderer/]
+
+### L121
+- 规则：判断一次点击的起止位置时分别取 pointerdown 与 pointerup 的实际目标，不用 click 的目标代替松开点；用真实鼠标在边界两侧按下松开，正反各测。
+- 适用：client/src/renderer/ 里点外部收起、拖选保护这类按起止位置判定的交互。
+- 为什么：按下与松开落在不同元素时浏览器把 click 发给共同父元素，面板内松开会被判成面板外。
+- 这样做是对的：#199 返工后松开点取 pointerup，恢复取 click 目标的负对照变红。
+- Seen 1×: #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686308314 [client/src/renderer/]
+
+### L122
+- 规则：新增带遮罩的弹层（含合主干带进来的）时，给遮罩带上公共弹窗标记，并补「点遮罩只关弹层、详情仍在，再点外部才收起」的窗口用例。
+- 适用：client/src/renderer/ 里不经公共确认框组件实现的弹层。
+- 为什么：点面板外收起详情靠这个标记认弹窗，缺标记的弹层会让详情被顺带收起。
+- 这样做是对的：#199 合主干后给快捷键列表的遮罩补同一标记，并用真实按键和点击验证。
+- Seen 1×: #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6698393135 [client/src/renderer/]
