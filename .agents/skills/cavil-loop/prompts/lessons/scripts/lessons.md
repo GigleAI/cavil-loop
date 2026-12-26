@@ -31,7 +31,7 @@
 - 适用：scripts/ 下对会话内某个窗格换程序、停进程、判活或挂日志的派工代码。
 - 为什么：split-window -b 让人的窗格排到前面，人的程序被终止，旧 worker 和新程序同时运行。
 - 这样做是对的：记录 pane id 后，用真实 tmux 在 worker 前方分屏再切换，断言旧 worker 已停、人的程序存活、新程序在原窗格。
-- Seen 1×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699378605 [scripts/]
+- Seen 2×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699378605 [scripts/] · #354 https://github.com/GigleAI/cavil-loop/issues/339#issuecomment-6764965304 [scripts/]
 
 ### L133
 - 规则：开启 tmux 会话日志不用 pipe-pane -o 充当幂等开启：它对已开的管道是关闭；只在明确读到未开启时开，且开启命令不带 -o。
@@ -74,3 +74,17 @@
 - 为什么：错位后的空值被当成数组下标，在严格模式下成为致命错误，派工脚本非 0 退出。
 - 这样做是对的：清单生成失败时占位符换成「未能读取」、不留半截内容，用例让生成先写一行再出错并断言调用方继续执行。
 - Seen 1×: #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6766060893 [scripts/]
+
+### L244
+- 规则：用 jq 读本机状态文件决定能否写 GitHub 时，先要求输入恰好是一个 JSON 对象；读空文件时 jq 成功退出却无输出，不能当成空名单。
+- 适用：scripts/ 下读状态文件做放行判断、或把名单传给子进程的代码。
+- 为什么：状态文件为零字节时普通入口判停住，交给子进程的名单却为空，报告评论照常写出。
+- 这样做是对的：几种问法与名单共用一个读取函数，名单区分没有、全部、编号列表，并对零字节、两段 JSON、非 JSON 逐一对拍。
+- Seen 1×: #354 https://github.com/GigleAI/cavil-loop/pull/354#issuecomment-6817031553 [scripts/]
+
+### L245
+- 规则：给 daemon 新增写 issue、PR 或结束会话的环节（含子进程脚本与合主干带进来的），接上同一个停住判断或传停住名单，并经真实入口断言停住时零写入。
+- 适用：scripts/ 下会写条目或操作 worker 会话的 daemon 代码。
+- 为什么：子进程脚本不读本机记录，只验判断函数时，停住的报告条目仍可能被追加评论。
+- 这样做是对的：由父进程传入停住名单，用真实报告脚本对有状态假 GitHub 断言评论数与写请求数，并配解除后照常写的对照。
+- Seen 1×: #354 https://github.com/GigleAI/cavil-loop/pull/354#issuecomment-6817031553 [scripts/]

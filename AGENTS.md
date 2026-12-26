@@ -783,8 +783,8 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L67**（踩过 9 次，最近 PR 307）重构把某段被负对照（mutations.mjs）当作替换原文的代码抽成共享函数或删除时，在同一提交里把对应变异改指向新调用点，并在交付前跑 `node test/mutation/run.mjs --check`；不得靠删掉该条保护消除检查错误。
 - **L135**（踩过 5 次，最近 PR 352）运行派工脚本的测试，按夹具编号生成的固定 /tmp 路径不得与真实条目或其他测试相撞；编号按进程派生或隔离路径，并两份同时跑验证。
 - **L139**（踩过 5 次，最近 PR 265）经派工脚本的测试在开头清掉派工会话带入的环境变量，并在带这些变量的环境与干净环境各跑一次，结果须一致。
+- **L132**（踩过 2 次，最近 PR 354）在可能被人分屏的 tmux 会话里定位 worker 窗格，用创建时记录的 pane id 并核对所属会话，不按排列顺序；认不出时不挑某一个窗格动手。
 - **L114**（踩过 2 次，最近 PR 326）客户端新增会读取源码目录以外文件（如 README）的测试时，同一提交把该文件加进负对照沙盘的复制清单，并确认不改坏时基线是绿的。
-- **L165**（踩过 2 次，最近 PR 288）新增界面代码后，确认它没有与已有负对照的替换原文一字不差；重复时区分写法或让变异锚定唯一位置，并单跑受影响项确认变红。
 
 改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
