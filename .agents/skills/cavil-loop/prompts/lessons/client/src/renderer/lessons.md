@@ -39,3 +39,17 @@
 - 为什么：点面板外收起详情靠这个标记认弹窗，缺标记的弹层会让详情被顺带收起。
 - 这样做是对的：#199 合主干后给快捷键列表的遮罩补同一标记，并用真实按键和点击验证。
 - Seen 1×: #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6698393135 [client/src/renderer/]
+
+### L124
+- 规则：要在所有已登录页面生效的按键监听挂在不随页面切换卸载的应用层；依赖看板的动作先切回看板，再用消费后即清除的一次性请求执行。
+- 适用：client/src/renderer/ 里新增或改动跨页面的全局快捷键。
+- 为什么：进设置页时看板会卸载，挂在看板里的监听在该页不响应；首版方案因此被打回。
+- 这样做是对的：监听放在 App.tsx，窗口测试在设置页和说明页按键，并确认回到看板后请求不重复执行。
+- Seen 1×: #200 https://github.com/GigleAI/cavil-loop/issues/192#issuecomment-6685196786 [client/src/renderer/]
+
+### L125
+- 规则：新增或改动能收起详情面板的键盘路径时，有未发送回复就不收起并给出提示；窗口测试连按该键，逐步断言焦点、面板和文字。
+- 适用：client/src/renderer/ 里详情面板的回复框与 Esc 等收起按键。
+- 为什么：回复文字只存在当前面板的本地状态里，面板一收起就丢失，只挡住输入框聚焦时的第一次按键不够。
+- 这样做是对的：第一次 Esc 离开回复框，之后再按仍保留面板和文字并显示提示，清空后才收起。
+- Seen 1×: #200 https://github.com/GigleAI/cavil-loop/issues/192#issuecomment-6685196786 [client/src/renderer/]
