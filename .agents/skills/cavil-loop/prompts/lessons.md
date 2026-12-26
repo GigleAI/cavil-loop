@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 103 -->
+<!-- next-id: 109 -->
 
 ## 硬规则
 
@@ -17,7 +17,7 @@
 - 规则：复审对同一根因连续指出第 3 个变体时，停止逐点修补：枚举这段逻辑的全部输入、读、写与入队环节一次收口，配跨轮测试；仍收不住，就把「是否换设计」作为选择题交人。
 - 适用：返工轮次里，复审指出的问题与前几轮同源时。
 - 为什么：数值合法性、失败重试、会话归属、配置解析都曾返工 5 轮以上，每轮只补一个变体。
-- 这样做是对的：#620 换解析器交维护者选定；#623 读法收成一处并跨入口对拍；#900、#902 第 2 次返工即收口；#394 方案第 2 次打回后把判定、写入、入队与跨轮待办列全收口。
+- 这样做是对的：#620 换解析器交维护者选定；#623 读法收成一处并跨入口对拍；#900、#902 第 2 次返工即收口；#394 方案第 2 次打回后把判定、写入、入队与跨轮待办列全收口；#173 第 3 个变体出现后盘点全部排队任务与上下文变化一次收口，跨轮测试套旧代码即红。
 - Seen 14×: #33 https://github.com/GigleAI/cavil-loop/pull/33#issuecomment-6050467714 · #39 https://github.com/GigleAI/cavil-loop/pull/39#issuecomment-5774726460 · #44 https://github.com/GigleAI/cavil-loop/pull/44#issuecomment-5882615439 · #57 https://github.com/GigleAI/cavil-loop/pull/57#issuecomment-6052366557 · #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356247734 · #110 https://github.com/GigleAI/cavil-loop/pull/110#issuecomment-6568519638 · #134 https://github.com/GigleAI/cavil-loop/issues/133#issuecomment-6630889716 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6622602816 · #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539118408 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676039125 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7055506707 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055774446 · #902 https://github.com/GigleAI/cavil-loop/pull/902#issuecomment-7938314862
 
 ### L3
@@ -74,13 +74,20 @@
 - 适用：方案、根因分析、运维文档承诺，以及回应复审指出的问题。
 - 为什么：未实测就当成立的前提，会让方案或结论与实际行为不符而返工。
 - 这样做是对的：#37 实测推翻 issue 对 stderr 去向的判断；#38 重读代码查出漏盘两处写入；#905 实测通用图也返回 200，加载失败兜底不会触发（https://github.com/GigleAI/cavil-loop/issues/903#issuecomment-7941194479）；#918 先复现并补测交互界面；#924 实测对齐做法后才定；#925 实测后台进程能活过主进程；#928 方案先拿下游排名脚本对拍移出前后的结果；#930、#933 方案先核对现场或跑原型；#937 返工后拿多种换行的文件实测按行拆拼与 git 提交，再定按字节读写。
-- Seen 3×: #26 https://github.com/GigleAI/cavil-loop/pull/26#issuecomment-5726029814 · #39 https://github.com/GigleAI/cavil-loop/pull/39#issuecomment-5776234982 · #937 https://github.com/GigleAI/cavil-loop/issues/936#issuecomment-8068901001
+- Seen 4×: #26 https://github.com/GigleAI/cavil-loop/pull/26#issuecomment-5726029814 · #39 https://github.com/GigleAI/cavil-loop/pull/39#issuecomment-5776234982 · #937 https://github.com/GigleAI/cavil-loop/issues/936#issuecomment-8068901001 · #173 https://github.com/GigleAI/cavil-loop/issues/169#issuecomment-6675747844
 
 ### L74
 - 规则：worker 返工回复里「怎么改的、为什么换实现、第几个变体」这类过程叙述放进折叠块，折叠区外只留复测结论和读者需要知道的限制。
 - 适用：worker 在 PR 上回复复审、交人的评论。
 - 为什么：PR #620、#624 的返工回复把修订过程摊在折叠区外。
-- Seen 3×: #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #394 https://github.com/GigleAI/cavil-loop/issues/382#issuecomment-6810871692
+- Seen 4×: #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #394 https://github.com/GigleAI/cavil-loop/issues/382#issuecomment-6810871692 · #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678863085
+
+### L62
+- 规则：为绕开技术问题而删减原需求支持的范围，属于范围变更：不得靠改测试预期或自行定案了事，须按使用后果交人确认，未确认前保留原要求。
+- 适用：返工中发现实现难以兼容某类输入、想以「不支持」收口时。
+- 为什么：PR #96 某轮把「仅正文关联的 PR」直接改为拒绝并把测试预期改成拒绝，复审指出人工并未授权缩小范围。
+- 这样做是对的：#173 复审指出后，把旧系统失去后台提醒的使用后果交人选择；人选定最低 macOS 14 后，才同步改安装包配置、发版说明和打包检查。
+- Seen 3×: #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539338765 · #930 https://github.com/GigleAI/cavil-loop/issues/929#issuecomment-8055496397 · #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678081637
 
 ## 待确认
 
@@ -101,7 +108,7 @@
 ### L11
 - 规则：测试全绿、复审「实测通过」、PR 合并、生产已实际执行分别声明，不互相代替；「实测过的 / 没跑过的」分栏披露。改到复审/派工自己运行时依赖的脚本或模板时，同时声明「合并部署前仍用旧版」的验证滞后。
 - 适用：交人评论、复审结论、复盘里提到验证或上线状态。
-- 这样做是对的：#64 起多个 PR 单列「还没验证的」并区分自报与复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试自发信号；#923 写明新范围部署后才生效；#928 写明只用假模型、真实模型行为未验证；#933 写明真实并行负载未验证。
+- 这样做是对的：#64 起多个 PR 单列「还没验证的」并区分自报与复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试自发信号；#923 写明新范围部署后才生效；#928 写明只用假模型、真实模型行为未验证；#933 写明真实并行负载未验证；#173 把系统接受通知与屏幕显示分开写，真机验收缺口单列。
 - Seen 1×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052
 
 ### L29
@@ -296,12 +303,6 @@
 - 为什么：PR #96 初版移除 assignee 假成功时仍退出 0 报叫醒成功，测试只检查 DELETE、POST 的顺序。
 - Seen 1×: #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6538371153
 
-### L62
-- 规则：为绕开技术问题而删减原需求支持的范围，属于范围变更：不得靠改测试预期或自行定案了事，须按使用后果交人确认，未确认前保留原要求。
-- 适用：返工中发现实现难以兼容某类输入、想以「不支持」收口时。
-- 为什么：PR #96 某轮把「仅正文关联的 PR」直接改为拒绝并把测试预期改成拒绝，复审指出人工并未授权缩小范围。
-- Seen 2×: #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539338765 · #930 https://github.com/GigleAI/cavil-loop/issues/929#issuecomment-8055496397
-
 ### L63
 - 规则：「标记触发一次动作、动作成功后再清标记」的流程里，清标记失败时必须让「该标记已用过」可持久识别，下一轮只重试清理，不得重复执行动作；测试连跑清理持续失败再恢复的多轮，断言结果不变。
 - 适用：重开计时、一次性补偿、重试队列等依赖残留标记的跨轮状态。
@@ -377,3 +378,24 @@
 - 为什么：测试入口偶发把存在的分段报成不存在（主干原有，在 PR #916 查明），快速检查因此变红。
 - 这样做是对的：返工后先列完再查；复审用同一份大夹具对拍旧新入口，并保留不存在分段应拒绝的检查。
 - Seen 1×: #916 https://github.com/GigleAI/cavil-loop/pull/916#issuecomment-8015923068
+
+### L103
+- 规则：排队或在途的异步对外动作，入队时记下依据的会话、来源添加代次与配置版本，发出前和写回结果前重新核对；用受控阻塞覆盖退出、删后重加、设置改走再改回和仍应照发的对照。
+- 适用：通知、请求、回写等先排队后执行，且期间账号、数据来源或设置可能改变时。
+- 为什么：只查同一编号现在是否还在、或沿用入队时的数字，出过退出后发旧账号通知、过期汇总和旧通知复活。
+- 这样做是对的：#173 返工后条目与汇总通知走同一入口核对，汇总数字发出时现取；同一批测试套旧代码 4 条变红。
+- Seen 1×: #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678629621
+
+### L104
+- 规则：方案承诺时限类行为时，验收写明起点、时限、通过判据和超时即失败；进程存活、发出节拍或有日志不算通过，只记录项与判失败项分开列。
+- 适用：方案含后台同步、定时提醒等须在限定时间内完成的行为时。
+- 为什么：验收写成「若干分钟内完成、只记录」时，超时或检查失败都拦不住交付。
+- 这样做是对的：#169 修订为隐藏窗口后挂标签，120 秒内须完成新一轮同步并发出通知请求，超时检查变红。
+- Seen 1×: #173 https://github.com/GigleAI/cavil-loop/issues/169#issuecomment-6675747844
+
+### L105
+- 规则：安装工具链、新增下载来源等扩大执行环境权限的事项，必须等人明确选择，不设「不勾即执行」的默认项，托管条目同样适用。
+- 适用：方案需要在运行 agent 的机器上安装软件或访问平常不连的地址时。
+- 为什么：方案默认不勾就安装编译工具并从 GitHub 以外下载，被托管复审打回。
+- 这样做是对的：#169 改为不勾不装、不开工，人勾选批准后才安装。
+- Seen 1×: #173 https://github.com/GigleAI/cavil-loop/issues/169#issuecomment-6675842420

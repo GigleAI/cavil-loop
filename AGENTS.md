@@ -786,5 +786,5 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L94**（踩过 1 次，最近 PR 901）界面测试的短时限只计被断言的行为：先等首次同步结束、目标卡片进入最终列、场景依赖的真实读取已到达假服务，再点击并计时；用人为扣住读取的确定性对照验证。
 - **L89**（踩过 1 次，最近 PR 900）改按分隔符切字段的登记解析时，只去掉实际用于分栏的那一个分隔符，内容里的同一字符原样保留；判空把全部空白与分隔符按同一规则处理，经真实解析入口覆盖中间字段和最后字段。
 
-改下面这些目录前，先看它们自己的说明文件：`client/src/renderer/`、`client/test/`、`client/test/e2e/`、`client/test/tauri/`、`scripts/`、`tests/`
+改下面这些目录前，先看它们自己的说明文件：`client/src-tauri/`、`client/src/renderer/`、`client/test/`、`client/test/e2e/`、`client/test/tauri/`、`scripts/`、`tests/`
 <!-- cavil-loop:pitfalls:end -->
