@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 195 -->
+<!-- next-id: 198 -->
 
 ## 硬规则
 
@@ -38,8 +38,8 @@
 - 规则：PR 正文里的实测数字（尤其是新测试套到旧版本的通过/失败/未拦下个数）写明命令与口径，交付前复跑核对；独立复审复跑得出不同数字时，以复跑为准并在正文更正。
 - 适用：PR 正文或交人评论引用对拍或测试计数时。
 - 为什么：缺命令或口径、复跑不符、命令执行不了、不标提交，多次出现。
-- 这样做是对的：#83、#85、#87、#131、#163、#121、#170、#695、#923、#925、#928、#930、#933、#937 计数经复审复跑一致；#171 分开子集与全量口径；#702、#901 补环境、提交号；#900 附样本与输出；#916 按提交补记复跑失败；#924 重跑替换缺命令旧数字；#179 照实写明首次全套失败与未跑的全量负对照，对拍计数经复审复跑一致；#224 临时对拍脚本删除后被打回，补贴完整脚本、固定提交和逐次输出，并写明偶发误数不是固定比例。
-- Seen 31×: #78 https://github.com/GigleAI/cavil-loop/pull/78#issuecomment-6355389753 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6619558657 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677419671 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056728022 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #692 https://github.com/GigleAI/cavil-loop/pull/692#issuecomment-7150442236 · #693 https://github.com/GigleAI/cavil-loop/pull/693#issuecomment-7150650408 · #702 https://github.com/GigleAI/cavil-loop/issues/694#issuecomment-7151516161 · #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937470988 · #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408 · #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 · #740 https://github.com/GigleAI/cavil-loop/pull/740 · #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679738961 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685356503 · #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6685340500 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6696505279 · #203 https://github.com/GigleAI/cavil-loop/pull/203#issuecomment-6687658839 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699378605 · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699941665 · #224 https://github.com/GigleAI/cavil-loop/pull/224#issuecomment-6701345718 · #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701338983 · #235 https://github.com/GigleAI/cavil-loop/pull/235#issuecomment-6704126448 · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6705771548 · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705812747 · #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 · #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6715272248 · #263 https://github.com/GigleAI/cavil-loop/pull/263#issuecomment-6714978311 · #272 https://github.com/GigleAI/cavil-loop/issues/261#issuecomment-6715775911 · #278 https://github.com/GigleAI/cavil-loop/pull/278#issuecomment-6731542605
+- 这样做是对的：#83、#85、#87、#131、#163、#121、#170、#695、#923、#925、#928、#930、#933、#937 计数经复审复跑一致；#171 分开子集与全量口径；#702、#901 补环境、提交号；#900 附样本与输出；#916 按提交补记复跑失败；#924 重跑替换缺命令旧数字；#179 照实写明首次全套失败与未跑的全量负对照，对拍计数经复审复跑一致；#224 临时对拍脚本删除后被打回，补贴完整脚本、固定提交和逐次输出，并写明偶发误数不是固定比例；#280 复跑数字不同后按单元对比两次全量结果，查到依赖未装时跳过的 5 项，再更正正文。
+- Seen 32×: #78 https://github.com/GigleAI/cavil-loop/pull/78#issuecomment-6355389753 · #132 https://github.com/GigleAI/cavil-loop/pull/132#issuecomment-6619558657 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #174 https://github.com/GigleAI/cavil-loop/pull/174#issuecomment-6677419671 · #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7053672694 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056728022 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #692 https://github.com/GigleAI/cavil-loop/pull/692#issuecomment-7150442236 · #693 https://github.com/GigleAI/cavil-loop/pull/693#issuecomment-7150650408 · #702 https://github.com/GigleAI/cavil-loop/issues/694#issuecomment-7151516161 · #900 https://github.com/GigleAI/cavil-loop/pull/900#issuecomment-7937470988 · #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408 · #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 · #740 https://github.com/GigleAI/cavil-loop/pull/740 · #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679738961 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685356503 · #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6685340500 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6696505279 · #203 https://github.com/GigleAI/cavil-loop/pull/203#issuecomment-6687658839 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699378605 · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699941665 · #224 https://github.com/GigleAI/cavil-loop/pull/224#issuecomment-6701345718 · #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701338983 · #235 https://github.com/GigleAI/cavil-loop/pull/235#issuecomment-6704126448 · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6705771548 · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705812747 · #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 · #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6715272248 · #263 https://github.com/GigleAI/cavil-loop/pull/263#issuecomment-6714978311 · #272 https://github.com/GigleAI/cavil-loop/issues/261#issuecomment-6715775911 · #278 https://github.com/GigleAI/cavil-loop/pull/278#issuecomment-6731542605 · #280 https://github.com/GigleAI/cavil-loop/pull/280#issuecomment-6731664985
 
 ### L41
 - 规则：daemon 在判定与写 GitHub（评论、翻标签）之间必须重读目标，并把判定所依据的全部身份与状态（是否打开、是否已合并、目标分支、最新提交、来源属性、标签保护）逐项比对；任一项不符或缺字段，本轮不写、不记已处理。
@@ -81,7 +81,7 @@
 - 适用：worker 在 PR 上回复复审、交人的评论。
 - 为什么：PR #620、#624 的返工回复把修订过程摊在折叠区外。
 - 这样做是对的：#259 返工后把冲突处理与改了哪些说明收进折叠块，折叠区外只留当前状态和未验证范围，下一轮复审通过。
-- Seen 29×: #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #394 https://github.com/GigleAI/cavil-loop/issues/382#issuecomment-6810871692 · #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678863085 · #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679646337 · #189 https://github.com/GigleAI/cavil-loop/issues/184#issuecomment-6679728850 · #196 https://github.com/GigleAI/cavil-loop/issues/186#issuecomment-6683943817 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686862723 · #200 https://github.com/GigleAI/cavil-loop/pull/200#issuecomment-6686521184 · #201 https://github.com/GigleAI/cavil-loop/pull/201#issuecomment-6686843904 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6700707075 · #220 https://github.com/GigleAI/cavil-loop/pull/220#issuecomment-6699698447 · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700060560 · #224 https://github.com/GigleAI/cavil-loop/pull/224#issuecomment-6701324227 · #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701300584 · #227 https://github.com/GigleAI/cavil-loop/pull/227#issuecomment-6701698576 · #235 https://github.com/GigleAI/cavil-loop/issues/232#issuecomment-6703837830 · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6705451150 · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 · #247 https://github.com/GigleAI/cavil-loop/pull/247#issuecomment-6706169258 · #254 https://github.com/GigleAI/cavil-loop/pull/254#issuecomment-6709672797 · #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 · #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6714946283 · #263 https://github.com/GigleAI/cavil-loop/pull/263#issuecomment-6714943678 · #264 https://github.com/GigleAI/cavil-loop/pull/264#issuecomment-6715018103 · #269 https://github.com/GigleAI/cavil-loop/pull/269#issuecomment-6716188228 · #272 https://github.com/GigleAI/cavil-loop/pull/272#issuecomment-6717755925 · #278 https://github.com/GigleAI/cavil-loop/pull/278#issuecomment-6732390794
+- Seen 30×: #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7054096910 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055510153 · #394 https://github.com/GigleAI/cavil-loop/issues/382#issuecomment-6810871692 · #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678863085 · #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679646337 · #189 https://github.com/GigleAI/cavil-loop/issues/184#issuecomment-6679728850 · #196 https://github.com/GigleAI/cavil-loop/issues/186#issuecomment-6683943817 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686862723 · #200 https://github.com/GigleAI/cavil-loop/pull/200#issuecomment-6686521184 · #201 https://github.com/GigleAI/cavil-loop/pull/201#issuecomment-6686843904 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6700707075 · #220 https://github.com/GigleAI/cavil-loop/pull/220#issuecomment-6699698447 · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700060560 · #224 https://github.com/GigleAI/cavil-loop/pull/224#issuecomment-6701324227 · #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701300584 · #227 https://github.com/GigleAI/cavil-loop/pull/227#issuecomment-6701698576 · #235 https://github.com/GigleAI/cavil-loop/issues/232#issuecomment-6703837830 · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6705451150 · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 · #247 https://github.com/GigleAI/cavil-loop/pull/247#issuecomment-6706169258 · #254 https://github.com/GigleAI/cavil-loop/pull/254#issuecomment-6709672797 · #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 · #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6714946283 · #263 https://github.com/GigleAI/cavil-loop/pull/263#issuecomment-6714943678 · #264 https://github.com/GigleAI/cavil-loop/pull/264#issuecomment-6715018103 · #269 https://github.com/GigleAI/cavil-loop/pull/269#issuecomment-6716188228 · #272 https://github.com/GigleAI/cavil-loop/pull/272#issuecomment-6717755925 · #278 https://github.com/GigleAI/cavil-loop/pull/278#issuecomment-6732390794 · #280 https://github.com/GigleAI/cavil-loop/pull/280#issuecomment-6731814721
 
 ### L62
 - 规则：为绕开技术问题而删减原需求支持的范围，属于范围变更：不得靠改测试预期或自行定案了事，须按使用后果交人确认，未确认前保留原要求。
@@ -171,7 +171,7 @@
 - 适用：PR 的做法与现有 README、指南里的「不得 / 只用」类约束不一致时。
 - 为什么：PR #901 首版在脚本里判断触屏，指南仍写「不另写 JS 判断」，照旧说明维护可能删掉新分支，被复审打回。
 - 这样做是对的：返工后写明样式与脚本问同一句查询、仍禁止按系统或设备名猜，并改测试头注释；#923 方案返工时另搜出 `AGENTS.md` 的同类要求一并纳入；#253 返工后改掉发行说明里仍承诺旧行为的条目，并按旧说法关键词搜发行说明、README 与客户端源码确认无残留；#265 复审点名两份指引后，返工连配置示例与源码注释里的同类旧承诺一起改掉。
-- Seen 3×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408 · #253 https://github.com/GigleAI/cavil-loop/pull/253#issuecomment-6709189185 · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049
+- Seen 4×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408 · #253 https://github.com/GigleAI/cavil-loop/pull/253#issuecomment-6709189185 · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 · #280 https://github.com/GigleAI/cavil-loop/issues/234#issuecomment-6731213750
 
 ### L163
 - 规则：发含拍板题的评论前，核对标题同时写清改了什么和要人选什么。
@@ -581,7 +581,7 @@
 - 规则：实现改变了复审通过方案里的判定规则时，在交付里单列原规则、实际做法和后果，不能只改文档措辞。
 - 适用：按经复审的方案实现时，某条分支难以照原规则实现。
 - 为什么：方案要求只认命令自己的输出，实现与文档对其中一种 agent 改成认全部输出，带回了漏计缺陷。
-- 这样做是对的：返工后两种 agent 统一为只认命令自己的输出，文档和脚本注释同步改回；#265 因主干新增互通名单而偏离已审方案，PR 正文开头单列差异、理由、下游要加的配置和改回办法，并用表格对照改动前后的行为；#269 实现时主干已有另一套成功提示时长，沿用主干规则并在 PR 正文开头单列与方案的差异。
+- 这样做是对的：返工后两种 agent 统一为只认命令自己的输出，文档和脚本注释同步改回；#265 因主干新增互通名单而偏离已审方案，PR 正文开头单列差异、理由、下游要加的配置和改回办法，并用表格对照改动前后的行为；#269 实现时主干已有另一套成功提示时长，沿用主干规则并在 PR 正文开头单列与方案的差异；#280 未按方案给共用复盘说明加禁令以免影响其他接入项目，PR 正文开头单列差异、理由、替代做法和改回办法。
 - Seen 2×: #247 https://github.com/GigleAI/cavil-loop/pull/247#issuecomment-6705854873 · #272 https://github.com/GigleAI/cavil-loop/pull/272
 
 ### L164
@@ -667,3 +667,24 @@
 - 为什么：方案首段写三件事都只改表格，而其中补认关联改的是看板与表格共用规则，被方案复审打回。
 - 这样做是对的：#275 修订版逐项标明「只改表格」或「看板和表格都变」，影响面与验收同步补上看板。
 - Seen 1×: #278 https://github.com/GigleAI/cavil-loop/issues/275#issuecomment-6730523820
+
+### L195
+- 规则：对比两个版本的清单时逐条配对分出沿用、改写、删除、新增，不把总数之差当作新增数或待处理上限。
+- 适用：按旧清单的结论处理当前清单时。
+- 为什么：净增 108 被当成新增条目数，期间有删有改，按它扫描会漏分类。
+- 这样做是对的：#280 方案返工后改为两份清单逐条配对，得沿用 368、改写 5、已删 37、新增 145，当前每条都有分类。
+- Seen 1×: #280 https://github.com/GigleAI/cavil-loop/issues/234#issuecomment-6731288577
+
+### L196
+- 规则：按类别批量删改清单条目时，逐条按实际改动内容归类，不按所属功能或编号区段整段归类。
+- 适用：按人选定的类别批量删除或保留测试、配置、登记条目时。
+- 为什么：按所属功能归类，漏掉只改本机偏好、默认值、按钮状态和颜色的条目。
+- 这样做是对的：#280 返工把新增的 145 条全部按改坏内容重看，除复审点名的 5 条外又找出 11 条，再对拍删前删后清单。
+- Seen 1×: #280 https://github.com/GigleAI/cavil-loop/pull/280#issuecomment-6731664985
+
+### L197
+- 规则：回应人的评论发出前，核对引用块带「@账号 说」和原评论链接。
+- 适用：修订方案或回复人的评论、且引用人的原话时。
+- 为什么：只引原话不标账号和链接，读者查不到出处，方案被复审打回。
+- 这样做是对的：#280 对应的方案修订版补上账号与原评论链接，两段原话完整保留。
+- Seen 1×: #280 https://github.com/GigleAI/cavil-loop/issues/234#issuecomment-6731213750
