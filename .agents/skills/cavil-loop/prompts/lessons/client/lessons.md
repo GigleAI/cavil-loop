@@ -60,3 +60,10 @@
 - 为什么：维护者在 PR 上要求不写这条命令（未说明原因），因此多一次返工提交。
 - 这样做是对的：第 3 步写「把 App 拖进应用程序，第一次打开照 dmg 窗口里写的办法做」。
 - Seen 1×: #347 https://github.com/GigleAI/cavil-loop/pull/347#issuecomment-6764816896 [client/]
+
+### L293
+- 规则：写客户端改动的验收或未验证范围时，不把 PR 的 CI 当作 WebKit 界面验证：先核对 .github/workflows/client.yml 的触发条件与本 PR 检查状态，跳过就写明 WebKit 与真实 Mac 窗口未验证。
+- 适用：client/ 下改动界面的方案、PR 正文和交付评论，尤其是本机 WebKit 起不来时。
+- 为什么：方案、PR 正文和交付评论都写 WebKit 以本 PR 的 CI 为准，实际该任务在 PR 上跳过，代码复审打回。
+- 这样做是对的：更正后写明只在本机 Chromium 跑过、PR 的 CI 不运行 WebKit，并把这项限制放在折叠区外。
+- Seen 1×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/]
