@@ -53,3 +53,10 @@
 - 为什么：首版用部署目录变量判断调度器启动，而 worker 会话会继承它，在会话里手动跑一次轮询就可能开 issue。
 - 这样做是对的：调度入口只给轮询进程交标记，收下即摘掉；测试断言手动运行与子进程不触发、经真实入口能开 issue。
 - Seen 1×: #290 https://github.com/GigleAI/cavil-loop/pull/290 [scripts/]
+
+### L225
+- 规则：给客户端读的状态脚本，上报缺依赖的路径不得依赖可能缺失的工具（如 jq）：缺它时仍输出最小预检结果，总状态保持读不到。
+- 适用：scripts/install-status.sh 一类输出机器可读状态、供客户端展示安装指引的脚本。
+- 为什么：状态脚本靠 jq 拼 JSON，缺 jq 时整个检查清单和安装命令都消失。
+- 这样做是对的：缺 jq 时复用同一依赖清单函数手写预检并非零退出，界面显示安装命令，装好后重新检查恢复。
+- Seen 1×: #318 https://github.com/GigleAI/cavil-loop/pull/318#issuecomment-6741690047 [scripts/]

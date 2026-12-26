@@ -11,3 +11,9 @@
 - 为什么：普通 fetch 不清掉远端已删的本地标签；远端缺标签时 `gh release create` 默认从默认分支新建，可能发出未经门禁的提交。
 - 这样做是对的：在真实裸远端于签出后删除或挪动标签，断言步骤失败、零页面、远端未被重建，并配标签未变时补页成功的对照。
 - Seen 1×: #316 https://github.com/GigleAI/cavil-loop/pull/316#issuecomment-6739657485 [.github/workflows/ · scripts/]
+
+### L226
+- 规则：改客户端测试会真实执行的 daemon 脚本或假调度器夹具时，本机在 client 目录跑 `npm test`，不以客户端 CI 未触发当作通过。
+- 适用：scripts/ 下状态、断开、换新等被客户端调用的脚本，以及 tests/fixtures/install-fakes.sh。
+- 为什么：客户端测试的触发条件只看 client/，只改脚本的 PR 要到每周定时运行才会发现联动回归。
+- Seen 1×: #318 https://github.com/GigleAI/cavil-loop/pull/318 [scripts/ · tests/]
