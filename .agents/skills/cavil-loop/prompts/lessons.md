@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 224 -->
+<!-- next-id: 225 -->
 
 ## 硬规则
 
@@ -52,7 +52,7 @@
 - 规则：读取外部服务状态时区分「明确的否」与「查不到」：只认已知状态词，空输出或连接失败一律算未知，未知时不记录原状、不确认停止、不收尾，保留旧状态留待下一轮。
 - 适用：脚本依赖 systemctl 等状态查询来决定迁移、停止或删除时。
 - 为什么：把「查不到」当「否」曾导致收走旧登记、误发关闭通知、永久跳过任务、撤掉已有署名。
-- 这样做是对的：#79 全部读状态点各做反例；#98 列表读失败留队；#170 先确认分支可解析再读树；#695 缺字段与未知值留未决；#701 按判不了 / 不合格 / 合格列条件并跨轮对照；#933 查不清仍算占用；#394 返工后在公共读取入口校验字段与状态词，同一组坏响应过三条流程；#183 读不出改动或找不到点名测试时非零退出，与「没有相关项」分开；#316 返工后远端标签列表读失败即退出且不输出决策，只让这一步查询失败做回归并配正常补页对照。
+- 这样做是对的：#79 全部读状态点各做反例；#98 列表读失败留队；#170 先确认分支可解析再读树；#695 缺字段与未知值留未决；#701 按判不了 / 不合格 / 合格列条件并跨轮对照；#933 查不清仍算占用；#394 返工后在公共读取入口校验字段与状态词，同一组坏响应过三条流程；#183 读不出改动或找不到点名测试时非零退出，与「没有相关项」分开；#316 返工后远端标签列表读失败即退出且不输出决策，只让这一步查询失败做回归并配正常补页对照；#317 调度器状态只认已知状态词，读失败、空输出、不认识的词都算读不到，断开与换新不动文件，用例核对文件和调度器调用（假调度器验证，真实 macOS 未验）。
 - Seen 21×: #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6355975783 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #170 https://github.com/GigleAI/cavil-loop/pull/170#issuecomment-6676039125 · #623 https://github.com/GigleAI/cavil-loop/pull/623#issuecomment-7056244723 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7056160102 · #695 https://github.com/GigleAI/cavil-loop/pull/695#issuecomment-7151168169 · #701 https://github.com/GigleAI/cavil-loop/pull/701#issuecomment-7152653352 · #930 https://github.com/GigleAI/cavil-loop/pull/930#issuecomment-8056948616 · #394 https://github.com/GigleAI/cavil-loop/pull/394#issuecomment-6812307865 · #740 https://github.com/GigleAI/cavil-loop/issues/738#issuecomment-7214366992 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6684503727 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699917891 · #235 https://github.com/GigleAI/cavil-loop/issues/232#issuecomment-6703796020 · #240 https://github.com/GigleAI/cavil-loop/issues/229#issuecomment-6703815113 · #246 https://github.com/GigleAI/cavil-loop/issues/233#issuecomment-6704532090 · #247 https://github.com/GigleAI/cavil-loop/pull/247#issuecomment-6705854873 · #249 https://github.com/GigleAI/cavil-loop/issues/245#issuecomment-6707984579 · #255 https://github.com/GigleAI/cavil-loop/issues/250#issuecomment-6708496768 · #263 https://github.com/GigleAI/cavil-loop/pull/263#issuecomment-6714861732 · #272 https://github.com/GigleAI/cavil-loop/pull/272#issuecomment-6717550942 · #316 https://github.com/GigleAI/cavil-loop/pull/316#issuecomment-6739657485
 
 ### L38
@@ -157,7 +157,7 @@
 - 规则：测试全绿、复审「实测通过」、PR 合并、生产已实际执行分别声明，不互相代替；「实测过的 / 没跑过的」分栏披露。改到复审/派工自己运行时依赖的脚本或模板时，同时声明「合并部署前仍用旧版」的验证滞后。
 - 适用：交人评论、复审结论、复盘里提到验证或上线状态。
 - 这样做是对的：#64 起多个 PR 单列「还没验证的」并区分自报与复跑；#620、#902 写明未跑完、未部署、未实测项；#918 注明哪些 143 是测试自发信号；#923 写明新范围部署后才生效；#928 写明只用假模型、真实模型行为未验证；#933 写明真实并行负载未验证；#173 把系统接受通知与屏幕显示分开写，真机验收缺口单列；#230 复审把同一提交的 CI 通过与本机完整回归退出码 1 分开写，原因标为未定位；#307 终审写明 PR 的 CI 只跑快速检查、绿灯不代表 WebKit 已验证，并按执行轮次分列复审实测；#308 正文与终审写明界面测试只在 Chromium 跑过、WebKit 与 Mac 实机拖动未验证，跳过的完整界面检查不算通过；#312 上传步骤无权实测，维护者勾选放行后，正文与终审仍写明未实测，终审注明豁免不能说成验证通过。
-- Seen 4×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052 · #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6714946283 · #262 https://github.com/GigleAI/cavil-loop/pull/262#issuecomment-6715420207 · #264 https://github.com/GigleAI/cavil-loop/issues/252#issuecomment-6714356926
+- Seen 5×: #27 https://github.com/GigleAI/cavil-loop/pull/27#issuecomment-5707826052 · #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6714946283 · #262 https://github.com/GigleAI/cavil-loop/pull/262#issuecomment-6715420207 · #264 https://github.com/GigleAI/cavil-loop/issues/252#issuecomment-6714356926 · #317 https://github.com/GigleAI/cavil-loop/issues/313#issuecomment-6739813813
 
 ### L31
 - 规则：「先检查、再动作」的条件（空闲、无 worker、可开始轮询）必须在持有对应锁之后检查，互斥范围覆盖从检查到动作完成的整段；配「检查后、拿锁前有人插入」的受控交错测试。
@@ -200,6 +200,13 @@
 - 为什么：PR #81 首版把「HEAD 已有 tag」当作「已发布」，建页面失败后重跑不补建，首版 50 条测试全绿。
 - 这样做是对的：PR #81 返工后，以仓库 Release 列表判断是否已发布，只有 tag 没页面时沿用该 tag 补建，并配故障注入和多组负对照；#316 方案返工后先看本次要处理的标签有没有页面，回归走「首版已发布、第二版建页失败、重跑补页、再跑不动」全过程。
 - Seen 3×: #81 https://github.com/GigleAI/cavil-loop/pull/81#issuecomment-6356803540 · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705515369 · #316 https://github.com/GigleAI/cavil-loop/issues/309#issuecomment-6739244466
+
+### L204
+- 规则：交出 PR 前只读正文折叠区外的内容，把实测次数、秒数、模拟实验、代码字段名和日志样例移进对应章节的折叠块。
+- 适用：开 PR 或改写 PR 正文时。
+- 为什么：首版正文开头表格摊着实测次数与模拟实验，代码复审因版式单独打回一轮。
+- 这样做是对的：#292 返工后主表只留失败、原因和修法，证据并入测试证据折叠块，根因未证实与合并后待验两条限制留在外面。
+- Seen 3×: #292 https://github.com/GigleAI/cavil-loop/pull/292#issuecomment-6735526993 · #303 https://github.com/GigleAI/cavil-loop/pull/303 · #317 https://github.com/GigleAI/cavil-loop/pull/317
 
 ## 待确认
 
@@ -697,13 +704,6 @@
 - 这样做是对的：#288 改指向后逐条核对原文在当前代码里的命中次数，客户端另跑清单的静态检查。
 - Seen 1×: #288 https://github.com/GigleAI/cavil-loop/pull/288
 
-### L204
-- 规则：交出 PR 前只读正文折叠区外的内容，把实测次数、秒数、模拟实验、代码字段名和日志样例移进对应章节的折叠块。
-- 适用：开 PR 或改写 PR 正文时。
-- 为什么：首版正文开头表格摊着实测次数与模拟实验，代码复审因版式单独打回一轮。
-- 这样做是对的：#292 返工后主表只留失败、原因和修法，证据并入测试证据折叠块，根因未证实与合并后待验两条限制留在外面。
-- Seen 2×: #292 https://github.com/GigleAI/cavil-loop/pull/292#issuecomment-6735526993 · #303 https://github.com/GigleAI/cavil-loop/pull/303
-
 ### L206
 - 规则：方案复审结论里点名要在实现阶段验证的场景，开 PR 前逐项实测并写进交付；没测的单列原因。
 - 适用：方案复审通过、且结论列了实现阶段待核对场景的实现任务。
@@ -766,3 +766,10 @@
 - 为什么：跳过条件不分入口，会让手动诊断什么都没验证就结束，而只查零写入的用例照样通过。
 - 这样做是对的：#316 方案返工后手动只跑门禁独立分流，验收断言门禁确实运行、测的是新提交且零标签零页面。
 - Seen 1×: #316 https://github.com/GigleAI/cavil-loop/issues/309#issuecomment-6739168584
+
+### L224
+- 规则：开 PR 或改写正文前，运行正文版式检查到输出 ok，并确认有合并后待办标记、托管条目的限制与未验证范围写在总结段首个折叠块之前。
+- 适用：worker 开 PR、改正文，以及代码复审读 PR 正文时。
+- 为什么：限制写在总结段外，自动合并留言就没带上；首行、结论和待办标记不合版式，复审也未指出。
+- 这样做是对的：总结段先写一句结论和未验证的平台范围，再放三个折叠块；无待办也写明无待办标记，检查通过后才发。
+- Seen 1×: #317 https://github.com/GigleAI/cavil-loop/pull/317
