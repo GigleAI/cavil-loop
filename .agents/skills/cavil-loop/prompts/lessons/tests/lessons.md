@@ -81,3 +81,10 @@
 - 为什么：只改了一份对拍的排除清单，另一份在 CI 一直红。
 - 这样做是对的：两份清单对拍用同样规则排除扫描状态文件，其他调用与状态对比保留，复跑都通过。
 - Seen 1×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/]
+
+### L281
+- 规则：假外部命令里调用真命令用绝对路径，不改写 PATH 使其他假命令失效。
+- 适用：tests/ 下同时替换 gh、timeout 等外部命令的沙盘测试。
+- 为什么：假 timeout 改了 PATH，轻量检查调到了真的 gh，测试向真实 GitHub 发出了请求。
+- 这样做是对的：假 timeout 以绝对路径调用真 timeout，PATH 保持指向假 gh。
+- Seen 1×: #390 https://github.com/GigleAI/cavil-loop/pull/390 [tests/]
