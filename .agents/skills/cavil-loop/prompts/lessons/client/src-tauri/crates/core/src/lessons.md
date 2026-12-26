@@ -11,3 +11,10 @@
 - 为什么：setup.sh 原样保留旧配置；只核对 origin 和目录时，会把另一个仓库登记并报成功。
 - 这样做是对的：返工后经状态脚本读旧配置，仓库不一致或读不出即拒绝；用 origin 正确、配置指向别处的目录断言零登记、零调度器调用，并配配置一致的成功对照。
 - Seen 1×: #319 https://github.com/GigleAI/cavil-loop/pull/319#issuecomment-6743432657 [client/src-tauri/crates/core/src/]
+
+### L228
+- 规则：客户端经 daemon 自带脚本提供的功能，要处理旧安装没有该脚本的情况；用来升级 daemon 的入口不得依赖这个脚本。
+- 适用：client/src-tauri/crates/core/src/ 里调用 daemon 脚本读状态、更新或执行操作的后端代码。
+- 为什么：状态脚本缺失时状态读不出，而更新入口又先读状态，旧安装在客户端里无法升级。
+- 这样做是对的：缺脚本时后端独立判断安装方式，只让确认的代码目录走共用快进流程，并用不带该脚本的旧安装夹具跑真实更新。
+- Seen 1×: #321 https://github.com/GigleAI/cavil-loop/pull/321 [client/src-tauri/crates/core/src/]
