@@ -38,7 +38,7 @@
 - 适用：tests/ 下经真实派工脚本渲染提示词的测试。
 - 为什么：同机另一工作区跑同名测试时互相覆盖提示词文件，结果随并发时机变红。
 - 这样做是对的：复审用进程派生的夹具编号隔离后 22 项全过；切换测试换掉编号后两份并跑均通过。
-- Seen 3×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 [tests/]
+- Seen 4×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 [tests/] · #264 https://github.com/GigleAI/cavil-loop/pull/264#issuecomment-6715018103 [tests/]
 
 ### L138
 - 规则：测试入口按单位名收集并行结果时，启动任何子进程前先去重（含整文件与其中一段重叠），或给每次执行独立标识并分别检查退出码。
