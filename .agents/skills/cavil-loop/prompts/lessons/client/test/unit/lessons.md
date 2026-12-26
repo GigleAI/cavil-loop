@@ -18,3 +18,10 @@
 - 为什么：驱动偶发把同一密码提示多数一次，测试时好时坏。
 - 这样做是对的：改成按提示逐个应答并记录，连跑 10 次全过。
 - Seen 2×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6686449706 [client/test/unit/] · #224 https://github.com/GigleAI/cavil-loop/pull/224#issuecomment-6701324227 [client/test/unit/]
+
+### L151
+- 规则：测试来源删除后重加时，先扣住重加自动触发的同步，确认旧读取没有写回，再放开并断言新来源正常落地。
+- 适用：client/test/unit/ 里删除并重新添加来源、同时扣住旧读取的用例。
+- 为什么：添加来源会自动开始同步并合法写盘，「缓存里没有该来源」的断言与它抢时序，全量回归偶发变红。
+- 这样做是对的：分别覆盖旧读取先回与新同步先落地两种顺序，并断言两次请求都确实发出。
+- Seen 1×: #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6707787517 [client/test/unit/]
