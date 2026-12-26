@@ -11,3 +11,10 @@
 - 为什么：PR #692 查明，主干新增 Pi 驱动（#683）时没动 `client/`，客户端检查未运行，写死的 agent 列表过期；本 PR 改到 `client/` 才在 vitest 里红出 1 个文件。引入缺口的不是本 PR，记的是问题在本 PR 被查明并修复。PR #693 记录同一处过期预期在手动发版时拦住了客户端正式版的发版前快速测试（同一起事件，未重复计次）。
 - 这样做是对的：PR #693 修这处过期预期时只手工把 `pi` 补进期望清单，没有改成按 daemon 目录自动算（那样漏项或多项都测不出），也没有跳过该测试先发版；合并后重新触发发版登记为待办，并写明客户端正式版尚未发出（https://github.com/GigleAI/cavil-loop/pull/693）。
 - Seen 1×: #692 https://github.com/GigleAI/cavil-loop/pull/692 [client/test/unit/]
+
+### L115
+- 规则：用伪终端驱动交互命令的测试，对每个提示只应答一次并记录应答的是哪个提示；交付前连跑多次确认稳定。
+- 适用：client/test/unit/ 里向交互式签名或密钥命令输入密码的测试。
+- 为什么：驱动偶发把同一密码提示多数一次，测试时好时坏。
+- 这样做是对的：改成按提示逐个应答并记录，连跑 10 次全过。
+- Seen 1×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6686449706 [client/test/unit/]
