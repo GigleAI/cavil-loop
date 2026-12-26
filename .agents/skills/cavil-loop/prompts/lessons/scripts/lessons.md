@@ -39,3 +39,10 @@
 - 为什么：重复调用或状态误读会关掉正在写的日志，后续输出不再落盘。
 - 这样做是对的：状态读取连续两轮失败后逐轮断言管道仍开、日志仍增长，恢复后重复调用也不关闭。
 - Seen 1×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6700381995 [scripts/]
+
+### L157
+- 规则：需要确认标签确实摘掉才能收尾时，不用会吞掉 DELETE 错误的 gh_label_flip；逐个摘除，只认成功或 404，其余保留待办。
+- 适用：scripts/ 下翻标签后会清除交接记录或重试待办的 daemon 代码。
+- 为什么：摘 pending/PR 返回 500 时交接仍报成功，两个状态标签长期并存且无人重试。
+- 这样做是对的：合并后交接自行逐个摘标签，失败即停手保留记录，恢复后下一轮补摘。
+- Seen 1×: #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705515369 [scripts/]
