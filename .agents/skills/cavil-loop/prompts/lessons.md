@@ -101,7 +101,7 @@
 - 适用：托管条目发方案或修订版评论时。
 - 为什么：开头写托管、无需拍板，结尾却要求人确认并重打标签，读者判断不了要不要动手。
 - 这样做是对的：#179 的方案修订版开头和结尾都写明复审通过后直接进入实现、维护者无需重打标签。
-- Seen 13×: #179 https://github.com/GigleAI/cavil-loop/issues/177#issuecomment-6677733028 · #196 https://github.com/GigleAI/cavil-loop/issues/186#issuecomment-6683878718 · #199 https://github.com/GigleAI/cavil-loop/issues/191#issuecomment-6685133946 · #200 https://github.com/GigleAI/cavil-loop/issues/192#issuecomment-6685196786 · #203 https://github.com/GigleAI/cavil-loop/issues/190#issuecomment-6684626645 · #210 https://github.com/GigleAI/cavil-loop/issues/209#issuecomment-6697973775 · #216 https://github.com/GigleAI/cavil-loop/issues/213#issuecomment-6698510430 · #227 https://github.com/GigleAI/cavil-loop/issues/226#issuecomment-6701267225 · #239 https://github.com/GigleAI/cavil-loop/issues/237#issuecomment-6704557669 · #240 https://github.com/GigleAI/cavil-loop/issues/229#issuecomment-6704473442 · #246 https://github.com/GigleAI/cavil-loop/issues/233#issuecomment-6704809764 · #247 https://github.com/GigleAI/cavil-loop/issues/244#issuecomment-6705469076 · #249 https://github.com/GigleAI/cavil-loop/issues/245#issuecomment-6707984579
+- Seen 14×: #179 https://github.com/GigleAI/cavil-loop/issues/177#issuecomment-6677733028 · #196 https://github.com/GigleAI/cavil-loop/issues/186#issuecomment-6683878718 · #199 https://github.com/GigleAI/cavil-loop/issues/191#issuecomment-6685133946 · #200 https://github.com/GigleAI/cavil-loop/issues/192#issuecomment-6685196786 · #203 https://github.com/GigleAI/cavil-loop/issues/190#issuecomment-6684626645 · #210 https://github.com/GigleAI/cavil-loop/issues/209#issuecomment-6697973775 · #216 https://github.com/GigleAI/cavil-loop/issues/213#issuecomment-6698510430 · #227 https://github.com/GigleAI/cavil-loop/issues/226#issuecomment-6701267225 · #239 https://github.com/GigleAI/cavil-loop/issues/237#issuecomment-6704557669 · #240 https://github.com/GigleAI/cavil-loop/issues/229#issuecomment-6704473442 · #246 https://github.com/GigleAI/cavil-loop/issues/233#issuecomment-6704809764 · #247 https://github.com/GigleAI/cavil-loop/issues/244#issuecomment-6705469076 · #249 https://github.com/GigleAI/cavil-loop/issues/245#issuecomment-6707984579 · #253 https://github.com/GigleAI/cavil-loop/issues/251#issuecomment-6708560761
 
 ### L44
 - 规则：测试自身的准备或夹具步骤失败（例如夹具找不到要改的原文）必须传到父进程并让整套测试非零退出，不能被子 shell 或命令替换吞掉；加一个故意准备失败的自检证明整套会红。
@@ -121,7 +121,7 @@
 - 规则：负对照要两头核对：不改坏时点名测试是绿的，改坏后才红；并列条件各用只命中自己的输入，条件增改或合入主干后重跑相关项。
 - 适用：写或改负对照，尤其被测判断由多个「任一成立」条件组成时。
 - 为什么：新增并列条件让旧用例从另一条路通过，改坏也不红；沙盘环境出错时不改坏也红，两种都证明不了保护存在。
-- 这样做是对的：#183 把目录规则用例改成只由该规则命中的文件后变红；另用什么都不改的对照项确认点名测试本身是绿的；#199 键盘项被其他条件先挡下，化简判定并改用直接喂旧松开记录的单元测试后变红；#225 返工后把制造不一致的值做成默认回归与负对照共用的场景参数，每项负对照先在正确实现上取得期望值，否则判准备失败（负对照本身合并前未跑）；#227 一项改坏不红，查出是前一段成功提交安排的补同步掩盖了缺陷，改为先跑失败分支后变红（自报）；#246 两项改坏不红，查出分别被后续比较和自动重试掩盖，改变异位置、补「失败即停手」断言后变红（自报）。
+- 这样做是对的：#183 把目录规则用例改成只由该规则命中的文件后变红；另用什么都不改的对照项确认点名测试本身是绿的；#199 键盘项被其他条件先挡下，化简判定并改用直接喂旧松开记录的单元测试后变红；#225 返工后把制造不一致的值做成默认回归与负对照共用的场景参数，每项负对照先在正确实现上取得期望值，否则判准备失败（负对照本身合并前未跑）；#227 一项改坏不红，查出是前一段成功提交安排的补同步掩盖了缺陷，改为先跑失败分支后变红（自报）；#246 两项改坏不红，查出分别被后续比较和自动重试掩盖，改变异位置、补「失败即停手」断言后变红（自报）；#253 首跑一项不红、一项红在非预期断言，补同账号重新登录步骤、换掉被测条目也带着的标签名后按预期变红（自报）。
 - Seen 4×: #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679738961 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686754314 · #225 https://github.com/GigleAI/cavil-loop/pull/225#issuecomment-6701193503 · #240 https://github.com/GigleAI/cavil-loop/pull/240#issuecomment-6704951009
 
 ### L116
@@ -399,8 +399,8 @@
 - 规则：实现改变了仓库内部指南写明的约束时，同一提交改掉指南和测试注释里的旧说法，交付前按该约束的关键词全仓搜一次。
 - 适用：PR 的做法与现有 README、指南里的「不得 / 只用」类约束不一致时。
 - 为什么：PR #901 首版在脚本里判断触屏，指南仍写「不另写 JS 判断」，照旧说明维护可能删掉新分支，被复审打回。
-- 这样做是对的：返工后写明样式与脚本问同一句查询、仍禁止按系统或设备名猜，并改测试头注释；#923 方案返工时另搜出 `AGENTS.md` 的同类要求一并纳入。
-- Seen 1×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408
+- 这样做是对的：返工后写明样式与脚本问同一句查询、仍禁止按系统或设备名猜，并改测试头注释；#923 方案返工时另搜出 `AGENTS.md` 的同类要求一并纳入；#253 返工后改掉发行说明里仍承诺旧行为的条目，并按旧说法关键词搜发行说明、README 与客户端源码确认无残留。
+- Seen 2×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937748408 · #253 https://github.com/GigleAI/cavil-loop/pull/253#issuecomment-6709189185
 
 ### L97
 - 规则：交付代码前重读 issue 与 PR 的全部人工评论，把方案发出后追加的要求逐条对到实现和断言上；不做的写明原因交人决定。
