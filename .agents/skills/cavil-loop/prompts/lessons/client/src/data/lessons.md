@@ -11,3 +11,10 @@
 - 为什么：接口说明里 creator 是最早创建该值的一方，updatedAt 不带修改人；方案曾据此认定自动化默认值。
 - 这样做是对的：同一个判断函数只看当前值与目标值：空则写、相等即完成、其他交人；人点按钮时先重读，值与提示一致才写。
 - Seen 1×: #263 https://github.com/GigleAI/cavil-loop/issues/258#issuecomment-6714407334 [client/src/data/]
+
+### L188
+- 规则：用条件请求判断 GitHub 分页列表没变时，304 不带下一页链接，须另取条目总数等独立信号发现末页之后的新增，取不到就整读。
+- 适用：client/src/data/ 里按页保存版本标记、据此决定是否整读的代码。
+- 为什么：只复查已记下的页，整页之后新加的条目发现不了。
+- 这样做是对的：检查时另查看板条目数，数目变了或读不到就整读，并用整页之后新增条目的用例验证。
+- Seen 1×: #272 https://github.com/GigleAI/cavil-loop/pull/272 [client/src/data/]

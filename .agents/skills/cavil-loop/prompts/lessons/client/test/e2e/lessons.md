@@ -66,3 +66,10 @@
 - 为什么：请求拦截只拦跳转的第一个地址，目标会发往真实网络；首版因此撤掉跳转测试，被复审打回。
 - 这样做是对的：image-redirect.spec.ts 让起始地址回 302，仿冒目标零请求，并以成功跳转作正向对照。
 - Seen 1×: #271 https://github.com/GigleAI/cavil-loop/pull/271 [client/test/e2e/]
+
+### L190
+- 规则：重开详情面板后要量版面位置时，先等缓存副本的读取时间提示行消失，再执行位置断言。
+- 适用：client/test/e2e/ 里重开详情后比较元素坐标的用例。
+- 为什么：新读取落地前缓存副本上方多一行提示，位置偏移使测试偶发失败。
+- 这样做是对的：人为压后新读取让旧测试稳定复现偏移，改为先等提示消失，原比较值不放宽。
+- Seen 1×: #272 https://github.com/GigleAI/cavil-loop/pull/272#issuecomment-6717927223 [client/test/e2e/]

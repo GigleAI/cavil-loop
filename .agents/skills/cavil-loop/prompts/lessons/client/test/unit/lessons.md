@@ -32,3 +32,10 @@
 - 为什么：步骤全部成功时后台执行标志可能还没清除，全量运行时提示断言偶发失败。
 - 这样做是对的：改为等阶段进入等待重读后再断言提示，并保留重读未落地时仍防重的断言。
 - Seen 1×: #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 [client/test/unit/]
+
+### L189
+- 规则：验证被放弃的同步轮次迟到后的影响时，等控制器发出旧轮次后台处理结束的信号，不以外层 Promise 结束或固定等待代替。
+- 适用：client/test/unit/ 里扣住旧响应、用手动刷新放弃旧轮次的控制层用例。
+- 为什么：外层 Promise 在放弃时就结束，断言可能抢在旧轮次改状态之前而漏掉缺陷。
+- 这样做是对的：先扣住旧读取，让新轮次落地，再放行并等后台结束信号，最后断言安静轮次不整读。
+- Seen 1×: #272 https://github.com/GigleAI/cavil-loop/pull/272#issuecomment-6717755925 [client/test/unit/]
