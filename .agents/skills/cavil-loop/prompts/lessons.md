@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 130 -->
+<!-- next-id: 131 -->
 
 ## 硬规则
 
@@ -67,7 +67,7 @@
 - 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
 - 为什么：漏登记则上线后的验收没人跟进。
 - 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914、#916、#923、#925、#928、#930、#933、#937 首版即登记待办。
-- Seen 7×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918 · #179 https://github.com/GigleAI/cavil-loop/pull/179 · #200 https://github.com/GigleAI/cavil-loop/pull/200 · #201 https://github.com/GigleAI/cavil-loop/pull/201 · #203 https://github.com/GigleAI/cavil-loop/pull/203
+- Seen 8×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918 · #179 https://github.com/GigleAI/cavil-loop/pull/179 · #200 https://github.com/GigleAI/cavil-loop/pull/200 · #201 https://github.com/GigleAI/cavil-loop/pull/201 · #203 https://github.com/GigleAI/cavil-loop/pull/203 · #210 https://github.com/GigleAI/cavil-loop/pull/210
 
 ### L2
 - 规则：根因排查、方案设计和复核复审意见时，先实测「看似显然」的前提，再据此定方案或下结论。
@@ -101,7 +101,7 @@
 - 适用：托管条目发方案或修订版评论时。
 - 为什么：开头写托管、无需拍板，结尾却要求人确认并重打标签，读者判断不了要不要动手。
 - 这样做是对的：#179 的方案修订版开头和结尾都写明复审通过后直接进入实现、维护者无需重打标签。
-- Seen 5×: #179 https://github.com/GigleAI/cavil-loop/issues/177#issuecomment-6677733028 · #196 https://github.com/GigleAI/cavil-loop/issues/186#issuecomment-6683878718 · #199 https://github.com/GigleAI/cavil-loop/issues/191#issuecomment-6685133946 · #200 https://github.com/GigleAI/cavil-loop/issues/192#issuecomment-6685196786 · #203 https://github.com/GigleAI/cavil-loop/issues/190#issuecomment-6684626645
+- Seen 6×: #179 https://github.com/GigleAI/cavil-loop/issues/177#issuecomment-6677733028 · #196 https://github.com/GigleAI/cavil-loop/issues/186#issuecomment-6683878718 · #199 https://github.com/GigleAI/cavil-loop/issues/191#issuecomment-6685133946 · #200 https://github.com/GigleAI/cavil-loop/issues/192#issuecomment-6685196786 · #203 https://github.com/GigleAI/cavil-loop/issues/190#issuecomment-6684626645 · #210 https://github.com/GigleAI/cavil-loop/issues/209#issuecomment-6697973775
 
 ## 待确认
 
@@ -322,7 +322,7 @@
 - 规则：删除一套工具或脚本前，全仓搜索它的路径与命令名，把实际执行它的入口（工作流步骤、包脚本、路径筛选、专用测试、登记与说明）逐项列进删除清单，验收含「现行检查不再调用已删工具」的残留扫描并贴出命令输出。
 - 适用：方案或 PR 要整套退役测试工具、脚本、工作流时。
 - 为什么：PR #692 删除方案首版删了工具目录，却漏了真正执行该脚本的检查步骤，照做会让检查报文件不存在。
-- 这样做是对的：PR #692 终版按调用入口列删除表，以带排除项的 `git grep` 作验收，剩余命中逐条说明。
+- 这样做是对的：PR #692 终版按调用入口列删除表，以带排除项的 `git grep` 作验收，剩余命中逐条说明；#210 删专用测试时连同专用配置、说明与注释引用一起清，残留搜索结果写进 PR 正文，复审复跑无匹配。
 - Seen 1×: #692 https://github.com/GigleAI/cavil-loop/issues/684#issuecomment-7091985949
 
 ### L81
@@ -475,3 +475,10 @@
 - 为什么：正文只写「按维护者指示」，复审在评论里找不到依据，无法核实。
 - 这样做是对的：返工评论写明指示没有书面记录、来源是会话插话，复审按实际执行范围下结论。
 - Seen 1×: #203 https://github.com/GigleAI/cavil-loop/pull/203#issuecomment-6687083349
+
+### L130
+- 规则：方案验收里写缩短、更快、更稳这类改善时，给出比较范围和通过阈值；给不出就换成可直接判真假的行为项，实测值只列为观察。
+- 适用：以耗时或稳定性改善为目的的方案写验收标准时。
+- 为什么：首版写「耗时明显缩短」，没有比较口径，机器快慢会左右结论，被方案复审打回。
+- 这样做是对的：#209 修订版改为不再调用被删测试、不再有固定等待、其余步骤原文不变，总耗时只记录。
+- Seen 1×: #210 https://github.com/GigleAI/cavil-loop/issues/209#issuecomment-6698009288
