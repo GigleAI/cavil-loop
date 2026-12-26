@@ -52,7 +52,7 @@
 - 适用：tests/ 下会读取 DISPATCH_ 一类派工变量、可能由 worker 会话直接运行的测试。
 - 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
 - 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
-- Seen 5×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/]
+- Seen 6×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/]
 
 ### L142
 - 规则：给测试文件加负对照时，负对照结论另行记录，或在进入负对照前保存回归计数；只有回归计数确实不含负对照结果的文件才声明 REPORT_REGRESS_ONLY=1。
