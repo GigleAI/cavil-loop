@@ -17,4 +17,4 @@
 - 适用：client/test/unit/ 里向交互式签名或密钥命令输入密码的测试。
 - 为什么：驱动偶发把同一密码提示多数一次，测试时好时坏。
 - 这样做是对的：改成按提示逐个应答并记录，连跑 10 次全过。
-- Seen 1×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6686449706 [client/test/unit/]
+- Seen 2×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6686449706 [client/test/unit/] · #224 https://github.com/GigleAI/cavil-loop/pull/224#issuecomment-6701324227 [client/test/unit/]
