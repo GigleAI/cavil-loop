@@ -786,5 +786,5 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L114**（踩过 2 次，最近 PR 326）客户端新增会读取源码目录以外文件（如 README）的测试时，同一提交把该文件加进负对照沙盘的复制清单，并确认不改坏时基线是绿的。
 - **L165**（踩过 2 次，最近 PR 288）新增界面代码后，确认它没有与已有负对照的替换原文一字不差；重复时区分写法或让变异锚定唯一位置，并单跑受影响项确认变红。
 
-改下面这些目录前，先看它们自己的说明文件：`client/src/`、`client/src-tauri/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/src/`、`client/src-tauri/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->

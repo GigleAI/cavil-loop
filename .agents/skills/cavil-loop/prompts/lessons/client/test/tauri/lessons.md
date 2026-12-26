@@ -46,3 +46,10 @@
 - 为什么：端口冲突或会话串用会产生与被测代码无关的失败。
 - 这样做是对的：在临时副本里只替换两个驱动端口后运行，断言与阈值不变，也不终止别的工作区的驱动。
 - Seen 1×: #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6696625013 [client/test/tauri/]
+
+### L234
+- 规则：改客户端默认搜索或过滤条件时跑 `npm run test:tauri`，依赖特定卡片的用例先显式设定搜索条件再找卡片。
+- 适用：client/test/tauri/ 里按固定条目查找看板卡片的真实 App 用例。
+- 为什么：新安装默认带上排除已结案的搜索词后，查找已结案卡片的两条原有用例一直失败。
+- 这样做是对的：同步后先搜条目编号再找卡片，保留原有写入与隔离断言，不改产品筛选行为。
+- Seen 1×: #334 https://github.com/GigleAI/cavil-loop/pull/334#issuecomment-6757864202 [client/test/tauri/]

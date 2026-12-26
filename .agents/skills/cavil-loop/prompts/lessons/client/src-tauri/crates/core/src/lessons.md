@@ -18,3 +18,10 @@
 - 为什么：状态脚本缺失时状态读不出，而更新入口又先读状态，旧安装在客户端里无法升级。
 - 这样做是对的：缺脚本时后端独立判断安装方式，只让确认的代码目录走共用快进流程，并用不带该脚本的旧安装夹具跑真实更新。
 - Seen 1×: #321 https://github.com/GigleAI/cavil-loop/pull/321 [client/src-tauri/crates/core/src/]
+
+### L233
+- 规则：恢复窗口几何时，尺寸做完钳制等全部修正后，再用最终尺寸判断存下的位置能否让标题栏仍可够到。
+- 适用：client/src-tauri/crates/core/src/ 里按已存记录和当前屏幕计算窗口大小与位置的规则。
+- 为什么：先按原宽度判位置可用、再缩窄窗口，会把整扇窗口恢复到屏幕外。
+- 这样做是对的：按每块屏幕上的最终尺寸判断，补「缩小前够得着、缩小后够不着」的单元测试和一遍位置扫描。
+- Seen 1×: #334 https://github.com/GigleAI/cavil-loop/pull/334#issuecomment-6757430531 [client/src-tauri/crates/core/src/]
