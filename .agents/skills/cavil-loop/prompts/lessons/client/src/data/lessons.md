@@ -24,7 +24,7 @@
 - 适用：client/src/data/ 里合并多来源快照或单条重读结果的代码。
 - 为什么：阻塞者关闭时被阻塞 issue 的更新时间不变，排在前面的旧快照盖过了刚读到的新状态。
 - 这样做是对的：返工后条目记录关系读取时刻；回归只关闭阻塞者，覆盖来源顺序与失败侧四种组合及单条重读。
-- Seen 1×: #353 https://github.com/GigleAI/cavil-loop/pull/353#issuecomment-6765913461 [client/src/data/]
+- Seen 2×: #353 https://github.com/GigleAI/cavil-loop/pull/353#issuecomment-6765913461 [client/src/data/] · #385 https://github.com/GigleAI/cavil-loop/issues/373#issuecomment-6791942730 [client/src/data/]
 
 ### L255
 - 规则：让适应全图突破手动缩放下限时，把该下限作为视图状态固定保留，不随当前比例变化，并用放大再缩小、跨过原下限的连续操作测试。
@@ -39,3 +39,17 @@
 - 为什么：先补子孙再按仓库筛会删掉中间父项，孙项变成淡显的顶层行。
 - 这样做是对的：每组摆好后只从可见行往下补，用甲→乙→甲用例和随机父子不变式验证，并断言随机用例确实产生了派生条目。
 - Seen 1×: #371 https://github.com/GigleAI/cavil-loop/issues/368#issuecomment-6783145437 [client/src/data/]
+
+### L271
+- 规则：客户端提醒判断依赖其他条目或来源时，按全部持有快照重算，并排除仅由首次读全来源带来的变化。
+- 适用：client/src/data/ 里按来源维护待提醒集合、且判断要看关联条目的代码。
+- 为什么：只算本轮重读的来源会漏掉关联改派；不设首次读取基线会把历史内容当新通知。
+- 这样做是对的：同时比较本轮全部结果、去掉首次读全来源后的结果和上轮结果，并按来源事件表逐行测通知与未读。
+- Seen 1×: #385 https://github.com/GigleAI/cavil-loop/issues/373#issuecomment-6791942730 [client/src/data/]
+
+### L272
+- 规则：客户端合并按读取时间取新的字段时，读取时间相同且取值冲突也要给出与来源顺序无关的结果。
+- 适用：client/src/data/ 里合并多来源快照字段的代码。
+- 为什么：同一轮并发读取的来源可能带同一时间，靠先遇到的副本兜底会让结果随来源顺序改变。
+- 这样做是对的：同时间按未知优先、订阅取或、名单取并集合并，每行把来源顺序正反各测一遍。
+- Seen 1×: #385 https://github.com/GigleAI/cavil-loop/issues/373#issuecomment-6792046366 [client/src/data/]

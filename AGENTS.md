@@ -783,8 +783,8 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L67**（踩过 9 次，最近 PR 307）重构把某段被负对照（mutations.mjs）当作替换原文的代码抽成共享函数或删除时，在同一提交里把对应变异改指向新调用点，并在交付前跑 `node test/mutation/run.mjs --check`；不得靠删掉该条保护消除检查错误。
 - **L139**（踩过 6 次，最近 PR 383）经派工脚本的测试在开头清掉派工会话带入的环境变量，并在带这些变量的环境与干净环境各跑一次，结果须一致。
 - **L135**（踩过 5 次，最近 PR 352）运行派工脚本的测试，按夹具编号生成的固定 /tmp 路径不得与真实条目或其他测试相撞；编号按进程派生或隔离路径，并两份同时跑验证。
+- **L242**（踩过 2 次，最近 PR 385）客户端合并同一条目的多份副本时，取决于其他条目状态的关联数据按实际读到它的时刻比新旧，不用条目自身的 updatedAt。
 - **L176**（踩过 2 次，最近 PR 371）给表格视图写「详情开着时点面板外」的界面步骤前，先确认目标没被详情面板盖住；被盖住时改点面板外仍可见的元素（如左侧仓库列表标题）。
-- **L132**（踩过 2 次，最近 PR 354）在可能被人分屏的 tmux 会话里定位 worker 窗格，用创建时记录的 pane id 并核对所属会话，不按排列顺序；认不出时不挑某一个窗格动手。
 
-改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
