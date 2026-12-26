@@ -9,7 +9,7 @@
 
 为满足复盘 8 条上限，本版仅保留硬规则与高价值观察项，其余低频观察项（L6–L8、L10、L12–L28）已移出共享文件，历史见迁移表。
 
-<!-- next-id: 185 -->
+<!-- next-id: 187 -->
 
 ## 硬规则
 
@@ -31,8 +31,8 @@
 - 规则：测试走真实执行路径和真实形状——真实子进程边界、仓库自带的多行模板与真实日志结构、真实目录布局（如 git worktree）——并断言行为，不断言源码文本。
 - 适用：新增或修改测试。
 - 为什么：只匹配源码、单行夹具、普通临时目录、绕过真实入口的测试，都曾在缺陷存在时全绿。
-- 这样做是对的：#170 `env -i` 跑真实入口与 bare origin；#623 真服务真 HTTP，旧代码即红；#909 真窗口断言宽度、旧样式红（自报）；#914 高度用例套旧代码全败（自报）；#925、#933 跑真实入口与子进程；#937 经真实入口推送后比较原始字节；#199 返工后先核对两点实际命中元素，再用真实鼠标跨边界按下松开；#201 返工后从工作流读出发版各步脚本真跑，注入门禁失败、跳过、取消与只跑门禁，均零标签零发版页；#235 返工后先导出主项目配置再跑真实入口，复现定时启动形状并逐项断言省略字段；#264 假 GitHub 照真实命令实测的退出码与响应头形状构造，起真实轮询子进程断言完整轮数、请求头与状态文件；#269 返工后在真实隔离正文框里点击，并在最窄面板下读真实元素边界、实际点收起。
-- Seen 15×: #30 https://github.com/GigleAI/cavil-loop/pull/30#issuecomment-5709274794 · #33 https://github.com/GigleAI/cavil-loop/pull/33#issuecomment-6050298312 · #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013196195 · #57 https://github.com/GigleAI/cavil-loop/pull/57#issuecomment-6051560673 · #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #143 https://github.com/GigleAI/cavil-loop/pull/143#issuecomment-6658681202 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030 · #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679043130 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6694948804 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686308314 · #201 https://github.com/GigleAI/cavil-loop/pull/201#issuecomment-6686504107 · #235 https://github.com/GigleAI/cavil-loop/pull/235#issuecomment-6704126448 · #247 https://github.com/GigleAI/cavil-loop/pull/247#issuecomment-6705854873 · #269 https://github.com/GigleAI/cavil-loop/pull/269#issuecomment-6716113904
+- 这样做是对的：#170 `env -i` 跑真实入口与 bare origin；#623 真服务真 HTTP，旧代码即红；#909 真窗口断言宽度、旧样式红（自报）；#914 高度用例套旧代码全败（自报）；#925、#933 跑真实入口与子进程；#937 经真实入口推送后比较原始字节；#199 返工后先核对两点实际命中元素，再用真实鼠标跨边界按下松开；#201 返工后从工作流读出发版各步脚本真跑，注入门禁失败、跳过、取消与只跑门禁，均零标签零发版页；#235 返工后先导出主项目配置再跑真实入口，复现定时启动形状并逐项断言省略字段；#264 假 GitHub 照真实命令实测的退出码与响应头形状构造，起真实轮询子进程断言完整轮数、请求头与状态文件；#269 返工后在真实隔离正文框里点击，并在最窄面板下读真实元素边界、实际点收起；#271 返工后经本机代理与本机 TLS 服务走真实 302，断言同一张图最终显示、跳到仿冒地址时目标零请求。
+- Seen 16×: #30 https://github.com/GigleAI/cavil-loop/pull/30#issuecomment-5709274794 · #33 https://github.com/GigleAI/cavil-loop/pull/33#issuecomment-6050298312 · #48 https://github.com/GigleAI/cavil-loop/pull/48#issuecomment-6013196195 · #57 https://github.com/GigleAI/cavil-loop/pull/57#issuecomment-6051560673 · #79 https://github.com/GigleAI/cavil-loop/pull/79#issuecomment-6356118759 · #143 https://github.com/GigleAI/cavil-loop/pull/143#issuecomment-6658681202 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6540708334 · #624 https://github.com/GigleAI/cavil-loop/pull/624#issuecomment-7055127030 · #183 https://github.com/GigleAI/cavil-loop/pull/183#issuecomment-6679043130 · #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6694948804 · #199 https://github.com/GigleAI/cavil-loop/pull/199#issuecomment-6686308314 · #201 https://github.com/GigleAI/cavil-loop/pull/201#issuecomment-6686504107 · #235 https://github.com/GigleAI/cavil-loop/pull/235#issuecomment-6704126448 · #247 https://github.com/GigleAI/cavil-loop/pull/247#issuecomment-6705854873 · #269 https://github.com/GigleAI/cavil-loop/pull/269#issuecomment-6716113904 · #271 https://github.com/GigleAI/cavil-loop/pull/271#issuecomment-6717239285
 
 ### L34
 - 规则：PR 正文里的实测数字（尤其是新测试套到旧版本的通过/失败/未拦下个数）写明命令与口径，交付前复跑核对；独立复审复跑得出不同数字时，以复跑为准并在正文更正。
@@ -67,7 +67,7 @@
 - 适用：写或改 PR 正文，而验收依赖部署、定时运行或人工验收时。
 - 为什么：漏登记则上线后的验收没人跟进。
 - 这样做是对的：返工后写全三项；取消、跳过、未运行不算通过。#914、#916、#923、#925、#928、#930、#933、#937 首版即登记待办。
-- Seen 23×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918 · #179 https://github.com/GigleAI/cavil-loop/pull/179 · #200 https://github.com/GigleAI/cavil-loop/pull/200 · #201 https://github.com/GigleAI/cavil-loop/pull/201 · #203 https://github.com/GigleAI/cavil-loop/pull/203 · #210 https://github.com/GigleAI/cavil-loop/pull/210 · #219 https://github.com/GigleAI/cavil-loop/pull/219 · #220 https://github.com/GigleAI/cavil-loop/pull/220 · #221 https://github.com/GigleAI/cavil-loop/pull/221 · #224 https://github.com/GigleAI/cavil-loop/pull/224 · #225 https://github.com/GigleAI/cavil-loop/pull/225 · #227 https://github.com/GigleAI/cavil-loop/pull/227 · #230 https://github.com/GigleAI/cavil-loop/pull/230 · #239 https://github.com/GigleAI/cavil-loop/pull/239 · #240 https://github.com/GigleAI/cavil-loop/pull/240 · #247 https://github.com/GigleAI/cavil-loop/pull/247 · #255 https://github.com/GigleAI/cavil-loop/pull/255 · #259 https://github.com/GigleAI/cavil-loop/pull/259 · #263 https://github.com/GigleAI/cavil-loop/pull/263 · #265 https://github.com/GigleAI/cavil-loop/pull/265 · #269 https://github.com/GigleAI/cavil-loop/pull/269
+- Seen 24×: #909 https://github.com/GigleAI/cavil-loop/pull/909#issuecomment-7976281239 · #912 https://github.com/GigleAI/cavil-loop/pull/912#issuecomment-7986888899 · #918 https://github.com/GigleAI/cavil-loop/pull/918 · #179 https://github.com/GigleAI/cavil-loop/pull/179 · #200 https://github.com/GigleAI/cavil-loop/pull/200 · #201 https://github.com/GigleAI/cavil-loop/pull/201 · #203 https://github.com/GigleAI/cavil-loop/pull/203 · #210 https://github.com/GigleAI/cavil-loop/pull/210 · #219 https://github.com/GigleAI/cavil-loop/pull/219 · #220 https://github.com/GigleAI/cavil-loop/pull/220 · #221 https://github.com/GigleAI/cavil-loop/pull/221 · #224 https://github.com/GigleAI/cavil-loop/pull/224 · #225 https://github.com/GigleAI/cavil-loop/pull/225 · #227 https://github.com/GigleAI/cavil-loop/pull/227 · #230 https://github.com/GigleAI/cavil-loop/pull/230 · #239 https://github.com/GigleAI/cavil-loop/pull/239 · #240 https://github.com/GigleAI/cavil-loop/pull/240 · #247 https://github.com/GigleAI/cavil-loop/pull/247 · #255 https://github.com/GigleAI/cavil-loop/pull/255 · #259 https://github.com/GigleAI/cavil-loop/pull/259 · #263 https://github.com/GigleAI/cavil-loop/pull/263 · #265 https://github.com/GigleAI/cavil-loop/pull/265 · #269 https://github.com/GigleAI/cavil-loop/pull/269 · #271 https://github.com/GigleAI/cavil-loop/pull/271
 
 ### L2
 - 规则：根因排查、方案设计和复核复审意见时，先实测「看似显然」的前提，再据此定方案或下结论。
@@ -312,7 +312,7 @@
 - 规则：约定「只和某些域名通信」的客户端，对详情、预览等加载外部内容的入口，要在真实窗口里记录实际发出的网络请求，断言允许的域名发出、禁止的域名零请求；不能只断言内容安全策略字符串。
 - 适用：桌面或网页客户端渲染 GitHub 返回的 HTML、图片、媒体时。
 - 为什么：放开任意 HTTPS 图片，只检查策略字符串的测试全绿。
-- 这样做是对的：PR #150 返工后页面策略加主进程请求过滤双层限制，并用请求记录做正反断言。PR #171 在真实窗口记录请求，头像域名有请求、图片代理与附件零请求，并配改回通配的负对照。
+- 这样做是对的：PR #150 返工后页面策略加主进程请求过滤双层限制，并用请求记录做正反断言。PR #171 在真实窗口记录请求，头像域名有请求、图片代理与附件零请求，并配改回通配的负对照。PR #271 放行一个新域名时在真实窗口记录请求，仓库文件图片有请求并显示、仿冒地址零请求。
 - Seen 1×: #150 https://github.com/GigleAI/cavil-loop/pull/150#issuecomment-6662127445
 
 ### L55
@@ -646,3 +646,10 @@
 - 为什么：首版方案只用文字描述界面差别，维护者无法判断，要求补图后才能继续。
 - 这样做是对的：修订版把真实页面渲染的现状图与候选图提交到分支，用固定提交地址嵌入，并标明是设计模拟。
 - Seen 1×: #269 https://github.com/GigleAI/cavil-loop/issues/260#issuecomment-6715248236
+
+### L185
+- 规则：方案要放宽产品的安全边界（新增可联系的域名、可打开的链接或权限）时，即使人提的需求直接指向它，也做成须勾选的题：写清放宽什么和代价，不勾不实现，「可叫停」不算授权。
+- 适用：方案需要扩大交付产品的访问范围或权限时，托管条目同样适用。
+- 为什么：首版方案把「要图显示」当作已授权放开新域名，被方案复审打回。
+- 这样做是对的：修订版改为勾选题交人并给出不放开的退路，人勾选后只加一个完整主机名。
+- Seen 1×: #271 https://github.com/GigleAI/cavil-loop/issues/267#issuecomment-6715696355
