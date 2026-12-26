@@ -73,3 +73,17 @@
 - 为什么：新读取落地前缓存副本上方多一行提示，位置偏移使测试偶发失败。
 - 这样做是对的：人为压后新读取让旧测试稳定复现偏移，改为先等提示消失，原比较值不放宽。
 - Seen 1×: #272 https://github.com/GigleAI/cavil-loop/pull/272#issuecomment-6717927223 [client/test/e2e/]
+
+### L304
+- 规则：客户端界面测试做拖放时，移到目标后先在目标上停留移动，让目标收到拖过事件再松手。
+- 适用：client/test/e2e/ 里用鼠标拖动触发放下的用例，尤其是在 WebKit 上运行时。
+- 为什么：WebKit 只在最后一次拖过被接受的元素上放下，移到即松手可能什么都没放下。
+- 这样做是对的：#412 松手前在目标上多停两步，表格行拖到另一组的用例在 CI 的 WebKit 上通过。
+- Seen 1×: #412 https://github.com/GigleAI/cavil-loop/pull/412 [client/test/e2e/]
+
+### L305
+- 规则：依赖文本框原生拖角的界面测试，代设高度只限 Linux WebKit 并先断言拖动没改高度，其他引擎必须靠真实拖动。
+- 适用：client/test/e2e/ 里拖动回复框等文本框右下角改尺寸的用例。
+- 为什么：CI 的 Linux WebKit 不画拖角；按高度没变来触发代设，会盖掉 Chromium 上的真实失效。
+- 这样做是对的：#412 按运行平台和浏览器类型限定代设；Linux WebKit 上只验证高度变化后应用的处理。
+- Seen 1×: #412 https://github.com/GigleAI/cavil-loop/pull/412#issuecomment-6814948480 [client/test/e2e/]
