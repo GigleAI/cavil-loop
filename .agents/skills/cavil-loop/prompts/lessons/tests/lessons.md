@@ -52,7 +52,7 @@
 - 适用：tests/ 下会读取 DISPATCH_ 一类派工变量、可能由 worker 会话直接运行的测试。
 - 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
 - 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
-- Seen 6×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/]
+- Seen 7×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/] · #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/]
 
 ### L142
 - 规则：给测试文件加负对照时，负对照结论另行记录，或在进入负对照前保存回归计数；只有回归计数确实不含负对照结果的文件才声明 REPORT_REGRESS_ONLY=1。
@@ -74,3 +74,10 @@
 - 为什么：子进程继承 MUTATION=1 后，假测试文件按负对照模式报数，9 条普通断言变红。
 - 这样做是对的：#288 用 export -n MUTATION，需要传递开关的用例保留命令上的 MUTATION=1，两种方式回归都是 118 通过 0 失败。
 - Seen 1×: #288 https://github.com/GigleAI/cavil-loop/pull/288 [tests/]
+
+### L276
+- 规则：给 daemon 在状态目录新增落盘文件时，搜出所有按状态目录文件清单与改动前对拍的测试，同步处理并在干净环境实跑。
+- 适用：scripts/ 新增状态文件，且 tests/ 有状态目录清单对拍时。
+- 为什么：只改了一份对拍的排除清单，另一份在 CI 一直红。
+- 这样做是对的：两份清单对拍用同样规则排除扫描状态文件，其他调用与状态对比保留，复跑都通过。
+- Seen 1×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/]
