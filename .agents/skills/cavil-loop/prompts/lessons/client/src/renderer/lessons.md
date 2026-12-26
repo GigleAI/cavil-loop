@@ -102,3 +102,10 @@
 - 为什么：被拒后看板缓存要等下一轮同步才更新，沿用缓存里的旧值会让重试继续被拒。
 - 这样做是对的：标题编辑改用详情读到的标题，界面测试覆盖网页改名后被拒、再从新标题保存成功；改回缓存值时该步变红（自报）。
 - Seen 1×: #307 https://github.com/GigleAI/cavil-loop/pull/307 [client/src/renderer/]
+
+### L219
+- 规则：给吸顶标题加拖动插入线等样式时，不追加会覆盖 position: sticky 的定位声明。
+- 适用：client/src/renderer/styles.css 里看板泳道标题等吸顶元素。
+- 为什么：主干把泳道标题改为吸顶后，本 PR 先前给它加的 position: relative 会让它不再吸顶。
+- 这样做是对的：合入主干时删掉该定位声明，同步把界面测试选择器改到新类名并重跑测试。
+- Seen 1×: #308 https://github.com/GigleAI/cavil-loop/pull/308 [client/src/renderer/]
