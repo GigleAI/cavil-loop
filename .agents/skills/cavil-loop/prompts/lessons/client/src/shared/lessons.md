@@ -18,3 +18,10 @@
 - 为什么：网页视图没写筛选时导入结果为空，新装后第一次加来源就会清掉默认条件。
 - 这样做是对的：导入时仅当当前文字等于默认文字才保留，控制层用例走新装、导入空筛选、重启的完整路径。
 - Seen 1×: #306 https://github.com/GigleAI/cavil-loop/issues/298#issuecomment-6737233740 [client/src/shared/]
+
+### L306
+- 规则：按已授予权限推断读取失败原因时，带上本次读的资源种类（仓库、Project、组织名单），只对需要该权限的读取判缺权限。
+- 适用：client/src/shared/ 里把 GitHub 读取失败分类成原因和操作按钮的代码。
+- 为什么：不存在的仓库返回 404，被说成缺 Project 权限并引导重新登录。
+- 这样做是对的：同一份 404 与已授予权限分别进入仓库、Project、组织名单读取，只有 Project 判缺权限。
+- Seen 1×: #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6815425429 [client/src/shared/]

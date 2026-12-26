@@ -39,3 +39,10 @@
 - 为什么：核对读取只取前 100 个、看板重读只取前 50 个标签，目标标签被省略时曾误报已摘掉并解锁。
 - 这样做是对的：快照单独记标签列表完整性；假 GitHub 按查询的 first 截断，断言未知且锁定，之后由摘除事件证实。
 - Seen 1×: #365 https://github.com/GigleAI/cavil-loop/pull/365#issuecomment-6770014828 [client/src/shared/ · client/src/data/]
+
+### L309
+- 规则：一次读取含并行或分页的多个请求时，任一请求收到限流就立即挡住后续请求，读取中再次打开复用在途读取，不等整份结果返回。
+- 适用：client/src/data/ 与 client/src/app/ 里分组织、分页读取并设限流保护的代码。
+- 为什么：一个组织已限流、另一个还在读时，收起再展开列表又发起了一次完整读取。
+- 这样做是对的：请求层设读取闸门；测试扣住一个组织的回应、让另一个返回 429，再次打开后请求数不增加。
+- Seen 1×: #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6815930001 [client/src/data/ · client/src/app/]

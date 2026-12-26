@@ -74,3 +74,10 @@
 - 为什么：解析只接受单段标签时，`client/v1` 这类标签下的附件图绕过带登录取图，仍是破图。
 - 这样做是对的：两种斜杠写法解析成同一标签；假 GitHub 按原始斜杠生成下载地址，端到端用例用带斜杠的标签走到显示。
 - Seen 1×: #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6813408532 [client/src/shared/ · client/test/fake-github/]
+
+### L307
+- 规则：指向当前授权的页面地址和应用类型说明，取本次登录绑定的应用，不取供下次登录使用的设置。
+- 适用：客户端里打开 GitHub 授权页、按应用类型写说明的界面与后台代码。
+- 为什么：登录后改了 Client ID 但没重新登录，授权按钮打开了另一个应用的页面。
+- 这样做是对的：后台按登录记录里的 ID 生成地址；界面测试改设置并保存后点按钮，打开的仍是当前登录应用。
+- Seen 1×: #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6815425429 [client/src/renderer/ · client/src-tauri/crates/core/src/]
