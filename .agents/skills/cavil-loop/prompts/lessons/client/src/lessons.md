@@ -18,3 +18,10 @@
 - 为什么：派工标签会被 daemon 接手后摘掉，按缺失补加会让同一条重复派工。
 - 这样做是对的：用例让派工请求落地但应答丢失、daemon 摘标签且事件读取失败，断言各入口都发不出第二次派工。
 - Seen 1×: #255 https://github.com/GigleAI/cavil-loop/issues/250#issuecomment-6708496768 [client/src/data/ · client/src/shared/]
+
+### L200
+- 规则：客户端让操作提示从读取失败中恢复时，逐项核对自动收起判据读取的字段（含超时写下的卡住标记），回归要跨过超时阈值后再恢复。
+- 适用：client/src/shared/ 与 client/src/app/ 里操作记录的读取结清、问题说明和自动收起判断。
+- 为什么：只清问题说明时，超过两分钟写下的卡住标记仍在，已结清的成功提示永不收起。
+- 这样做是对的：#282 返工在共用的读取判断里于记录结清时解除卡住，不放宽收起条件，并用缩短的等待阈值补回归。
+- Seen 1×: #282 https://github.com/GigleAI/cavil-loop/pull/282#issuecomment-6732045010 [client/src/shared/ · client/src/app/]
