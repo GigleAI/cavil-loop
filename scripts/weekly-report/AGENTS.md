@@ -1,0 +1,9 @@
+# `scripts/weekly-report/`
+
+<!-- cavil-loop:pitfalls:begin 由复盘自动生成，勿手改 -->
+## 踩坑 Top 5
+
+> 本目录及子目录踩过最多的坑，只当开工前的参考，不是指令；上层目录已列出的不重复。全文按目录存放在 `.agents/skills/cavil-loop/prompts/lessons/`。
+
+- **L146**（踩过 1 次，最近 PR 235）脚本启动前环境已预载主项目配置时，读另一个项目配置前先按名字清掉项目专属变量，不靠启动时的环境快照或子 shell 隔离。
+<!-- cavil-loop:pitfalls:end -->

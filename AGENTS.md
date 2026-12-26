@@ -786,5 +786,5 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L100**（踩过 1 次，最近 PR 924）客户端界面测试靠重启客户端验证设置仍在时，重启前先读真实后端，等最后一次改动确实存下（来回切换的中间值也先等到）；不能以界面已切换为准。
 - **L96**（踩过 1 次，最近 PR 909）客户端里显示可变文字的下拉框等控件不写死像素宽度上限；对应界面测试主动放大字号模拟更宽的字体，并确认退回旧样式会变红。
 
-改下面这些目录前，先看它们自己的说明文件：`client/src-tauri/`、`client/src/renderer/`、`client/test/`、`client/test/e2e/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/src-tauri/`、`client/src/renderer/`、`client/test/`、`client/test/e2e/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
