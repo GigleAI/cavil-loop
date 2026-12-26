@@ -10,7 +10,7 @@
 - 适用：client/test/ 里在复制出的沙盘中运行的单元测试与负对照脚本。
 - 为什么：负对照副本原本不复制 README，读取它的新测试在基线里就失败。
 - 这样做是对的：在负对照脚本的复制清单里加上 README.md 后重跑基线全过。
-- Seen 1×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685228898 [client/test/]
+- Seen 2×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685228898 [client/test/] · #326 https://github.com/GigleAI/cavil-loop/pull/326 [client/test/ · client/test/support/]
 
 ### L194
 - 规则：客户端查询新增 GraphQL 字段时，回放录制数据的假 GitHub 测试要按请求实际选中的字段返回，或核对收到的查询。
@@ -18,3 +18,10 @@
 - 为什么：假服务不看查询、照样返回录下的字段，查询漏要 PR 正文时测试仍绿。
 - 这样做是对的：返工后查询没选 PR 正文时假回答里也不带正文，删掉该查询字段后看板来源测试变红。
 - Seen 1×: #278 https://github.com/GigleAI/cavil-loop/pull/278#issuecomment-6731542605 [client/test/]
+
+### L231
+- 规则：在同一工作区里，负对照基线与负对照执行器自测要串行运行，不能并行。
+- 适用：client/test/ 下本机运行负对照基线和 mutation-runner 自测时。
+- 为什么：两者并行时基线出现 8 条失败、串行复跑全过；共用后端构建目录的解释来自读代码，未做隔离实验。
+- 这样做是对的：PR #326 复审停掉并行后在同一提交串行重跑基线全过，并保留首轮失败记录。
+- Seen 1×: #326 https://github.com/GigleAI/cavil-loop/pull/326#issuecomment-6755209411 [client/test/]
