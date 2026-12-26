@@ -25,3 +25,10 @@
 - 为什么：先按原宽度判位置可用、再缩窄窗口，会把整扇窗口恢复到屏幕外。
 - 这样做是对的：按每块屏幕上的最终尺寸判断，补「缩小前够得着、缩小后够不着」的单元测试和一遍位置扫描。
 - Seen 1×: #334 https://github.com/GigleAI/cavil-loop/pull/334#issuecomment-6757430531 [client/src-tauri/crates/core/src/]
+
+### L239
+- 规则：后台读回本机保存、再交给窗口的结构化值时，逐层校验到每个被消费的字段，任一处不对整份按没有处理。
+- 适用：client/src-tauri/crates/core/src/ 里读取本机设置中保存的对象或数组并放进窗口状态的代码。
+- 为什么：只查外层结构时，数组元素里的空值原样进了窗口，点开后渲染报错、页面变空。
+- 这样做是对的：各层缺字段与类型不对的坏样本都要求不显示，另配形状正确的样本和一次真实写入后重启读回。
+- Seen 1×: #351 https://github.com/GigleAI/cavil-loop/pull/351#issuecomment-6765832799 [client/src-tauri/crates/core/src/]
