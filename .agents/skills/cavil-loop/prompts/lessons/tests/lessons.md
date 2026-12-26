@@ -38,4 +38,18 @@
 - 适用：tests/ 下经真实派工脚本渲染提示词的测试。
 - 为什么：同机另一工作区跑同名测试时互相覆盖提示词文件，结果随并发时机变红。
 - 这样做是对的：复审用进程派生的夹具编号隔离后 22 项全过；切换测试换掉编号后两份并跑均通过。
-- Seen 1×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/]
+- Seen 2×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/]
+
+### L138
+- 规则：测试入口按单位名收集并行结果时，启动任何子进程前先去重（含整文件与其中一段重叠），或给每次执行独立标识并分别检查退出码。
+- 适用：tests/run.sh 一类接受点名列表、用名字做日志与完成标记的并行调度入口。
+- 为什么：同名两次执行共用完成标记，第一份通过、第二份失败时入口仍报全绿。
+- 这样做是对的：展开单位后统一去重并提示，用真实入口跑重复点名与整文件加单段两种输入，断言每个单位只执行一次。
+- Seen 1×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699941665 [tests/]
+
+### L139
+- 规则：经派工脚本的测试在开头清掉派工会话带入的环境变量，并在带这些变量的环境与干净环境各跑一次，结果须一致。
+- 适用：tests/ 下会读取 DISPATCH_ 一类派工变量、可能由 worker 会话直接运行的测试。
+- 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
+- 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
+- Seen 1×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/]

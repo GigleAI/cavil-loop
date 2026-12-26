@@ -11,3 +11,10 @@
 - 为什么：PR #620 换成熟解析器后，地址处理连出三个变体：先解码使文件名里的 `%23` 被当成锚点分隔符，`?plain=1` 被当成文件名一部分，外部地址让 `urlsplit` 抛异常而中断整篇检查。
 - 这样做是对的：PR #620 最终把空、绝对、相对三种情况和单条出错收进一个函数，两个入口各有断言，旧样例全部保留（https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7055350739）。
 - Seen 1×: #620 https://github.com/GigleAI/cavil-loop/pull/620#issuecomment-7055263896 [tests/lib/]
+
+### L140
+- 规则：用常驻进程代替每次新启动的 Python 时，调用方的启动相关设置不一致就在执行前退回原方式，异常栈从原脚本帧开始打印。
+- 适用：tests/lib/ 下以 fork 常驻服务执行假外部命令的转发器。
+- 为什么：启动后改环境变量不会改输出编码，直接打印完整异常栈会带出服务自身帧，两者都使结果与直接执行不同。
+- 这样做是对的：用多种编码与区域设置对拍两条路径，正常与抛异常输入都比较 stdout、stderr、退出码，并用服务计数确认实际走的路径。
+- Seen 1×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/lib/]
