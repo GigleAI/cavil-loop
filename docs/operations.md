@@ -952,8 +952,10 @@ so projects that replace the whole review template get it too).
   to be stricter, say so in the project's `REVIEW.md` for the reviewer and in its `AGENTS.md` for the worker.
 - **Too many tests** — a slow test (browser end-to-end, cloud preview) added to stay bounces only when all three hold:
   the reviewer can name another test that covers the same code path and goes red for the same mistake, and dropping or
-  merging the new one leaves no mistake unchecked. Anything less certain is a suggestion. The regression test of a
-  bug fix never bounces as "too many". The standard is the section below.
+  merging the new one leaves no mistake unchecked. Anything less certain is a suggestion. Tests
+  multiplied out of language × screen × entry bounce as one batch, without naming a duplicate for each; a combination
+  with a stated reason to fail on its own stays. Repeating the same slow start-up many times is only a suggestion. The
+  regression test of a bug fix never bounces as "too many". The standard is the section below.
 - The round marker keeps its format (the weekly report reads it); the line after it is a hidden
   baseline the next round computes the fix from (only the first two lines of a verdict comment
   count — a marker quoted anywhere else is ignored):
@@ -973,11 +975,18 @@ assembly, so projects that replace whole templates get it too):
 - Extend an existing test first; write a unit test when no real page is needed; when several entries share one code
   path, keep one browser test per distinct path and one unit test that lists every entry. Example: 15 kinds of link ×
   3 ways to click become 3 browser tests and 1 unit test; the 15 links are clicked through once at delivery.
+- Browser tests are only for the actions people use often and the main pages; the rest is checked once at delivery.
+- Languages, screen sizes, entries and skins are not multiplied: pick 1–2 representatives of each and combine them in
+  the same few tests; looping over every combination inside one test counts as multiplying. A combination with its own
+  implementation, or one that really had a bug, keeps its own test. Example: 6 languages × 16 widths become 2 browser
+  tests and 1 unit test that lists every language.
+- Browser tests that start slowly (3D, long animations, a login first): merge what can be checked in one run, or reuse a
+  prepared state.
 - When the number of slow tests changes, the first line inside the PR body's "验证 / 测试证据" fold says how many were
   added, removed and exist now.
 
-Tests that the project's documents, `REVIEW.md` or hard rules ask for are still written. To change a rule for one
-project, write it in the project's prompt additions (`<name>.extra.md`), which come later and win.
+Where the project's documents, `REVIEW.md` or hard rules are more specific, they win: tests they ask for are still
+written, tests they limit are not. To change a rule for one project, it can also be written in the project's prompt additions (`<name>.extra.md`), which come later and win.
 
 </details>
 

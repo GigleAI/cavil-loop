@@ -416,6 +416,20 @@ PY
     done
     [ -z "$probs" ] && ok "$o：worker ×4、复审 ×2 各带一份逐字相同的规则，判多写的一节只在复审" || bad "$o：测试写多少" "$probs"
 done
+# 上面只证明「送到的 = 源文件」；下面点名每条规则都在（GitHub#945），源文件里误删一条也会红
+TW_RULES=('而且只留给人常用的操作和主要页面' '语言、屏幕尺寸、入口、皮肤这类维度不相乘' '在一条测试里循环跑完全部组合，也算相乘'
+          '某个组合有自己的实现，或真出过 bug，单独留一条' '能在一次启动里顺着查完的，合成一条' '要求写的照样写，限制写的照样不写')
+OVER_RULES=('**几个维度相乘铺出来的慢测试**' '写明了原因而且站得住的组合照留' '同一套慢启动反复做很多遍' '修 bug 的回归测试不按「写多了」打回')
+for o in present replace; do
+    probs=""
+    for f in review review-autopilot "${WORKERS[@]}"; do
+        for r in "${TW_RULES[@]}"; do has "$TMP/out-$o/$f.md" "$r" || probs+="$f 缺「$r」; "; done
+        for r in "${OVER_RULES[@]}"; do
+            case "$f" in review*) has "$TMP/out-$o/$f.md" "$r" || probs+="$f 缺「$r」; " ;; *) has "$TMP/out-$o/$f.md" "$r" && probs+="$f 不该有「$r」; " ;; esac
+        done
+    done
+    [ -z "$probs" ] && ok "$o：不铺组合、只留常用操作、慢启动合并、项目规定优先，六份都有；整批打回的判据和例外只在复审" || bad "$o：组合不相乘的规则" "$probs"
+done
 PLACE='「验证 / 测试证据」折叠块'
 check "慢测试增减的位置：共用规则" "$(section_of "$TMP/out-present/issue-comment.md" "$TW_HEAD" | grep -F '慢测试：新增' | grep -cF "$PLACE")" 1
 check "慢测试增减的位置：复审判据" "$(awk -v h="$OVER_HEAD" 'index($0, h)==1{on=1; next} on && /^## /{exit} on' "$TMP/out-present/review.md" | grep -F '慢测试增减那一行' | grep -cF "$PLACE")" 1
