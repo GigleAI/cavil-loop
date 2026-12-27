@@ -10938,9 +10938,7 @@ heavy_run_is_mine() {   # [条目号]
 # 不看 HEAVY_TEST_COMMANDS 现在开没开：刚关掉时，之前排上的还在跑。
 heavy_item_state() {   # <条目号>
     local f lr res=no
-    if [ -d "$CAVIL_HEAVY_TEST_RUNS" ] && ! { [ -r "$CAVIL_HEAVY_TEST_RUNS" ] && [ -x "$CAVIL_HEAVY_TEST_RUNS" ]; }; then
-        echo unknown; return 0
-    fi
+    heavy_dir_listable "$CAVIL_HEAVY_TEST_RUNS" || { echo unknown; return 0; }
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         lr=0; heavy_run_load "$f" || lr=$?
@@ -10968,7 +10966,8 @@ heavy_item_state() {   # <条目号>
 # 或被清理过。三样都没有 = 这个项目从没用过，清理过程和以前一模一样。
 heavy_cleanup_needed() {   # <条目号>
     heavy_enabled && return 0
-    [ -e "$(heavy_gen_file "$STATE_DIR" "$1")" ] && return 0
+    heavy_absent "$(heavy_gen_file "$STATE_DIR" "$1")" || return 0
+    heavy_dir_listable "$CAVIL_HEAVY_TEST_RUNS" || return 0      # 列不出：可能有这个条目的
     local f rc
     while IFS= read -r f; do
         [ -n "$f" ] || continue
@@ -10998,6 +10997,7 @@ heavy_gen_bump() {   # <条目号>
 # 任何一个查不清 / 停不掉 → 非 0，调用方保留工作树。
 heavy_stop_item_runs() {   # <条目号>
     local f unit st rc=0 lr
+    heavy_dir_listable "$CAVIL_HEAVY_TEST_RUNS" || { log "  ⚠️ 列不出 ${CAVIL_HEAVY_TEST_RUNS}：没法确认没有条目 #$1 的重测试"; return 1; }
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         lr=0; heavy_run_load "$f" || lr=$?

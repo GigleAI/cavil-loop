@@ -476,6 +476,12 @@ chk "代数变了：没有登记" "$(ls "$RUNS" | wc -l)" 0
 echo oops > "$SD/item-gen/5"
 run_item g2; chk "代数读不出：退出码 76" "$?" 76
 no_ "代数读不出：没有启动" started g2
+if [ "$(id -u)" != 0 ]; then
+    echo 1 > "$SD/item-gen/5"; chmod 000 "$SD/item-gen"
+    run_item g3; chk "代数目录进不去：退出码 76，不当成没清理过" "$?" 76
+    no_ "代数目录进不去：没有启动" started g3
+    chmod 700 "$SD/item-gen"
+fi
 rm -f "$SD/item-gen/5"
 mkdir -p "$SD/worker-launch"
 printf 'pid=%s\nstart=%s\n' "$$" "$mystart" > "$SD/worker-launch/$L"
@@ -906,6 +912,21 @@ if [ -n "$NOTROOT" ]; then
     yes_ "子七：说了原因" grep -q "不知道谁排在前面" "$W/a.out"
     chmod 700 "$HT/order"; q again -
     all_done; chk "子七：恢复后重跑的排在后面，都跑完" "$? $(order)" "0 x a again"
+
+    # 哪一层上级目录进不去都一样：看不到 ≠ 没有。拿锁的位置也在上级里，所以只看列表和已在排队的
+    lists() { env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" --list 2>&1; }
+    for up in "$RUNS" "$HT" "${HT%/*}" "${HT%/*/*}"; do
+        oreset; prio "30 0"; occupy x -; q late -; q urgent 30; was="$(lists | sed 's/已 .*秒//')"
+        chmod 000 "$up"; got="$(lists)"; sleep 1.5; chmod 700 "$up"
+        chk "子九 ${up#"$HH/"} 进不去：列表说列不出，不说没有" \
+            "$(grep -c 列不出 <<<"$got") $(grep -c 没有登记着的 <<<"$got")" "$([ "$up" = "$RUNS" ] && echo 1 || echo 2) 0"
+        chk "子九：恢复后列表和原来一样" "$(lists | sed 's/已 .*秒//')" "$was"
+        expect "子九：恢复后次序不变" "urgent late"
+    done
+    chk "子九 对照：目录真的不存在，说没有" "$(env HOME="$TMP/nohome" bash "$NEW/scripts/heavy-test.sh" --list)" "没有登记着的重测试"
+    oreset; chmod 000 "$HT"; MODE=degraded; envs_of; MODE=full
+    env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" -- true > "$W/deg.out" 2>&1; rc=$?; chmod 700 "$HT"
+    chk "子九 没有进程分组时列不出登记目录：70 退出，不当成没人在跑" "$rc $(grep -c 列不出登记目录 "$W/deg.out")" "70 1"
 else echo "  ⏭ root 身份，跳过子七"; fi
 
 oreset; occupy x -; touch "$CTL/date-hold"
@@ -1352,6 +1373,17 @@ for way in garbage bad-state wrong-unit no-statedir no-item blank-statedir no-ge
     kill -KILL "$other" 2>/dev/null; wait "$other" 2>/dev/null
     wait "$pt" 2>/dev/null
 done
+# 登记目录看不到：不能当成没有测试在跑。功能开着和关着走的判断不同，都查
+if [ "$(id -u)" != 0 ]; then
+for on in "$ON" ""; do
+    setup2 "hidden-${on:+on}" "$on" "HEAVY_STOP_WAIT_SECS=3"
+    chmod 000 "${RUNS%/*}"; cleanup_item "$NEW" --force; rc=$?; chmod 700 "${RUNS%/*}"
+    yes_ "登记目录进不去（功能$([ -n "$on" ] && echo 开 || echo 关)）：清理非 0 退出" test "$rc" -ne 0
+    yes_ "登记目录进不去：工作树保留" test -d "$WT"
+    cleanup_item "$NEW" --force; rc=$?
+    chk "登记目录恢复后再清理成功" "$rc $([ -d "$WT" ] && echo 还在)" "0 "
+done
+fi
 # 功能没开、也没清理过的项目，状态目录里只有一条读不到的记录（可能是这个条目的）：清理不能照旧直接删
 setup2 bad-off "HEAVY_STOP_WAIT_SECS=3"
 id="$(fixed_id 5151)"; echo garbage > "$RUNS/$id"

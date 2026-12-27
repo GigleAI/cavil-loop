@@ -130,7 +130,9 @@ stop_waiting() {   # <编号>
             kill -STOP "$pid" 2>/dev/null || true
             if [ ! -e "$f" ]; then
                 kill -CONT "$pid" 2>/dev/null || true
-                say "它刚刚轮到、已经开跑：$1"; exit 1
+                if heavy_absent "$f"; then say "它刚刚轮到、已经开跑：$1"
+                else say "读不到它的记录，没法确认它是不是已经开跑，没有停：$f"; fi
+                exit 1
             fi
             kill -TERM "$pid" 2>/dev/null || true; kill -CONT "$pid" 2>/dev/null || true
         fi
@@ -144,7 +146,7 @@ cmd_stop() {
     local id="${1:-}" f unit
     heavy_is_run_id "$id" || { say "编号不对：要 --list 第一列那串 32 位字符"; exit 2; }
     f="$RUNS/$id"
-    if ! { [ -f "$f" ] || [ -L "$f" ]; }; then stop_waiting "$id"; return 0; fi
+    if heavy_absent "$f"; then stop_waiting "$id"; return 0; fi
     # 分组名由编号决定，不从记录里读：记录读不出来时也照样能按编号停
     unit="$(heavy_unit_name "$id")"
     if heavy_stop_unit "$unit" 30; then
@@ -468,9 +470,10 @@ heavy_platform() {
     if systemctl --user show-environment >/dev/null 2>&1; then echo full; else echo unknown; fi
 }
 
-# 登记着的运行有没有（不管状态）。有 = 这台机器上有人在用进程分组跑测试。
+# 登记着的运行有没有（不管状态）。有 = 这台机器上有人在用进程分组跑测试。列不出 = 不能当没有。
 any_run_records() {
     local f
+    heavy_dir_listable "$RUNS" || return 0
     for f in "$RUNS"/*; do
         [ -f "$f" ] && heavy_is_run_id "${f##*/}" && return 0
     done
@@ -480,7 +483,7 @@ any_run_records() {
 # 降级模式看不了分组。只要还有登记着的运行，就没法确认它们已经结束——不跑，而不是当它们不存在
 refuse_if_records() {
     any_run_records || return 0
-    say "这台机器上还有登记着的重测试（${RUNS}），而现在用不了进程分组，没法确认它们已经结束：不跑"
+    say "这台机器上还有登记着的重测试（或列不出登记目录，${RUNS}），而现在用不了进程分组，没法确认它们已经结束：不跑"
     say "确认它们都已结束后删掉那些记录，再重试"
     exit 70
 }

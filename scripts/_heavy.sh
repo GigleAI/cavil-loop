@@ -135,8 +135,8 @@ heavy_run_load() {   # <记录文件>
     HR_LAUNCH=""; HR_PID=""; HR_SINCE=""; HR_CMD=""; HR_SLOTS=1
     { opened=1; IFS= read -r -d '' content || true; } 2>/dev/null < "$f" || true
     if [ "$opened" = 0 ]; then
-        if [ -e "$f" ] || [ -L "$f" ]; then return 2; fi
-        return 1
+        if heavy_absent "$f"; then return 1; fi
+        return 2
     fi
     while IFS= read -r line; do
         case "$line" in *=*) ;; *) [ -z "$line" ] && continue; return 2 ;; esac
@@ -181,6 +181,18 @@ heavy_run_load() {   # <记录文件>
         [[ -z "$HR_LAUNCH" || "$HR_LAUNCH" =~ ^[0-9a-f]{32}$ ]] || return 2
     fi
     return 0
+}
+
+# 「不在」一律问 heavy_absent，不直接用 [ ! -e ]：任何一层上级目录进不去时，-e 对存在的文件也答「没有」。
+# 确认不在才返回 0：从它往上找到第一个看得见的上级，那是个目录、而且进得去。
+heavy_absent() {   # <绝对路径>
+    local p="$1"
+    [ ! -e "$p" ] && [ ! -L "$p" ] && [[ "$p" == /* ]] || return 1
+    while :; do
+        p="${p%/*}"
+        if [ -e "${p:-/}" ]; then [ -d "${p:-/}" ] && [ -x "${p:-/}" ] || return 1; return 0; fi
+        [ -n "$p" ] && [ ! -L "$p" ] || return 1
+    done
 }
 
 # 运行记录文件名就是运行编号：32 位十六进制。目录里别的东西（写到一半的临时文件）不算记录。
@@ -266,7 +278,7 @@ heavy_launch_state() {   # <项目状态目录> <启动编号>
     [[ "$id" =~ ^[0-9a-f]{32}$ ]] || { echo unknown; return 0; }
     [ -d "$sdir" ] && [ -r /proc/self/stat ] || { echo unknown; return 0; }
     f="$(heavy_launch_file "$sdir" "$id")"
-    if [ ! -e "$f" ]; then echo none; return 0; fi
+    if heavy_absent "$f"; then echo none; return 0; fi
     [ -r "$f" ] || { echo unknown; return 0; }
     if [ "$(heavy_field "$f" ended)" = 1 ]; then echo ended; return 0; fi
     pid="$(heavy_field "$f" pid)"; start="$(heavy_field "$f" start)"
@@ -297,7 +309,7 @@ heavy_gen_read() {   # <项目状态目录> <条目号>
     local f g
     [ -d "$1" ] || return 2
     f="$(heavy_gen_file "$1" "$2")"
-    if [ ! -e "$f" ]; then printf '0'; return 0; fi
+    if heavy_absent "$f"; then printf '0'; return 0; fi
     g="$(cat "$f" 2>/dev/null)" || return 2
     [[ "$g" =~ ^[0-9]+$ ]] || return 2
     printf '%s' "$g"
@@ -379,11 +391,7 @@ heavy_proc_judge() {   # <pid> <记录里的启动时间，可空>
 
 # ── 号 ──
 # 目录在不在、列不列得出。没有这个目录 = 确实是空的；列不出不等于空。
-# 上级目录进不去时「看不到它」也不等于没有。
-heavy_dir_listable() {
-    if [ -e "$1" ]; then [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]
-    else [ ! -e "${1%/*}" ] || [ -x "${1%/*}" ]; fi
-}
+heavy_dir_listable() { heavy_absent "$1" || { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; }; }
 
 # 把发出去的号读进来 → HT_NUM[运行编号]、HT_MAX、HT_FILES。只看文件名。列不出 → 非 0。
 heavy_tickets_load() {
@@ -421,8 +429,7 @@ heavy_ticket_take() {   # <自己的运行编号>
     # 记录已经不在的号：那一套结束了，或者发了号没写成记录就被杀了
     for f in "${HT_FILES[@]}"; do
         id="${f##*.}"
-        [ ! -e "$CAVIL_HEAVY_TEST_RUNS/$id" ] && [ ! -L "$CAVIL_HEAVY_TEST_RUNS/$id" ] \
-            && [ ! -e "$CAVIL_HEAVY_TEST_WAITING/$id" ] && [ ! -L "$CAVIL_HEAVY_TEST_WAITING/$id" ] || continue
+        heavy_absent "$CAVIL_HEAVY_TEST_RUNS/$id" && heavy_absent "$CAVIL_HEAVY_TEST_WAITING/$id" || continue
         rm -f "$f" 2>/dev/null || true
     done
     heavy_tickets_load || return 1
