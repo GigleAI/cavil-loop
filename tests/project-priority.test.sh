@@ -146,6 +146,25 @@ chk "回落到看板字段并拿到值" "$(grep -c '^302	1$' <<<"$out")" "1"
 chk "报出用的是看板"         "$(grep -c '^#project	7 board$' <<<"$out")" "1"
 chk "不混进 ① 的半截输出"    "$(grep -c '原生字段' <<<"$out")" "0"
 
+echo "── 「没人设过」（3）和「没读到」（1）分开：重测试排队把前者当没标、后者当不知道（GitHub#947）──"
+ppc() { echo 0 > "$CALL_N"; out=$(priority_pairs 2>/dev/null); rc=$?; }
+NONE_NATIVE="$(ifpage false "" "$(ifv 301 -)")"; NO_BOARD='{"data":{"repository":{"projectsV2":{"nodes":[]}}}}'
+rm -f "$TMP"/resp.*
+echo "$NONE_NATIVE" > "$TMP/resp.1"; echo "$NO_BOARD" > "$TMP/resp.2"; ppc
+chk "两条路都读成功、哪儿都没有值 → 3" "$rc" 3
+rm -f "$TMP/resp.2"; ppc
+chk "看板那条读失败 → 1" "$rc" 1
+echo '{"data":{"repository":null}}' > "$TMP/resp.1"; echo "$NO_BOARD" > "$TMP/resp.2"; ppc
+chk "原生字段回了不认识的内容 → 1，不当没人设过" "$rc" 1
+echo '{"data":{"repository":{"projectsV2":{"nodes":[{"id":"PVT_1","number":7,"title":"board"}]}}}}' > "$TMP/resp.2"
+page false "" "$(item 302 acme/widget P1)" > "$TMP/resp.3"; ppc
+chk "原生字段没读成、看板读到了：照用看板，标出只读到一半" "$rc $(grep -c '^302	1$' <<<"$out") $(grep -c '^#partial' <<<"$out")" "0 1 1"
+echo "$NONE_NATIVE" > "$TMP/resp.1"; ppc
+chk "原生字段明确没值、看板读到了：不标" "$rc $(grep -c '^#partial' <<<"$out")" "0 0"
+issue_field_read_failed "gh: Field 'issueFieldValues' doesn't exist on type 'Issue'" 2>/dev/null; chk "这个 GitHub 没有原生字段 → 3" "$?" 3
+issue_field_read_failed "gh: HTTP 502" 2>/dev/null; chk "读取出错 → 1" "$?" 1
+rm -f "$TMP"/resp.*
+
 echo "── 定位看板：自动挑 = 关联 Project 里编号最小的，且要报出挑了谁 ──"
 echo 0 > "$CALL_N"
 # API 即使乱序返回，也不能靠它的默认顺序 —— 查询里写死 orderBy=NUMBER ASC，

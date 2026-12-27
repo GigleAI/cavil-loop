@@ -78,6 +78,13 @@ CAVIL_USAGE_LIMIT_DIR="$CAVIL_STATE_HOME/usage-limit"
 # 复盘是「有人在跑就跳过」，这里是「排队等」。
 CAVIL_HEAVY_TEST_LOCK="$CAVIL_STATE_HOME/heavy-test.lock"
 CAVIL_HEAVY_TEST_RUNS="$CAVIL_STATE_HOME/heavy-test/runs"
+# 排队先后（GitHub#947）：order/ 里每套一个空文件「号.运行编号」，登记时在 register.lock 里发号。
+# 登记锁不能并进上面那把排队锁：旧版脚本的等待者会长时间拿着排队锁等空位。
+# waiting/ 是没有进程分组的机器（macOS）上排队者的记录，格式同 runs/；不能放进 runs/，那里有记录
+# 就表示「有进程分组的测试还没确认结束」，没有分组的机器见了会拒绝启动。
+CAVIL_HEAVY_TEST_ORDER="$CAVIL_STATE_HOME/heavy-test/order"
+CAVIL_HEAVY_TEST_REGISTER_LOCK="$CAVIL_STATE_HOME/heavy-test/register.lock"
+CAVIL_HEAVY_TEST_WAITING="$CAVIL_STATE_HOME/heavy-test/waiting"
 # 远程入口（GitHub#387）：整机一个，管这台机器上所有项目，所以和上面两样一样固定放在新名字的
 # 状态根目录下。里面是已配对设备和它们的钥匙（目录 700、文件 600）。后台任务名也只有一套：
 # 这个功能是改名之后才有的，没有旧名字的安装要兼容。

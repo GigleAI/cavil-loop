@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kind: e2e
-# parts: 3
+# parts: 6
 # 重测试整机排队 + 条目结束时清掉它的测试（GitHub#343）。
 #
-# 跑法：bash tests/heavy-test.test.sh        （三段约 1.5 / 0.7 / 2.5 分钟，2026-12-25 本机高负载下实测）
+# 跑法：bash tests/heavy-test.test.sh        （六段并行约 3 分钟，最长的是第 3 段；2026-12-27 本机高负载下实测）
 # 依赖：tmux（3.0+）、git、flock、Linux 的 /proc。
 #
 # 真跑 scripts/heavy-test.sh、两个派工脚本、cleanup-issue.sh 和真 tmux（私有 socket，不碰本机
@@ -20,7 +20,10 @@
 #   · 派工和清理拿同一把条目锁，一先一后
 #   · worker 进程结束后，它起的测试被每轮检查停掉；worker 还在 / 认不清 → 不停
 #   · 同时最多几套（HEAVY_TEST_SLOTS，GitHub#931）：不超过上限、空位马上有人接；各套填得不同时取最小的
-#   · 没配重测试命令的项目：提示词、GitHub 调用、状态文件和改动前一样
+#   · 先后（GitHub#947）：优先级高的先、同一档先登记的先；读不到优先级 / 记录 / 号时宁可等，不越过；
+#     没有进程分组的机器走同一套
+#   · 没配重测试命令的项目：提示词、GitHub 调用、状态文件和改动前一样（前提是清理时能确认没有相关记录；
+#     确认不了时保留工作树，恢复后再清理，见 16b）
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -163,6 +166,7 @@ NEW="$REPO_DIR"
 # ═════════════════════════════════════════════════════════════════════════════
 HH="$TMP/home1"; mkdir -p "$HH"
 RUNS="$HH/.local/state/cavil-loop/heavy-test/runs"
+HT="$HH/.local/state/cavil-loop/heavy-test"
 QLOCK="$HH/.local/state/cavil-loop/heavy-test.lock"
 mkdir -p "$RUNS"
 SD="$TMP/pstate"; mkdir -p "$SD"        # 一个「项目状态目录」，给带条目归属的运行用
@@ -194,7 +198,11 @@ peak() {   # <名字…>：这几套的执行区间最多有几套同时在跑
     local n; for n in "$@"; do printf '%s 1\n%s -1\n' "$(cat "$M/$n.start")" "$(cat "$M/$n.end")"; done \
         | sort -n | awk '{ c += $2; if (c > m) m = c } END { print m + 0 }'
 }
-reset1() { rm -f "$M"/* "$W"/* "$RUNS"/* "$FAKE/calls"; faults_off; rm -rf "$SD"/*; }
+# 优先级文件（GitHub#947）平时由 daemon 每轮写；这里写一份「都没标」，否则带条目归属的那些会一直等
+reset1() {
+    rm -f "$M"/* "$W"/* "$RUNS"/* "$FAKE/calls"; faults_off; rm -rf "$SD"/* "$HT/order" "$HT/waiting"
+    printf 'v=1\n' > "$SD/heavy-priority"
+}
 hold_queue() {   # 测试自己攥住排队锁（模拟「前面有人」），放开用 release_queue
     ( exec 7<>"$QLOCK"; flock 7; while [ -e "$CTL/qhold" ]; do sleep 0.1; done ) &
     QHOLD_PID=$!
@@ -469,6 +477,12 @@ chk "代数变了：没有登记" "$(ls "$RUNS" | wc -l)" 0
 echo oops > "$SD/item-gen/5"
 run_item g2; chk "代数读不出：退出码 76" "$?" 76
 no_ "代数读不出：没有启动" started g2
+if [ "$(id -u)" != 0 ]; then
+    echo 1 > "$SD/item-gen/5"; chmod 000 "$SD/item-gen"
+    run_item g3; chk "代数目录进不去：退出码 76，不当成没清理过" "$?" 76
+    no_ "代数目录进不去：没有启动" started g3
+    chmod 700 "$SD/item-gen"
+fi
 rm -f "$SD/item-gen/5"
 mkdir -p "$SD/worker-launch"
 printf 'pid=%s\nstart=%s\n' "$$" "$mystart" > "$SD/worker-launch/$L"
@@ -669,6 +683,337 @@ yes_ "确实排过队（不是一开始就拒绝）" grep -q "排队中：另一
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
+# 排队的先后（GitHub#947）：优先级高的先，同一档先登记的先。有 / 没有进程分组走同一套，两种都测
+# ═════════════════════════════════════════════════════════════════════════════
+MODE=full             # full = 有进程分组；degraded = 没有（macOS 那条路，进程查询也改走 ps）
+ONAMES=()
+WAITD="$HT/waiting"
+REAL_DATE="$(command -v date)"; REAL_SLEEP="$(command -v sleep)"; REAL_PS="$(command -v ps)"
+# 只给排队命令用的替身：时钟（$CTL/clock）、停在第 2 次取时间（发号之后、写记录之前）、动作变慢、ps 查询失败
+SHIM="$TMP/shim"
+# 准备步骤没做成 = 后面的结论都不算数：说清是哪一步，整份立刻以非 0 结束。只能在主 shell 里调，
+# 放进 $( ) 或管道里 exit 会被吞掉。FIXTURE_BREAK 由第 31 组给，故意弄坏某一步，看整份是不是真的会红
+prep_fail() { echo "  ❌ 夹具没准备好：$1"; exit 1; }
+[ "${FIXTURE_BREAK:-}" != shims ] || : > "$SHIM"      # 目录建不出来
+mkdir -p "$SHIM" 2>/dev/null
+cat > "$SHIM/date" <<SH
+#!/usr/bin/env bash
+if [ -n "\${HOLD_DATE:-}" ] && [ "\$1" = +%s ]; then
+    echo x >> "$CTL/date-n.\$HOLD_DATE"
+    if [ "\$(wc -l < "$CTL/date-n.\$HOLD_DATE")" = 2 ]; then
+        touch "$CTL/date-at.\$HOLD_DATE"; while [ -e "$CTL/date-hold" ]; do "$REAL_SLEEP" 0.1; done
+    fi
+fi
+if [ "\$1" = +%s ] && [ -e "$CTL/clock" ]; then cat "$CTL/clock"; else exec "$REAL_DATE" "\$@"; fi
+SH
+cat > "$SHIM/sleep" <<SH
+#!/usr/bin/env bash
+while [ -n "\${SLOW:-}" ] && [ -e "$CTL/slow" ]; do "$REAL_SLEEP" 0.1; done
+exec "$REAL_SLEEP" "\$@"
+SH
+cat > "$SHIM/ps" <<SH
+#!/usr/bin/env bash
+echo ps >> "$CTL/ps.calls"
+[ ! -e "$CTL/ps-fail" ] || exit 1
+# 只查到一部分就出错：只给出排队者自己那一行（它总在列表第一个），退出 1
+if [ -e "$CTL/ps-partial" ]; then
+    echo x >> "$CTL/ps-partial.calls"; set -- "\${@:1:\$#-1}" "\${!#%%,*}"
+    "$REAL_PS" "\$@"; exit 1
+fi
+exec "$REAL_PS" "\$@"
+SH
+chmod +x "$SHIM"/* 2>/dev/null
+echo 7 > "$CTL/clock"
+[ "$(PATH="$SHIM:$PATH" date +%s 2>/dev/null)" = 7 ] && [ -x "$SHIM/sleep" ] && [ -x "$SHIM/ps" ] || prep_fail "时钟 / 动作变慢 / 进程查询的替身"
+rm -f "$CTL/clock"
+
+oreset() { reset1; rm -f "$CTL"/gate.* "$CTL"/clock "$CTL"/date-* "$CTL"/slow "$CTL"/ps*; ONAMES=(); OPIDS=(); }
+prio() {   # <条目 档位>…：换上一份新的优先级文件（整体替换，和 daemon 一样）
+    { echo v=1; [ $# = 0 ] || printf '%s\n' "$@"; } > "$SD/hp.tmp"; mv -f "$SD/hp.tmp" "$SD/heavy-priority"
+}
+envs_of() {   # 按模式给排队命令的环境 → OENV
+    OENV=(HOME="$HH" PATH="$SHIM:$PATH" CAVIL_HEAVY_MODE="$MODE" CAVIL_HEAVY_PRINT_SECS=1)
+    [ "$MODE" = full ] || OENV+=(CAVIL_HEAVY_PROC_ROOT=/nonexistent)
+}
+item() { OWN=(CAVIL_HEAVY_ITEM="$1" CAVIL_HEAVY_GEN=0 CAVIL_HEAVY_STATE_DIR="${2:-$SD}" CAVIL_HEAVY_PROJECT=example/p); }
+gate_cmd() { printf 'date +%%s%%N > %q; while [ -e %q ]; do sleep 0.1; done; date +%%s%%N > %q' "$M/$1.start" "$CTL/gate.$1" "$M/$1.end"; }
+q_rec() { grep -ls -- "$M/$1.start" "$RUNS"/* "$WAITD"/* 2>/dev/null | head -1; }
+registered() { [ -n "$(q_rec "$1")" ] || started "$1"; }
+# 起一套并等它登记好：q <名字> <条目号|-> [变量=值…]。SCRIPT 换脚本（旧版），NOWAIT=1 不等登记
+q() {
+    local name="$1" it="$2"; shift 2
+    envs_of; OWN=(); [ "$it" = - ] || item "$it"
+    env "${OENV[@]}" "${OWN[@]}" "$@" bash "${SCRIPT:-$NEW/scripts/heavy-test.sh}" -- bash -c "$(gate_cmd "$name")" > "$W/$name.out" 2>&1 < /dev/null &
+    OPIDS+=("$!"); ONAMES+=("$name")
+    [ -n "${NOWAIT:-}" ] || wait_for "${REG_WAIT:-15}" registered "$name" || prep_fail "$name 没登记"
+}
+[ "${FIXTURE_BREAK:-}" != register ] || { SCRIPT=/dev/null; REG_WAIT=1; }
+occupy() { touch "$CTL/gate.$1"; q "$@"; wait_for 15 started "$1" || prep_fail "$1 没占住名额"; }    # 占住一个名额，用 free 放开
+free() { rm -f "$CTL/gate.$1"; }
+all_done() { local p; for p in "${OPIDS[@]}"; do wait "$p" || return 1; done; }
+order() { local n; for n in "${ONAMES[@]}"; do [ ! -s "$M/$n.start" ] || printf '%s %s\n' "$(cat "$M/$n.start")" "$n"; done | sort -n | awk '{ printf "%s%s", s, $2; s = " " }'; }
+# 放开占位的，等全部跑完：次序对、全都正常结束、始终不超过一套
+expect() {   # <说明> <次序（不含占位的 x）>
+    local rc=0; free x; all_done || rc=1
+    chk "$1：次序" "$(order)" "x $2"
+    chk "$1：全都正常跑完，一次一套" "$rc $(peak "${ONAMES[@]}")" "0 1"
+}
+prec() { field "$(q_rec "$1")" priority; }
+prio_is() { [ "$(prec "$1")" = "$2" ]; }
+break_prio() {   # <办法>：让优先级文件读不到
+    case "$1" in
+        unreadable) chmod 000 "$SD/heavy-priority" ;;
+        garbage) printf 'v=1\n30 x\n' > "$SD/heavy-priority" ;;
+        cut) printf 'v=1\n9' > "$SD/heavy-priority" ;;
+        gone) rm -f "$SD/heavy-priority" ;;
+        marked) printf 'v=1\nunknown\n' > "$SD/heavy-priority" ;;
+    esac
+}
+NOTROOT=1; [ "$(id -u)" != 0 ] || NOTROOT=""       # root 读得了权限 000 的文件
+
+t_priority() {
+    oreset; prio "31 2" "32 0"
+    occupy x -; q none 30; q p2 31; q p0 32
+    chk "$MODE 甲：--list 按顺位写着档位" \
+        "$(env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" --list | sed -n 's/.*  queued  .*秒  \(.*\)$/\1/p' | tr '\n' ';')" "P0  排第 1;P2  排第 2;无优先级  排第 3;"
+    sleep 1.5
+    yes_ "$MODE 甲：等的那套说了自己第几、最前面是谁" grep -q "自己是 P2，排第 2；最前面是 example/p #32（.*（P0）" "$W/p2.out"
+    expect "$MODE 甲 先来的没标、第 2 档，后来的第 0 档" "p0 p2 none"
+}
+t_fifo() {
+    oreset; prio "30 1" "31 1" "32 1" "33 1"
+    occupy x -; q a 30; q b 31; q c 32; q d 33
+    expect "$MODE 乙 同一档四套" "a b c d"
+}
+t_lost() {   # 已知第 0 档之后读不到
+    local ways="garbage cut gone marked" w; [ -z "$NOTROOT" ] || ways="unreadable $ways"
+    for w in $ways; do
+        oreset; prio "31 0"
+        occupy x -; q plain 30; q urgent 31
+        break_prio "$w"; sleep 1.5
+        expect "$MODE 庚 紧急的已知后文件 $w" "urgent plain"
+    done
+}
+t_unknown() {
+    oreset; prio "30 0"
+    occupy x -; q known 30              # 更早入队、已知第 0 档：不受影响
+    break_prio gone
+    q lost 31                           # 真实是第 0 档，没有环境变量，首次读取就失败
+    OWN=(); q plain -                   # 手动执行 = 明确没标
+    chk "$MODE 辛：没读到写成 unknown，不写成没标" "$(prec lost) $(prec plain) $(prec known)" "unknown none 0"
+    free x; wait_for 15 ended known || bad "$MODE 辛：已知的没开跑"
+    sleep 3
+    chk "$MODE 辛：更早的已知第 0 档照常跑完，未知的和它后面的都没开跑" "$(order)" "x known"
+    yes_ "$MODE 辛：后面的说了在等谁的优先级" grep -q "最前面那套的优先级读不到" "$W/plain.out"
+    prio "31 0"
+    expect "$MODE 辛 恢复之后" "known lost plain"
+}
+
+if part_on 4; then
+echo "── 24. 优先级高的先，同一档先来先跑；手动的和没标的排最后 ──"
+t_priority
+t_fifo
+oreset; prio "31 2"
+occupy x -; q hand1 -; q none 30; q hand2 -; q p2 31
+expect "丙 手动的、没标的彼此按先后，都在有标的之后" "p2 hand1 none hand2"
+oreset; prio; mkdir -p "$SD/other"; printf 'v=1\n40 3\n' > "$SD/other/heavy-priority"
+occupy x -; q mine 30; q theirs 40 CAVIL_HEAVY_STATE_DIR="$SD/other"
+expect "壬 只有 3 档的项目没标的，排在另一个项目第 4 档之后" "theirs mine"
+
+echo "── 25. 多套、独占、中途改优先级 ──"
+oreset; prio "31 1" "32 0"
+occupy x - CAVIL_HEAVY_SLOTS=2; occupy y - CAVIL_HEAVY_SLOTS=2
+for n in none p1 p0; do touch "$CTL/gate.$n"; done
+q none 30 CAVIL_HEAVY_SLOTS=2; q p1 31 CAVIL_HEAVY_SLOTS=2; q p0 32 CAVIL_HEAVY_SLOTS=2
+free x; wait_for 15 started p0; sleep 2
+chk "丁 上限 2：空出一个名额只进排第一的" "$(order)" "x y p0"
+free y; wait_for 15 started p1; sleep 2
+chk "丁：再空出一个，进的是第二个" "$(order)" "x y p0 p1"
+free p0; free p1; free none; all_done; chk "丁：全跑完，到过 2 套、从不超过" "$? $(order) $(peak "${ONAMES[@]}")" "0 x y p0 p1 none 2"
+
+oreset; prio "31 1" "32 0"
+occupy x - CAVIL_HEAVY_SLOTS=2
+q alone 31 CAVIL_HEAVY_SLOTS=1; q low 30 CAVIL_HEAVY_SLOTS=2; sleep 2
+chk "戊 排第一的要独占、放不进：后来的低优先级也不进" "$(order)" "x"
+q top 32 CAVIL_HEAVY_SLOTS=2; wait_for 15 ended top
+chk "戊：更高优先级的来了，排到它前面、用上空着的名额" "$(order)" "x top"
+free x; all_done; chk "戊：随后独占的、低的依次跑完" "$? $(order) $(peak x alone low)" "0 x top alone low 1"
+
+oreset; prio
+occupy x -; q first 30; q second 31
+prio "31 0"
+yes_ "己 排队途中补标：记录里的档位跟着变" wait_for 8 prio_is second 0
+q third 32; prio "32 1"
+yes_ "己：摘掉标记也跟着变" wait_for 8 prio_is second none
+wait_for 8 prio_is third 1 || bad "己：第三套没读到自己的标记"
+expect "己 次序按最新的标记" "third first second"
+
+echo "── 26. 优先级读不到 ≠ 没标 ──"
+t_lost
+t_unknown
+oreset; prio; rm -f "$SD/heavy-priority"
+occupy x -; q plain 30 CAVIL_HEAVY_PRIORITY=none; q urgent 31 CAVIL_HEAVY_PRIORITY=0
+expect "文件一直读不到：用派工时带来的档位" "urgent plain"
+fi
+
+if part_on 5; then
+# 固定的旧版脚本（本改动之前的那个提交）：不发号、不看次序
+OLDREV=a190a697ac025502185da5be60a4d6d7827dd971; [ "${FIXTURE_BREAK:-}" != old ] || OLDREV=0000000
+OLDV="$TMP/oldver"; mkdir -p "$OLDV"; git -C "$REPO_DIR" archive "$OLDREV" scripts 2>/dev/null | tar -x -C "$OLDV" 2>/dev/null
+[ -s "$OLDV/scripts/heavy-test.sh" ] && ! grep -q queued_at "$OLDV/scripts/heavy-test.sh" || prep_fail "旧版脚本"
+echo "── 27. 先来后到靠发号：时钟、同一秒、记录读不出、旧版脚本、中途被杀都不打乱 ──"
+two_ids() {   # 先来的运行编号更大：直接以自己选的编号进内层（分组和环境由替身照常给）
+    local name="$1" id="$2"
+    envs_of; mkdir -p "$HT/rc"
+    env "${OENV[@]}" systemd-run --unit="cavil-heavy-$id.scope" -- bash "$NEW/scripts/heavy-test.sh" --inner "$id" -- bash -c "$(gate_cmd "$name")" > "$W/$name.out" 2>&1 < /dev/null &
+    ONAMES+=("$name"); wait_for 15 registered "$name" || prep_fail "$name 没登记"
+}
+oreset; echo 5000 > "$CTL/clock"
+occupy x -; two_ids big "$(fixed_id 9)"; two_ids small "$(fixed_id 1)"
+chk "子二 夹具：入队时间写成同一秒" "$(field "$(q_rec big)" queued_at) $(field "$(q_rec small)" queued_at)" "5000 5000"
+free x; wait_for 20 ended big; wait_for 20 ended small
+chk "子二 同一秒登记、先来的编号更大" "$(order)" "x big small"
+wait 2>/dev/null
+
+oreset; echo 5000 > "$CTL/clock"
+occupy x -; q a -; echo 1000 > "$CTL/clock"; q b -
+expect "子三 甲登记后时钟回拨" "a b"
+
+BADWAY=unreadable; [ -n "$NOTROOT" ] || BADWAY=garbage
+oreset; echo 5000 > "$CTL/clock"
+occupy x -; q a -; ra="$(q_rec a)"; spoil "$BADWAY" "$ra"; echo 1000 > "$CTL/clock"; q b -; q c -
+sleep 1.5; yes_ "子四：甲读不出时乙、丙确实登记了，都没开跑" test "$(order)" = x -a -n "$(q_rec c)"
+unspoil "$ra"
+expect "子四 甲读不出、时钟回拨、乙丙登记、甲恢复" "a b c"
+
+# 拿条目锁把旧版停在「取了时间、还没写记录」
+oreset; prio; echo 5000 > "$CTL/clock"
+occupy x -
+mkdir -p "$SD/item-locks"; touch "$CTL/ilock"
+( exec 7<>"$SD/item-locks/30.lock"; flock 7; while [ -e "$CTL/ilock" ]; do sleep 0.1; done ) & lk=$!
+NOWAIT=1 SCRIPT="$OLDV/scripts/heavy-test.sh" q old 30; sleep 1.5
+echo 1000 > "$CTL/clock"; rm -f "$CTL/ilock"; wait "$lk"
+wait_for 15 registered old || bad "旧版没登记"; ro="$(q_rec old)"
+chk "子五 夹具：旧版记录里是回拨前的时间" "$(field "$ro" since)" 5000
+spoil "$BADWAY" "$ro"; q new -; q new2 -; unspoil "$ro"
+expect "子五 旧版的时间更晚、一度读不出：仍先于后登记的新版" "old new new2"
+
+oreset; prio
+occupy x -; q n1 -; SCRIPT="$OLDV/scripts/heavy-test.sh" q old 30; q n2 -
+free x; all_done; rc=$?
+chk "子六 新、旧、新混排：都跑完、一次一套、新版之间保持先后" \
+    "$rc $(peak x n1 old n2) $(order | tr ' ' '\n' | grep -v old | tr '\n' ' ')" "0 1 x n1 n2 "
+
+if [ -n "$NOTROOT" ]; then
+    oreset; occupy x -; q a -; chmod 000 "$HT/order"
+    envs_of; env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" -- bash -c "$(job late 0)" > "$W/late.out" 2>&1; rc=$?
+    chk "子七 号目录列不出：70 退出、没启动、没留下记录" "$rc $(started late && echo ran) $(ls "$RUNS" | wc -l)" "70  2"
+    free x; wait_for 15 ended x; sleep 2
+    no_ "子七：列不出时已在排队的也不放行" started a
+    yes_ "子七：说了原因" grep -q "不知道谁排在前面" "$W/a.out"
+    chmod 700 "$HT/order"; q again -
+    all_done; chk "子七：恢复后重跑的排在后面，都跑完" "$? $(order)" "0 x a again"
+
+    # 哪一层上级目录进不去都一样：看不到 ≠ 没有。拿锁的位置也在上级里，所以只看列表和已在排队的
+    lists() { env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" --list 2>&1; }
+    for up in "$RUNS" "$HT" "${HT%/*}" "${HT%/*/*}"; do
+        oreset; prio "30 0"; occupy x -; q late -; q urgent 30; was="$(lists | sed 's/已 .*秒//')"
+        chmod 000 "$up"; got="$(lists)"; sleep 1.5; chmod 700 "$up"
+        chk "子九 ${up#"$HH/"} 进不去：列表说列不出，不说没有" \
+            "$(grep -c 列不出 <<<"$got") $(grep -c 没有登记着的 <<<"$got")" "$([ "$up" = "$RUNS" ] && echo 1 || echo 2) 0"
+        chk "子九：恢复后列表和原来一样" "$(lists | sed 's/已 .*秒//')" "$was"
+        expect "子九：恢复后次序不变" "urgent late"
+    done
+    chk "子九 对照：目录真的不存在，说没有" "$(env HOME="$TMP/nohome" bash "$NEW/scripts/heavy-test.sh" --list)" "没有登记着的重测试"
+    oreset; chmod 000 "$HT"; MODE=degraded; envs_of; MODE=full
+    env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" -- true > "$W/deg.out" 2>&1; rc=$?; chmod 700 "$HT"
+    chk "子九 没有进程分组时列不出登记目录：70 退出，不当成没人在跑" "$rc $(grep -c 列不出登记目录 "$W/deg.out")" "70 1"
+else echo "  ⏭ root 身份，跳过子七"; fi
+
+oreset; occupy x -; touch "$CTL/date-hold"
+NOWAIT=1 q killed - HOLD_DATE=k; wait_for 15 test -e "$CTL/date-at.k" || bad "没停在发号之后"
+chk "子八 夹具：号发了、记录还没写" "$(ls "$HT/order" | wc -l) $(ls "$RUNS" | wc -l)" "2 1"
+for p in "${OPIDS[1]}" $(grep -lzx "HOLD_DATE=k" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do kill -KILL "$p" 2>/dev/null; done
+wait "${OPIDS[1]}" 2>/dev/null; unset "OPIDS[1]"; rm -f "$CTL/date-hold"
+q next -
+chk "子八：被杀那套的号清掉了" "$(ls "$HT/order" | wc -l)" 2
+ONAMES=(x next); expect "子八 后来的正常跑完" "next"
+
+oreset; occupy x -; q a -; q b -; rm -f "$HT/order"/*; sleep 2.5
+expect "号被人全删了：各自按原号补回" "a b"
+
+echo "── 28. 只有确认不在 / 被冻住的才让出位置 ──"
+oreset; prio "30 0"
+occupy x -; q head 30; q next -
+for p in $(members "$(field "$(q_rec head)" unit)"); do kill -STOP "$p" 2>/dev/null; done
+u="$(field "$(q_rec head)" unit)"
+free x; yes_ "癸 排第一的被冻住：下一套开始并跑完" wait_for 15 ended next
+yes_ "癸：--list 写着已暂停" grep -q "P0  已暂停，暂不参与排队" <(hw --list)
+no_ "癸：冻住的没有启动" started head
+for p in $(members "$u"); do kill -CONT "$p" 2>/dev/null; done
+all_done; chk "癸：恢复后照常跑完、不重叠" "$? $(order) $(peak x head next)" "0 x next head 1"
+
+oreset; prio "30 0"; touch "$CTL/slow"
+occupy x -; q head 30 SLOW=1; q next -
+free x; wait_for 15 ended x; sleep 5
+# head 可能在卡住之前就看到了空位；没看到时，后面的也不能越过它
+no_ "癸 对照：排第一的只是变慢（没冻住）：后面的不越过它" started next
+rm -f "$CTL/slow"; all_done; chk "癸 对照：都跑完" "$? $(order)" "0 x head next"
+fi
+
+if part_on 6; then
+echo "── 29. 没有进程分组的机器（macOS 那条路，进程查询走 ps）：同一套先后，始终一次一套 ──"
+MODE=degraded
+t_priority
+t_fifo
+t_lost
+t_unknown
+yes_ "确实走的是 ps" test -s "$CTL/ps.calls"
+chk "跑完不留记录" "$(ls "$WAITD" | wc -l) $(ls "$RUNS" | wc -l)" "0 0"
+
+oreset; occupy x -; q dead -; q next -
+p="$(field "$(q_rec dead)" pid)"; kill -KILL "$p"; wait "${OPIDS[1]}" 2>/dev/null; unset "OPIDS[1]"
+ONAMES=(x next); expect "排队者被强杀后不挡后面的" "next"
+no_ "被杀的没启动过" started dead
+
+oreset; occupy x -; q a -; q b -
+envs_of; id="$(basename "$(q_rec a)")"
+chk "--stop 停掉指定的排队者" "$(env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" --stop "$id" 2>&1)" "已停：$id"
+wait "${OPIDS[1]}"; chk "它的包装命令以 143 退出" "$?" 143; unset "OPIDS[1]"
+ONAMES=(x b); expect "--stop 之后另一套不受影响" "b"
+no_ "被停的没启动过" started a
+
+oreset; prio "30 0"; occupy x -; q head 30; q next -
+p="$(field "$(q_rec head)" pid)"; touch "$CTL/ps-fail"; sleep 1.2; kill -STOP "$p"
+free x; sleep 4
+no_ "查不到进程还在不在（ps 失败）：当作还在，不越过它" started next
+id="$(basename "$(q_rec head)")"; env "${OENV[@]}" bash "$NEW/scripts/heavy-test.sh" --stop "$id" > "$W/stop.out" 2>&1; rc=$?
+chk "这时 --stop 什么都不停、保留记录" "$rc $(test -e "$WAITD/$id" && echo kept)" "1 kept"
+rm -f "$CTL/ps-fail"
+yes_ "对照 · 查得到了、确认它被冻住：下一套开始" wait_for 15 ended next
+kill -CONT "$p"; all_done; chk "恢复后都跑完" "$? $(order)" "0 x next head"
+
+# 只查到一部分就出错：缺的那一行不等于进程不在。排第一的活着、只是慢
+oreset; prio "30 0"; touch "$CTL/slow"
+occupy x -; q head 30 SLOW=1; q next -; hr="$(q_rec head)"; sleep 1.5
+touch "$CTL/ps-partial"; free x; wait_for 15 ended x; sleep 3
+yes_ "进程查询只返回一部分并报错：确实查了" test -s "$CTL/ps-partial.calls"
+no_ "不越过没查到的那套" started next
+yes_ "它的记录没被删" test -f "$hr"
+rm -f "$CTL/ps-partial" "$CTL/slow"
+all_done; chk "查询恢复：紧急的先跑，都跑完，一次一套" "$? $(order) $(peak x head next)" "0 x head next 1"
+MODE=full
+
+echo "── 31. 自检：夹具准备失败，整份会红 ──"
+for v in shims:6:替身 old:5:旧版脚本 register:6:没登记; do
+    IFS=: read -r what part word <<<"$v"
+    env FIXTURE_BREAK="$what" TEST_PART="$part/6" timeout 60 bash "${BASH_SOURCE[0]}" > "$W/break.$what" 2>&1; rc=$?
+    chk "$what 准备失败：非 0 退出、说明是哪一步、没有汇报计数" \
+        "$rc $(grep -c "夹具没准备好：.*$word" "$W/break.$what") $(grep -c '^CAVIL_TEST_COUNTS' "$W/break.$what")" "1 1 0"
+done
+fi
+
+# ═════════════════════════════════════════════════════════════════════════════
 # 第二部分：派工、清理、每轮检查
 # ═════════════════════════════════════════════════════════════════════════════
 # 假 gh：$CTL/gh-hold 在的时候卡住不返回（模拟派工进行到一半）
@@ -747,6 +1092,8 @@ REAP_KILL_GRACE_SECS=3
 GH_TOKEN="fake-token-for-test"
 CONF
     local line; for line in "$@"; do printf '%s\n' "$line" >> "$D/config"; done
+    # 开了重测试排队的项目，优先级文件由每轮轮询写；这里不跑轮询，直接放一份「都没标」
+    if grep -q '^HEAVY_TEST_COMMANDS="[^" ]' "$D/config"; then printf 'v=1\n' > "$D/state/heavy-priority"; fi
     : > "$CTL/runs"; : > "$CTL/gh.log"; rm -f "$CTL/gh-hold" "$CTL/hook-hold" "$FAKE/calls"; faults_off
     echo "$WT" > "$FAKE/watch-dir"
     T kill-server 2>/dev/null
@@ -798,6 +1145,7 @@ chk "worker 环境里有条目号" "$(wenv CAVIL_HEAVY_ITEM)" "$N"
 chk "worker 环境里的代数是 0（没清理过）" "$(wenv CAVIL_HEAVY_GEN)" 0
 chk "worker 环境里有项目状态目录" "$(wenv CAVIL_HEAVY_STATE_DIR)" "$D/state"
 chk "没写同时最多几套：worker 环境里是 1" "$(wenv CAVIL_HEAVY_SLOTS)" 1
+chk "卯 优先级文件里没列这个条目：worker 环境里是 none" "$(wenv CAVIL_HEAVY_PRIORITY)" none
 L1="$(wenv CAVIL_HEAVY_LAUNCH)"
 yes_ "worker 环境里有启动编号" test -n "$L1"
 chk "启动记录里是 worker 窗格的进程号" "$(field "$D/state/worker-launch/$L1" pid)" "$(pane_pid)"
@@ -812,6 +1160,15 @@ chk "这一行在用量 footer 里仍算一次整套测试" "$(kind_of "$LINE")"
 chk "套着排队命令单跑一个文件：仍算单跑" "$(kind_of "bash $NEW/scripts/heavy-test.sh -- bash tests/smoke.test.sh")" adhoc
 chk "排队命令的 --list 不算测试" "$(kind_of "bash $NEW/scripts/heavy-test.sh --list")" none
 no_ "条目锁的标记没有漏进 worker 的环境" grep -qz "CAVIL_ITEM_LOCK_HELD" "/proc/$(pane_pid)/environ"
+
+# 卯：文件里标着第 1 档 / 文件坏了时，派出去的 worker 带的就是这个值
+for v in "1:$N 1" "unknown:$N x"; do
+    setup2 "prio-${v%%:*}" "$ON"; printf 'v=1\n%s\n' "${v#*:}" > "$D/state/heavy-priority"
+    dispatch "$NEW" issue; wait_for 5 test -s "$CTL/runs"
+    chk "卯 worker 环境里的优先级和文件一致（${v#*:}）" "$(wenv CAVIL_HEAVY_PRIORITY)" "${v%%:*}"
+done
+setup2 on "$ON"; dispatch "$NEW" issue; wait_for 5 test -s "$CTL/runs"
+L1="$(wenv CAVIL_HEAVY_LAUNCH)"; PROMPT="$(prompt_file_of "$NEW" "$D/state" cmt "$N" 0)"
 
 echo "── 12. 再来一条评论、注入现有会话：不算新启动，启动编号不变 ──"
 dispatch "$NEW" issue
@@ -1017,6 +1374,17 @@ for way in garbage bad-state wrong-unit no-statedir no-item blank-statedir no-ge
     kill -KILL "$other" 2>/dev/null; wait "$other" 2>/dev/null
     wait "$pt" 2>/dev/null
 done
+# 登记目录看不到：不能当成没有测试在跑。功能开着和关着走的判断不同，都查
+if [ "$(id -u)" != 0 ]; then
+for on in "$ON" ""; do
+    setup2 "hidden-${on:+on}" "$on" "HEAVY_STOP_WAIT_SECS=3"
+    chmod 000 "${RUNS%/*}"; cleanup_item "$NEW" --force; rc=$?; chmod 700 "${RUNS%/*}"
+    yes_ "登记目录进不去（功能$([ -n "$on" ] && echo 开 || echo 关)）：清理非 0 退出" test "$rc" -ne 0
+    yes_ "登记目录进不去：工作树保留" test -d "$WT"
+    cleanup_item "$NEW" --force; rc=$?
+    chk "登记目录恢复后再清理成功" "$rc $([ -d "$WT" ] && echo 还在)" "0 "
+done
+fi
 # 功能没开、也没清理过的项目，状态目录里只有一条读不到的记录（可能是这个条目的）：清理不能照旧直接删
 setup2 bad-off "HEAVY_STOP_WAIT_SECS=3"
 id="$(fixed_id 5151)"; echo garbage > "$RUNS/$id"
@@ -1120,7 +1488,7 @@ no_ "测试被停了" test -n "$(members "$ut")"
 no_ "工作树删了" test -d "$WT"
 wait "$pt" 2>/dev/null
 
-echo "── 21. 没配重测试命令：和改动前一样 ──"
+echo "── 21. 没配重测试命令、记录目录读得到：和改动前一样 ──"
 BASE_REV=$(git -C "$REPO_DIR" merge-base HEAD origin/main 2>/dev/null || git -C "$REPO_DIR" rev-parse HEAD~1)
 OLD="$TMP/old"; mkdir -p "$OLD" "$TMP/newcopy"
 git -C "$REPO_DIR" archive "$BASE_REV" scripts | tar -x -C "$OLD"
@@ -1229,6 +1597,41 @@ yes_ "它的记录还在" test -f "$PRUNS/$ID_LIVE"
 chk "只停了一个分组" "$(calls stop)" 1
 kill "$s_live" 2>/dev/null
 
+echo "── 30. 真跑轮询：每轮把优先级写成文件，读不到就不动上一份 ──"
+PF="$PW/state/heavy-priority"
+no_ "辰 没开这项功能、也没用过：不写优先级文件" test -e "$PF"
+poll() {
+    rm -f "$PW/gh/calls.log" "$PW/state/poll-pace.json"
+    (cd "$PW/project" && env HOME="$PW/home" PATH="$PW/bin:$PATH" FAKE_GH_DIR="$PW/gh" FAKE_GH_LISTS=1 FAKE_GH_REPO=example/sm \
+        CODING_AGENT_CONFIG="$PW/config" timeout 120 bash "$NEW/scripts/agent-poll.sh") > "$PW/poll.out" 2>&1
+}
+printf '%s\n' 'HEAVY_TEST_COMMANDS="bash tests/run.sh"' 'PRIORITY_LABELS="priority/p0,priority/p1,priority/p2"' >> "$PW/config"
+# 7：只标 issue；8：只标它的 PR（28，按分支名对应）；9：两边不同（PR 29 按正文对应）；10：都没标
+python3 - "$PW/gh" <<'PY2'
+import json, sys
+d = sys.argv[1]
+def pr(ref): return {"kind": "pr", "state": "open", "head": {"ref": ref, "sha": "a" * 40, "repo": {"full_name": "example/sm"}}, "base": {"ref": "main"}}
+items = {str(n): {"kind": "issue", "state": "open"} for n in (7, 8, 9, 10)}
+items["28"] = pr("feature/issue-8"); items["29"] = dict(pr("topic"), body="Closes #9")
+json.dump(items, open(d + "/items.json", "w"))
+json.dump({"7": ["priority/p1"], "28": ["priority/p0"], "9": ["priority/p2"], "29": ["priority/p1"]}, open(d + "/labels.json", "w"))
+PY2
+for f in issues pulls; do touch "$PW/gh/F_$f"; done; poll
+yes_ "寅 快照读失败的那一轮确实去读了" test -s "$PW/gh/calls.log"
+no_ "寅 快照读失败、没有旧文件：不会写成「都没标」" test "$(cat "$PF" 2>/dev/null)" = "v=1"
+rm -f "$PW/gh"/F_*; poll
+chk "寅 issue 和 PR 取较高的一档，没标的不列" "$(sort "$PF" | tr '\n' ';')" "7 1;8 0;9 1;v=1;"
+cp "$PF" "$PW/before"; echo '{}' > "$PW/gh/labels.json"
+for f in issues pulls; do touch "$PW/gh/F_$f"; done; poll
+yes_ "寅 快照读失败：旧文件逐字节不变" cmp -s "$PF" "$PW/before"
+rm -f "$PW/gh"/F_*; poll
+chk "对照 · 读到了：标签摘掉就跟着变" "$(cat "$PF")" "v=1"
+cp "$PW/before" "$PF"; echo 'PRIORITY_SOURCE=both' >> "$PW/config"; poll
+yes_ "寅 Project 那一步确实读失败了" grep -q "Project 优先级读取失败" "$PW/state/poll.log"
+yes_ "寅 Project 读失败：旧文件逐字节不变" cmp -s "$PF" "$PW/before"
+rm -f "$PF"; poll
+chk "寅 Project 读失败、从没写成过：标成不知道" "$(tr '\n' ';' < "$PF")" "v=1;unknown;"
+
 echo "── 22. 文档里「查看谁在占、手动停一套」的命令：两份一致；别的条目占着排队时只停自己那一套 ──"
 extract() { awk '/<!-- heavy-test-ops:begin -->/ { on = 1; next } /<!-- heavy-test-ops:end -->/ { on = 0 } on && !/^```/' "$1"; }
 extract "$REPO_DIR/docs/operations.md" > "$TMP/ops.en.sh"
@@ -1239,6 +1642,7 @@ faults_off; : > "$FAKE/calls"
 DH="$TMP/dochome"; mkdir -p "$DH/.agents/skills"
 ln -s "$REPO_DIR" "$DH/.agents/skills/cavil-loop"
 DRUNS="$DH/.local/state/cavil-loop/heavy-test/runs"
+printf 'v=1\n' > "$SD/heavy-priority"
 # 别的项目的一套先占着排队：文档里那一套只能排在它后面
 env HOME="$DH" CAVIL_HEAVY_MODE=probe CAVIL_HEAVY_ITEM=777 CAVIL_HEAVY_GEN=0 CAVIL_HEAVY_STATE_DIR="$SD" CAVIL_HEAVY_PROJECT=example/another \
     bash "$NEW/scripts/heavy-test.sh" -- bash -c "$(job docother 300)" > "$W/docother.out" 2>&1 < /dev/null &
