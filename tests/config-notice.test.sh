@@ -411,6 +411,24 @@ conf_set 'ENABLE_USAGE_LIMIT_PAUSE="true"'
 tick
 chk "配置里写带引号的旧写法：照样认，缺项清空" "$(nst '.logged')" '[]'
 
+echo "【测试耗时】配了重测试排队、没配测试耗时统计：日志提示一次（GitHub#941）"
+# 同一轮里还缺 ENABLE_USAGE_LIMIT_PAUSE：每种情形都看它照常提示，证明这一轮确实跑到了比对
+TT='配置提示：本项目配了 HEAVY_TEST_COMMANDS'
+for v in unset empty; do
+    fresh 'HEAVY_TEST_COMMANDS="npm run verify"'
+    [ "$v" = unset ] || conf_set 'COMMENT_FOOTER_EXTRA_CMD=""'
+    tick
+    chk "统计命令 $v：第一轮提示一行，别的缺项照常" "$(log_has "$TT")/$(log_has '没有 ENABLE_USAGE_LIMIT_PAUSE')/$(creates)" "1/1/0"
+    tick
+    chk "统计命令 $v：第二轮不再写" "$(log_has "$TT")/$(nst '.logged')" '1/["COMMENT_FOOTER_EXTRA_CMD","ENABLE_USAGE_LIMIT_PAUSE"]'
+done
+fresh 'HEAVY_TEST_COMMANDS="npm run verify"' "COMMENT_FOOTER_EXTRA_CMD='echo test_secs=0'"
+tick
+chk "两项都配了：不提示，别的缺项照常" "$(log_has "$TT")/$(log_has '没有 ENABLE_USAGE_LIMIT_PAUSE')" "0/1"
+fresh 'HEAVY_TEST_COMMANDS=""' 'COMMENT_FOOTER_EXTRA_CMD=""'
+tick
+chk "没配重测试排队：不提示，别的缺项照常" "$(log_has "$TT")/$(log_has '没有 ENABLE_USAGE_LIMIT_PAUSE')" "0/1"
+
 echo
 echo "结果：$pass 通过 / $fail 失败"
 compat_summary

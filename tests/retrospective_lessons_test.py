@@ -755,6 +755,9 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertEqual(self.files_calls, 0)
         self.assertEqual(sorted(self.model_input), ['evidence', 'lessons', 'templates'])
         self.assertNotIn('目录经验', self.model_instruction)
+        # Duplicate / costly tests are looked at too, from evidence only (GitHub#941).
+        self.assertIn('检查本 PR 的测试有没有写重、成本是否过高', self.model_instruction)
+        self.assertIn('没有证据就不写', self.model_instruction)
 
     def test_写目录经验时给出改动目录并推上带目录的新记录(self):
         self.directories = True

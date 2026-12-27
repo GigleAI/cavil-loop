@@ -70,7 +70,7 @@ LABEL_PENDING_PR | quiet | 不写这一行时的行为和模板里的值相同
 LABEL_DONE | quiet | 不写这一行时的行为和模板里的值相同
 OUTPUT_LANGUAGE | quiet | 不写这一行时的行为和模板里的值相同
 COMMENT_FOOTER | quiet | 不写这一行时的行为和模板里的值相同
-COMMENT_FOOTER_EXTRA_CMD | quiet | 不写这一行时的行为和模板里的值相同
+COMMENT_FOOTER_EXTRA_CMD | quiet | 不写这一行时的行为和模板里的值相同；配了 HEAVY_TEST_COMMANDS 而它没写或为空时，config_notice_tick 另外提示一次
 WORKTREE_SETUP_CMD | quiet | 模板里的值只是示例，项目按需填
 COPY_TO_WORKTREE | quiet | 模板里的值只是示例，项目按需填
 WORKTREE_GIT_USER_NAME | quiet | 不写这一行时的行为和模板里的值相同

@@ -9773,6 +9773,10 @@ config_notice_template_line() {   # <KEY>
 
 config_notice_log_line() {   # <KEY>
     local key="$1" line
+    if [ "$key" = COMMENT_FOOTER_EXTRA_CMD ]; then
+        log "⚠️ 配置提示：本项目配了 HEAVY_TEST_COMMANDS（要排队跑的重测试），但 COMMENT_FOOTER_EXTRA_CMD 是空的，评论末尾看不到测试花了多久。要看就在 $CONFIG_FILE 里照 docs/operations.zh.md「测试耗时：自带的统计命令」加那一行；不需要就不用管，这条只提示一次"
+        return 0
+    fi
     line=$(config_notice_template_line "$key")
     log "⚠️ 配置提示：本项目配置里没有 ${key}，这个新功能现在是关着的（$(config_notice_field "$key" 3)）。要开就在 $CONFIG_FILE 里加 ${line:-$key=...}；不开就写 $key=$(config_notice_field "$key" 4)"
 }
@@ -9785,7 +9789,8 @@ config_notice_log_line() {   # <KEY>
 # it, plus one run through the real `poll-entry.sh`, against the stateful fake GitHub). Every key
 # assigned in `cavil-loop.config.example` must be registered there as `notice` (off when missing, on
 # in the template) or `quiet` with a reason — the test fails on an unregistered key. "Missing" means
-# unset right after the config is sourced; an empty value is "decided: off". A missing key gets one
+# unset right after the config is sourced; an empty value is "decided: off" — except
+# `COMMENT_FOOTER_EXTRA_CMD` while `HEAVY_TEST_COMMANDS` is set (GitHub#941), where empty counts too. A missing key gets one
 # `poll.log` line, nothing else: **no GitHub call at all** — no issue opened, an old notice issue
 # neither read, commented on nor closed, an old `CONFIG_NOTICE_ISSUE` line ignored; the test asserts
 # zero calls next to the log line that proves the tick ran, and diffs the calls against the merge-base
@@ -9801,7 +9806,11 @@ config_notice_tick() {
     [ "${POLL_SCHEDULED:-}" = 1 ] || return 0
     local f missing st logged new_log k changed=0
     f=$(config_notice_state_file)
-    missing=$(printf '%s\n' $CONFIG_NOTICE_UNSET | jq -Rsc 'split("\n") | map(select(. != "")) | unique')
+    # 配了重测试排队、没配测试耗时统计（GitHub#941）：也提示一次。模板里这一项本来就是空值，分不出是决定
+    # 不开还是没留意，所以空值也算；不登记成 notice（那一种把空值当「已决定不开」，且不看别的设置）
+    local unset="$CONFIG_NOTICE_UNSET" extra="${COMMENT_FOOTER_EXTRA_CMD:-}"
+    if heavy_enabled && [ -z "${extra//[[:space:]]/}" ]; then unset="$unset COMMENT_FOOTER_EXTRA_CMD"; fi
+    missing=$(printf '%s\n' $unset | jq -Rsc 'split("\n") | map(select(. != "")) | unique')
     if [ -f "$f" ]; then
         if ! st=$(jq -ce 'if type == "object" then . else error("bad") end' "$f" 2>/dev/null); then
             log "⚠️ 配置提示：$f 读不懂，按全新状态重来（最坏把缺项的日志多写一次）"
@@ -11078,7 +11087,7 @@ review_converge_section() {
 }
 
 compose_prompt_template() {
-    local name="$1" base_tpl overlay out lessons project_lessons review_md review_md_state
+    local name="$1" base_tpl overlay out lessons project_lessons review_md review_md_state test_writing
     base_tpl="$(find_prompt_template "$name")"
     if [ -z "$base_tpl" ]; then
         # 找不到模板 = 调用方会回落到内联的极简 prompt。那份 prompt 只说「实现 → 开 PR →
@@ -11092,11 +11101,19 @@ compose_prompt_template() {
     project_lessons="$(find_project_prompt_file lessons.md lessons)"
     review_md="$STATE_DIR/prompt-remote-review-md-${name}.md"
     review_md_state=$(review_md_read "$review_md")
-    if [ "$name" != review ] && [ "$review_md_state" = absent ] && [ -z "$overlay" ] && [ ! -s "$lessons" ] && [ -z "$project_lessons" ] && ! requester_bot_enabled && ! blocked_enabled && ! autopilot_section_active && ! concurrent_work_section_active "$name" && ! heavy_enabled && ! round_log_enabled && [ -z "${AGENT_PROMPT_SECTION:-}" ]; then echo "$base_tpl"; return; fi
+    test_writing="$SKILL_DIR/prompts/test-writing.md"
+    [ -s "$test_writing" ] || { log "⚠️ 「测试写多少」规则文件缺失：$test_writing" 2>/dev/null || true; test_writing=""; }
+    if [ "$name" != review ] && [ -z "$test_writing" ] && [ "$review_md_state" = absent ] && [ -z "$overlay" ] && [ ! -s "$lessons" ] && [ -z "$project_lessons" ] && ! requester_bot_enabled && ! blocked_enabled && ! autopilot_section_active && ! concurrent_work_section_active "$name" && ! heavy_enabled && ! round_log_enabled && [ -z "${AGENT_PROMPT_SECTION:-}" ]; then echo "$base_tpl"; return; fi
 
     out="$STATE_DIR/prompt-composed-${name}.md"
     {
         cat "$base_tpl"
+        # 测试写多少、写在哪一层（GitHub#941）：worker 和复审带同一份，整份替换了模板的项目也收得到。单独一个
+        # 文件：现有的追加段没有一份是两边都发的。放在复盘经验、项目附加要求之前，它们能覆盖它。
+        if [ -n "$test_writing" ]; then
+            printf '\n\n---\n\n'
+            cat "$test_writing"
+        fi
         if [ -s "$lessons" ]; then
             printf '\n\n---\n\n'
             lessons_for_prompt "$lessons"

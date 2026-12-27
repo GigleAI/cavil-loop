@@ -942,11 +942,34 @@ so projects that replace the whole review template get it too).
   complete record → the missing one is run in the project's default scope. A concrete doubt is checked with 1–3
   cases. The cost: a slow test may have been run by the worker only; to have the reviewer always run one itself,
   say so in the project's `REVIEW.md`. Workers keep to the project's default test scope and do not widen it to be safe.
+- **Too many tests** — a slow test (browser end-to-end, cloud preview) added to stay bounces only when all three hold:
+  the reviewer can name another test that covers the same code path and goes red for the same mistake, and dropping or
+  merging the new one leaves no mistake unchecked. Anything less certain is a suggestion. The regression test of a
+  bug fix never bounces as "too many". The standard is the section below.
 - The round marker keeps its format (the weekly report reads it); the line after it is a hidden
   baseline the next round computes the fix from (only the first two lines of a verdict comment
   count — a marker quoted anywhere else is ignored):
   `<!-- review-baseline: code head=<sha> base=<branch> -->` or
   `<!-- review-baseline: plan comment=<id> sha256=<fingerprint> -->`.
+
+</details>
+
+<details><summary>How many tests to write, and at which layer</summary>
+
+Every worker and review prompt carries the same section (`prompts/test-writing.md`, appended by the common prompt
+assembly, so projects that replace whole templates get it too):
+
+- **Checked once at delivery** (the default for an acceptance item): done once, with steps, commit and result in the PR
+  body; no test is committed. **Kept for good**: a test in the repository, with the mistake it guards against written
+  down. A bug fix always keeps a regression test that is red before the fix, at the cheapest layer that reproduces it.
+- Extend an existing test first; write a unit test when no real page is needed; when several entries share one code
+  path, keep one browser test per distinct path and one unit test that lists every entry. Example: 15 kinds of link ×
+  3 ways to click become 3 browser tests and 1 unit test; the 15 links are clicked through once at delivery.
+- When the number of slow tests changes, the first line inside the PR body's "验证 / 测试证据" fold says how many were
+  added, removed and exist now.
+
+Tests that the project's documents, `REVIEW.md` or hard rules ask for are still written. To change a rule for one
+project, write it in the project's prompt additions (`<name>.extra.md`), which come later and win.
 
 </details>
 
@@ -2231,8 +2254,9 @@ details).
   nothing.
 - **Single runs** — test commands recognised in the agent's own session (`bash tests/<x>.test.sh`,
   `npm test` / `npm run test…`, `npx vitest`, `npx playwright test`,
-  `cargo test`; text inside quotes and here-docs does not count), timed from tool call to tool
-  result — an estimate of the whole command.
+  `cargo test`, and any command run through the [heavy-test queue](#heavy-tests-one-at-a-time-optional-off-by-default),
+  whatever its name; text inside quotes and here-docs does not count), timed from tool call to tool
+  result — an estimate of the whole command, waiting in the queue included.
 - **The answer**: a source that cannot be read → `unknown`; anything measured → the union of the
   measured spans (parallel tests count once; other untimed runs are listed in the details, so the
   number is a lower bound); runs seen but none measured → `unknown`; both sources read and nothing
@@ -2248,7 +2272,7 @@ details).
   none of them. Standard function calls with JSON arguments (`exec_command`, `shell`,
   `local_shell_call`) are read too. A command whose text cannot be parsed (e.g. a template string)
   is listed as "解析不了" and makes the answer `unknown`, never 0.
-- Limits: wrappers (`bash -c '…'`, an own script) are not recognised; a single run that went to the
+- Limits: wrappers (`bash -c '…'`, an own script) are not recognised unless run through the heavy-test queue; a single run that went to the
   background (Claude) or was still running when its cell returned (codex) is counted, not timed; a
   full run whose output went to a file (`> log`) or otherwise cannot be read is counted twice — once
   as "无法关联", once from its record — the seconds are not.
@@ -2630,6 +2654,8 @@ HEAVY_TEST_COMMANDS="bash tests/run.sh"
 ```
 
 Leave `HEAVY_TEST_COMMANDS` empty (or remove the line) to turn it off.
+
+To see how long these tests take, also set `COMMENT_FOOTER_EXTRA_CMD` ([Test time: the built-in command](#test-time-the-built-in-command)). While it is missing or empty, the daemon says so once in `poll.log`.
 
 <details><summary>What changes for workers, and turning it off</summary>
 
