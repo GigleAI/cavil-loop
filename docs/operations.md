@@ -2666,7 +2666,7 @@ produce a second comment.
 
 ## Heavy tests: one at a time (optional, **off by default**)
 
-Several workers running the full test suite at once stack memory and CPU until the machine stalls. With this on, the "heavy test" commands a project lists are let through one at a time under one system account (the number can be raised) and the rest wait; when an item is cleaned up, or the worker that started a test has ended, the tests it left behind are stopped. Off by default; turn it on by listing the heavy commands in the project's `cavil-loop.config`, one per line:
+Several workers running the full test suite at once stack memory and CPU until the machine stalls. With this on, the "heavy test" commands a project lists are let through one at a time under one system account (the number can be raised) and the rest wait, by priority and then first come, first served; when an item is cleaned up, or the worker that started a test has ended, the tests it left behind are stopped. Off by default; turn it on by listing the heavy commands in the project's `cavil-loop.config`, one per line:
 
 ```bash
 HEAVY_TEST_COMMANDS="bash tests/run.sh"
@@ -2704,8 +2704,35 @@ While a heavy test of this project runs, at most this many run on the whole mach
 - Each run goes into its own systemd scope (`cavil-heavy-<id>.scope`) and counts as running until that scope has no process left. The next run starts only when fewer are running than the limit (default 1) — a killed wrapper, a test that closes inherited descriptors, a child that backgrounds itself or leaves the process group cannot release it early. While waiting it prints, every 30 seconds, which project and item it waits for and for how long.
 - When the test's main process exits, the wrapper stops its own scope, so background children left behind end with it.
 - Scope state is read from explicit answers only: "not found / inactive" means ended; a failed query, empty output or an unknown word counts as still running.
-- A run record that cannot be read, or whose content is not recognised (any of its ten fields missing, a field given twice, a state other than queued / running, a limit that is not a number from 1 to 99, a scope name that does not match its id, only part of the project / item / generation ownership present), is not taken for "not running" either: its scope is looked up by the id, and the record is removed only once that scope is confirmed gone; while the scope is there it keeps blocking the queue and the worktree cleanup of items under this account, and the waiting notice and the poll log name the file. `--list` shows it as unreadable (「读不到」); once it is clear what that run is, `--stop <id>` stops it.
-- No first-come-first-served guarantee, only that the limit is never exceeded. A run whose turn it is keeps its place: later ones cannot start ahead of it, even when their own limit would allow it. `HEAVY_TEST_LOCK_WAIT=<seconds>` caps the wait (exit code 75); default 0 = wait as long as it takes.
+- A run record that cannot be read, or whose content is not recognised (any of its ten required fields missing, a field given twice, a state other than queued / running, a limit that is not a number from 1 to 99, a scope name that does not match its id, only part of the project / item / generation ownership present), is not taken for "not running" either: its scope is looked up by the id, and the record is removed only once that scope is confirmed gone; while the scope is there it keeps blocking the queue and the worktree cleanup of items under this account, and the waiting notice and the poll log name the file. `--list` shows it as unreadable (「读不到」); once it is clear what that run is, `--stop <id>` stops it.
+- Priority decides first; within one level, whoever registered first runs first. A run in progress is never interrupted. When the first in line needs the machine to itself and does not fit yet, everybody behind it waits, even those that would fit. `HEAVY_TEST_LOCK_WAIT=<seconds>` caps the wait (exit code 75); default 0 = wait as long as it takes.
+
+</details>
+
+<details><summary>Who goes first: where the priority comes from, and what happens when it cannot be read</summary>
+
+- The priority is the one dispatch uses (`PRIORITY_LABELS` / `PRIORITY_SOURCE`). When an issue and its PR differ, the higher level counts. The first level of every project is `P0`, whatever its label is called; the same level in different projects is equal, first come, first served.
+- Unmarked items and runs started by hand come after everything that is marked.
+- Changing a label while a run is queued counts: on every full check the daemon writes the project's priorities to `<project state directory>/heavy-priority`, and queued runs read it every second. So a change takes effect a few seconds after the next full check.
+- When the priority cannot be read this time, the last known one stays. When it has never been read (the daemon is stopped, for example), that run takes a place in the first level but does not start, and **everything behind it waits too** — it may be the most urgent one. `--list` and the waiting notice say so (「优先级读不到」) and name the file: one normal check by the daemon fixes it; to not wait, use `--stop <id>`.
+- First come is decided by a number taken at registration, not by the clock. While a queued process is suspended (`SIGSTOP`) those behind it go first, and it returns to its place when resumed; a run that was killed or interrupted and started again counts as new.
+- When a run cannot be registered (the queue directory cannot be read or written, or the registration lock is not free within 60 seconds) it exits with 70 without running the test; fix the cause and run it again.
+
+See the order:
+
+```bash
+bash "$HOME/.agents/skills/cavil-loop/scripts/heavy-test.sh" --list
+```
+
+```text
+<id>  running  分组:active  example/app #12（npm test）  已 8 分 2 秒  无优先级  上限 2 套
+<id>  queued  分组:active  example/app #30（npm test）  已 1 分 5 秒  P0  排第 1  上限 2 套
+<id>  queued  分组:active  example/web #7（npm test）  已 20 分 9 秒  无优先级  排第 2
+```
+
+「排第 1」 = first in line, 「无优先级」 = not marked.
+
+After updating to a version with this order, processes of the older version that are already queued do not look at it and may start before a more urgent run; once they are done, the order above applies to all.
 
 </details>
 
@@ -2740,8 +2767,8 @@ In order: start a run (`sleep 120` stands in for a real test command) and have i
 
 <details><summary>Limits</summary>
 
-- The full behavior needs Linux + cgroup v2 + a systemd user manager. Where these are plainly absent (not Linux, not cgroup v2, no `systemd-run` / `systemctl`, no user-manager socket for this account — macOS, for one) only the wrapper itself is queued: no scope, no record, no cleanup, and a notice is printed. When the user manager exists but did not answer this time, or the scope cannot be created, the wrapper exits with 70 and does not run the test — it never degrades silently, because the degraded mode cannot see existing scopes and would start while the previous run is still going. In degraded mode it also exits with 70 while run records are still registered: once those runs are known to have ended, remove the records under `~/.local/state/cavil-loop/heavy-test/runs/` and retry.
-- "Machine-wide" means one system account: the queue lock and the run records live under `~/.local/state/cavil-loop/` (`heavy-test.lock`, `heavy-test/runs/`); different accounts do not queue behind each other.
+- The full behavior needs Linux + cgroup v2 + a systemd user manager. Where these are plainly absent (not Linux, not cgroup v2, no `systemd-run` / `systemctl`, no user-manager socket for this account — macOS, for one) only the wrapper itself is queued: no scope, no cleanup, and a notice is printed; the order follows the same rules, always one at a time, `--list` shows the queued runs (not the one that has started) and `--stop` stops a queued one. When the user manager exists but did not answer this time, or the scope cannot be created, the wrapper exits with 70 and does not run the test — it never degrades silently, because the degraded mode cannot see existing scopes and would start while the previous run is still going. In degraded mode it also exits with 70 while run records are still registered: once those runs are known to have ended, remove the records under `~/.local/state/cavil-loop/heavy-test/runs/` and retry.
+- "Machine-wide" means one system account: the queue lock and the run records live under `~/.local/state/cavil-loop/` (`heavy-test.lock`, `heavy-test/`); different accounts do not queue behind each other.
 - Only tests started through the wrapper are queued or stopped. A command the worker runs directly, a dev server, any other background process is neither queued nor stopped.
 - A test moved into its own scope is no longer under a memory cap set on the tmux pane's scope. Use `HEAVY_TEST_SCOPE_PROPERTIES="MemoryMax=6G"` (space-separated systemd properties) when a cap is needed; none by default.
 - A forced cleanup (`--force`) of an item whose worker is busy still stops that worker; what the item lock guarantees is that cleanup never interleaves with a launch in progress.
@@ -2750,7 +2777,7 @@ In order: start a run (`sleep 120` stands in for a real test command) and have i
 
 <details><summary>What turning it off leaves behind</summary>
 
-After `HEAVY_TEST_COMMANDS` is emptied, later dispatches no longer carry the section and no longer take the item lock. Workers started before that may still run tests through the wrapper; those queue as usual, and runs still registered are stopped at item cleanup and by the poll round — nothing to do by hand; use `--stop` above to stop one right away. `item-locks/`, `item-gen/` and `worker-launch/` left in the project's state directory need not be removed.
+After `HEAVY_TEST_COMMANDS` is emptied, later dispatches no longer carry the section and no longer take the item lock. Workers started before that may still run tests through the wrapper; those queue as usual, and runs still registered are stopped at item cleanup and by the poll round — nothing to do by hand; use `--stop` above to stop one right away. `item-locks/`, `item-gen/`, `worker-launch/` and `heavy-priority` left in the project's state directory need not be removed; the priority file keeps being updated for runs still queued.
 
 </details>
 

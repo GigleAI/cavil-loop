@@ -158,6 +158,7 @@ rm -f "$M"/*
 gq() { git -c user.email=t@example.invalid -c user.name=t "$@" >/dev/null 2>&1; }
 N=987344
 D="$TMP/proj-root"; mkdir -p "$D/state" "$D/logs"
+printf 'v=1\n' > "$D/state/heavy-priority"     # 平时由 daemon 每轮写；这里不跑轮询，放一份「都没标」
 gq init -q --bare -b main "$D/up.git"
 gq clone -q "$D/up.git" "$D/seed"
 (cd "$D/seed" && echo x > f && gq add f && gq commit -qm init && gq push -q origin HEAD:main)

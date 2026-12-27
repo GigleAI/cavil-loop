@@ -468,7 +468,8 @@ CODEX_SHELL_SNAPSHOT="off"
 #   · every worker prompt gets one more section telling the agent to run these commands through
 #     scripts/heavy-test.sh (`bash …/heavy-test.sh -- <command>`); a single test file needs no queue;
 #   · under one system account only HEAVY_TEST_SLOTS such runs (default 1) are let through at a time, the
-#     rest wait and print who they are waiting for. Each run lives in its own systemd scope and counts as
+#     rest wait and print who they are waiting for: by item priority (PRIORITY_LABELS / PRIORITY_SOURCE), then
+#     first come, first served; unmarked items last. Each run lives in its own systemd scope and counts as
 #     running until that scope has no process left — a killed wrapper, a closed descriptor or a detached child cannot
 #     release it early. Needs Linux + cgroup v2 + a systemd user manager; elsewhere (macOS) only the
 #     wrapper itself is queued and a notice is printed;
@@ -482,7 +483,8 @@ CODEX_SHELL_SNAPSHOT="off"
 # 以前一样。填了之后：
 #   · worker 的提示词多一段，要求这些命令通过 scripts/heavy-test.sh 跑（`bash …/heavy-test.sh -- <命令>`）；
 #     只跑一个测试文件不用排队；
-#   · 同一个系统账号下同一时间只放行 HEAVY_TEST_SLOTS 套（默认 1），其余排队并打印在等谁。每套测试在自己的
+#   · 同一个系统账号下同一时间只放行 HEAVY_TEST_SLOTS 套（默认 1），其余排队并打印在等谁：先按条目优先级
+#     （PRIORITY_LABELS / PRIORITY_SOURCE），同一档先来先跑，没标的最后。每套测试在自己的
 #     systemd 进程分组里，分组里一个进程都不剩才算跑完——包装命令被强杀、被测程序关掉继承的文件、子进程脱离进程组都不会
 #     提前放行。需要 Linux + cgroup v2 + systemd 用户实例；其余环境（macOS）只排队包装命令本身，并打印说明；
 #   · 派工和 cleanup-issue.sh 拿同一把「条目锁」，一先一后不交错；清理先把条目的代数加一，再停掉本条目

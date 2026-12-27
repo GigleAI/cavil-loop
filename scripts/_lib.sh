@@ -1592,22 +1592,38 @@ project_gh_graphql() {
 #
 # 所以顺序是：先试 issue 原生字段，拿不到再试看板的真自定义单选字段（有些项目
 # 确实用后者，而且**只有后者能标到 PR 上** —— PR 没有 issue 原生字段）。
+#
+# 返回：0 = 有值；3 = 两条路都读成功了，只是哪儿都没有可用的值（没人设过、没关联看板、字段没有选项）；
+# 其它 = 没读到。派工对 3 和「没读到」同样回落到 label；重测试排队（GitHub#947）要分开：3 是明确没标，
+# 「没读到」不是——混在一起的话，没人用原生字段的仓库里每一套重测试都会因为「不知道优先级」一直等。
 priority_pairs() {
-    local out err rc
+    local out err rc=0 rc1=0
     out=$(mktemp); err=$(mktemp)
-    if issue_field_priority_pairs > "$out" 2> "$err"; then
+    issue_field_priority_pairs > "$out" 2> "$err" || rc1=$?
+    if [ "$rc1" = 0 ]; then
         cat "$out"; rm -f "$out" "$err"; return 0
     fi
     # ① 没有 → 再试 ②。只有两条都失败才把错误抛出去（否则 ① 的「没有值」会盖掉真错误）
-    if project_priority_pairs > "$out" 2>> "$err"; then
+    project_priority_pairs > "$out" 2>> "$err" || rc=$?
+    if [ "$rc" = 0 ]; then
+        # 看板读到了、原生字段却没读成：派工照用看板的；可能有人只在原生字段上标了，所以多吐一行 #partial
+        [ "$rc1" = 3 ] || printf '#partial\tissue 原生字段没读成\n'
         cat "$out"; rm -f "$out" "$err"; return 0
     fi
-    cat "$err" >&2; rm -f "$out" "$err"; return 1
+    cat "$err" >&2; rm -f "$out" "$err"
+    if [ "$rc1" = 3 ] && [ "$rc" = 3 ]; then return 3; fi
+    return 1
 }
 
 # ① issue 原生字段。一次查 100 条 open issue，档位取该字段的选项顺序
 # （Urgent > High > Medium > Low 这种，谁在前谁优先）。
 # 只覆盖 issue：PR 没有原生 issue 字段，PR 那部分自然回落到 label。
+# 这个 GitHub 根本没有原生字段（GraphQL 说字段 / 类型不存在）= 不可能有人设过（3）；别的失败 = 没读到（1）。
+issue_field_read_failed() {   # <gh 的输出>
+    printf '%s' "$1" >&2
+    if [[ "$1" =~ (doesn\'t\ exist\ on\ type|No\ such\ type)[^$'\n']*Issue ]]; then return 3; fi
+    return 1
+}
 issue_field_priority_pairs() {
     local field="${PROJECT_PRIORITY_FIELD:-Priority}"
     local owner="${REPO%%/*}" name="${REPO##*/}"
@@ -1621,7 +1637,7 @@ issue_field_priority_pairs() {
                     nodes{ number issueFieldValues(first:10){ nodes{
                       ... on IssueFieldSingleSelectValue{ name
                         field{ ... on IssueFieldCommon{ name } ... on IssueFieldSingleSelect{ options{ name } } } } } } } } } }' 2>&1) \
-                || { printf '%s' "$page" >&2; return 1; }
+                || { issue_field_read_failed "$page"; return $?; }
         else
             page=$(project_gh_graphql -f o="$owner" -f r="$name" -f query='
                 query($o:String!,$r:String!){ repository(owner:$o,name:$r){
@@ -1629,8 +1645,12 @@ issue_field_priority_pairs() {
                     nodes{ number issueFieldValues(first:10){ nodes{
                       ... on IssueFieldSingleSelectValue{ name
                         field{ ... on IssueFieldCommon{ name } ... on IssueFieldSingleSelect{ options{ name } } } } } } } } } }' 2>&1) \
-                || { printf '%s' "$page" >&2; return 1; }
+                || { issue_field_read_failed "$page"; return $?; }
         fi
+
+        # 形状不对 = 没读到，不能当成「没人设过」
+        printf '%s' "$page" | jq -e '.data.repository.issues.nodes | type == "array"' >/dev/null 2>&1 \
+            || { echo "issue 原生字段：返回的内容不认识" >&2; return 1; }
 
         # 选项顺序：从任意一条带值的记录上取（字段定义本身在 repository.issueFields 里
         # 查不到 —— 内置字段不在那个列表中，实测 totalCount=0）
@@ -1661,7 +1681,7 @@ issue_field_priority_pairs() {
 
     if [ "${n_opts:-0}" -eq 0 ] || [ -z "$pairs_all" ]; then
         echo "issue 原生字段「${field}」上没有任何取值（该仓库可能没启用它）" >&2
-        return 1
+        return 3
     fi
     printf '#project\tissue 原生字段 %s（%s）\n' "$field" "$(printf '%s' "$opts" | tr '\t' '>')"
     printf '#options\t%s\n' "$n_opts"
@@ -1709,6 +1729,8 @@ project_resolve() {
     id=$(printf '%s' "$resp" | jq -r '[.data.repository.projectsV2.nodes[]? | select(.!=null)][0] | .id // empty' 2>/dev/null)
     if [ -z "$id" ]; then
         echo "本仓库（${REPO}）没有关联任何可读的 Project；要用别处的看板请配 PROJECT_NUMBER（+ PROJECT_OWNER）" >&2
+        # 明确的空列表 = 没有关联（3）；有看不到的条目（null）或形状不对 = 没读到
+        if printf '%s' "$resp" | jq -e '.data.repository.projectsV2.nodes == []' >/dev/null 2>&1; then return 3; fi
         return 1
     fi
     num=$(printf '%s' "$resp" | jq -r '[.data.repository.projectsV2.nodes[]? | select(.!=null)][0].number // empty' 2>/dev/null)
@@ -1723,7 +1745,7 @@ project_priority_pairs() {
     local field="${PROJECT_PRIORITY_FIELD:-Priority}"
     local resolved pid after page
 
-    resolved=$(project_resolve) || return 1
+    resolved=$(project_resolve) || return $?
     pid="${resolved%%$'\t'*}"
     printf '#project\t%s\n' "${resolved#*$'\t'}"
 
@@ -1758,6 +1780,8 @@ project_priority_pairs() {
         _opt_n=$(printf '%s' "$page" | jq -r '[.data.node.field.options[]?.name] | length' 2>/dev/null || echo 0)
         if [ "${_opt_n:-0}" -eq 0 ]; then
             echo "Project 字段「${field}」没有可用选项（字段不存在 / 不是单选 / 选项还没配）——去看板上给它加档位（选项顺序 = 优先级顺序）" >&2
+            # 看板读到了、字段明确没有选项 = 不可能有人设过值（3）；连看板都没读出来 = 没读到
+            if printf '%s' "$page" | jq -e '.data.node.items.nodes | type == "array"' >/dev/null 2>&1; then return 3; fi
             return 1
         fi
 
@@ -10794,6 +10818,44 @@ heavy_launch_prepare() {   # <条目号>
     HEAVY_LAUNCH_ITEM="$1"; HEAVY_LAUNCH_GEN="$g"
 }
 
+# 每轮轮询、派工之前：把本项目 open 条目的优先级写进 <状态目录>/heavy-priority（格式见 _heavy.sh 的
+# heavy_priority_lookup），排队中的重测试每秒读它（GitHub#947）。数据来自本轮快照，不多发请求；档位用派工的
+# priority_rank。issue 和它的 PR 是同一个 worker，取较高的一档。
+# 这一轮没读到（快照、或 PROJECT_PRIO_OK=0）→ 上一份不动；从来没有过就写一份 unknown，不能写成「都没标」。
+# 功能关掉之后也继续写（开过的项目状态目录里有 item-locks/）：关掉前起的 worker 还在读它。
+PROJECT_PRIO_OK=1
+heavy_priority_publish() {
+    heavy_enabled || [ -d "$STATE_DIR/item-locks" ] || return 0
+    local f irows prows num work labels rank text="" tmp ok=1
+    local -A best=()
+    f="$(heavy_priority_file "$STATE_DIR")"
+    if [ "$PROJECT_PRIO_OK" != 1 ] || ! irows="$(stuck_issue_rows 2>/dev/null)" || ! prows="$(stuck_pr_rows 2>/dev/null)"; then ok=0; fi
+    if [ "$ok" = 0 ]; then
+        if [ -e "$f" ] || [ -L "$f" ]; then
+            log "⚠️ 这一轮没读全优先级，排队中的重测试继续用上一份（${f}）"
+            return 0
+        fi
+        log "⚠️ 还没有成功读到过优先级：本项目排队中的重测试会等到读到为止，排在后面的也在等（${f}）"
+        text=$'v=1\nunknown\n'
+    else
+        while IFS=$'\t' read -r num work labels; do
+            [ -n "$num" ] || continue
+            rank="$(priority_rank "$labels" "$num")"
+            [ "$rank" -lt "$_prio_rank_unset" ] || continue          # 哪儿都没标：不写
+            if [ -z "${best[$work]:-}" ] || [ "$rank" -lt "${best[$work]}" ]; then best[$work]="$rank"; fi
+        done < <(printf '%s\n' "$irows" | awk -F'\t' 'NF >= 3 { print $1 "\t" $1 "\t" $3 }'
+                 printf '%s\n' "$prows" | awk -F'\t' 'NF >= 4 { print $1 "\t" $2 "\t" $4 }')
+        text=$'v=1\n'
+        for work in "${!best[@]}"; do text+="$work ${best[$work]}"$'\n'; done
+    fi
+    tmp="$f.tmp.$$"
+    if ! { printf '%s' "$text" > "$tmp" && mv -f "$tmp" "$f"; } 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null || true
+        log "⚠️ 写不进 ${f}：排队中的重测试继续用上一份优先级"
+    fi
+    return 0
+}
+
 heavy_launch_write() {   # <进程号 | pending> <进程启动时间>
     local f tmp
     f="$(heavy_launch_file "$STATE_DIR" "$HEAVY_LAUNCH_ID")"
@@ -10820,6 +10882,9 @@ heavy_tmux_env_args() {
     printf -- '-e\0CAVIL_HEAVY_LOCK_WAIT=%s\0' "$HEAVY_TEST_LOCK_WAIT"
     heavy_slots_valid "$HEAVY_TEST_SLOTS" || echo "[cavil-loop] WARN: HEAVY_TEST_SLOTS 要写 1 到 99 的整数，现在是「${HEAVY_TEST_SLOTS}」：排队命令按 1 套算" >&2
     printf -- '-e\0CAVIL_HEAVY_SLOTS=%s\0' "$HEAVY_TEST_SLOTS"
+    # 派工时的优先级，只在排队时读不到最新值的情况下用；和排队命令读同一个文件、用同一个函数
+    heavy_priority_lookup "$STATE_DIR" "$HEAVY_LAUNCH_ITEM" || HP_PRIORITY=unknown
+    printf -- '-e\0CAVIL_HEAVY_PRIORITY=%s\0' "$HP_PRIORITY"
     printf -- '-e\0CAVIL_HEAVY_SCOPE_PROPERTIES=%s\0' "$HEAVY_TEST_SCOPE_PROPERTIES"
 }
 

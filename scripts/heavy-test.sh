@@ -15,6 +15,9 @@
 #      然后就放掉排队锁，让下一个排队的来数。数和改在同一把锁里，两套不会同时看上同一个空位。
 #      上限取自己和每套在跑的里最小的那个：填 1 的项目在跑时谁都进不来，它自己也等到机器空出来；
 #   4. 测试结束后内层把自己的分组整个停掉——留下的后台子进程一起结束。
+# 谁先轮到（GitHub#947）：优先级高的先，同一档先登记的先；只有排第一的才去数空位，它放不进时后面的都等。
+# 登记时发号，排队时每秒读一次最新优先级（daemon 写在项目状态目录）。规则和实现都在 _heavy.sh。
+#
 # 放行依据是「分组空了」，不是「谁还拿着锁」：包装命令被强杀、被测程序关掉继承来的文件、
 # 子进程脱离进程组，都逃不出分组，分组不空就不放行。
 #
@@ -23,7 +26,8 @@
 # 和 cleanup-issue.sh 的「代数加一 + 停本条目的分组 + 删工作树」互斥。人手动跑（没有这些变量）
 # 跳过条目核对，只排队。
 #
-# 其余环境（macOS、没有 systemd 用户实例）：只排队包装命令本身，不建分组、不登记、不清理。
+# 其余环境（macOS、没有 systemd 用户实例）：只排队包装命令本身，不建分组、不清理，始终一次一套；先后规则相同，
+# 排队期间的记录放在单独的目录（heavy-test/waiting/）。
 # 「不支持」必须是当场看得见的事实；用户实例在、只是这一次没问到，算「不知道」——不跑，不降级。
 set -euo pipefail
 
@@ -35,7 +39,10 @@ source "$SCRIPT_DIR/_names.sh"
 source "$SCRIPT_DIR/_heavy.sh"
 
 RUNS="$CAVIL_HEAVY_TEST_RUNS"
+WAITING="$CAVIL_HEAVY_TEST_WAITING"
 QUEUE_LOCK="$CAVIL_HEAVY_TEST_LOCK"
+SCOPED=1            # 0 = 这台机器没有进程分组
+REC_DIR="$RUNS"     # 本次运行的记录放哪个目录；没有进程分组时改成 WAITING
 RC_DIR="$CAVIL_STATE_HOME/heavy-test/rc"
 WAIT_LIMIT="${CAVIL_HEAVY_LOCK_WAIT:-0}"
 [[ "$WAIT_LIMIT" =~ ^[0-9]+$ ]] || WAIT_LIMIT=0
@@ -70,30 +77,74 @@ describe_run() {   # 刚用 heavy_run_load 读过的那条记录 → 「项目 #
 }
 
 # ── 查看 / 手动停 ──
+list_row() {   # <目录> <编号> <状态词> <分组状态> [顺位说明]：打印一条读得到的记录
+    local rc=0 prio
+    heavy_run_load "$1/$2" || rc=$?
+    [ "$rc" = 0 ] || return 0             # 排好序之后刚结束 / 刚被改坏：这一次不列
+    heavy_run_priority; prio="$(heavy_priority_text "$HP_PRIORITY")"
+    printf '%s  %s  分组:%s  %s  已 %s  %s%s%s\n' "$2" "$3" "$4" "$(describe_run)" "$(fmt_age "$HR_SINCE")" \
+        "$prio" "${5:+  $5}" "$([ "$HR_SLOTS" = 1 ] || printf '  上限 %s 套' "$HR_SLOTS")"
+}
+
+# 在跑的在前，排队的按顺位
 cmd_list() {
-    local f id n=0 since rc
-    for f in "$RUNS"/*; do
-        [ -f "$f" ] || [ -L "$f" ] || continue
-        id="${f##*/}"; heavy_is_run_id "$id" || continue
-        rc=0; heavy_run_load "$f" || rc=$?
-        [ "$rc" != 1 ] || continue
-        if [ "$rc" = 2 ]; then
-            printf '%s  读不到  分组:%s  这条运行记录读不出来或内容不认识：%s\n' "$id" "$(heavy_scope_state "$(heavy_unit_name "$id")")" "$f"
-        else
-            since="$HR_SINCE"; [[ "$since" =~ ^[0-9]+$ ]] || since="$(date +%s)"
-            printf '%s  %s  分组:%s  %s  已 %s%s\n' "$id" "$HR_STATE" "$(heavy_scope_state "$HR_UNIT")" "$(describe_run)" "$(fmt_age "$since")" \
-                "$([ "$HR_SLOTS" = 1 ] || printf '  上限 %s 套' "$HR_SLOTS")"
+    local dir id n=0 pos scope known note
+    for dir in "$RUNS" "$WAITING"; do
+        known=1; heavy_queue_scan "$dir" || known=0
+        if [ "$known" = 0 ]; then
+            echo "列不出 $dir 或 ${CAVIL_HEAVY_TEST_ORDER}：现在不知道谁排在前面，也不会放行任何一套"
+            n=$((n + 1)); continue
         fi
-        n=$((n + 1))
+        scope_of() { if [ "$dir" = "$RUNS" ]; then heavy_scope_state "$(heavy_unit_name "$1")"; else printf '无'; fi; }
+        for id in "${HQ_RUNNING[@]}"; do list_row "$dir" "$id" running "$(scope_of "$id")"; n=$((n + 1)); done
+        pos=0
+        for id in "${HQ_IDS[@]}"; do
+            pos=$((pos + 1)); note="排第 $pos"
+            [ "${HQ_PRIO[$id]}" != unknown ] || note="${note}，读到之前它不开跑，后面的都在等它"
+            list_row "$dir" "$id" queued "$(scope_of "$id")" "$note"; n=$((n + 1))
+        done
+        for id in "${HQ_STOPPED[@]}"; do list_row "$dir" "$id" queued "$(scope_of "$id")" "已暂停，暂不参与排队"; n=$((n + 1)); done
+        for id in "${HQ_DEAD[@]}"; do list_row "$dir" "$id" queued "$(scope_of "$id")" "等待进程已不在，不参与排队"; n=$((n + 1)); done
+        for id in "${HQ_BAD[@]}"; do
+            printf '%s  读不到  分组:%s  这条运行记录读不出来或内容不认识：%s\n' "$id" "$(scope_of "$id")" "$dir/$id"
+            n=$((n + 1))
+        done
     done
     [ "$n" -gt 0 ] || echo "没有登记着的重测试"
+}
+
+# 停掉没有进程分组的机器上的一个排队者：结束它的等待进程，确认不在了才删记录。
+# 已经开跑的不在这个目录里（开跑时就删了记录），所以这里碰不到正在跑的测试。
+stop_waiting() {   # <编号>
+    local f="$WAITING/$1" pid start i rc=0
+    heavy_run_load "$f" || rc=$?
+    [ "$rc" != 1 ] || { say "没有这条运行记录：$1"; exit 1; }
+    [ "$rc" = 0 ] || { say "这条记录读不出来或内容不认识，不知道该停哪个进程：${f}（确认那套已经不在排队后，删掉这个文件）"; exit 1; }
+    pid="$HR_PID"; start="$HR_PSTART"
+    for ((i = 0; i < 50; i++)); do
+        heavy_procs_scan "$pid" || { say "没能查到进程 $pid 还在不在，什么都没停，记录保留"; exit 1; }
+        heavy_proc_judge "$pid" "$start"
+        if [ "$HP_RES" = gone ]; then rm -f "$f"; echo "已停：$1"; return 0; fi
+        if [ "$i" = 0 ]; then
+            # 先冻住再看记录还在不在：刚好轮到它开跑时，它自己已经删了记录，那就放开它、不停
+            kill -STOP "$pid" 2>/dev/null || true
+            if [ ! -e "$f" ]; then
+                kill -CONT "$pid" 2>/dev/null || true
+                say "它刚刚轮到、已经开跑：$1"; exit 1
+            fi
+            kill -TERM "$pid" 2>/dev/null || true; kill -CONT "$pid" 2>/dev/null || true
+        fi
+        sleep 0.2
+    done
+    say "进程 $pid 还没结束，记录保留"
+    exit 1
 }
 
 cmd_stop() {
     local id="${1:-}" f unit
     heavy_is_run_id "$id" || { say "编号不对：要 --list 第一列那串 32 位字符"; exit 2; }
     f="$RUNS/$id"
-    [ -f "$f" ] || [ -L "$f" ] || { say "没有这条运行记录：$id"; exit 1; }
+    if ! { [ -f "$f" ] || [ -L "$f" ]; }; then stop_waiting "$id"; return 0; fi
     # 分组名由编号决定，不从记录里读：记录读不出来时也照样能按编号停
     unit="$(heavy_unit_name "$id")"
     if heavy_stop_unit "$unit" 30; then
@@ -153,113 +204,217 @@ with_item_lock() {
     return "$rc"
 }
 
-write_record() {   # <状态>
-    local tmp="$REC.tmp.$$"
-    {
-        printf 'state=%s\n' "$1"
-        printf 'unit=%s\n' "$UNIT"
-        printf 'statedir=%s\n' "$SDIR"
-        printf 'project=%s\n' "$PROJECT_TEXT"
-        printf 'item=%s\n' "$ITEM"
-        printf 'gen=%s\n' "$GEN"
-        printf 'launch=%s\n' "$LAUNCH"
-        printf 'pid=%s\n' "$$"
-        printf 'since=%s\n' "$SINCE"
-        printf 'cmd=%s\n' "$CMD_TEXT"
-        printf 'slots=%s\n' "$SLOTS"
-    } > "$tmp"
-    mv -f "$tmp" "$REC"
-    # 写完用读的那一方的规则读一遍：写出去的记录必须是别人认得的，否则它会被当成「读不到」挡住所有人
-    if ! heavy_run_load "$REC"; then
-        rm -f "$REC"
-        say "写出的运行记录没通过自己的核对，不跑"
-        return 1
+# ── 登记 ──
+RUN_ID=""; REC=""; TICKET=""; PRIO=unknown; QUEUED_AT=""; PSTART=""
+
+# 本次运行的记录里固定不变的那些内容
+init_record() {   # <命令…>
+    UNIT="$(heavy_unit_name "$RUN_ID")"; REC="$REC_DIR/$RUN_ID"
+    SINCE="$(date +%s)"; CMD_TEXT="$*"; CMD_TEXT="${CMD_TEXT//$'\n'/ }"
+    PROJECT_TEXT="${CAVIL_HEAVY_PROJECT:-}"; PROJECT_TEXT="${PROJECT_TEXT//$'\n'/ }"
+    if heavy_procs_scan; then PSTART="${HP_STARTS[$$]:-}"; fi      # 读不到就不写这一行：只按进程号判断
+}
+
+owner_ok() {
+    [ "$OWNER_BAD" = 1 ] || return 0
+    say "环境里的条目归属不完整或不合规（条目号、代数、项目状态目录、启动编号要么都不给，要么都对），不跑"
+    return 1
+}
+
+write_record() {   # <状态>。写不进 → 非 0，原来的记录不动
+    local tmp="$REC.tmp.$$" text
+    printf -v text '%s\n' "state=$1" "unit=$UNIT" "statedir=$SDIR" "project=$PROJECT_TEXT" "item=$ITEM" "gen=$GEN" \
+        "launch=$LAUNCH" "pid=$$" "since=$SINCE" "cmd=$CMD_TEXT" "slots=$SLOTS" "queued_at=$QUEUED_AT" "priority=$PRIO"
+    [ -z "$PSTART" ] || text="${text}pstart=$PSTART"$'\n'
+    if { printf '%s' "$text" > "$tmp"; } 2>/dev/null && mv -f "$tmp" "$REC" 2>/dev/null; then return 0; fi
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+}
+# 写完用读的那一方的规则读一遍：写出去的记录必须是别人认得的，否则它会被当成「读不到」挡住所有人
+write_record_checked() {   # <状态>
+    if write_record "$1" && heavy_run_load "$REC"; then return 0; fi
+    say "写不进运行记录，或写出的记录没通过自己的核对，不跑：$REC"
+    return 1
+}
+# 不排了 / 跑不成了：记录和号一起拿掉（号拿不掉也没关系，下一套登记时会清）
+drop_record() { rm -f "$REC" "$CAVIL_HEAVY_TEST_ORDER/$TICKET.$RUN_ID" 2>/dev/null || true; }
+
+# 最新的优先级 → PRIO。读不到就沿用已有的，不当成「没标」
+read_priority() {
+    if [ -z "$ITEM" ]; then PRIO=none
+    elif heavy_priority_lookup "$SDIR" "$ITEM"; then PRIO="$HP_PRIORITY"
     fi
 }
 
-register_queued() {
-    item_check_if_item && write_record queued || return 1
+# 登记成排队中：在登记锁里发号、写记录。返回 70 = 没能登记（没入队，不占次序）
+register() {
+    local fd rc=0
+    PRIO="${CAVIL_HEAVY_PRIORITY:-unknown}"      # 派工时的值，只在读不到最新值时用
+    heavy_priority_valid "$PRIO" || PRIO=unknown
+    read_priority
+    if ! { mkdir -p "$REC_DIR" "${CAVIL_HEAVY_TEST_REGISTER_LOCK%/*}" && exec {fd}<>"$CAVIL_HEAVY_TEST_REGISTER_LOCK"; } 2>/dev/null; then
+        say "打不开登记锁 ${CAVIL_HEAVY_TEST_REGISTER_LOCK}，没有登记，不跑"
+        return 70
+    fi
+    if ! flock -w 60 "$fd"; then
+        say "等登记锁超过 60 秒，没有登记，不跑"; rc=70
+    elif ! heavy_ticket_take "$RUN_ID"; then
+        say "列不出或写不进排队目录（${CAVIL_HEAVY_TEST_ORDER%/*} 下的 order、runs、waiting），定不了先后：没有登记，不跑"
+        TICKET="$HEAVY_TICKET"; rc=70
+    else
+        TICKET="$HEAVY_TICKET"; QUEUED_AT="$(date +%s)"
+        write_record_checked queued || { drop_record; rc=70; }
+    fi
+    exec {fd}>&-
+    [ "$rc" = 0 ] || return "$rc"
     # 调用方要的话，把本次运行的编号写给它（之后可以拿去 --stop，不用从全账号的列表里猜）
     [ -z "${ID_FILE:-}" ] || printf '%s\n' "$RUN_ID" > "$ID_FILE" 2>/dev/null || true
 }
-mark_running() { item_check_if_item && write_record running; }
+
+register_queued() { item_check_if_item || return 1; register; }
+mark_running() { item_check_if_item && write_record_checked running; }
 item_check_if_item() { [ -z "$ITEM" ] || item_check; }
 
-# 还在跑的别的运行：分组确认消失的顺手删记录，其余的列进 BLOCKERS；LIMIT = 此刻的上限（自己和它们里最小的）。
+# ── 排队 ──
+# 每秒一次：优先级变了就改自己的记录（别人按记录排），号被人删了就按原号补回
+keep_place() {
+    local old="$PRIO" t="$CAVIL_HEAVY_TEST_ORDER/$TICKET.$RUN_ID"
+    read_priority
+    # 写不进就先不换，下一秒再试：自己心里的档位必须和别人在记录里看到的一样
+    [ "$PRIO" = "$old" ] || write_record queued || PRIO="$old"
+    [ -e "$t" ] || { mkdir -p "$CAVIL_HEAVY_TEST_ORDER" && heavy_ticket_write "$TICKET" "$RUN_ID"; } 2>/dev/null || true
+}
+
+scan() { heavy_queue_scan "$REC_DIR" "$RUN_ID" "$PRIO" "$TICKET"; }
+
+# 轮到自己了吗：排第一，而且知道自己是第几档
+my_turn() { scan && [ "${HQ_IDS[0]}" = "$RUN_ID" ] && [ "$PRIO" != unknown ]; }
+
+# 有没有空位（接在 my_turn / scan 后面用）
+has_room() {
+    local id
+    if [ "$SCOPED" = 1 ]; then others_running; [ "${#BLOCKERS[@]}" -lt "$LIMIT" ]; return; fi
+    # 没有进程分组：在跑的那一套一直拿着排队锁，拿得到锁就是空位。读不到的记录说不清是谁，不放行
+    for id in "${HQ_DEAD[@]}"; do rm -f "$REC_DIR/$id"; done
+    [ "${#HQ_BAD[@]}" = 0 ]
+}
+
+# 还在跑的别的运行（接在 scan 后面用）：分组确认消失的顺手删记录，其余的列进 BLOCKERS；
+# LIMIT = 此刻的上限（自己和它们里最小的）。
 others_running() {
-    local f id rc
+    local id
     BLOCKERS=(); LIMIT="$SLOTS"
-    for f in "$RUNS"/*; do
-        [ -f "$f" ] || [ -L "$f" ] || continue
-        id="${f##*/}"; heavy_is_run_id "$id" || continue
-        [ "$id" != "$RUN_ID" ] || continue
-        rc=0; heavy_run_load "$f" || rc=$?
-        [ "$rc" != 1 ] || continue            # 读的时候正好被删了
-        # 不管记录读没读到，分组名都由文件名决定；分组确认消失 = 这条运行了结了
-        case "$(heavy_scope_state "$(heavy_unit_name "$id")")" in
-            gone) rm -f "$f"; continue ;;
-        esac
-        # 分组还在（或查不清）：明确写着「排队中」的不挡人（它也在等这把锁）；写着「运行中」的挡；
-        # 读不到 / 不认识的也挡——不知道它是不是在跑、它的上限是几，按在跑、上限 1 算
-        if [ "$rc" = 2 ]; then BLOCKERS+=("$f"); LIMIT=1
-        elif [ "$HR_STATE" = running ]; then
-            BLOCKERS+=("$f")
-            [ "$HR_SLOTS" -ge "$LIMIT" ] || LIMIT="$HR_SLOTS"
-        fi
+    # 明确写着「排队中」的不挡人；它的等待进程已经不在时查一下分组，只为了删记录
+    for id in "${HQ_DEAD[@]}"; do
+        [ "$(heavy_scope_state "$(heavy_unit_name "$id")")" != gone ] || rm -f "$RUNS/$id"
+    done
+    # 读不到 / 不认识的也挡——不知道它是不是在跑、它的上限是几，按在跑、上限 1 算。
+    # 不管记录读没读到，分组名都由文件名决定；分组确认消失 = 这条运行了结了
+    for id in "${HQ_BAD[@]}"; do
+        if [ "$(heavy_scope_state "$(heavy_unit_name "$id")")" = gone ]; then rm -f "$RUNS/$id"
+        else BLOCKERS+=("$RUNS/$id"); LIMIT=1; fi
+    done
+    for id in "${HQ_RUNNING[@]}"; do
+        if [ "$(heavy_scope_state "$(heavy_unit_name "$id")")" = gone ]; then rm -f "$RUNS/$id"; continue; fi
+        BLOCKERS+=("$RUNS/$id")
+        [ "${HQ_SLOTS[$id]}" -ge "$LIMIT" ] || LIMIT="${HQ_SLOTS[$id]}"
     done
 }
 
+# 自己排第几、排在最前面的是谁（接在 scan 后面用）
+print_place() {
+    local pos=1 id first="${HQ_IDS[0]}" rc=0
+    for id in "${HQ_IDS[@]}"; do [ "$id" != "$RUN_ID" ] || break; pos=$((pos + 1)); done
+    if [ "$first" != "$RUN_ID" ]; then heavy_run_load "$REC_DIR/$first" || rc=$?; fi
+    if [ "$first" = "$RUN_ID" ] || [ "$rc" != 0 ]; then say "  自己是 $(heavy_priority_text "$PRIO")，排第 $pos"
+    else
+        say "  自己是 $(heavy_priority_text "$PRIO")，排第 ${pos}；最前面是 $(describe_run)（$(heavy_priority_text "${HQ_PRIO[$first]}")）"
+        if [ "${HQ_PRIO[$first]}" = unknown ]; then
+            say "  ⚠️ 最前面那套的优先级读不到，读到之前它不开跑，后面的都在等它：$(heavy_priority_file "$HR_STATEDIR")"
+            say "  daemon 下一次完整检查会重写这个文件；不想等就用 --stop $first 停掉它"
+        fi
+    fi
+    [ "$PRIO" != unknown ] || say "  ⚠️ 自己的优先级读不到，读到之前不开跑，排在后面的也在等：$(heavy_priority_file "$SDIR")（daemon 下一次完整检查会重写它；不想等就 --stop ${RUN_ID}）"
+}
+
 print_waiting() {
-    local f since any=0 rc
+    local f any=0 rc id
+    if ! scan; then
+        say "排队中：列不出 $REC_DIR 或 ${CAVIL_HEAVY_TEST_ORDER}，不知道谁排在前面，谁都不放行"
+        return 0
+    fi
+    if [ "$SCOPED" = 0 ]; then
+        for id in "${HQ_BAD[@]}"; do say "排队中：有一条排队记录读不出来或内容不认识，谁都不放行：$REC_DIR/${id}（确认那套已经不在排队后，删掉这个文件）"; done
+        say "排队中：另一套重测试正在运行"
+        print_place
+        return 0
+    fi
     others_running
     for f in "${BLOCKERS[@]}"; do
         rc=0; heavy_run_load "$f" || rc=$?
         if [ "$rc" = 0 ]; then
-            since="$HR_SINCE"; [[ "$since" =~ ^[0-9]+$ ]] || since="$(date +%s)"
-            say "排队中：上一套重测试 $(describe_run) 还有进程在运行，已 $(fmt_age "$since")"
+            say "排队中：上一套重测试 $(describe_run) 还有进程在运行，已 $(fmt_age "$HR_SINCE")"
         elif [ "$rc" = 2 ]; then
             say "排队中：有一条运行记录读不出来或内容不认识，它的进程分组还在（或查不清），没法确认它没在跑：$f"
             say "  确认那套测试的去向后用 --stop ${f##*/} 停掉它；它的分组消失后这里会自动放行"
         fi
         any=1
     done
-    [ "$any" = 1 ] || say "排队中：另一套重测试正在检查或收尾"
+    [ "$any" = 1 ] || say "排队中：还没轮到，或另一套重测试正在检查、收尾"
     if [ "$any" = 1 ] && [ "$SLOTS" -gt 1 ]; then
         if [ "${#BLOCKERS[@]}" -lt "$LIMIT" ]; then say "  在跑 ${#BLOCKERS[@]} 套，没到上限 $LIMIT 套：前面还有别的重测试在等"
         else say "  在跑 ${#BLOCKERS[@]} 套，此刻的上限是 $LIMIT 套（自己填的是 ${SLOTS}，取各套里最小的）"; fi
     fi
+    print_place
 }
 
 give_up_waiting() {
     say "排队超过 ${WAIT_LIMIT} 秒，放弃"
     print_waiting
-    rm -f "$REC"
+    drop_record
     finish 75
 }
 
-finish() {   # <退出码>：把退出码留给外层，然后退出
-    printf '%s' "$1" > "$RC_DIR/$RUN_ID.rc" 2>/dev/null || true
+finish() {   # <退出码>：把退出码留给外层（没有进程分组时没有外层），然后退出
+    [ "$SCOPED" = 0 ] || printf '%s' "$1" > "$RC_DIR/$RUN_ID.rc" 2>/dev/null || true
     exit "$1"
 }
 
-tick_wait() {   # 排队 / 等上一套结束的每一秒：到上限就放弃，到点就打印在等谁
+tick_wait() {   # 排队的每一秒：到上限就放弃，到点就打印在等谁
     if [ "$WAIT_LIMIT" -gt 0 ] && [ "$WAITED" -ge "$WAIT_LIMIT" ]; then give_up_waiting; fi
     if [ $((WAITED % PRINT_EVERY)) -eq 0 ]; then print_waiting; fi
     WAITED=$((WAITED + 1))
 }
 
+# 等到轮到自己、也有空位，拿着排队锁返回（描述符在 QFD）。
+# 先不拿锁看一遍，像是能开始了才去拿：等空位的时候不拿着锁，被冻住也不会把锁一起带走；拿到后全部重算。
+wait_for_turn() {
+    exec {QFD}<>"$QUEUE_LOCK"
+    WAITED=0; WAITED_PART=10
+    while :; do
+        keep_place
+        if my_turn && has_room; then
+            # 只试一下，不停在 flock 里等：停在里面时被冻住，那个 flock 子进程仍会替它拿到锁，所有人都被挡住
+            if flock -n "$QFD"; then
+                if my_turn && has_room; then return 0; fi
+                flock -u "$QFD"
+            fi
+        fi
+        # 凑满一秒才算一次：到上限、到点打印都按秒数
+        if [ "$WAITED_PART" -ge 10 ]; then WAITED_PART=0; tick_wait; fi
+        # 排第二的看得勤些：前面那套一开跑，它马上接上（还有空位时），不白等一秒。它不查 systemd，多看几眼不贵
+        if [ "${HQ_IDS[1]:-}" = "$RUN_ID" ]; then sleep 0.3; WAITED_PART=$((WAITED_PART + 3))
+        else sleep 1; WAITED_PART=10; fi
+    done
+}
+
 # ── 内层：已经在自己的分组里 ──
 run_inner() {
-    local cg cur qfd rc=0
+    local cg cur rc=0
     mkdir -p "$RUNS" "$RC_DIR"
     : > "$RC_DIR/$RUN_ID.entered"
-    UNIT="$(heavy_unit_name "$RUN_ID")"; REC="$RUNS/$RUN_ID"
-    SINCE="$(date +%s)"; CMD_TEXT="$*"; CMD_TEXT="${CMD_TEXT//$'\n'/ }"
-    PROJECT_TEXT="${CAVIL_HEAVY_PROJECT:-}"; PROJECT_TEXT="${PROJECT_TEXT//$'\n'/ }"
-    if [ "$OWNER_BAD" = 1 ]; then
-        say "环境里的条目归属不完整或不合规（条目号、代数、项目状态目录、启动编号要么都不给，要么都对），不跑"
-        finish 76
-    fi
+    init_record "$@"
+    owner_ok || finish 76
 
     # 1. 不在预期的分组里就不登记：记录只能由分组里的进程写
     cg="${CAVIL_HEAVY_CGROUP_OVERRIDE:-$(cat /proc/self/cgroup 2>/dev/null || true)}"
@@ -269,27 +424,18 @@ run_inner() {
         finish 70
     fi
 
-    # 2. 登记成排队中（条目锁里核对代数）
-    if ! with_item_lock register_queued; then finish 76; fi
+    # 2. 登记成排队中（条目锁里核对代数，再在登记锁里发号）
+    with_item_lock register_queued || rc=$?
+    case "$rc" in 0) ;; 70) finish 70 ;; *) finish 76 ;; esac
 
-    # 3. 排队
-    exec {qfd}<>"$QUEUE_LOCK"
-    WAITED=0
-    until flock -w 1 "$qfd"; do tick_wait; done
+    # 3. 排到第一、在跑的又比上限少（上限 1 = 前面的分组全部确认消失）才往下
+    wait_for_turn
 
-    # 4. 在跑的比上限少才往下（上限 1 = 前面的分组全部确认消失）
-    while :; do
-        others_running
-        [ "${#BLOCKERS[@]}" -ge "$LIMIT" ] || break
-        tick_wait
-        sleep 1
-    done
+    # 4. 再核对一次，改成运行中；记录已经占住名额，排队锁就放掉，让下一个来数
+    if ! with_item_lock mark_running; then drop_record; finish 76; fi
+    exec {QFD}>&-
 
-    # 5. 再核对一次，改成运行中；记录已经占住名额，排队锁就放掉，让下一个来数
-    if ! with_item_lock mark_running; then rm -f "$REC"; finish 76; fi
-    exec {qfd}>&-
-
-    # 6. 跑。版本租约的描述符不传给被测命令：放行只看分组，不看谁拿着锁
+    # 5. 跑。版本租约的描述符不传给被测命令：放行只看分组，不看谁拿着锁
     (
         if [[ "${CODING_AGENT_RELEASE_LEASE_FD:-}" =~ ^[0-9]+$ ]]; then
             eval "exec ${CODING_AGENT_RELEASE_LEASE_FD}>&-" 2>/dev/null || true
@@ -297,7 +443,7 @@ run_inner() {
         exec "$@"
     ) || rc=$?
 
-    # 7. 收尾：先留下退出码，再把自己的分组整个停掉（连同留下的后台子进程）。
+    # 6. 收尾：先留下退出码，再把自己的分组整个停掉（连同留下的后台子进程）。
     #    记录不在这里删——分组没空之前它得挡着下一套；分组空了谁看到谁删。
     printf '%s' "$rc" > "$RC_DIR/$RUN_ID.rc"
     systemctl --user stop --no-block "$UNIT" >/dev/null 2>&1 || exit "$rc"
@@ -339,29 +485,35 @@ refuse_if_records() {
     exit 70
 }
 
+new_run_id() {
+    local id
+    id="$(tr -d '-' < /proc/sys/kernel/random/uuid 2>/dev/null)" || id=""
+    [ -n "$id" ] || id="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"      # macOS 没有 /proc
+    heavy_is_run_id "$id" || { say "生成不了运行编号，不跑"; exit 70; }
+    printf '%s' "$id"
+}
+
 run_degraded() {
-    local qfd rc=0 waited=0
+    local rc=0
     refuse_if_records
     say "这台机器没有可用的 systemd 用户实例（或不是 Linux / cgroup v2）：只排队这条命令本身，不管它留下的后台进程"
     [ "$SLOTS" = 1 ] || say "没有进程分组就数不清有几套在跑：同时跑 $SLOTS 套的设置在这里不起作用，仍然一次一套"
-    mkdir -p "$(dirname "$QUEUE_LOCK")"
-    exec {qfd}<>"$QUEUE_LOCK"
-    until flock -w 1 "$qfd"; do
-        if [ "$WAIT_LIMIT" -gt 0 ] && [ "$waited" -ge "$WAIT_LIMIT" ]; then
-            say "排队超过 ${WAIT_LIMIT} 秒，放弃"; exit 75
-        fi
-        [ $((waited % PRINT_EVERY)) -ne 0 ] || say "排队中：另一套重测试正在运行"
-        waited=$((waited + 1))
-    done
+    SCOPED=0; REC_DIR="$WAITING"
+    RUN_ID="$(new_run_id)"
+    init_record "$@"
+    owner_ok || exit 76
+    register || exit 70
+    wait_for_turn
+    drop_record          # 不排了；从这里起由排队锁表示「有一套在跑」，整个测试期间都拿着
     # 拿到锁不等于没人在跑：用进程分组的运行开跑后就放锁，等锁期间可能有一套登记进来了
     refuse_if_records
-    "$@" {qfd}>&- || rc=$?
+    "$@" {QFD}>&- || rc=$?
     exit "$rc"
 }
 
 run_outer() {
     local props=(-p TimeoutStopSec=10s) p child rc=0 i
-    RUN_ID="$(tr -d '-' < /proc/sys/kernel/random/uuid)"
+    RUN_ID="$(new_run_id)"
     UNIT="$(heavy_unit_name "$RUN_ID")"
     mkdir -p "$RUNS" "$RC_DIR"
     for p in ${CAVIL_HEAVY_SCOPE_PROPERTIES:-}; do props+=(-p "$p"); done

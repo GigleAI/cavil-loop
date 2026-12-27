@@ -390,11 +390,15 @@ declare -A queued_keys=()
 # PROJECT_PRIO / _prio_rank_unset 在 _lib.sh 里声明（priority_rank 跟它们同住）。
 if [ "${PRIORITY_SOURCE:-label}" != "label" ]; then
     _pp_out=$(mktemp); _pp_err=$(mktemp)
-    if priority_pairs > "$_pp_out" 2> "$_pp_err"; then
+    _pp_rc=0; priority_pairs > "$_pp_out" 2> "$_pp_err" || _pp_rc=$?
+    # 3 = 读成功了、只是哪儿都没设值：派工照样回落到 label，重测试排队当「明确没标」（GitHub#947）
+    if [ "$_pp_rc" != 0 ] && [ "$_pp_rc" != 3 ]; then PROJECT_PRIO_OK=0; fi
+    if [ "$_pp_rc" = 0 ]; then
         _proj_desc=""
         while IFS=$'\t' read -r _pn _pr; do
             [ -n "${_pn:-}" ] || continue
             case "$_pn" in
+                '#partial') PROJECT_PRIO_OK=0 ;;   # 只读到一半：重测试排队不能拿它当「都读到了」
                 '#project') _proj_desc="$_pr" ;;   # 用了哪个看板，记进日志好排查
                 # 档位数 N → 下标 0..N-1；「没标」要排在它们之后，所以取 N。
                 # 跟 label 侧的档位数比大小取最大：两边混用时才不会出现「没标的插到 Low 前面」。
@@ -409,6 +413,8 @@ if [ "${PRIORITY_SOURCE:-label}" != "label" ]; then
     fi
     rm -f "$_pp_out" "$_pp_err"
 fi
+# 重测试排队用的优先级文件：放在派工之前，这一轮起的 worker 就能带上（没开这项功能时不写）
+heavy_priority_publish
 
 stage_rank() {
     local kind="$1" trigger_label="$2" num="$3" sess wt
