@@ -986,7 +986,8 @@ assembly, so projects that replace whole templates get it too):
   added, removed and exist now.
 
 Where the project's documents, `REVIEW.md` or hard rules are more specific, they win: tests they ask for are still
-written, tests they limit are not. To change a rule for one project, it can also be written in the project's prompt additions (`<name>.extra.md`), which come later and win.
+written, tests they limit are not. To change a rule for one project, it can also be written in the project's prompt
+additions (`<name>.extra.md`), which come later and win.
 
 </details>
 
