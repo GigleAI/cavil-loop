@@ -14,7 +14,8 @@
 #        （GitHub#676：记录由真实的 round-log.sh post 写出）
 #   【4】问题编号不带井号：六份成品里的编号规则、返工回应句、「只有真的 issue / PR 才写 #编号」，示例按自动链接规则对拍
 #   【5】worker 四个入口的提示词第一行是维护者给的身份句（GitHub#758），复审两份不带，整份替换模板的项目不加
-#   【6】测试跑多少（GitHub#921）：复审分快慢测试、慢测试先核对已有结果；worker 照项目默认范围，不扩大
+#   【6】测试跑多少（GitHub#921）：复审分快慢测试、慢测试先核对已有结果；worker 照项目默认范围，不扩大；
+#        与改动无关的偶发失败（GitHub#940）：两边同一组判断条件，CI 变红仍照拦
 #
 # ── Problem numbers in review lists (GitHub#646); read before changing ──
 # Reviews number problems 「问题 1」「问题 2」, never `#1`: GitHub turns `#1` into a link to issue 1, and the lists
@@ -411,10 +412,10 @@ ref=$(sub_section "$TMP/out-scope-heavy/review.md" "$SCOPE_HEAD")
 probs=""
 for s in '满足下面任何一条就是慢测试，和项目有没有配置过排队命令无关' '- 项目在 `HEAVY_TEST_COMMANDS`' '- 浏览器端到端测试、云端预览验收' '- 项目的整套测试' \
          '| 本轮提交的 CI 通过，而且那项检查确实跑了这套测试' '| worker agent 在本轮提交上的记录完整' '| CI 或 worker agent 的完整记录在较早的提交上 |' \
-         '| 没有记录、记录不全，或只有一句「已测试」 |' '| 有失败 | 照测试红打回 |'; do
+         '| 没有记录、记录不全，或只有一句「已测试」 |' '| 有失败，但确认是无关的偶发失败（确认办法见表后） | 不打回，不要求在本 PR 里修，也不重跑整套 |' '| 其他失败 | 照测试红打回 |'; do
     [ "$(grep -cF -- "$s" <<<"$ref")" = 1 ] || probs+="缺「$s」; "
 done
-[ -z "$probs" ] && ok "复审的「测试跑多少」：慢测试三条取并集，五种现有结果各有做法" || bad "复审的「测试跑多少」不全" "$probs"
+[ -z "$probs" ] && ok "复审的「测试跑多少」：慢测试三条取并集，六种现有结果各有做法" || bad "复审的「测试跑多少」不全" "$probs"
 probs=""
 for o in scope-heavy scope-plain scope-replace; do for f in review review-autopilot; do
     [ -n "$ref" ] && [ "$(sub_section "$TMP/out-$o/$f.md" "$SCOPE_HEAD")" = "$ref" ] || probs+="$o/$f; "
@@ -446,6 +447,29 @@ if [ -n "$a" ] && [ "$a" = "$b" ] && [ "$a" = "$c" ] && grep -qF '也不打开�
     ok "开发、返工、子项三份的 worker 规则逐字一致：默认范围、暂缓、笼统要求、记录写全"
 else bad "worker 的测试范围规则不同或缺了" "issue=$(wc -l <<<"$a") pr=$(wc -l <<<"$b") sub=$(wc -l <<<"$c")"; fi
 has "$TMP/out-scope-heavy/new-issue.md" '要跑的测试按项目默认的范围写' && ok "新 issue 的验收标准写明测试范围" || bad "新 issue 的验收标准没写测试范围"
+# 与改动无关的偶发失败（GitHub#940）。$a 是 worker 三个入口逐字相同的那一段，$ref 是六份复审逐字相同的那一节（上面已对拍）
+missing_in() { local t=$1 s; shift; for s in "$@"; do grep -qF -- "$s" <<<"$t" || printf '缺「%s」; ' "$s"; done; }
+probs=$(missing_in "$a" '**必须修**：和本次改动有关、说不准有没有关，或单独重跑还会红' '同时满足两条才算' '共用的组件、样式、依赖、测试配置和测试数据也算在内' \
+    '在同一个提交上只跑这一条，连续 3 次都通过' '不追查原因，不改无关模块，不为它重跑整套' '失败数照实写，不写成全绿' '判定无关的理由' \
+    '建议另开 issue 跟踪' '托管条目写在总结段的结论后面' '远端自动检查（CI）的失败不适用这一条。项目有更严的要求时照项目的')
+[ -z "$probs" ] && ok "worker：有关 / 说不准 / 单跑仍红必修，无关且连过 3 次才记录后交付，CI 除外" || bad "worker 的偶发失败规则不全" "$probs"
+probs=$(missing_in "$ref" '共用的组件、样式、依赖、测试配置和测试数据也算有关' '亲手单跑这条用例 1 次' '理由不成立、说不准有没有关，或单跑又红，都是「其他失败」' \
+    '由复审补跑核实，不为此打回' '在本轮提交上只跑这一条，连续 3 次都通过' '失败数照实写，不写成全绿' '`gh pr checks` 里失败或被取消的行仍按第四节第 ① 步打回')
+[ -z "$probs" ] && ok "复审：核对理由并亲手单跑，自己跑出的失败同样要连过 3 次，CI 除外" || bad "复审的偶发失败规则不全" "$probs"
+for o in scope-heavy scope-plain scope-replace; do for f in review review-autopilot; do
+    t=$(<"$TMP/out-$o/$f.md")
+    probs=$(missing_in "$t" '| ① 照拦关卡（工具自带，任何项目规则都不能降级） | `gh pr checks` 有失败或被取消的行？')
+    grep -qF '| 有失败 | 照测试红打回 |' <<<"$t" && probs+="还留着不分情况的打回; "
+    [ -z "$probs" ] && ok "$o/$f：CI 照拦还在，没有不分情况的「有失败就打回」" || bad "$o/$f：打回规则不对" "$probs"
+done; done
+# 托管段排在最后、冲突时以它为准：例外要写在它自己那里，不能只在前一节有
+for o in scope-heavy scope-plain scope-replace; do
+    ap=$(section_of "$TMP/out-$o/review-autopilot.md" '# 托管规则（本条是托管条目）')
+    probs=$(missing_in "$ap" '有失败就不能判通过，只有照那一节确认过的「无关的偶发失败」除外' '必须写在总结段的注意事项里' \
+        '不计入 `failed`，正文同时写明整套那次原本的失败数和用例名，不写成整套全绿；其他失败一律计入 `failed`')
+    [ "$(grep -oF '有失败就不能判通过' <<<"$ap" | wc -l)" = 1 ] || probs+="「有失败就不能判通过」不是恰好一处; "
+    [ -z "$probs" ] && ok "$o：托管段带同一个例外，机器计数和原始失败数分开写" || bad "$o：托管段的例外不对" "$probs"
+done
 
 # ════════ 【3】修复范围脚本 ════════
 echo "── 【3】修复范围脚本 ──"
