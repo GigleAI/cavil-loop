@@ -942,6 +942,14 @@ so projects that replace the whole review template get it too).
   complete record → the missing one is run in the project's default scope. A concrete doubt is checked with 1–3
   cases. The cost: a slow test may have been run by the worker only; to have the reviewer always run one itself,
   say so in the project's `REVIEW.md`. Workers keep to the project's default test scope and do not widen it to be safe.
+- **A failure unrelated to the change** — a failed test must be fixed when it is related to the change, when that
+  cannot be told, or when it still fails run alone. It counts as an unrelated flaky failure only when the diff
+  explains why it cannot reach that test (shared components, styles, dependencies, test config and test data
+  included) and the test passes 3 times in a row run alone on the same commit. The worker then records it (test,
+  original result, the reruns, the reason) and hands the PR on without investigating, touching the unrelated module
+  or rerunning the whole suite; the reviewer checks the reason, runs that test once itself and does not bounce for
+  it. A red CI check on the PR is not covered and still bounces. Passing alone does not prove there is no problem;
+  to be stricter, say so in the project's `REVIEW.md` for the reviewer and in its `AGENTS.md` for the worker.
 - **Too many tests** — a slow test (browser end-to-end, cloud preview) added to stay bounces only when all three hold:
   the reviewer can name another test that covers the same code path and goes red for the same mistake, and dropping or
   merging the new one leaves no mistake unchecked. Anything less certain is a suggestion. The regression test of a

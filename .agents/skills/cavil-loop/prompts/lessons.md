@@ -184,7 +184,7 @@
 - 规则：把测试失败归因于主干、负载或与本改动无关之前，逐个失败点核对用例、断言位置与报错；原失败点没在对照环境复现的，写明归因未知。
 - 适用：交付或复审里解释测试失败原因时。
 - 为什么：同一用例的不同断言失败曾被当作同一失败，据此排除本改动影响，结论不成立。
-- 这样做是对的：返工后逐个用例列出原失败点与对照失败点，只保留证据支持的结论，其余记为归因未知；#272 人为压后新读取，未改的窗口测试复现同样的 234/253，改后通过且断言不变（自报）；#303 退出登录用例首跑红后没有靠重跑放行，把删除回调的开始记录延后 50 毫秒复现同样两处报错，改为等删除开始后通过（自报）；#408 排序用例把该项写入临时拖慢 3 秒，复现同一重启后丢顺序的失败，改为等落盘后通过且重启后断言不变（自报）。
+- 这样做是对的：返工后逐个用例列出原失败点与对照失败点，只保留证据支持的结论，其余记为归因未知；#272 人为压后新读取，未改的窗口测试复现同样的 234/253，改后通过且断言不变（自报）；#303 退出登录用例首跑红后没有靠重跑放行，把删除回调的开始记录延后 50 毫秒复现同样两处报错，改为等删除开始后通过（自报）；#408 排序用例把该项写入临时拖慢 3 秒，复现同一重启后丢顺序的失败，改为等落盘后通过且重启后断言不变（自报）；#942 复审首跑快速检查红一项，先在固定主干提交、相同环境复现同一断言，再清掉派工环境重跑通过，定为测试输入污染，没有按偶发失败放行。
 - Seen 12×: #259 https://github.com/GigleAI/cavil-loop/pull/259#issuecomment-6715083903 · #262 https://github.com/GigleAI/cavil-loop/pull/262#issuecomment-6715053911 · #290 https://github.com/GigleAI/cavil-loop/pull/290#issuecomment-6734531224 · #354 https://github.com/GigleAI/cavil-loop/pull/354#issuecomment-6811408023 · #370 https://github.com/GigleAI/cavil-loop/pull/370#issuecomment-6784342235 · #390 https://github.com/GigleAI/cavil-loop/pull/390#issuecomment-6812831832 · #392 https://github.com/GigleAI/cavil-loop/pull/392 · #400 https://github.com/GigleAI/cavil-loop/pull/400#issuecomment-6816064482 · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814458359 · #410 https://github.com/GigleAI/cavil-loop/pull/410 · #419 https://github.com/GigleAI/cavil-loop/pull/419#issuecomment-6817081221
 
 ### L92
