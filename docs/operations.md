@@ -954,7 +954,8 @@ so projects that replace the whole review template get it too).
   the reviewer can name another test that covers the same code path and goes red for the same mistake, and dropping or
   merging the new one leaves no mistake unchecked. Anything less certain is a suggestion. Tests
   multiplied out of language × screen × entry bounce as one batch, without naming a duplicate for each; a combination
-  with a stated reason to fail on its own stays. Repeating the same slow start-up many times is only a suggestion. The
+  with a stated, sound reason stays: its own implementation, a real past bug, or a project rule that asks for it. Design
+  proposals are judged the same way. Repeating the same slow start-up many times is only a suggestion. The
   regression test of a bug fix never bounces as "too many". The standard is the section below.
 - The round marker keeps its format (the weekly report reads it); the line after it is a hidden
   baseline the next round computes the fix from (only the first two lines of a verdict comment

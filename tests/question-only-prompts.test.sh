@@ -19,6 +19,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
 # shellcheck source=lib/prompt-files.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/prompt-files.sh"
 
+# 从派工会话里跑时会继承本次派工的变量（托管、外部内容保护……），说明里就多出别的段落，误判成不合格（PR #946 复审第 1 轮问题 2）
+# shellcheck disable=SC2086
+unset ${!DISPATCH_@}
+
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
 TMP=$(mktemp -d)

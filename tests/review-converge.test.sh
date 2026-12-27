@@ -424,6 +424,11 @@ for o in present replace; do
     probs=""
     for f in review review-autopilot "${WORKERS[@]}"; do
         for r in "${TW_RULES[@]}"; do has "$TMP/out-$o/$f.md" "$r" || probs+="$f 缺「$r」; "; done
+        # 查 PR 和查方案各有一条打回判据，例外要写在各自那一条里，别处出现过不算（PR #946 复审第 1 轮问题 1）
+        case "$f" in review*) for b in '- **几个维度相乘铺出来的慢测试**' '- **方案（B 类）**：验收标准'; do
+            line=$(grep -F -- "$b" "$TMP/out-$o/$f.md")
+            for r in '有自己的实现' '真出过 bug' '项目明文要求测' '站得住的'; do [[ "$line" == *"$r"* ]] || probs+="$f「$b」那一条缺「$r」; "; done
+        done ;; esac
         for r in "${OVER_RULES[@]}"; do
             case "$f" in review*) has "$TMP/out-$o/$f.md" "$r" || probs+="$f 缺「$r」; " ;; *) has "$TMP/out-$o/$f.md" "$r" && probs+="$f 不该有「$r」; " ;; esac
         done
