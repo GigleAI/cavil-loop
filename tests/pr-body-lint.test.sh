@@ -20,6 +20,8 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
 # shellcheck source=lib/prompt-files.sh
 source "$TEST_DIR/lib/prompt-files.sh"
+# shellcheck source=lib/review-converge.sh
+source "$TEST_DIR/lib/review-converge.sh"
 TMP=$(mktemp -d)
 trap '[ -n "${KEEP:-}" ] && echo "TMP=$TMP" || rm -rf "$TMP"' EXIT
 export TZ=UTC GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -421,9 +423,9 @@ echo "── 【4】复审不变；审查标准随主干走 ──"
 if [ -n "$BASE" ] && [ -f "$OLD/scripts/dispatch-issue-comment.sh" ]; then
     P2=$(make_project old "$TMP/review-new.md")
     dispatch_all "$OLD" "$P2" "$TMP/out-oldscripts"
-    norm() { sed -e "s|$REPO_DIR|<ROOT>|g" -e "s|$OLD|<ROOT>|g" -e "s|$TMP/proj-[a-z]*|<P>|g" \
+    norm() { strip_review_converge < "$1" | sed -e "s|$REPO_DIR|<ROOT>|g" -e "s|$OLD|<ROOT>|g" -e "s|$TMP/proj-[a-z]*|<P>|g" \
         -e 's/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/<TS>/g' \
-        -e 's/coding-agent-launch: [0-9a-f-]*/coding-agent-launch: <ID>/' "$1" \
+        -e 's/coding-agent-launch: [0-9a-f-]*/coding-agent-launch: <ID>/' \
         | grep -vF '**合并后待办的登记（A 类，PR 正文）**'; }   # GitHub#656 给复审加的这一条和本测试比的东西无关
     if [ -s "$TMP/out-oldscripts/review.md" ] && diff <(norm "$TMP/out-new/review.md") <(norm "$TMP/out-oldscripts/review.md") > "$TMP/review.diff"; then
         ok "同一份审查标准下，复审 prompt 与合并基点的脚本拼出的逐字相同"

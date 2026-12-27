@@ -38,6 +38,8 @@ REPO_DIR="$(dirname "$TEST_DIR")"
 source "$TEST_DIR/lib/compat.sh"
 # shellcheck source=lib/prompt-files.sh
 source "$TEST_DIR/lib/prompt-files.sh"
+# shellcheck source=lib/review-converge.sh
+source "$TEST_DIR/lib/review-converge.sh"
 
 SANDBOX=$(mktemp -d)
 trap '[ -n "${KEEP_SANDBOX:-}" ] && echo "SANDBOX=$SANDBOX" || rm -rf "$SANDBOX"' EXIT
@@ -610,7 +612,7 @@ run_off() {   # <根> <输出目录> <多出来的配置行...>
     setup "$SANDBOX/s7"; conf "$@"
     gh_state "$(merge "$(self_items)" "$(other_items)")" "$(merge "$(self_labels)" "$(other_labels)")"
     rm -rf "$out"; mkdir -p "$out"
-    for k in new cmt pr sub; do dispatch "$root" "$k"; [ -s "$OUT" ] && cp "$OUT" "$out/$k.md"; done
+    for k in new cmt pr sub; do dispatch "$root" "$k"; [ -s "$OUT" ] && strip_review_converge < "$OUT" > "$out/$k.md"; done   # GitHub#941 的总在段不归这里的对拍管
     compat_merge_calls < "$CALLS" > "$out/calls.log"   # 派工换标签那一段见 compat_claim_calls
 }
 if ! compat_skip "开关关着时四个入口的提示词和 GitHub 调用与改动前" "$OLD" "$NEW" scripts prompts; then
