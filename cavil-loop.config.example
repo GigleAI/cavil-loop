@@ -464,7 +464,8 @@ CODEX_SHELL_SNAPSHOT="off"
 
 # ── Queue heavy tests machine-wide / 重测试整机排队（默认关闭，GitHub#343）──
 # One command per line: the commands that count as a "heavy test" in this project (the full suite).
-# Empty = off: prompts, dispatch, cleanup and local processes are exactly as before. When set:
+# Empty = off: prompts, dispatch, cleanup and local processes are exactly as before (except: when cleanup
+# cannot read whether a heavy test is still registered, it keeps the worktree and fails until it can). When set:
 #   · every worker prompt gets one more section telling the agent to run these commands through
 #     scripts/heavy-test.sh (`bash …/heavy-test.sh -- <command>`); a single test file needs no queue;
 #   · under one system account only HEAVY_TEST_SLOTS such runs (default 1) are let through at a time, the
@@ -480,7 +481,7 @@ CODEX_SHELL_SNAPSHOT="off"
 # Only runs started through the wrapper are queued or stopped. See docs/operations.md → "Heavy tests".
 #
 # 每行一条命令：本项目里算「重测试」的命令（整套测试）。留空 = 关闭，提示词、派工、清理、本地进程都和
-# 以前一样。填了之后：
+# 以前一样（例外：清理时读不到还有没有登记着的重测试，就保留工作树并报失败，读得到后再清理）。填了之后：
 #   · worker 的提示词多一段，要求这些命令通过 scripts/heavy-test.sh 跑（`bash …/heavy-test.sh -- <命令>`）；
 #     只跑一个测试文件不用排队；
 #   · 同一个系统账号下同一时间只放行 HEAVY_TEST_SLOTS 套（默认 1），其余排队并打印在等谁：先按条目优先级

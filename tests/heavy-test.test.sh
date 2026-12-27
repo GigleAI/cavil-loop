@@ -22,7 +22,8 @@
 #   · 同时最多几套（HEAVY_TEST_SLOTS，GitHub#931）：不超过上限、空位马上有人接；各套填得不同时取最小的
 #   · 先后（GitHub#947）：优先级高的先、同一档先登记的先；读不到优先级 / 记录 / 号时宁可等，不越过；
 #     没有进程分组的机器走同一套
-#   · 没配重测试命令的项目：提示词、GitHub 调用、状态文件和改动前一样
+#   · 没配重测试命令的项目：提示词、GitHub 调用、状态文件和改动前一样（前提是清理时能确认没有相关记录；
+#     确认不了时保留工作树，恢复后再清理，见 16b）
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -1487,7 +1488,7 @@ no_ "测试被停了" test -n "$(members "$ut")"
 no_ "工作树删了" test -d "$WT"
 wait "$pt" 2>/dev/null
 
-echo "── 21. 没配重测试命令：和改动前一样 ──"
+echo "── 21. 没配重测试命令、记录目录读得到：和改动前一样 ──"
 BASE_REV=$(git -C "$REPO_DIR" merge-base HEAD origin/main 2>/dev/null || git -C "$REPO_DIR" rev-parse HEAD~1)
 OLD="$TMP/old"; mkdir -p "$OLD" "$TMP/newcopy"
 git -C "$REPO_DIR" archive "$BASE_REV" scripts | tar -x -C "$OLD"

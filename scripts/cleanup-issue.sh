@@ -22,7 +22,8 @@ source "$SCRIPT_DIR/_lib.sh"
 
 ISSUE="${1:?need issue number}"
 # 重测试排队（GitHub#343）：这个条目用过它的话，整个清理在条目锁里跑——和派工一先一后，
-# 不会删掉正在启动的 worker 的工作树。没用过的条目这几行什么都不做，清理过程和以前一样。
+# 不会删掉正在启动的 worker 的工作树。确认没用过的条目这几行什么都不做，清理过程和以前一样；
+# 查不到用没用过（记录目录、记录或清理代次读不到）时，功能没开也照用过处理：查清之前保留工作树、非 0 退出。
 HEAVY_CLEANUP=0
 if heavy_cleanup_needed "$ISSUE"; then
     item_lock_reexec "$ISSUE" "${BASH_SOURCE[0]}" "$@"

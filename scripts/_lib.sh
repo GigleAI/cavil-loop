@@ -10580,7 +10580,8 @@ concurrent_work_fill() {   # <prompt 文件> <本次工作分支> <本次工作�
 }
 
 # ── 重测试排队 + 条目结束时清掉它的测试（GitHub#343）──
-# 项目在 HEAVY_TEST_COMMANDS 里列出哪些命令算「重测试」（每行一条），空 = 不限制、本段什么都不做。
+# 项目在 HEAVY_TEST_COMMANDS 里列出哪些命令算「重测试」（每行一条），空 = 不限制、本段什么都不做
+# （清理时查不到有没有登记着的运行除外，见 heavy_cleanup_needed）。
 # 非空时：
 #   · worker 的提示词多一段，要求这些命令通过 scripts/heavy-test.sh 跑（同一账号下最多同时跑 HEAVY_TEST_SLOTS
 #     套，默认 1，各项目不同时取最小的；一套算不算还在跑看它的进程分组空了没有，规则见那个脚本和 _heavy.sh）；
@@ -10963,7 +10964,7 @@ heavy_item_state() {   # <条目号>
 }
 
 # 清理这个条目要不要走条目锁 / 代数 / 停分组：功能开着，或者（功能后来关了但）它还有登记着的运行、
-# 或被清理过。三样都没有 = 这个项目从没用过，清理过程和以前一模一样。
+# 或被清理过。确认三样都没有 = 从没用过，清理过程和以前一模一样；有一样查不到就当有，不当没有。
 heavy_cleanup_needed() {   # <条目号>
     heavy_enabled && return 0
     heavy_absent "$(heavy_gen_file "$STATE_DIR" "$1")" || return 0

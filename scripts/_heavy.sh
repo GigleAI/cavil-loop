@@ -57,7 +57,10 @@
 # removed at item cleanup: the wrapper lets nothing through for a launch id with no record, so
 # deleting the record would let a late request from an ended worker start again. With
 # `HEAVY_TEST_COMMANDS` unset the prompts, the GitHub calls and the files in the state directory equal
-# the merge-base scripts' (the test diffs them)
+# the merge-base scripts' (the test diffs them) — as long as cleanup can confirm that the item has no
+# run record and was never cleaned up under this feature. When it cannot (the records directory, a record
+# or the generation file is unreadable), cleanup takes the careful path even with the feature off: item
+# lock, generation + 1, worktree kept and exit non-zero until it can tell. That is intended; keep it
 #
 # ── Who goes next (GitHub#947) ──
 # Order = (priority, ticket, run id); strict head of the line: when the first one does not fit (it wants the
