@@ -356,9 +356,11 @@ heavy_procs_scan() {   # <pid…> → HP_STATS[pid]、HP_STARTS[pid]。返回非
         done
     else
         for p in "$@"; do list="$list,$p"; done
-        out="$(LC_ALL=C TZ=UTC0 ps -o pid= -o stat= -o lstart= -p "$list" 2>/dev/null)" || true
+        # 退出码非 0、有一行认不出 = 这次没查成，整份不用：输出可能只有一部分，缺的那行不等于进程不在。
+        # 查的进程有的已经不在、不算出错：列表里总有自己，ps 只在一个都没找到时才返回非 0
+        out="$(LC_ALL=C TZ=UTC0 ps -o pid= -o stat= -o lstart= -p "$list" 2>/dev/null)" || return 1
         while read -r p st rest; do
-            [[ "$p" =~ ^[0-9]+$ && -n "$st" ]] || continue
+            [[ "$p" =~ ^[0-9]+$ && -n "$st" && -n "$rest" ]] || return 1
             HP_STATS[$p]="$st"; HP_STARTS[$p]="$rest"
         done <<<"$out"
     fi
@@ -377,7 +379,11 @@ heavy_proc_judge() {   # <pid> <记录里的启动时间，可空>
 
 # ── 号 ──
 # 目录在不在、列不列得出。没有这个目录 = 确实是空的；列不出不等于空。
-heavy_dir_listable() { [ ! -e "$1" ] || { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; }; }
+# 上级目录进不去时「看不到它」也不等于没有。
+heavy_dir_listable() {
+    if [ -e "$1" ]; then [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]
+    else [ ! -e "${1%/*}" ] || [ -x "${1%/*}" ]; fi
+}
 
 # 把发出去的号读进来 → HT_NUM[运行编号]、HT_MAX、HT_FILES。只看文件名。列不出 → 非 0。
 heavy_tickets_load() {

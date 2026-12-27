@@ -683,7 +683,12 @@ ONAMES=()
 WAITD="$HT/waiting"
 REAL_DATE="$(command -v date)"; REAL_SLEEP="$(command -v sleep)"; REAL_PS="$(command -v ps)"
 # 只给排队命令用的替身：时钟（$CTL/clock）、停在第 2 次取时间（发号之后、写记录之前）、动作变慢、ps 查询失败
-SHIM="$TMP/shim"; mkdir -p "$SHIM"
+SHIM="$TMP/shim"
+# 准备步骤没做成 = 后面的结论都不算数：说清是哪一步，整份立刻以非 0 结束。只能在主 shell 里调，
+# 放进 $( ) 或管道里 exit 会被吞掉。FIXTURE_BREAK 由第 31 组给，故意弄坏某一步，看整份是不是真的会红
+prep_fail() { echo "  ❌ 夹具没准备好：$1"; exit 1; }
+[ "${FIXTURE_BREAK:-}" != shims ] || : > "$SHIM"      # 目录建不出来
+mkdir -p "$SHIM" 2>/dev/null
 cat > "$SHIM/date" <<SH
 #!/usr/bin/env bash
 if [ -n "\${HOLD_DATE:-}" ] && [ "\$1" = +%s ]; then
@@ -703,9 +708,17 @@ cat > "$SHIM/ps" <<SH
 #!/usr/bin/env bash
 echo ps >> "$CTL/ps.calls"
 [ ! -e "$CTL/ps-fail" ] || exit 1
+# 只查到一部分就出错：只给出排队者自己那一行（它总在列表第一个），退出 1
+if [ -e "$CTL/ps-partial" ]; then
+    echo x >> "$CTL/ps-partial.calls"; set -- "\${@:1:\$#-1}" "\${!#%%,*}"
+    "$REAL_PS" "\$@"; exit 1
+fi
 exec "$REAL_PS" "\$@"
 SH
-chmod +x "$SHIM"/*
+chmod +x "$SHIM"/* 2>/dev/null
+echo 7 > "$CTL/clock"
+[ "$(PATH="$SHIM:$PATH" date +%s 2>/dev/null)" = 7 ] && [ -x "$SHIM/sleep" ] && [ -x "$SHIM/ps" ] || prep_fail "时钟 / 动作变慢 / 进程查询的替身"
+rm -f "$CTL/clock"
 
 oreset() { reset1; rm -f "$CTL"/gate.* "$CTL"/clock "$CTL"/date-* "$CTL"/slow "$CTL"/ps*; ONAMES=(); OPIDS=(); }
 prio() {   # <条目 档位>…：换上一份新的优先级文件（整体替换，和 daemon 一样）
@@ -725,9 +738,10 @@ q() {
     envs_of; OWN=(); [ "$it" = - ] || item "$it"
     env "${OENV[@]}" "${OWN[@]}" "$@" bash "${SCRIPT:-$NEW/scripts/heavy-test.sh}" -- bash -c "$(gate_cmd "$name")" > "$W/$name.out" 2>&1 < /dev/null &
     OPIDS+=("$!"); ONAMES+=("$name")
-    [ -n "${NOWAIT:-}" ] || wait_for 15 registered "$name" || bad "$name 没登记"
+    [ -n "${NOWAIT:-}" ] || wait_for "${REG_WAIT:-15}" registered "$name" || prep_fail "$name 没登记"
 }
-occupy() { touch "$CTL/gate.$1"; q "$@"; wait_for 15 started "$1" || bad "$1 没占住名额"; }    # 占住一个名额，用 free 放开
+[ "${FIXTURE_BREAK:-}" != register ] || { SCRIPT=/dev/null; REG_WAIT=1; }
+occupy() { touch "$CTL/gate.$1"; q "$@"; wait_for 15 started "$1" || prep_fail "$1 没占住名额"; }    # 占住一个名额，用 free 放开
 free() { rm -f "$CTL/gate.$1"; }
 all_done() { local p; for p in "${OPIDS[@]}"; do wait "$p" || return 1; done; }
 order() { local n; for n in "${ONAMES[@]}"; do [ ! -s "$M/$n.start" ] || printf '%s %s\n' "$(cat "$M/$n.start")" "$n"; done | sort -n | awk '{ printf "%s%s", s, $2; s = " " }'; }
@@ -836,12 +850,16 @@ expect "文件一直读不到：用派工时带来的档位" "urgent plain"
 fi
 
 if part_on 5; then
+# 固定的旧版脚本（本改动之前的那个提交）：不发号、不看次序
+OLDREV=a190a697ac025502185da5be60a4d6d7827dd971; [ "${FIXTURE_BREAK:-}" != old ] || OLDREV=0000000
+OLDV="$TMP/oldver"; mkdir -p "$OLDV"; git -C "$REPO_DIR" archive "$OLDREV" scripts 2>/dev/null | tar -x -C "$OLDV" 2>/dev/null
+[ -s "$OLDV/scripts/heavy-test.sh" ] && ! grep -q queued_at "$OLDV/scripts/heavy-test.sh" || prep_fail "旧版脚本"
 echo "── 27. 先来后到靠发号：时钟、同一秒、记录读不出、旧版脚本、中途被杀都不打乱 ──"
 two_ids() {   # 先来的运行编号更大：直接以自己选的编号进内层（分组和环境由替身照常给）
     local name="$1" id="$2"
     envs_of; mkdir -p "$HT/rc"
     env "${OENV[@]}" systemd-run --unit="cavil-heavy-$id.scope" -- bash "$NEW/scripts/heavy-test.sh" --inner "$id" -- bash -c "$(gate_cmd "$name")" > "$W/$name.out" 2>&1 < /dev/null &
-    ONAMES+=("$name"); wait_for 15 registered "$name" || bad "$name 没登记"
+    ONAMES+=("$name"); wait_for 15 registered "$name" || prep_fail "$name 没登记"
 }
 oreset; echo 5000 > "$CTL/clock"
 occupy x -; two_ids big "$(fixed_id 9)"; two_ids small "$(fixed_id 1)"
@@ -861,9 +879,7 @@ sleep 1.5; yes_ "子四：甲读不出时乙、丙确实登记了，都没开跑
 unspoil "$ra"
 expect "子四 甲读不出、时钟回拨、乙丙登记、甲恢复" "a b c"
 
-# 固定的旧版脚本（本改动之前的那个提交）：不发号、不看次序。拿条目锁把它停在「取了时间、还没写记录」
-OLDV="$TMP/oldver"; mkdir -p "$OLDV"; git -C "$REPO_DIR" archive a190a697ac025502185da5be60a4d6d7827dd971 scripts | tar -x -C "$OLDV"
-yes_ "夹具：旧版脚本不认识号" test -s "$OLDV/scripts/heavy-test.sh" -a -z "$(grep -l queued_at "$OLDV/scripts/heavy-test.sh")"
+# 拿条目锁把旧版停在「取了时间、还没写记录」
 oreset; prio; echo 5000 > "$CTL/clock"
 occupy x -
 mkdir -p "$SD/item-locks"; touch "$CTL/ilock"
@@ -954,7 +970,25 @@ chk "这时 --stop 什么都不停、保留记录" "$rc $(test -e "$WAITD/$id" &
 rm -f "$CTL/ps-fail"
 yes_ "对照 · 查得到了、确认它被冻住：下一套开始" wait_for 15 ended next
 kill -CONT "$p"; all_done; chk "恢复后都跑完" "$? $(order)" "0 x next head"
+
+# 只查到一部分就出错：缺的那一行不等于进程不在。排第一的活着、只是慢
+oreset; prio "30 0"; touch "$CTL/slow"
+occupy x -; q head 30 SLOW=1; q next -; hr="$(q_rec head)"; sleep 1.5
+touch "$CTL/ps-partial"; free x; wait_for 15 ended x; sleep 3
+yes_ "进程查询只返回一部分并报错：确实查了" test -s "$CTL/ps-partial.calls"
+no_ "不越过没查到的那套" started next
+yes_ "它的记录没被删" test -f "$hr"
+rm -f "$CTL/ps-partial" "$CTL/slow"
+all_done; chk "查询恢复：紧急的先跑，都跑完，一次一套" "$? $(order) $(peak x head next)" "0 x head next 1"
 MODE=full
+
+echo "── 31. 自检：夹具准备失败，整份会红 ──"
+for v in shims:6:替身 old:5:旧版脚本 register:6:没登记; do
+    IFS=: read -r what part word <<<"$v"
+    env FIXTURE_BREAK="$what" TEST_PART="$part/6" timeout 60 bash "${BASH_SOURCE[0]}" > "$W/break.$what" 2>&1; rc=$?
+    chk "$what 准备失败：非 0 退出、说明是哪一步、没有汇报计数" \
+        "$rc $(grep -c "夹具没准备好：.*$word" "$W/break.$what") $(grep -c '^CAVIL_TEST_COUNTS' "$W/break.$what")" "1 1 0"
+done
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
