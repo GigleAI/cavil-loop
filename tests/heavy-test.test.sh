@@ -40,6 +40,8 @@ REPO_DIR="$(dirname "$TEST_DIR")"
 source "$TEST_DIR/lib/compat.sh"
 # shellcheck source=lib/prompt-files.sh
 source "$TEST_DIR/lib/prompt-files.sh"
+# shellcheck source=lib/review-converge.sh
+source "$TEST_DIR/lib/review-converge.sh"
 
 for dep in tmux git flock; do
     if ! command -v "$dep" > /dev/null 2>&1; then echo "⏭ 本机没有 $dep，整份跳过"; exit 0; fi
@@ -1140,8 +1142,8 @@ run_off() {   # <根> <输出目录> [多出来的配置行…]
         wait_for 5 test -s "$CTL/runs"
         if [ "$k" = issue ]; then cp "$(prompt_file_of "$root" "$D/state" cmt "$N" 0)" "$out/$k.md" 2>/dev/null
         else cp "$(prompt_file_of "$root" "$D/state" pr "$N")" "$out/$k.md" 2>/dev/null; fi
-        # 只抹掉三样必然不同的东西：场景目录、被测脚本所在的根、footer 命令里的开始时刻
-        sed -e "s|$D|<D>|g" -e "s|$root|<R>|g" -e 's|--start "[^"]*"|--start "<T>"|' "$out/$k.md" > "$out/$k.md.n" 2>/dev/null
+        # 只抹掉必然不同的东西：场景目录、被测脚本所在的根、footer 命令里的开始时刻，以及不归这里管的总在段（strip_review_converge）
+        sed -e "s|$D|<D>|g" -e "s|$root|<R>|g" -e 's|--start "[^"]*"|--start "<T>"|' "$out/$k.md" | strip_review_converge > "$out/$k.md.n" 2>/dev/null
         worker_env > "$out/$k.env"
         hw_alive="$(wc -l < "$CTL/runs")"; echo "workers=$hw_alive" >> "$out/$k.rc"
         cleanup_item "$root" --force; echo "cleanup=$? wt=$( [ -d "$WT" ] && echo present || echo absent )" >> "$out/$k.rc"

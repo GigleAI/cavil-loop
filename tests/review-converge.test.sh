@@ -396,6 +396,33 @@ probs=""
 for w in "${WORKERS[@]}"; do has "$TMP/out-replace/$w.md" "$OWNER_LINE" && probs+="$w 带了身份句; "; done
 [ -z "$probs" ] && ok "整份替换了 worker 模板的项目：用项目自己的开头，不加身份句" || bad "整份替换的项目" "$probs"
 
+# ════════ 【7】测试写多少（GitHub#941）════════
+# 规则只有一份（prompts/test-writing.md），worker 四个入口和两种复审都带它；「写多了怎么打回」只进复审说明；
+# 慢测试增减那一行的位置写在好几处，都得是「验证 / 测试证据」折叠块。没有任何别的追加段的情形在 prompt-compose 里测
+echo "── 【7】测试写多少：每个入口恰好一份、逐字相同 ──"
+TW_HEAD='# 测试写多少'; OVER_HEAD='## 六、测试写得多不多'
+for o in present replace owner-off owner-on; do
+    probs=""
+    for f in review review-autopilot "${WORKERS[@]}"; do
+        python3 - "$TMP/out-$o/$f.md" "$REPO_DIR/prompts/test-writing.md" <<'PY' || probs+="$f 不是恰好一份原文; "
+import sys
+got, want = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
+parts = [p for p in got.split("\n\n---\n\n") if p.startswith("# 测试写多少\n")]
+sys.exit(0 if len(parts) == 1 and parts[0].strip() == want.strip() and got.count("\n# 测试写多少\n") == 1 else 1)
+PY
+        n=$(grep -cF -- "$OVER_HEAD" "$TMP/out-$o/$f.md")
+        case "$f" in review*) [ "$n" = 1 ] || probs+="$f 没有「写得多不多」一节; " ;; *) [ "$n" = 0 ] || probs+="$f 不该有「写得多不多」一节; " ;; esac
+        has "$TMP/out-$o/$f.md" 'TDD 优先补测试' && probs+="$f 还有旧说法; "
+    done
+    [ -z "$probs" ] && ok "$o：worker ×4、复审 ×2 各带一份逐字相同的规则，判多写的一节只在复审" || bad "$o：测试写多少" "$probs"
+done
+PLACE='「验证 / 测试证据」折叠块'
+check "慢测试增减的位置：共用规则" "$(section_of "$TMP/out-present/issue-comment.md" "$TW_HEAD" | grep -F '慢测试：新增' | grep -cF "$PLACE")" 1
+check "慢测试增减的位置：复审判据" "$(awk -v h="$OVER_HEAD" 'index($0, h)==1{on=1; next} on && /^## /{exit} on' "$TMP/out-present/review.md" | grep -F '慢测试增减那一行' | grep -cF "$PLACE")" 1
+for w in issue-comment pr-comment; do
+    check "慢测试增减的位置：$w 的 PR 正文版式" "$(grep -cF '验证 / 测试证据（慢测试有增减时，第一行照「测试写多少」写增减条数）' "$TMP/out-present/$w.md")" 1
+done
+
 # ════════ 【6】测试跑多少（GitHub#921）════════
 # 两个项目各经真实派工写出六份：heavy = 只登记了本机整套验收、另有一条没登记的云端浏览器验收；plain = 什么都没登记。
 # 慢测试的定义三条取并集、两个项目逐字相同；托管段排在最后、冲突时以它为准，所以要看它没有留下盖过新规则的旧说法

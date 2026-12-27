@@ -39,7 +39,7 @@ Claude 和 codex 读出来是同一种「命令 + 它自己的输出」，汇总
 两栏都读不到时非 0 退出（footer 写「测试未知」及原因）。
 
 已知限制（docs/operations.md 有同样的说明）：命令按写法认，自己包一层脚本、`bash -c '…'`
-认不出来；单跑测试的时间是整条命令的时间（codex 取 wall_time_seconds，起点按单元时刻加前面
+认不出来（经重测试排队命令 heavy-test.sh 跑的例外，原命令认不出也算单跑）；单跑测试的时间是整条命令的时间，经排队命令跑的含排队等待（codex 取 wall_time_seconds，起点按单元时刻加前面
 各条的耗时推算）；放后台 / 单元返回时还在跑的单跑只计次数；codex 单元对不上号时输出不归任何
 一条；「无法关联」时同一次运行可能还会按流水再算一次，次数多 1、秒数不多。
 
@@ -152,12 +152,12 @@ def classify_segment(seg):
             return None
         head, rest = args[0], rest[rest.index(args[0]) + 1:]
         base = os.path.basename(head)
-        # 重测试排队命令（GitHub#343）：`bash …/heavy-test.sh -- <原命令>` 跑的是 `--` 后面那条，
-        # 按那条认；`--list` / `--stop` 不跑测试
-        if base == "heavy-test.sh":
-            if "--" in rest:
-                return classify_segment(" ".join(rest[rest.index("--") + 1:]))
-            return None
+    # 重测试排队命令（GitHub#343）：`heavy-test.sh -- <原命令>` 跑的是 `--` 后面那条，按那条认；认不出
+    # 也算一次单跑——经它跑的都是项目登记的重测试，当成「没跑测试」会报 0 秒（GitHub#941）。
+    # 时间是整条命令的，含排队等待。`--list` / `--stop` 不跑测试
+    if base == "heavy-test.sh":
+        inner = rest[rest.index("--") + 1:] if "--" in rest else []
+        return (classify_segment(" ".join(inner)) or "adhoc") if inner else None
     if base == "run.sh" and os.path.basename(os.path.dirname(head)) == "tests":
         if any(a in SUITE_NON_RUN or a.startswith("--verify=") for a in rest):
             return "suite-meta"
@@ -626,7 +626,8 @@ def summarize(agent, wt, since, now, env):
     s = {"suite_read": True, "adhoc_read": True, "why": [], "spans": [],
          "suite_timed": 0, "suite_secs": [], "suite_failed": 0, "suite_unfinished": 0,
          "suite_unlogged": 0, "suite_unlinked": 0,
-         "adhoc_runs": 0, "adhoc_timed": 0, "adhoc_spans": [], "adhoc_untimed": 0, "adhoc_failed": 0}
+         "adhoc_runs": 0, "adhoc_timed": 0, "adhoc_spans": [], "adhoc_untimed": 0, "adhoc_failed": 0,
+         "adhoc_queued": False}
     log_ok, runs, bad = read_runs(runs_log_path(env), wt)
     if not log_ok:
         s["suite_read"] = False
@@ -674,6 +675,7 @@ def summarize(agent, wt, since, now, env):
             s["adhoc_runs"] += 1
             if c["end"] is not None and not k["suite"]:
                 s["adhoc_timed"] += 1
+                s["adhoc_queued"] |= "heavy-test.sh" in c["cmd"]
                 s["spans"].append((c["t"], c["end"]))
                 s["adhoc_spans"].append((c["t"], c["end"]))
                 if c["exit"] not in (0, None):
@@ -748,6 +750,8 @@ def render(s, since, now):
         notes = ["按命令名识别"]
         if s["adhoc_failed"]:
             notes.insert(0, f"{s['adhoc_failed']} 次红")
+        if s["adhoc_queued"]:
+            notes.append("经排队命令跑的含排队等待")
         if s["adhoc_untimed"]:
             notes.append(f"{s['adhoc_untimed']} 次后台运行或无法单独计时、只计次数")
         timed = f"，约 {dur(union_secs(s['adhoc_spans'], since, now))}" if s["adhoc_timed"] else ""

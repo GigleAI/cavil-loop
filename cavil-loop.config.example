@@ -489,6 +489,7 @@ CODEX_SHELL_SNAPSHOT="off"
 #     还在排队 / 还在跑的重测试，确认分组消失后才删工作树（停不干净就保留工作树、下次再试）。每轮轮询还会
 #     停掉「起它的 worker 进程已经结束」的重测试。
 # 只管通过包装命令起的测试。详见 docs/operations.zh.md →「重测试排队」。
+# 想看这些测试花了多久，再配上 COMMENT_FOOTER_EXTRA_CMD（它空着时轮询日志提示一次）。
 # 例 / e.g.：HEAVY_TEST_COMMANDS="bash tests/run.sh"
 HEAVY_TEST_COMMANDS=""
 # While a heavy test of this project runs, at most this many run machine-wide (1–99; anything else = 1).

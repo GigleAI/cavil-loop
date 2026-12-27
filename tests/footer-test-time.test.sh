@@ -336,9 +336,18 @@ run_check() {   # <scripts 目录> <run.sh>
     add q2 "$t" $'cat > /tmp/x <<EOF\nbash tests/run.sh\nnpm test\nEOF' 0 "$(python3 -c "print($t+1)")" "" 0
     add q3 "$t" "bash tests/run.sh --list" 0 "$(python3 -c "print($t+1)")" "1 a" 0
     add q4 "$t" "bash -n tests/run.sh && bash -n tests/autopilot.test.sh" 0 "$(python3 -c "print($t+1)")" "" 0
+    # 排队命令的管理用法不跑测试
+    add q5 "$t" "bash /x/heavy-test.sh --list; bash /x/heavy-test.sh --stop abc" 0 "$(python3 -c "print($t+1)")" "" 0
     footer "$SD"
     chk no_tests_zero '[ "$(mk test_secs)" = 0 ] && [[ "$HEAD" != *"测试"* ]] && grep -q "本轮未跑测试" "$C/footer"' \
         "实得 test_secs=[$(mk test_secs)] / $HEAD"
+
+    # 11b 经重测试排队命令跑（GitHub#941）：原命令认不出（npm run verify）也算一次单跑，按整条命令计时
+    rm -rf "$CPROJ"; : > "$C/cmds"
+    add h1 "$t" "bash /x/entrypoints/heavy-test.sh -- npm run verify" 0 "$(python3 -c "print($t+7)")" "ok" 0
+    footer "$SD"
+    chk heavy_unknown_cmd_timed '[ "$(mk test_secs)" = 7 ] && [ "$(mk adhoc_runs)" = 1 ] && grep -q "含排队等待" "$C/footer"' \
+        "期望 7 秒，实得 test_secs=[$(mk test_secs)] runs=$(mk adhoc_runs) / $HEAD"
 
     # 12 codex：逐条命令拿它自己的输出（含同一 session_id 的后续轮询），别处印出的编号一概不认
     #    形状照本机真实 rollout：exec 单元 = 一串 `text(await tools.X({…}));`，输出列表首项「Script completed」头、

@@ -116,6 +116,14 @@ printf 'BASE-通用工作流\n' > "$SKILL_DIR/prompts/new-issue.template.md"
 out=$(compose_prompt_template new-issue)
 chk "main 上删了 → 回落 skill base" "$(grep -c '^BASE-通用工作流$' "$out")" "1"
 chk "本地残留没被捡回来"            "$(grep -c '^LOCAL-老分支上的残留$' "$out")" "0"
+
+echo "── 没有任何别的追加段的项目：「测试写多少」照样追加（GitHub#941）──"
+# 先证明这就是「什么都不追加」的情形（直接返回 base 那个文件），再放上规则文件，结果只多这一段
+chk "没有规则文件时直接返回 base" "$(compose_prompt_template new-issue)" "$SKILL_DIR/prompts/new-issue.template.md"
+cp "$REPO_DIR/prompts/test-writing.md" "$SKILL_DIR/prompts/"
+out=$(compose_prompt_template new-issue)
+chk "有规则文件时 = base + 这一段原文" "$(cmp "$out" <(cat "$SKILL_DIR/prompts/new-issue.template.md"; printf '\n\n---\n\n'; cat "$REPO_DIR/prompts/test-writing.md") >/dev/null 2>&1 && echo same || echo differ)" "same"
+rm -f "$SKILL_DIR/prompts/test-writing.md"
 rm -rf "$TMP/project/.git"
 
 echo "── 合并复盘经验进入通用模板和项目覆写，项目增量保持最后 ──"

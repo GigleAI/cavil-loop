@@ -34,6 +34,8 @@ REPO_DIR="$(dirname "$TEST_DIR")"
 source "$TEST_DIR/lib/compat.sh"
 # shellcheck source=lib/prompt-files.sh
 source "$TEST_DIR/lib/prompt-files.sh"
+# shellcheck source=lib/review-converge.sh
+source "$TEST_DIR/lib/review-converge.sh"
 TMP=$(mktemp -d)
 trap '[ -n "${KEEP:-}" ] && echo "TMP=$TMP" || rm -rf "$TMP"' EXIT
 
@@ -143,6 +145,7 @@ CONF
     (cd "$w/project" && env -u CODING_AGENT_RELEASE_ROOT -u REVIEW_DESIGN_PROPOSALS HOME="$TMP/home" CODING_AGENT_CONFIG="$w/config" \
         bash "$root/scripts/dispatch-issue-comment.sh" "$N_CMT" 0) >/dev/null 2>&1
     # 只把每次运行都会变的东西（时间戳、脚本所在目录）换成固定字样，其余逐字节保留
+    # GitHub#941 起每份说明都多一段「测试写多少」，不归这里的对拍管：两边都先整段拿掉（tests/lib/review-converge.sh）
     local f kind
     for kind in new-issue:"$(prompt_file_of "$root" "$w/state" new "$N_NEW")" issue-comment:"$(prompt_file_of "$root" "$w/state" cmt "$N_CMT" 0)"; do
         f="${kind#*:}"; kind="${kind%%:*}"
@@ -150,7 +153,7 @@ CONF
             # GitHub#599 加了 ${CAVIL_STEP_DIR}：改动前的派工脚本不认识它，按它在当前脚本里的值对齐
             # GitHub#614 加了 ${FEEDBACK_FP_CMD}：同上按它在当前脚本里的值对齐
             sed -e "s|$root|<ROOT>|g" -e 's|\${CAVIL_STEP_DIR}|<ROOT>/scripts|g' \
-                -e "s|\\\${FEEDBACK_FP_CMD}|bash '<ROOT>/scripts/feedback-fingerprint.sh' --config '<W>/config'|g" -e "s|$w|<W>|g" -e 's/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/<TS>/g' "$f" > "$out/$kind.md"
+                -e "s|\\\${FEEDBACK_FP_CMD}|bash '<ROOT>/scripts/feedback-fingerprint.sh' --config '<W>/config'|g" -e "s|$w|<W>|g" -e 's/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/<TS>/g' "$f" | strip_review_converge > "$out/$kind.md"
         fi
         rm -f "$f"
     done
