@@ -88,3 +88,10 @@
 - 为什么：假 timeout 改了 PATH，轻量检查调到了真的 gh，测试向真实 GitHub 发出了请求。
 - 这样做是对的：假 timeout 以绝对路径调用真 timeout，PATH 保持指向假 gh。
 - Seen 1×: #390 https://github.com/GigleAI/cavil-loop/pull/390 [tests/]
+
+### L319
+- 规则：给派工说明新增默认追加段时，搜出 tests/ 下所有与改动前版本逐字对拍拼装结果的测试，排除新段并本机实跑，不只跑 `bash tests/run.sh --quick`。
+- 适用：scripts/ 拼装派工说明时新增追加段，且 tests/ 有新旧逐字对拍时。
+- 为什么：新增共用规则段后有 3 个对拍测试因没排除它而失败，同一提交的快速检查没有报出这三项。
+- 这样做是对的：在各对拍测试里只排除新增的那一段，其余内容仍逐字比较，修正后重跑这些测试通过。
+- Seen 1×: #944 https://github.com/GigleAI/cavil-loop/pull/944 [tests/]
