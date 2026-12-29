@@ -81,7 +81,9 @@ impl TestHooks {
 }
 
 pub struct Desktop {
-    queue: Mutex<VecDeque<Value>>,
+    /// events waiting for the window, oldest first, each with a number of its own (`next` / `claim`)
+    queue: Mutex<VecDeque<(u64, Value)>>,
+    event_id: AtomicU64,
     wake: tokio::sync::Notify,
     seq: AtomicU64,
     /// GitHub#369: this start of the app, in every notification id. `seq` starts at 0 on every start,
@@ -110,6 +112,7 @@ impl Desktop {
     pub fn new(hooks: TestHooks) -> Desktop {
         Desktop {
             queue: Mutex::new(VecDeque::new()),
+            event_id: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
             seq: AtomicU64::new(0),
             run: run_token(),
@@ -133,26 +136,44 @@ impl Desktop {
     /// (after the machine slept, one round is enough).
     pub fn push(&self, ev: Value) {
         let mut q = self.queue.lock().unwrap();
-        if ev["kind"] == "tick" && q.iter().any(|e| e["kind"] == "tick") {
+        if ev["kind"] == "tick" && q.iter().any(|(_, e)| e["kind"] == "tick") {
             return;
         }
-        // the updater's status: only the newest one matters (a download reports every piece)
-        if ev["kind"] == "update" {
-            q.retain(|e| e["kind"] != "update");
+        // only the newest one matters: the updater's status (a download reports every piece); a background run
+        // (GitHub#954: one is open at a time, so an earlier one still waiting is over)
+        if ev["kind"] == "update" || ev["kind"] == "backgroundRefresh" {
+            q.retain(|(_, e)| e["kind"] != ev["kind"]);
         }
-        q.push_back(ev);
+        q.push_back((self.event_id.fetch_add(1, Ordering::SeqCst), ev));
         drop(q);
-        self.wake.notify_one();
+        // every request that waits: the one of a page that is gone may be among them (`next`)
+        self.wake.notify_waiters();
     }
 
-    /// The next event; waits until there is one.
-    pub async fn next(&self) -> Value {
+    /// The next event and its number; waits until there is one. GitHub#954: it only shows the event — the page takes it
+    /// with `claim` before it acts on it. A page can go while its request waits here (iOS takes a background app's window,
+    /// or the web engine's process ends and the page loads anew), and nothing says so in time: what that request is then
+    /// answered with must still be there for the next page. What was claimed is never shown again, so nothing is done twice.
+    pub async fn next(&self) -> (u64, Value) {
         loop {
-            if let Some(e) = self.queue.lock().unwrap().pop_front() {
+            let woken = self.wake.notified();
+            tokio::pin!(woken);
+            // listening before the look: an event pushed in between wakes it
+            woken.as_mut().enable();
+            let first = self.queue.lock().unwrap().front().cloned();
+            if let Some(e) = first {
                 return e;
             }
-            self.wake.notified().await;
+            woken.await;
         }
+    }
+
+    /// Take event `id`. False: it is not there any more (taken, or replaced by a newer one of its kind) — the page then
+    /// does nothing with it and asks for the next.
+    pub fn claim(&self, id: u64) -> bool {
+        let mut q = self.queue.lock().unwrap();
+        let at = q.iter().position(|(n, _)| *n == id);
+        at.and_then(|i| q.remove(i)).is_some()
     }
 
     /// Test mode: one line in the record file.
@@ -681,14 +702,104 @@ pub async fn desktop_set_background_refresh<R: Runtime>(app: AppHandle<R>, on: b
 }
 
 #[tauri::command]
-pub async fn desktop_next_event<R: Runtime>(app: AppHandle<R>) -> Value {
+pub async fn desktop_next_event<R: Runtime>(app: AppHandle<R>) -> (u64, Value) {
     let d = app.state::<Desktop>();
     d.next().await
+}
+
+/// GitHub#954: the page takes the event it was shown, before acting on it (`Desktop::next`).
+#[tauri::command]
+pub async fn desktop_claim_event<R: Runtime>(app: AppHandle<R>, id: u64) -> bool {
+    app.state::<Desktop>().claim(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// what the window's page does (src/backend/tauri.ts `nextEvent`): look at the next event, take it, then act on it
+    async fn take(d: &Desktop) -> Value {
+        loop {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), d.next()).await;
+            let (id, ev) = next.expect("an event within 2 s");
+            if d.claim(id) {
+                return ev;
+            }
+        }
+    }
+
+    /// nothing is waiting: a page that asks is still waiting after a while
+    async fn nothing_waits(d: &Desktop) -> bool {
+        tokio::time::timeout(std::time::Duration::from_millis(50), d.next()).await.is_err()
+    }
+
+    /// a page's request that is waiting in the shell; the page itself is gone, so nobody will claim what it is answered
+    async fn request_of_a_page_that_is_gone(d: &std::sync::Arc<Desktop>) -> tokio::task::JoinHandle<(u64, Value)> {
+        let d2 = d.clone();
+        let old = tokio::spawn(async move { d2.next().await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!old.is_finished());
+        old
+    }
+
+    /// GitHub#954: a reminder run and a click on a notification, the two that must reach a page
+    fn wake_and_click() -> [Value; 2] {
+        [json!({ "kind": "backgroundRefresh", "run": 7 }), json!({ "kind": "open", "key": "a#1", "url": "u1" })]
+    }
+
+    #[tokio::test]
+    async fn an_event_answered_to_a_page_that_is_gone_still_reaches_the_next_page_once() {
+        for ev in wake_and_click() {
+            let d = std::sync::Arc::new(Desktop::new(TestHooks::default()));
+            let old = request_of_a_page_that_is_gone(&d).await;
+            d.push(ev.clone());
+            // the old request is answered first …
+            assert_eq!(old.await.unwrap().1, ev);
+            // … and only then does the new page ask
+            assert_eq!(take(&d).await, ev);
+            assert!(nothing_waits(&d).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_page_waiting_next_to_the_old_ones_request_is_woken_too() {
+        for ev in wake_and_click() {
+            let d = std::sync::Arc::new(Desktop::new(TestHooks::default()));
+            let old = request_of_a_page_that_is_gone(&d).await;
+            let d2 = d.clone();
+            let new = tokio::spawn(async move { take(&d2).await });
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            d.push(ev.clone());
+            assert_eq!(new.await.unwrap(), ev);
+            assert!(nothing_waits(&d).await);
+            old.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_a_page_took_before_it_went_is_not_done_again_by_the_next_page() {
+        let d = Desktop::new(TestHooks::default());
+        let [wake, click] = wake_and_click();
+        d.push(click.clone());
+        assert_eq!(take(&d).await, click);
+        // that page never asks again; the next one gets what came after, nothing else
+        d.push(wake.clone());
+        assert_eq!(take(&d).await, wake);
+        assert!(nothing_waits(&d).await);
+    }
+
+    #[tokio::test]
+    async fn a_background_run_replaced_by_a_newer_one_cannot_be_taken_and_takes_nothing_else_away() {
+        let d = Desktop::new(TestHooks::default());
+        d.push(json!({ "kind": "backgroundRefresh", "run": 1 }));
+        let (old, _) = d.next().await;
+        d.push(json!({ "kind": "open", "key": "a#1", "url": "u1" }));
+        d.push(json!({ "kind": "backgroundRefresh", "run": 2 }));
+        assert!(!d.claim(old));
+        assert_eq!(take(&d).await["key"], "a#1");
+        assert_eq!(take(&d).await["run"], 2);
+        assert!(nothing_waits(&d).await);
+    }
 
     #[tokio::test]
     async fn a_waiting_beat_is_not_queued_twice_and_clicks_keep_their_order() {
@@ -697,12 +808,12 @@ mod tests {
         d.push(json!({ "kind": "open", "key": "a#1", "url": "u1" }));
         d.push(json!({ "kind": "tick" }));
         d.push(json!({ "kind": "open", "key": "a#2", "url": "u2" }));
-        assert_eq!(d.next().await["kind"], "tick");
-        assert_eq!(d.next().await["key"], "a#1");
-        assert_eq!(d.next().await["key"], "a#2");
+        assert_eq!(take(&d).await["kind"], "tick");
+        assert_eq!(take(&d).await["key"], "a#1");
+        assert_eq!(take(&d).await["key"], "a#2");
         // after the waiting beat was taken, a new one queues again
         d.push(json!({ "kind": "tick" }));
-        assert_eq!(d.next().await["kind"], "tick");
+        assert_eq!(take(&d).await["kind"], "tick");
     }
 
     #[tokio::test]
@@ -711,17 +822,17 @@ mod tests {
         d.push(json!({ "kind": "update", "status": { "got": 1 } }));
         d.push(json!({ "kind": "tick" }));
         d.push(json!({ "kind": "update", "status": { "got": 2 } }));
-        assert_eq!(d.next().await["kind"], "tick");
-        assert_eq!(d.next().await["status"]["got"], 2);
+        assert_eq!(take(&d).await["kind"], "tick");
+        assert_eq!(take(&d).await["status"]["got"], 2);
         d.push(json!({ "kind": "update", "status": { "got": 3 } }));
-        assert_eq!(d.next().await["status"]["got"], 3);
+        assert_eq!(take(&d).await["status"]["got"], 3);
     }
 
     #[tokio::test]
     async fn next_waits_for_a_later_push() {
         let d = std::sync::Arc::new(Desktop::new(TestHooks::default()));
         let d2 = d.clone();
-        let waiter = tokio::spawn(async move { d2.next().await });
+        let waiter = tokio::spawn(async move { take(&d2).await });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         d.push(json!({ "kind": "tick" }));
         let got = tokio::time::timeout(std::time::Duration::from_secs(2), waiter).await.expect("woken").unwrap();

@@ -7,7 +7,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import type { Backend } from './backend';
-import type { Desktop } from '../app/desktop';
+import type { Desktop, DesktopEvent } from '../app/desktop';
 
 export const tauriBackend: Backend = {
   call: (cmd, args = {}) => invoke('backend', { cmd, args }),
@@ -20,7 +20,14 @@ export const tauriDesktop: Desktop = {
   clearItemNotifications: (key) => invoke('desktop_clear_item_notifications', { key }),
   loginItem: () => invoke('desktop_login_item'),
   setLoginItem: (on) => invoke('desktop_set_login_item', { on }),
-  nextEvent: () => invoke('desktop_next_event'),
+  // GitHub#954: the shell shows an event, this page takes it, and only then acts on it: one shown to a page that is gone
+  // stays for the next page, one taken is never shown again (src-tauri/src/desktop.rs `next`)
+  nextEvent: async () => {
+    for (;;) {
+      const [id, ev] = await invoke<[number, DesktopEvent]>('desktop_next_event');
+      if (await invoke<boolean>('desktop_claim_event', { id })) return ev;
+    }
+  },
   updateStatus: () => invoke('desktop_update_status'),
   checkUpdate: () => invoke('desktop_update_check'),
   setAutoUpdate: (on) => invoke('desktop_update_set_auto', { on }),

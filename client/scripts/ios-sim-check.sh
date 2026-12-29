@@ -96,6 +96,8 @@ for pair in "$iphone=narrow" "$ipad=wide"; do
   if [ "$one" != 0 ]; then
     rc="$one"
     xcrun simctl spawn "$d" log show --last 15m --style compact --predicate 'process == "Cavil Loop"' > "$out/$d.log" 2>&1 || true
+    # a panic's own words first (GitHub#954): they are in this log only, often far above its end
+    grep -A1 'panicked at' "$out/$d.log" | tail -n 9 || true
     tail -n 40 "$out/$d.log" || true
   fi
   # what the screen shows at the end (the app is started once more for it)

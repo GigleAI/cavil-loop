@@ -232,34 +232,29 @@ if (device === 'ios') {
           while (!ok()) {
             if (Date.now() > until) {
               const api = fake.log.slice(-15).map((l) => `${l.method} ${l.path} ${l.status}`).join('\n');
-              throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}\n--- the app's stderr (last 60 lines) ---\n${stderr().split('\n').slice(-60).join('\n')}\n--- the fake GitHub's last requests ---\n${api}`);
+              throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}\n--- the fake GitHub's last requests ---\n${api}`);
             }
             await new Promise((r) => setTimeout(r, 500));
           }
         };
-        // GitHub#954: lines for the running app (src-tauri/src/desktop.rs), and what it says on stderr (a panic's words are
-        // nowhere else: the system's crash report only shows that the app aborted)
+        // GitHub#954: lines for the running app (src-tauri/src/desktop.rs)
         const control = join(container(udid), 'tmp', 'cavil-control.txt');
-        const said = join(container(udid), 'tmp', 'cavil-stderr.log');
         const tell = (line: string) => appendFileSync(control, `${line}\n`);
-        const stderr = () => (existsSync(said) ? readFileSync(said, 'utf8') : '');
         const env = {
           ...process.env,
           ...simEnv(),
           SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts,
           SIMCTL_CHILD_CAVIL_CLIENT_TEST_CONTROL_FILE: control,
           SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000',
-          SIMCTL_CHILD_RUST_BACKTRACE: '1',
         };
         // a permission change restarts the simulator's home screen (applesimutils): a launch meanwhile is refused,
         // so it is tried again for up to about 30 s
         const start = async () => {
           rmSync(alerts, { force: true });
-          rmSync(said, { force: true });
           writeFileSync(control, '');
           for (let i = 0; ; i++) {
             try {
-              await run('xcrun', ['simctl', 'launch', `--stderr=${said}`, '--terminate-running-process', udid, bundle], 60_000, env);
+              await run('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], 60_000, env);
               step('app started');
               return;
             } catch (e) {
