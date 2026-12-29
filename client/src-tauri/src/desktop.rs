@@ -23,7 +23,9 @@
 //                                    foreground, GitHub#778) or "resize <width> <height>" (the window
 //                                    takes that size, GitHub#333), "quit" (the app quits the way its
 //                                    Quit menu item does) or "restart" (the restart an installed
-//                                    update asks for, updater::restart_now)
+//                                    update asks for, updater::restart_now); iOS (GitHub#954): "scene gone" /
+//                                    "scene back" (the system takes the app's scene away in the background and
+//                                    gives it one again, apple::scene_message)
 //   CAVIL_CLIENT_TEST_SYSTEM         GitHub#577: the system `desktop_system` names (macos / windows / other)
 //   CAVIL_CLIENT_TEST_BG_PROXY_MS    GitHub#779, iOS: going to the background starts one background-reminder run this
 //                                    many ms later, held by UIKit's background time instead of the system's task
@@ -368,6 +370,15 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
                         // GitHub#778: what a phone's return to the foreground does (lib.rs, `WindowEvent::Resumed`)
                         set_active(&app, true);
                         resumed(&app);
+                    } else if line == "scene gone" || line == "scene back" {
+                        #[cfg(target_os = "ios")]
+                        {
+                            let (h, back) = (app.clone(), line == "scene back");
+                            let _ = app.run_on_main_thread(move || {
+                                let found = crate::apple::scene_message(back);
+                                h.state::<Desktop>().record(json!({ "op": if back { "sceneBack" } else { "sceneGone" }, "found": found }));
+                            });
+                        }
                     } else if line == "activate" {
                         // the same handler the window's focus runs (a headless test display may never focus it)
                         set_active(&app, true);

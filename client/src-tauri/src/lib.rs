@@ -736,6 +736,8 @@ pub fn run() {
                     desktop::set_active(w.app_handle(), true);
                     desktop::resumed(w.app_handle());
                 }
+                // GitHub#954: the system took the scene the window was in
+                WindowEvent::Destroyed if w.label() == "main" => w.state::<Desktop>().record(json!({ "op": "windowGone" })),
                 WindowEvent::Suspended if w.label() == "main" => {
                     desktop::set_active(w.app_handle(), false);
                     // GitHub#779, test mode only: a background run without the system's task (desktop.rs `bg_proxy`)

@@ -20,7 +20,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeGitHub, type FakeGitHub } from '../fake-github/server';
@@ -232,19 +232,34 @@ if (device === 'ios') {
           while (!ok()) {
             if (Date.now() > until) {
               const api = fake.log.slice(-15).map((l) => `${l.method} ${l.path} ${l.status}`).join('\n');
-              throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}\n--- the fake GitHub's last requests ---\n${api}`);
+              throw new Error(`timed out waiting for ${what}; the shell's record:\n${ops()}\n--- the app's stderr (last 60 lines) ---\n${stderr().split('\n').slice(-60).join('\n')}\n--- the fake GitHub's last requests ---\n${api}`);
             }
             await new Promise((r) => setTimeout(r, 500));
           }
         };
-        const env = { ...process.env, ...simEnv(), SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts, SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000' };
+        // GitHub#954: lines for the running app (src-tauri/src/desktop.rs), and what it says on stderr (a panic's words are
+        // nowhere else: the system's crash report only shows that the app aborted)
+        const control = join(container(udid), 'tmp', 'cavil-control.txt');
+        const said = join(container(udid), 'tmp', 'cavil-stderr.log');
+        const tell = (line: string) => appendFileSync(control, `${line}\n`);
+        const stderr = () => (existsSync(said) ? readFileSync(said, 'utf8') : '');
+        const env = {
+          ...process.env,
+          ...simEnv(),
+          SIMCTL_CHILD_CAVIL_CLIENT_TEST_ALERTS_FILE: alerts,
+          SIMCTL_CHILD_CAVIL_CLIENT_TEST_CONTROL_FILE: control,
+          SIMCTL_CHILD_CAVIL_CLIENT_TEST_TICK_MS: '3600000',
+          SIMCTL_CHILD_RUST_BACKTRACE: '1',
+        };
         // a permission change restarts the simulator's home screen (applesimutils): a launch meanwhile is refused,
         // so it is tried again for up to about 30 s
         const start = async () => {
           rmSync(alerts, { force: true });
+          rmSync(said, { force: true });
+          writeFileSync(control, '');
           for (let i = 0; ; i++) {
             try {
-              await run('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, bundle], 60_000, env);
+              await run('xcrun', ['simctl', 'launch', `--stderr=${said}`, '--terminate-running-process', udid, bundle], 60_000, env);
               step('app started');
               return;
             } catch (e) {
@@ -262,7 +277,7 @@ if (device === 'ios') {
           await run('applesimutils', ['--byId', udid, '--bundle', bundle, '--setPermissions', `notifications=${yes ? 'YES' : 'NO'}`], PERMIT_MS);
           step(`notifications ${yes ? 'allowed' : 'not allowed'} in Settings`);
         };
-        return { ops, sets, waitFor, env, start, stop, permit, run, step };
+        return { ops, sets, tell, waitFor, env, start, stop, permit, run, step };
       };
 
       it(`${udid}: never decided, the icon number asks the person, and claims nothing while unanswered`, async () => {
@@ -327,6 +342,40 @@ if (device === 'ios') {
           await u.stop();
         }
       }, PERMIT_MS + 6 * 60_000);
+
+      // GitHub#954: iOS takes a background app's scene away to save memory, and the last window goes with it. The app has
+      // to survive that, open its window again when it gets a scene again, and the new page has to read and hear the shell
+      // (the old page's request for an event is still waiting in the shell then).
+      it(`${udid}: the system takes the scene away: the same process lives on; with a scene again the window is back, reads, and hears the shell`, async () => {
+        const u = ui(udid);
+        const count = (op: string) => u.ops().split(`"op":"${op}"`).length - 1;
+        // each page says its background-reminder setting once when it starts
+        const pages = () => count('bgSetting');
+        const reads = () => fake.log.filter((l) => l.path.startsWith('/api/')).length;
+        await u.start();
+        try {
+          await u.waitFor('the first page up and through its round', () => pages() === 1 && u.sets().length > 0);
+          u.tell('scene gone');
+          await u.waitFor('the scene taken away', () => count('sceneGone') === 1);
+          u.step(u.ops().split('\n').find((l) => l.includes('"sceneGone"')) ?? '');
+          // the message reached tao's delegate: the app does run on scenes here, and this is the path of the crash
+          expect(JSON.parse(u.ops().split('\n').find((l) => l.includes('"sceneGone"'))!).found.sent).toBe(1);
+          await u.waitFor('the window gone', () => count('windowGone') === 1);
+          const before = reads();
+          const settings = u.sets().length;
+          u.tell('scene back');
+          await u.waitFor('the app alive and given a scene', () => count('sceneBack') === 1);
+          await u.waitFor('a second page', () => pages() === 2);
+          await u.waitFor('its read and its icon number', () => reads() > before && u.sets().length > settings);
+          u.step('the window is back and read');
+          const again = reads();
+          u.tell('resume');
+          await u.waitFor('a read on the shell\'s word', () => reads() > again, 20_000);
+          expect(count('start')).toBe(1);
+        } finally {
+          await u.stop();
+        }
+      }, 6 * 60_000);
     }
   });
 } else {
