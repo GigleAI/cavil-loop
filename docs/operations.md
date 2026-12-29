@@ -985,6 +985,13 @@ assembly, so projects that replace whole templates get it too):
   prepared state.
 - When the number of slow tests changes, the first line inside the PR body's "验证 / 测试证据" fold says how many were
   added, removed and exist now.
+- Tests that time out on a busy machine are handled in this order, only when the timeout is this change's to fix or the
+  test is new or edited in it: tell slow from stuck first; when tests compete for the processor, limit the test tool's
+  parallelism before looking at the time limit; a test that waits for something waits for a clear signal, and compiling
+  or starting a service does not count against the test's limit; a test that is heavy by itself gets a limit based on
+  measured time, set once in the test configuration, not test by test. No assertion is removed and no automatic retry
+  is used to turn it green; a changed limit comes with the measured time and the load at that moment in the PR body. A
+  one-off failure confirmed as unrelated to the change is still only recorded, not fixed.
 
 Where the project's documents, `REVIEW.md` or hard rules are more specific, they win: tests they ask for are still
 written, tests they limit are not. To change a rule for one project, it can also be written in the project's prompt
