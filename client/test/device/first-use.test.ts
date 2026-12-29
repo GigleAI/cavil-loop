@@ -350,6 +350,8 @@ if (device === 'ios') {
         await u.start();
         try {
           await u.waitFor('the first page up and through its round', () => pages() === 1 && u.sets().length > 0);
+          const pid: number = JSON.parse(u.ops().split('\n').find((l) => l.includes('"op":"start"'))!).pid;
+          expect(pid).toBeGreaterThan(1);
           u.tell('scene gone');
           await u.waitFor('the scene taken away', () => count('sceneGone') === 1);
           u.step(u.ops().split('\n').find((l) => l.includes('"sceneGone"')) ?? '');
@@ -368,7 +370,10 @@ if (device === 'ios') {
           await u.waitFor('a read on the shell\'s word', () => reads() > again, 20_000);
           // what the person sees now (kept with the check's screenshots); a picture only
           await u.run('xcrun', ['simctl', 'io', udid, 'screenshot', join('test-results', 'ios', `${udid}-scene-back.png`)], 30_000).catch(() => undefined);
+          // the same process: only one start recorded, and the one that recorded it still runs (a simulator's apps are the
+          // Mac's own processes)
           expect(count('start')).toBe(1);
+          expect(() => process.kill(pid, 0)).not.toThrow();
         } finally {
           await u.stop();
         }

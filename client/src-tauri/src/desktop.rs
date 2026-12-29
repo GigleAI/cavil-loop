@@ -84,6 +84,9 @@ pub struct Desktop {
     /// events waiting for the window, oldest first, each with a number of its own (`next` / `claim`)
     queue: Mutex<VecDeque<(u64, Value)>>,
     event_id: AtomicU64,
+    /// GitHub#954: the newest background run the system has ended (runs are numbered upwards from 1); read and written
+    /// with `queue` locked
+    bg_ended: AtomicU64,
     wake: tokio::sync::Notify,
     seq: AtomicU64,
     /// GitHub#369: this start of the app, in every notification id. `seq` starts at 0 on every start,
@@ -113,6 +116,7 @@ impl Desktop {
         Desktop {
             queue: Mutex::new(VecDeque::new()),
             event_id: AtomicU64::new(0),
+            bg_ended: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
             seq: AtomicU64::new(0),
             run: run_token(),
@@ -137,6 +141,10 @@ impl Desktop {
     pub fn push(&self, ev: Value) {
         let mut q = self.queue.lock().unwrap();
         if ev["kind"] == "tick" && q.iter().any(|(_, e)| e["kind"] == "tick") {
+            return;
+        }
+        // the system ended this background run before it could be queued (`end_run`)
+        if ev["kind"] == "backgroundRefresh" && ev["run"].as_u64().is_some_and(|run| run <= self.bg_ended.load(Ordering::SeqCst)) {
             return;
         }
         // only the newest one matters: the updater's status (a download reports every piece); a background run
@@ -168,8 +176,16 @@ impl Desktop {
         }
     }
 
-    /// Take event `id`. False: it is not there any more (taken, or replaced by a newer one of its kind) — the page then
-    /// does nothing with it and asks for the next.
+    /// The system ended background run `run`: a page that has not taken it yet must not start it any more. Everything
+    /// else waiting stays, a newer run too.
+    pub fn end_run(&self, run: u64) {
+        let mut q = self.queue.lock().unwrap();
+        self.bg_ended.fetch_max(run, Ordering::SeqCst);
+        q.retain(|(_, e)| !(e["kind"] == "backgroundRefresh" && e["run"] == run));
+    }
+
+    /// Take event `id`. False: it is not there any more (taken, replaced by a newer one of its kind, or a background run
+    /// the system has ended) — the page then does nothing with it and asks for the next.
     pub fn claim(&self, id: u64) -> bool {
         let mut q = self.queue.lock().unwrap();
         let at = q.iter().position(|(n, _)| *n == id);
@@ -277,6 +293,7 @@ pub fn background_wake<R: Runtime>(app: &AppHandle<R>, run: u64, how: &str) {
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn background_expired<R: Runtime>(app: &AppHandle<R>, run: u64) {
     let d = app.state::<Desktop>();
+    d.end_run(run);
     let ms = d.bg_started.lock().unwrap().remove(&run).map(|t| t.elapsed().as_millis() as u64);
     d.record(json!({ "op": "bgExpired", "run": run, "ms": ms }));
     background_schedule(app);
@@ -837,6 +854,29 @@ mod tests {
         d.push(json!({ "kind": "tick" }));
         let got = tokio::time::timeout(std::time::Duration::from_secs(2), waiter).await.expect("woken").unwrap();
         assert_eq!(got["kind"], "tick");
+    }
+
+    #[tokio::test]
+    async fn a_background_run_the_system_ended_cannot_be_taken_the_click_behind_it_and_the_next_run_can() {
+        let d = Desktop::new(TestHooks::default());
+        let [wake, click] = wake_and_click();
+        d.push(wake.clone());
+        // a page was shown it and has not taken it when time is up; no newer run comes to replace it
+        let (shown, ev) = d.next().await;
+        assert_eq!(ev, wake);
+        d.push(click.clone());
+        d.end_run(7);
+        assert!(!d.claim(shown));
+        assert_eq!(take(&d).await, click);
+        // ended before it was even queued: the two are told from different threads
+        d.push(wake);
+        assert!(nothing_waits(&d).await);
+        // the next run is a valid one, and the end of the one before does not touch it
+        let next = json!({ "kind": "backgroundRefresh", "run": 8 });
+        d.push(next.clone());
+        d.end_run(7);
+        assert_eq!(take(&d).await, next);
+        assert!(nothing_waits(&d).await);
     }
 
     #[test]
