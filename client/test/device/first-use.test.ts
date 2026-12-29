@@ -366,6 +366,8 @@ if (device === 'ios') {
           const again = reads();
           u.tell('resume');
           await u.waitFor('a read on the shell\'s word', () => reads() > again, 20_000);
+          // what the person sees now (kept with the check's screenshots); a picture only
+          await u.run('xcrun', ['simctl', 'io', udid, 'screenshot', join('test-results', 'ios', `${udid}-scene-back.png`)], 30_000).catch(() => undefined);
           expect(count('start')).toBe(1);
         } finally {
           await u.stop();
