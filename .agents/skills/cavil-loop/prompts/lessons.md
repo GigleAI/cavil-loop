@@ -275,7 +275,7 @@
 - 规则：方案送审前，按正文写的判断规则逐条推演验收例子，任一结果与验收不符就先改到一致。
 - 适用：方案同时写判断规则和行为验收例子时。
 - 为什么：规则与验收互相矛盾时，实现无法同时满足，方案会被打回。
-- 这样做是对的：返工后改为指派优先、无人负责才看订阅，并把仍订阅但改派与关系全部消失分成两条验收；#410 方案返工后按现有去重算法列出五种当前迭代情况各自应显示的文字并逐一验收。
+- 这样做是对的：返工后改为指派优先、无人负责才看订阅，并把仍订阅但改派与关系全部消失分成两条验收；#410 方案返工后按现有去重算法列出五种当前迭代情况各自应显示的文字并逐一验收；#953 方案写明新超时规则与既有「无关偶发失败」的分界，用三个超时例子逐个给出走向，方案复审首轮通过（按文字推演，未派真实 agent 试）。
 - Seen 4×: #385 https://github.com/GigleAI/cavil-loop/issues/373#issuecomment-6791773195 · #390 https://github.com/GigleAI/cavil-loop/issues/344#issuecomment-6783179566 · #392 https://github.com/GigleAI/cavil-loop/issues/341#issuecomment-6782982195 · #408 https://github.com/GigleAI/cavil-loop/issues/404#issuecomment-6813371932
 
 ### L155
@@ -303,7 +303,7 @@
 - 规则：交付和下复审结论前，读 PR 最新提交的自动检查结果并写明；红的查到具体失败用例，未出结果照实写，不以本机全绿代替。
 - 适用：项目有远端自动检查，worker 交付或代码复审放行时。
 - 为什么：本机测试受环境影响显示全绿，前三个提交的 CI 一直是红的，多轮交付没有发现。
-- 这样做是对的：查明红灯后在不继承会话变量的环境复跑，终审另读取最新提交各分片日志再放行；#393 终审读到最新提交的 4 个分片与汇总均成功后才放行，并写明通过数只统计本地回归。
+- 这样做是对的：查明红灯后在不继承会话变量的环境复跑，终审另读取最新提交各分片日志再放行；#393 终审读到最新提交的 4 个分片与汇总均成功后才放行，并写明通过数只统计本地回归；#953 开 PR 时与代码复审时自动检查未出结果，两处都照实写明，不以本机全绿代替，合并留言记录检查全部通过。
 - Seen 8×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 · #392 https://github.com/GigleAI/cavil-loop/pull/392#issuecomment-6812280354 · #400 https://github.com/GigleAI/cavil-loop/pull/400#issuecomment-6814274263 · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814224035 · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6815111949 · #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6816389672 · #415 https://github.com/GigleAI/cavil-loop/pull/415#issuecomment-6815730119 · #417 https://github.com/GigleAI/cavil-loop/pull/417#issuecomment-6816391431
 
 ### L153
