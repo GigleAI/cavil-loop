@@ -961,6 +961,8 @@ test('GitHub#226: the open detail follows the sync rounds — new comment withou
   await page.waitForTimeout(300); // the frame reports its view
   const scrolled = await frame.locator('body').evaluate(() => window.scrollY);
   expect(scrolled).toBeGreaterThan(100);
+  const place = () => frame.locator('details.entry[data-entry="C-3"]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const placed = await place();
   w.comments.get('gigleai/cavil-loop#138')!.push(comment('C-AGENT', 50, 'AGENT_REPLY_226'));
   touchItem(138);
   await round();
@@ -969,7 +971,10 @@ test('GitHub#226: the open detail follows the sync rounds — new comment withou
   expect(reads(138).length).toBe(reads0 + 1);
   await expect(detail.getByTestId('reply-input')).toHaveValue('MY_UNSENT_DRAFT');
   await expect(frame.locator('details.entry[data-entry="C-3"]')).toHaveAttribute('open', '');
-  expect(await frame.locator('body').evaluate(() => window.scrollY)).toBe(scrolled);
+  // GitHub#949: what was being read stays where it was — the page scrolled on by the height of the comment that came in above it
+  // (to the pixel a page can be scrolled to)
+  await expect.poll(async () => Math.abs((await place()) - placed)).toBeLessThanOrEqual(1);
+  expect(await frame.locator('body').evaluate(() => window.scrollY)).toBeGreaterThan(scrolled);
   await expect(page.getByTestId('detail-stale')).toHaveCount(0);
   await expect(page.getByTestId('detail-error')).toHaveCount(0);
   await shot(page, '226-detail-follows-round');
@@ -3896,13 +3901,11 @@ test('GitHub#193: tick a choice in the detail — one character changes on GitHu
   expect(writes()).toEqual([['CavilUpdateComment', '/api/graphql', { id: 'C_Q', body: ticked }]]);
   expect(sourceOfQ()).toBe(ticked);
   // re-read: A shown ticked, B not; the entries opened before are still open; hand back is offered
-  // GitHub#523: the re-read draws the frame again with the new text, and the round a successful change asks for a
-  // few seconds later may draw it once more; under load a read of the frame landed while a new drawing loaded
-  // ("execution context was destroyed"). Waited for the re-read to answer and the frame to be drawn anew, then
-  // the open entries are read from whichever drawing is on screen — every drawing must keep them open
   await expect.poll(() => detailReads().slice(readsBefore).some((l) => l.status >= 200)).toBe(true);
-  await expect(iframe).not.toHaveAttribute('data-render', drawn);
-  await expect(iframe).toHaveAttribute('data-ready', 'yes');
+  await expect(frame.locator('input[data-pending]')).toHaveCount(0);
+  await expect(box('C_Q', 0)).toBeEnabled();
+  // GitHub#949: the box was changed in place, the discussion not loaded again
+  await expect(iframe).toHaveAttribute('data-render', drawn);
   await expect(box('C_Q', 0)).toBeChecked();
   await expect(box('C_Q', 1)).not.toBeChecked();
   const openEntries = () =>
@@ -3954,12 +3957,15 @@ test('GitHub#193: tick a choice in the detail — one character changes on GitHu
 
 // ---- GitHub#358: a ticked box is grey until GitHub confirmed it ----
 
-test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirmed; meanwhile no box of the discussion takes a click; a refused click is taken back', async () => {
+/** GitHub#949: the choice sits in a fold GitHub renders folded, under a screenful of text */
+const FOLDED949 = `<details><summary>要人选的题目</summary>\n\n${Array.from({ length: 14 }, (_, i) => `背景第 ${i + 1} 段`).join('\n\n')}\n\n${QUESTION193}\n</details>\n`;
+
+test('GitHub#358 / GitHub#949: a clicked box shows grey at once and blue once GitHub confirmed, in place — the discussion is not loaded again, the fold opened by hand and the scroll stay; meanwhile no box of the discussion takes a click; a refused click is taken back', async () => {
   const w = env.fake.state.w;
   const url = (id: string) => `https://github.com/GigleAI/cavil-loop/issues/138#${id}`;
   w.comments.set('gigleai/cavil-loop#138', [
-    { id: 'C_OLD', url: url('C_OLD'), createdAt: '2026-11-03T01:00:00Z', bodyHTML: '', author: { login: 'user-3' }, body: QUESTION193 },
-    { id: 'C_Q', url: url('C_Q'), createdAt: '2026-11-04T01:00:00Z', bodyHTML: '', author: { login: 'user-4' }, body: QUESTION193.replace('- [ ] **B.', '- [x] **B.') },
+    { id: 'C_OLD', url: url('C_OLD'), createdAt: '2026-11-03T01:00:00Z', bodyHTML: '', author: { login: 'user-3' }, body: FOLDED949 },
+    { id: 'C_Q', url: url('C_Q'), createdAt: '2026-11-04T01:00:00Z', bodyHTML: '', author: { login: 'user-4' }, body: FOLDED949.replace('- [ ] **B.', '- [x] **B.') },
   ]);
   const source = (id: string) => w.comments.get('gigleai/cavil-loop#138')!.find((c) => c.id === id)!.body;
   const { app, page } = await launch(env);
@@ -3976,6 +3982,23 @@ test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirme
   await expect(box('C_Q', 0)).toBeEnabled();
   await expect(box('C_OLD', 0)).toBeEnabled();
   await expect(waiting()).toHaveCount(0);
+  // GitHub#949: the person opens both folds and scrolls to the choice
+  const fold = (entry: string) => frame.locator(`details.entry[data-entry="${entry}"] .md details`);
+  for (const e of ['C_Q', 'C_OLD']) await fold(e).locator('summary').click();
+  const scrollTo = async (entry: string) => {
+    await box(entry, 0).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(300); // the frame reports its view
+  };
+  /** which drawing is on screen, where the box sits in the view, and whether its fold is open */
+  const place = async (entry: string) => ({
+    render: await iframe.getAttribute('data-render'),
+    top: await box(entry, 0).evaluate((el) => Math.round(el.getBoundingClientRect().top)),
+    open: await fold(entry).evaluate((el) => (el as HTMLDetailsElement).open),
+  });
+  await scrollTo('C_Q');
+  const reading = await place('C_Q');
+  expect(reading.open).toBe(true);
+  expect(await frame.locator('body').evaluate(() => window.scrollY)).toBeGreaterThan(100);
   // a confirmed tick is the accent colour; an empty box is the page's background
   const blue = await fill('C_Q', 1);
   const empty = await fill('C_Q', 0);
@@ -3987,7 +4010,8 @@ test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirme
   await expect(waiting()).toHaveCount(1);
   await expect(box('C_Q', 0)).toHaveAttribute('data-pending', '');
   await expect(box('C_Q', 0)).toBeChecked();
-  // the window rendered the frame again with the click still on its way (not only the frame's own mark)
+  // the window agrees with the click still on its way (not only the frame's own mark): "edit" is off too, which only the window says
+  await expect(frame.locator('details.entry[data-entry="C_Q"] button[data-edit]')).toBeDisabled();
   await expect.poll(async () => (await iframe.getAttribute('data-ready')) === 'yes' && (await waiting().count()) === 1 && (await box('C_Q', 0).isChecked())).toBe(true);
   await page.waitForTimeout(600);
   await expect(box('C_Q', 0)).toBeChecked();
@@ -4000,12 +4024,14 @@ test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirme
   await expect(box('C_Q', 1)).toBeChecked();
   await expect(box('C_OLD', 0)).not.toBeChecked();
   await expect(box('C_OLD', 1)).not.toBeChecked();
+  expect(await place('C_Q')).toEqual(reading);
   await shot(page, '62-task-waiting');
   // a click forced on the other comment meanwhile sends nothing
   await box('C_OLD', 0).click({ force: true });
   await page.waitForTimeout(400);
   await expect(box('C_OLD', 0)).not.toBeChecked();
   const before = source('C_Q')!;
+  await scrollTo('C_Q');
   release();
   // GitHub#489: nothing is said when it simply went through — the box itself shows it
   await expect.poll(() => writes().length).toBe(1);
@@ -4016,7 +4042,9 @@ test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirme
   await expect(box('C_OLD', 0)).toBeEnabled();
   expect(await fill('C_Q', 0)).toBe(blue);
   expect(writes()).toEqual([['CavilUpdateComment', '/api/graphql', { id: 'C_Q', body: before.replace('- [ ] **A.', '- [x] **A.') }]]);
-  expect(source('C_OLD')).toBe(QUESTION193);
+  expect(source('C_OLD')).toBe(FOLDED949);
+  expect(await place('C_Q')).toEqual(reading);
+  await expect(frame.locator('details.entry[data-entry="C_Q"] button[data-edit]')).toBeEnabled();
   await shot(page, '63-task-confirmed');
 
   // ---- 2. untick B while GitHub does not answer: an empty grey box, B of the other comment untouched ----
@@ -4042,6 +4070,8 @@ test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirme
   // ---- 3. refused (somebody changed the comment meanwhile): the grey tick is taken back, the reason is said ----
   const theirs = source('C_OLD')!.replace('— 自动', '— 自动（改过）');
   w.comments.get('gigleai/cavil-loop#138')!.find((c) => c.id === 'C_OLD')!.body = theirs;
+  await scrollTo('C_OLD');
+  const old = await place('C_OLD');
   await box('C_OLD', 0).click();
   await expect(sendNotice(page).first().getByTestId('send-notice-text')).toHaveText(`勾选没有保存上：${TASK_CHANGED193}`);
   await expect(frame.locator('details.entry[data-entry="C_OLD"] .md')).toContainText('自动（改过）');
@@ -4050,6 +4080,10 @@ test('GitHub#358: a clicked box shows grey at once and blue once GitHub confirme
   await expect(box('C_OLD', 0)).toBeEnabled();
   expect(env.fake.writes()).toHaveLength(2);
   expect(source('C_OLD')).toBe(theirs);
+  // GitHub#949: their text is new, so this one is drawn anew — the fold and the place are put back
+  const now = await place('C_OLD');
+  expect(now.render).not.toBe(old.render);
+  expect(now).toEqual({ ...old, render: now.render });
 
   // ---- 4. the answer arrives after the panel moved to another item: nothing waits on the new opening, the write landed once ----
   release = env.fake.holdWhen((e) => e.operation === 'CavilUpdateComment');

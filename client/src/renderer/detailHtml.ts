@@ -15,7 +15,7 @@
 
 import type { ItemDetail, TimelineEntry } from '../shared/actions';
 import { AVATAR_HOST, GITHUB_IMAGE_HOSTS, avatarInitial, avatarUrl } from '../shared/avatar';
-import { annotateTaskBoxes, type PendingTick } from '../data/taskList';
+import { annotateTaskBoxes, blankTaskBoxes, taskBoxStates, type BoxState, type PendingTick } from '../data/taskList';
 import { FRAME_SCRIPT, FRAME_SCRIPT_HASH, PREVIEW_SCRIPT, PREVIEW_SCRIPT_HASH, frameWords } from './frameScript';
 import { t, tKey, zhKey } from '../shared/i18n';
 import { annotateCodeBlocks, codeCss } from './codeBlocks';
@@ -150,21 +150,41 @@ const TICK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' 
 /** Which entries are unfolded: the newest only (the default), all, or none (GitHub#155). */
 export type Unfold = 'latest' | 'all' | 'none';
 
+type EntryTick = PendingTick & { entryId: string };
+
+/** May this entry's boxes be clicked, and which of them waits for GitHub: asked by the drawing and by `frameBoxes` */
+function boxRule(e: TimelineEntry, canTick: boolean, pending: EntryTick | null): [clickable: boolean, pending: PendingTick | null] {
+  return [canTick && e.tasks?.clickable === true, pending && pending.entryId === e.id && (e.kind === 'body' || e.kind === 'comment') ? pending : null];
+}
+
+/**
+ * GitHub#949: the state of every box, entry by entry, and whether "edit" can be clicked — what the
+ * window sends the frame when nothing else of the discussion changed, so it is not loaded again.
+ */
+export interface FrameBoxes {
+  canTick: boolean;
+  entries: { id: string; boxes: BoxState[] }[];
+}
+
+export function frameBoxes(detail: ItemDetail, canTick: boolean, pending: EntryTick | null): FrameBoxes {
+  return { canTick, entries: detail.timeline.map((e) => ({ id: e.id, boxes: taskBoxStates(e.bodyHtml, ...boxRule(e, canTick, pending)) })).filter((e) => e.boxes.length > 0) };
+}
+
 /**
  * GitHub's HTML of one body / comment with its task-list boxes numbered; they
  * can be clicked only when the entry allows it (GitHub#193) and `canTick` (online,
  * no change in flight). A read-only entry says why under its text.
  */
-function bodyWithTasks(e: TimelineEntry, canTick: boolean, pending: PendingTick | null, wrap: boolean, web?: string): { html: string; note: string } {
+function bodyWithTasks(e: TimelineEntry, canTick: boolean, pending: EntryTick | null, wrap: boolean, web?: string, blank = false): { html: string; note: string } {
   const tasks = e.tasks;
   // GitHub#381: every code block gets its two buttons; the boxes are numbered first, exactly as before
   // GitHub#680: a diagram GitHub's page would draw becomes the client's own block before its code block gets the buttons
-  const html = markReleaseImages(annotateCodeBlocks(annotateDiagrams(annotateTaskBoxes(e.bodyHtml, canTick && tasks?.clickable === true, pending), { web: e.url }), wrap), web);
+  const html = markReleaseImages(annotateCodeBlocks(annotateDiagrams(blank ? blankTaskBoxes(e.bodyHtml) : annotateTaskBoxes(e.bodyHtml, ...boxRule(e, canTick, pending)), { web: e.url }), wrap), web);
   const note = tasks && !tasks.clickable ? `<div class="tasknote" data-testid="task-readonly">${escapeHtml(tKey(tasks.why))}</div>` : '';
   return { html, note };
 }
 
-function entryHtml(e: TimelineEntry, open: boolean, canTick: boolean, pending: PendingTick | null = null, wrap = false, web?: string, canQuote = false): string {
+function entryHtml(e: TimelineEntry, open: boolean, canTick: boolean, pending: EntryTick | null = null, wrap = false, web?: string, canQuote = false, blank = false): string {
   // the login is GitHub's; "deleted account" is the client's own words
   const who = e.author ? `<b data-verbatim="github">${escapeHtml(e.author)}</b>` : `<b>${escapeHtml(t('（已删除的账号）'))}</b>`;
   const at = escapeHtml(when(e.at));
@@ -206,11 +226,11 @@ function entryHtml(e: TimelineEntry, open: boolean, canTick: boolean, pending: P
   const webLink = e.url ? `<a class="web" href="${escapeHtml(e.url)}">${escapeHtml(t('在网页上看这一条'))}</a>` : '';
   const blocked = blockedImages(e.bodyHtml) + (e.lineComments ?? []).reduce((n, l) => n + blockedImages(l.bodyHtml), 0);
   const note = blocked ? `<div class="blocked" data-blocked="${blocked}">${escapeHtml(webLink ? t('有 {n} 张图片不在 GitHub 的地址上，客户端不加载；{link}', { n: blocked }) : t('有 {n} 张图片不在 GitHub 的地址上，客户端不加载', { n: blocked })).replace('{link}', () => webLink)}</div>` : '';
-  const tasks = bodyWithTasks(e, canTick, pending, wrap, web);
+  const tasks = bodyWithTasks(e, canTick, pending, wrap, web, blank);
   // GitHub#205: only what GitHub says this account may change, only while a change can be sent
   const editBtn =
     e.editSource !== undefined && (e.kind === 'body' || e.kind === 'comment')
-      ? `<button type="button" class="edit" data-edit${canTick ? '' : ` disabled title="${escapeHtml(t('离线或有修改在途时不能编辑'))}"`}>${escapeHtml(t('编辑'))}</button>`
+      ? `<button type="button" class="edit" data-edit${canTick || blank ? '' : ` disabled title="${escapeHtml(frameWords().editOff)}"`}>${escapeHtml(t('编辑'))}</button>`
       : '';
   // GitHub#653: quote this entry (or the words selected in it) into the reply box — only while the box takes text
   const quoteBtn =
@@ -244,13 +264,24 @@ export function isUnfolded(i: number, unfold: Unfold): boolean {
 
 /**
  * What the frame reported before a re-render (GitHub#193): the entries it knew,
- * which of them were unfolded, how far it was scrolled. A re-read after ticking a
- * box puts all three back; an entry it did not know yet follows `unfold`.
+ * which of them were unfolded, how far it was scrolled. A re-render puts all three
+ * back; an entry it did not know yet follows `unfold`.
  */
 export interface FrameView {
   known: string[];
   open: string[];
   scroll: number;
+  /**
+   * GitHub#949: the folds inside an entry (GitHub's own `<details>`), open "1" or folded "0" in document
+   * order. An entry that no longer has as many folds keeps them as GitHub renders them.
+   */
+  folds?: Record<string, string>;
+  /**
+   * GitHub#949: the entry at the top of the view and how far its top is from the view's; the frame scrolls
+   * to put it there again, whatever came in above it. None at the very top (a new comment is to be seen
+   * there); when the entry is gone, `scroll` is used.
+   */
+  at?: { entry: string; top: number } | null;
 }
 
 export interface TimelineOptions {
@@ -262,7 +293,7 @@ export interface TimelineOptions {
    * GitHub#358: the click still on its way — that box of that entry shows what was asked for, in
    * grey, until GitHub confirmed it and the detail was read again. Only a body / comment entry.
    */
-  pending?: (PendingTick & { entryId: string }) | null;
+  pending?: EntryTick | null;
   view?: FrameView | null;
   /** GitHub#381: long lines of code blocks fold onto the next line (the user's switch; off = scroll sideways) */
   wrap?: boolean;
@@ -272,14 +303,17 @@ export interface TimelineOptions {
   offline?: boolean;
   /** GitHub#653: the reply box takes text now — "引用回复" is enabled */
   canQuote?: boolean;
+  /** GitHub#949: only to compare two drawings — the state of the boxes and of "edit" left out (`frameBoxes` holds it) */
+  blank?: boolean;
 }
 
 export function timelineDocument(detail: ItemDetail, dark: boolean, unfold: Unfold = 'latest', opts: TimelineOptions = {}): string {
-  const { render = '', canTick = false, view = null, pending = null, wrap = false, web, offline = false, canQuote = false } = opts;
+  const { render = '', canTick = false, view = null, pending = null, wrap = false, web, offline = false, canQuote = false, blank = false } = opts;
   const known = new Set(view?.known ?? []);
   const opened = new Set(view?.open ?? []);
   const isOpen = (e: TimelineEntry, i: number) => (known.has(e.id) ? opened.has(e.id) : isUnfolded(i, unfold));
   const scroll = view && Number.isFinite(view.scroll) && view.scroll > 0 ? Math.round(view.scroll) : 0;
+  const back = view && (view.at || Object.keys(view.folds ?? {}).length) ? ` data-back="${escapeHtml(JSON.stringify({ folds: view.folds ?? {}, at: view.at ?? null }))}"` : '';
   const fg = dark ? '#e6edf3' : '#1f2328';
   const bg = dark ? '#151b23' : '#ffffff';
   const border = dark ? '#3d444d' : '#d1d9e0';
@@ -362,8 +396,8 @@ body[data-wrap] .cbtn[data-code-wrap]{color:${accent};border-color:${accent}}
 .imgbox[data-state="loading"] .why::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;border:2px solid ${border};border-top-color:${accent};border-radius:50%;vertical-align:-2px;animation:imgspin 1s linear infinite}
 @keyframes imgspin{to{transform:rotate(360deg)}}
 [data-img-hidden]{display:none!important}
-</style></head><body data-render="${escapeHtml(render)}" data-scroll="${scroll}"${wrap ? ' data-wrap=""' : ''}${offline ? ' data-offline=""' : ''}>
-${detail.timeline.map((e, i) => entryHtml(e, isOpen(e, i), canTick, pending && pending.entryId === e.id && (e.kind === 'body' || e.kind === 'comment') ? pending : null, wrap, web, canQuote)).join('\n')}
+</style></head><body data-render="${escapeHtml(render)}" data-scroll="${scroll}"${back}${wrap ? ' data-wrap=""' : ''}${offline ? ' data-offline=""' : ''}>
+${detail.timeline.map((e, i) => entryHtml(e, isOpen(e, i), canTick, pending, wrap, web, canQuote, blank)).join('\n')}
 <script>${FRAME_SCRIPT}</script>
 </body></html>`;
 }

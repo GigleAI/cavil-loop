@@ -580,11 +580,13 @@ function runAutomation(store: Store, items: { repo: string; number: number }[]) 
  * The fake's markdown renderer (GitHub#193): CommonMark + GFM, with task-list
  * boxes in GitHub's own markup. Only the fake uses it — the client's reading of
  * the source is checked against GitHub's real rendering (test/fixtures/tasklists.github.json).
+ * Raw HTML is escaped, except the tags of a fold (GitHub#949), which GitHub keeps.
  */
 export function renderMarkdown(md: string): string {
   return micromark(md, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
     .replace(/<li><input type="checkbox" disabled="" checked="" \/>/g, '<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked="">')
-    .replace(/<li><input type="checkbox" disabled="" \/>/g, '<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task">');
+    .replace(/<li><input type="checkbox" disabled="" \/>/g, '<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task">')
+    .replace(/&lt;(\/?(?:details|summary))&gt;/g, '<$1>');
 }
 
 /** A comment as the detail query answers it: its source, rendered HTML and "may this account change it". */

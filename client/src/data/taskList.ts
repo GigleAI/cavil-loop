@@ -71,6 +71,31 @@ export interface PendingTick {
   checked: boolean;
 }
 
+/** How one box is shown (GitHub#949): the one source for the frame's HTML and for the message that changes it in place. */
+export interface BoxState {
+  checked: boolean;
+  /** the click still on its way (grey) */
+  pending: boolean;
+  disabled: boolean;
+  /** GitHub's words for a screen reader ("Completed task" …), as rendered */
+  label: string;
+}
+
+/** Every rendered box of `html`, in document order, as it is to be shown (see `annotateTaskBoxes`). */
+export function taskBoxStates(html: string, clickable: boolean, pending: PendingTick | null = null): BoxState[] {
+  const checked = renderedTaskBoxes(html);
+  return [...html.matchAll(HTML_BOX)].map((m, n) => {
+    const mine = pending !== null && pending.index === n;
+    return { checked: mine ? pending.checked : checked[n], pending: mine, disabled: !clickable, label: /\saria-label="([^"]*)"/.exec(m[0])?.[1] ?? '' };
+  });
+}
+
+/** `html` with every rendered box numbered and nothing said about its state: equal for two texts that differ in their boxes' states only. */
+export function blankTaskBoxes(html: string): string {
+  let i = 0;
+  return html.replace(HTML_BOX, () => `<input data-task="${i++}">`);
+}
+
 /**
  * GitHub's HTML with each rendered box numbered (`data-task="i"`, the same
  * order `renderedTaskBoxes` counts) and, when `clickable`, its `disabled`
@@ -81,14 +106,16 @@ export interface PendingTick {
  * it yet). Every other box keeps what GitHub rendered.
  */
 export function annotateTaskBoxes(html: string, clickable: boolean, pending: PendingTick | null = null): string {
+  const states = taskBoxStates(html, clickable, pending);
   let i = 0;
   return html.replace(HTML_BOX, (tag) => {
     const n = i++;
+    const s = states[n];
     let t = tag.replace(/^<input\b/, `<input data-task="${n}"`);
-    if (clickable) t = t.replace(/\sdisabled(?:="[^"]*")?/, '');
-    if (pending && pending.index === n) {
+    if (!s.disabled) t = t.replace(/\sdisabled(?:="[^"]*")?/, '');
+    if (s.pending) {
       t = t.replace(/\schecked(?:="[^"]*")?(?=\s|\/?>)/, '');
-      t = t.replace(/^<input\b/, `<input data-pending=""${pending.checked ? ' checked=""' : ''}`);
+      t = t.replace(/^<input\b/, `<input data-pending=""${s.checked ? ' checked=""' : ''}`);
     }
     return t;
   });

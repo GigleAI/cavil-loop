@@ -3,7 +3,7 @@
 // GitHub, and is larger than an ordinary fold title. Measured on the real frame document
 // (timelineDocument) holding GitHub's HTML for such a record, laid out by the real engine.
 import { test, expect, chromium, webkit, type Browser } from '@playwright/test';
-import { timelineDocument } from '../../src/renderer/detailHtml';
+import { escapeHtml, timelineDocument, TIMELINE_SANDBOX } from '../../src/renderer/detailHtml';
 import type { ItemDetail } from '../../src/shared/actions';
 
 /** what GitHub's bodyHTML looks like for a round log: the full-version fold, then one round's fold */
@@ -53,3 +53,43 @@ for (const dark of [false, true]) {
     await p.close();
   });
 }
+
+// GitHub#949: what a drawing puts back of the one before it, and whose word it takes on the boxes
+test('GitHub#949: a new drawing puts back folds and place — not onto an entry whose folds changed, nor by an entry that is gone; only the window, for this drawing, changes the boxes', async () => {
+  const text = Array.from({ length: 30 }, (_, i) => `<p>${i}</p>`).join('');
+  const fold = `<details><summary>f</summary>${text}</details>`;
+  const boxed = '<ul><li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> A</li></ul>';
+  const e = (id: string, bodyHtml: string) => ({ kind: 'comment' as const, id, url: '', author: 'a', at: '2026-11-29T00:00:00Z', bodyHtml, tasks: { clickable: true as const, source: '' } });
+  const d: ItemDetail = { ...detail, timeline: [e('NEW', text), e('SAME', fold + fold + boxed), e('FEWER', fold)] };
+  const p = await browser.newPage({ viewport: { width: 700, height: 500 } });
+  const draw = async (at: { entry: string; top: number }) => {
+    const view = { known: ['SAME', 'FEWER', 'GONE'], open: ['SAME', 'FEWER'], scroll: 77, folds: { SAME: '01', FEWER: '11', GONE: '1' }, at };
+    await p.setContent(`<iframe sandbox="${TIMELINE_SANDBOX}" style="width:640px;height:400px" srcdoc="${escapeHtml(timelineDocument(d, false, 'latest', { render: 'r1', canTick: true, view }))}"></iframe>`);
+    const f = p.frames()[1];
+    await expect.poll(() => f.evaluate(() => document.querySelectorAll('details.entry').length).catch(() => 0)).toBe(3);
+    await f.waitForLoadState();
+    return f;
+  };
+  // the comment that came in above is unfolded; SAME is where it was all the same
+  let f = await draw({ entry: 'SAME', top: -40 });
+  const folds = (id: string) => f.evaluate((x) => [...document.querySelectorAll(`[data-entry="${x}"] .md details`)].map((n) => (n as HTMLDetailsElement).open), id);
+  expect(await folds('SAME')).toEqual([false, true]);
+  expect(await folds('FEWER')).toEqual([false]);
+  expect(await f.evaluate(() => Math.round(document.querySelector('[data-entry="SAME"]')!.getBoundingClientRect().top))).toBe(-40);
+
+  const said = (render: string) => ({ cavil: 'boxes', render, canTick: false, entries: [{ id: 'SAME', boxes: [{ checked: true, pending: true, disabled: true, label: 'Completed task' }] }] });
+  const box = () => f.evaluate(() => { const x = document.querySelector('input')!; return [x.checked, x.disabled, x.hasAttribute('data-pending'), x.getAttribute('aria-label')]; });
+  const plain = [false, false, false, 'Incomplete task'];
+  expect(await box()).toEqual(plain);
+  await p.evaluate((m) => document.querySelector('iframe')!.contentWindow!.postMessage(m, '*'), said('r0')); // an older drawing's
+  await f.evaluate((m) => window.postMessage(m, '*'), said('r1')); // not from the window
+  await p.waitForTimeout(200);
+  expect(await box()).toEqual(plain);
+  await p.evaluate((m) => document.querySelector('iframe')!.contentWindow!.postMessage(m, '*'), said('r1'));
+  await expect.poll(box).toEqual([true, true, true, 'Completed task']);
+
+  // the entry that was being read is gone: the scroll as it was
+  f = await draw({ entry: 'GONE', top: -40 });
+  expect(await f.evaluate(() => Math.round(scrollY))).toBe(77);
+  await p.close();
+});
