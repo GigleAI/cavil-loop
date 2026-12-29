@@ -5,7 +5,7 @@ import { writesEnabled } from '../data/board';
 import { api } from './api';
 import { ConfirmDialog } from './ConfirmDialog';
 import { pickMergeMethod } from '../shared/mergePrefs';
-import { PREVIEW_SANDBOX, TIMELINE_SANDBOX, timelineDocument, previewDocument, escapeHtml, type FrameView, type Unfold } from './detailHtml';
+import { PREVIEW_SANDBOX, TIMELINE_SANDBOX, frameBoxes, timelineDocument, previewDocument, escapeHtml, type FrameView, type Unfold } from './detailHtml';
 import { drawAgain, drawDiagram, type DrawResult } from './diagramHost';
 import { diagramSources } from './diagramBlocks';
 import { imageFailureText, parseReleaseImage } from '../shared/images';
@@ -921,8 +921,10 @@ export function DetailPanel({
     // GitHub#793: what the frame reported is dropped on purpose — draw anew, never keep the drawing on screen
     setRedraw((n) => n + 1);
   };
-  // bumped to render the frame again as it was (e.g. a click on a box that was not sent): the box shows its real state
+  // bumped to render the frame again although it reads the same (a failed image, 「全部展开 / 全部收起」)
   const [redraw, setRedraw] = useState(0);
+  // GitHub#949: bumped to tell the frame again how its boxes stand (a click on a box that was not sent)
+  const [resync, setResync] = useState(0);
   const renderSeq = useRef(0);
   /**
    * GitHub#358: the box click still on its way. From the click until the re-read after it ended, that
@@ -931,7 +933,7 @@ export function DetailPanel({
    */
   const [pendingTick, setPendingTick] = useState<{ entryId: string; index: number; checked: boolean; written: boolean; /** GitHub#489: its send record */ send?: string } | null>(null);
   // the re-read ended (landed or failed) and no other change is in flight: the frame shows what GitHub holds
-  // again — decided while rendering, so the read that lands draws the frame once, not grey first and then again
+  // again — decided while rendering, so the read that lands is shown once, not grey first and then again
   const tickOver = Boolean(pendingTick?.written) && !loading && !busy;
   const waitingTick = tickOver ? null : pendingTick;
   useEffect(() => {
@@ -955,25 +957,35 @@ export function DetailPanel({
    * detail, but the discussion reads the same: the frame is not loaded again — a reload would drop what the
    * person is doing in it (a selection, a click on its way). Compared as drawn then: with the view and the
    * wrap switch it was drawn with — what the frame reported since (unfolded entries, scroll, wrap) it already
-   * shows by itself. `redraw` always draws anew: it is asked for to put back what the frame shows by itself
-   * (a box clicked but not sent), and by 「全部展开 / 全部收起」, which drops what the frame reported.
+   * shows by itself. `redraw` always draws anew: asked for by a failed image's "reload" and by
+   * 「全部展开 / 全部收起」, which drops what the frame reported.
+   *
+   * GitHub#949: how the boxes and the "edit" buttons stand is left out of the comparison (`blank`) — when
+   * nothing else changed the frame is told (`boxes` below) and changes them in place, so ticking a choice
+   * keeps the place the person is reading, the folds they opened and the images already loaded.
    */
-  const shown = useRef<{ doc: string; render: string; redraw: number; view: FrameView | null; wrap: boolean } | null>(null);
+  const shown = useRef<{ doc: string; blank: string; render: string; redraw: number; view: FrameView | null; wrap: boolean } | null>(null);
   const frame = useMemo(() => {
     if (!detail) return { doc: '', render: '' };
-    const draw = (render: string, view: FrameView | null, wrap: boolean) =>
-      timelineDocument(detail, isDark, unfold, { render, canTick, view, pending: waitingTick, wrap, web: state.githubWeb, offline: !canWrite, canQuote });
+    const draw = (render: string, view: FrameView | null, wrap: boolean, blank = false) =>
+      timelineDocument(detail, isDark, unfold, { render, canTick, view, pending: waitingTick, wrap, web: state.githubWeb, offline: !canWrite, canQuote, blank });
     const was = shown.current;
-    if (was && was.redraw === redraw && draw(was.render, was.view, was.wrap) === was.doc) return { doc: was.doc, render: was.render };
+    if (was && was.redraw === redraw && draw(was.render, was.view, was.wrap, true) === was.blank) return { doc: was.doc, render: was.render };
     const render = `r${++renderSeq.current}`;
     const view = viewRef.current;
     const wrap = wrapRef.current;
     const doc = draw(render, view, wrap);
-    shown.current = { doc, render, redraw, view, wrap };
+    shown.current = { doc, blank: draw(render, view, wrap, true), render, redraw, view, wrap };
     return { doc, render };
+    // canTick / waitingTick are not in the list on purpose: they only decide how the boxes stand (`boxes`)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, unfold, isDark, canTick, canWrite, canQuote, redraw, waitingTick?.entryId, waitingTick?.index, waitingTick?.checked, lang]);
+  }, [detail, unfold, isDark, canWrite, canQuote, redraw, lang]);
   const doc = frame.doc;
+  const boxes = useMemo(
+    () => (detail ? JSON.stringify(frameBoxes(detail, canTick, waitingTick)) : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [detail, canTick, waitingTick?.entryId, waitingTick?.index, waitingTick?.checked],
+  );
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   /** GitHub#590: the reply preview's frame — the only other frame whose messages are taken (a web link only) */
   const previewRef = useRef<HTMLIFrameElement | null>(null);
@@ -986,7 +998,7 @@ export function DetailPanel({
     const tasks = e?.tasks;
     const count = e ? renderedTaskBoxes(e.bodyHtml).length : 0;
     if (!item || !e || !tasks?.clickable || typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count || typeof checked !== 'boolean' || !canWrite || busy || waitingTick) {
-      setRedraw((n) => n + 1);
+      setResync((n) => n + 1);
       return;
     }
     setPendingTick({ entryId: e.id, index, checked, written: false });
@@ -996,7 +1008,7 @@ export function DetailPanel({
     if (!s.ok || !s.id) {
       // refused before anything went out: the box goes back to what is on screen at once
       setPendingTick(null);
-      setRedraw((n) => n + 1);
+      setResync((n) => n + 1);
       setNote({ kind: 'error', text: s.error ?? t('没有修改') });
       return;
     }
@@ -1013,7 +1025,7 @@ export function DetailPanel({
     if (tickAnswer === 'ok') setPendingTick((p) => (p ? { ...p, written: true } : p));
     else {
       setPendingTick(null);
-      setRedraw((n) => n + 1);
+      setResync((n) => n + 1);
     }
   }, [tickAnswer]);
   // What the listener below reads: the latest values of this render, set before the frame can load.
@@ -1117,9 +1129,17 @@ export function DetailPanel({
       const m = ev.data as { q?: unknown; n?: unknown; quote?: unknown; text?: unknown; cavil?: unknown; render?: unknown; view?: unknown; entry?: unknown; index?: unknown; checked?: unknown; key?: unknown; mod?: unknown; shift?: unknown; alt?: unknown; code?: unknown; meta?: unknown; ctrl?: unknown; on?: unknown; id?: unknown; src?: unknown; url?: unknown } | null;
       const now = live.current;
       if (!m || typeof m !== 'object' || m.render !== now.render) return;
-      const v = m.view as { open?: unknown; scroll?: unknown } | undefined;
-      if (v && Array.isArray(v.open) && typeof v.scroll === 'number')
-        viewRef.current = { known: now.ids, open: v.open.filter((x): x is string => typeof x === 'string'), scroll: v.scroll };
+      const v = m.view as { open?: unknown; scroll?: unknown; folds?: unknown; at?: unknown } | undefined;
+      if (v && Array.isArray(v.open) && typeof v.scroll === 'number') {
+        const at = v.at as { entry?: unknown; top?: unknown } | null | undefined;
+        viewRef.current = {
+          known: now.ids,
+          open: v.open.filter((x): x is string => typeof x === 'string'),
+          scroll: v.scroll,
+          folds: Object.fromEntries(Object.entries(v.folds && typeof v.folds === 'object' ? v.folds : {}).filter((x): x is [string, string] => typeof x[1] === 'string')),
+          at: at && typeof at.entry === 'string' && typeof at.top === 'number' ? { entry: at.entry, top: at.top } : null,
+        };
+      }
       if (m.cavil === 'ready') setReadyRender(now.render);
       else if (m.cavil === 'task') void now.tick(m.entry, m.index, m.checked);
       else if (m.cavil === 'edit') now.edit(m.entry);
@@ -1167,6 +1187,11 @@ export function DetailPanel({
   useEffect(() => {
     if (readyRender === frame.render) findFrameReady(findHost.current);
   }, [readyRender, frame.render]);
+  // GitHub#949: how the boxes stand — said once a drawing is ready (a change may have come while it loaded), and at every change
+  useEffect(() => {
+    if (readyRender !== frame.render || !boxes) return;
+    frameRef.current?.contentWindow?.postMessage({ cavil: 'boxes', render: frame.render, ...JSON.parse(boxes) }, '*');
+  }, [readyRender, frame.render, boxes, resync]);
   // GitHub#487: the frame forwards the keys in effect on this machine — sent once it is ready, and again when they change;
   // GitHub#834: and the zoom keys, where the window takes them (keyboard.ts `frameKey` zooms with them)
   const fwdKeys = JSON.stringify([...frameForward(), ...(state.capabilities?.zoomKeys ? ZOOM_FRAME_KEYS : [])]);

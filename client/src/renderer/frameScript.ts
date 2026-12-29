@@ -7,9 +7,10 @@
 //
 // It only reports to the window: a ticked box (which entry, which box, ticked
 // or not — GitHub#358: the box turns grey at once and every box of the frame
-// stops taking clicks, until the window renders the frame again), a click on an entry's "edit" button (GitHub#205: which entry),
-// which entries are unfolded / how far the frame is scrolled, so a re-read can
-// put both back, a few keys (GitHub#322: a bare R, "go to the reply box"; GitHub#433: the ⌘⇧ keys of
+// stops taking clicks, until the window says how they stand: GitHub#949, a `{ cavil: 'boxes' }` message
+// changes the boxes and the "edit" buttons in place, nothing is loaded again), a click on an entry's "edit" button (GitHub#205: which entry),
+// which entries and which folds inside them are unfolded / where the frame is scrolled, so a new drawing can
+// put them back (GitHub#949), a few keys (GitHub#322: a bare R, "go to the reply box"; GitHub#433: the ⌘⇧ keys of
 // 关闭 issue / 交给 agent / 托管; GitHub#442: ⌘1 … ⌘9 (GitHub#813: ⌘1/2/3 the table's lists, ⌘4 … ⌘9 a tab), and ⌘R, refresh (in a tab: this item; a digit goes by its key position, `code`) — the list is FRAME_FORWARD, built from the shortcut table into this text, replaced by the keys in effect on this machine when the window sends them (GitHub#487);
 // every other key stays in the frame, PR #171), and the "wrap long lines" switch of the code
 // blocks (GitHub#381: on or off — the window remembers it). The "copy" button of a code block is handled here
@@ -23,8 +24,8 @@
 // (it carries \`data-rel\`, no \`src\` — the frame never fetches those) is asked of the window, entry by entry as
 // they are unfolded, and the window hands back the image as a data: address or the line to show; "reload" asks
 // again, or — for any other image — asks the window to read the discussion again (a pasted attachment's address
-// expires). The messages the frame listens to come from its parent, for this rendering: that answer, the keys
-// (below) and find (GitHub#502: open or not, the query, which match is current — it only highlights, unfolds
+// expires). The messages the frame listens to come from its parent, for this rendering: that answer, how the boxes
+// stand (above), the keys (below) and find (GitHub#502: open or not, the query, which match is current — it only highlights, unfolds
 // and scrolls, and reports the count back; while find is open a plain Esc is handed to the window); only a
 // data: address of one of four bitmap kinds is ever put into an image. An image that failed before this script
 // ran is loaded once more so its failure is seen. Copying goes by select + copy, the way that
@@ -60,6 +61,7 @@ export function frameWords(): Record<string, string> {
     fetching: t('正在用登录信息取图…'),
     notLoaded: t('图片没加载出来'),
     notGot: t('没取到'),
+    editOff: t('离线或有修改在途时不能编辑'),
     diagram: t('流程图'),
     drawSyntax: t('这张流程图没画出来（写法有误），下面是原文'),
     drawTooBig: t('这张流程图太长，没有画，下面是原文'),
@@ -114,15 +116,61 @@ export const FRAME_SCRIPT = `(function () {
   function view() {
     var open = [], d = document.querySelectorAll('details.entry[open]');
     for (var i = 0; i < d.length; i++) open.push(d[i].getAttribute('data-entry'));
-    return { open: open, scroll: window.scrollY || 0 };
+    // GitHub#949: the folds inside each entry, and the entry at the top of the view (none at the very top)
+    var folds = {}, at = null, y = window.scrollY || 0, all = document.querySelectorAll('details.entry');
+    for (var j = 0; j < all.length; j++) {
+      var id = all[j].getAttribute('data-entry'), f = foldsOf(all[j]), s = '';
+      for (var k = 0; k < f.length; k++) s += f[k].open ? '1' : '0';
+      if (s) folds[id] = s;
+      if (!at && y > 0) {
+        var r = all[j].getBoundingClientRect();
+        if (r.bottom > 0) at = { entry: id, top: r.top };
+      }
+    }
+    return { open: open, scroll: y, folds: folds, at: at };
+  }
+  function foldsOf(entry) { return entry.querySelectorAll('details'); }
+  function entryOf(id) {
+    var all = document.querySelectorAll('details.entry');
+    for (var i = 0; i < all.length; i++) if (all[i].getAttribute('data-entry') === id) return all[i];
+    return null;
   }
   function send(m) {
     m.render = render;
     m.view = view();
     parent.postMessage(m, '*');
   }
-  var y = Number(b.getAttribute('data-scroll')) || 0;
+  // put back what the drawing before this one reported: the folds first, they decide how tall everything is
+  var back = null;
+  try { back = JSON.parse(b.getAttribute('data-back') || 'null'); } catch (e) { back = null; }
+  for (var fid in (back && back.folds) || {}) {
+    var fe = entryOf(fid), fs = fe ? foldsOf(fe) : [], bits = String(back.folds[fid]);
+    if (fs.length === bits.length) for (var fi = 0; fi < fs.length; fi++) fs[fi].open = bits.charAt(fi) === '1';
+  }
+  var y = Number(b.getAttribute('data-scroll')) || 0, top = back && back.at ? entryOf(back.at.entry) : null;
+  if (top) y = (window.scrollY || 0) + top.getBoundingClientRect().top - Number(back.at.top);
   if (y > 0) window.scrollTo(0, y);
+  // GitHub#949: how every box stands, and whether "edit" can be clicked: changed in place. An entry whose
+  // boxes are not the ones the window counted is left alone
+  function setBoxes(m) {
+    if (!Array.isArray(m.entries)) return;
+    for (var i = 0; i < m.entries.length; i++) {
+      var s = m.entries[i], el = s ? entryOf(s.id) : null, list = el ? el.querySelectorAll('input[data-task]') : [];
+      if (!el || !Array.isArray(s.boxes) || s.boxes.length !== list.length) continue;
+      for (var j = 0; j < list.length; j++) {
+        var x = list[j], to = s.boxes[j];
+        x.checked = to.checked === true;
+        x.disabled = to.disabled !== false;
+        if (to.pending === true) x.setAttribute('data-pending', ''); else x.removeAttribute('data-pending');
+        if (typeof to.label === 'string' && to.label) x.setAttribute('aria-label', to.label);
+      }
+    }
+    var ed = document.querySelectorAll('button[data-edit]');
+    for (var k = 0; k < ed.length; k++) {
+      ed[k].disabled = m.canTick !== true;
+      if (ed[k].disabled) ed[k].title = w('editOff'); else ed[k].removeAttribute('title');
+    }
+  }
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (!t || !t.hasAttribute || !t.hasAttribute('data-task')) return;
@@ -385,6 +433,7 @@ export const FRAME_SCRIPT = `(function () {
     var m = e.data;
     if (e.source !== parent || !m || m.render !== render) return;
     if (m.cavil === 'find') { findSet(m); return; }
+    if (m.cavil === 'boxes') { setBoxes(m); return; }
     if (m.cavil === 'keys') {
       // the keys in effect on this machine (GitHub#487): only a list of plain entries replaces the defaults
       var list = m.fwd, ok = Array.isArray(list) && list.length <= 64;
@@ -446,7 +495,7 @@ ${LINK_JS}
 })();`;
 
 /** CSP source for FRAME_SCRIPT: the same string sits in tauri.conf.json's script-src. */
-export const FRAME_SCRIPT_HASH = "'sha256-d4jaolfe5Cxd/gwaRmWrWz6X0ox0n6p8JF2Yjgj6A3w='";
+export const FRAME_SCRIPT_HASH = "'sha256-XKPhO3Vm2enaUJJz4VTt1n9J0qSOulA3LDIpvRcwkEo='";
 
 /**
  * The one script the reply preview runs (GitHub#590): web links go to the window, nothing else. Its

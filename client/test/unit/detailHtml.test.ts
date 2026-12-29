@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { blockedImages, FRAME_CSP, FRAME_SANDBOX, IMAGE_HOSTS, markReleaseImages, plainExcerpt, timelineDocument, TIMELINE_CSP, TIMELINE_SANDBOX } from '../../src/renderer/detailHtml';
+import { blockedImages, FRAME_CSP, FRAME_SANDBOX, frameBoxes, IMAGE_HOSTS, markReleaseImages, plainExcerpt, timelineDocument, TIMELINE_CSP, TIMELINE_SANDBOX } from '../../src/renderer/detailHtml';
 import { FRAME_SCRIPT, FRAME_SCRIPT_HASH } from '../../src/renderer/frameScript';
 import { avatarUrl } from '../../src/shared/avatar';
 import type { TimelineEntry } from '../../src/shared/actions';
@@ -253,6 +253,35 @@ describe('detail: a box click waiting for GitHub (GitHub#358)', () => {
     const plain = boxes(timelineDocument(d, false, 'all', { canTick: false }));
     expect(boxes(timelineDocument(d, false, 'all', { canTick: false, pending: { entryId: 'GONE', index: 0, checked: true } }))).toEqual(plain);
     expect(boxes(timelineDocument(d, false, 'all', { canTick: false, pending: { entryId: 'R', index: 0, checked: true } }))).toEqual(plain);
+  });
+
+  // GitHub#949: the window sends the frame `frameBoxes` instead of loading it again when only the boxes differ
+  const ways = [
+    { canTick: true },
+    { canTick: false },
+    { canTick: false, pending: { entryId: 'C1', index: 0, checked: true } },
+    { canTick: false, pending: { entryId: 'C2', index: 1, checked: false } },
+    { canTick: false, pending: { entryId: 'R', index: 0, checked: true } },
+  ];
+
+  it('what the frame is told of the boxes is what a new drawing shows', () => {
+    for (const o of ways) {
+      const told = Object.fromEntries(frameBoxes(d, o.canTick, o.pending ?? null).entries.map((e) => [e.id, e.boxes.map((b) => [b.checked, b.pending, b.disabled])]));
+      expect(told).toEqual(boxes(timelineDocument(d, false, 'all', o)));
+    }
+  });
+
+  it('compared without the boxes: a tick (GitHub\'s own words for it too) is the same drawing; another text or one more comment is not', () => {
+    const blank = (x: ItemDetail, o: object = {}) => timelineDocument(x, false, 'all', { ...o, blank: true });
+    const with1 = (html: string) => withTimeline([{ ...timeline[0], bodyHtml: html }, ...timeline.slice(1)]);
+    const same = blank(d, { canTick: true });
+    for (const o of ways) expect(blank(d, o)).toBe(same);
+    const label = (html: string, w: string) => html.replace('class="task-list-item-checkbox"', `class="task-list-item-checkbox" aria-label="${w}"`);
+    expect(blank(with1(label(list(true, true), 'Completed task')))).toBe(blank(with1(label(list(false, true), 'Incomplete task'))));
+    expect(blank(with1(list(false, true).replace(' A<', ' A2<')))).not.toBe(same);
+    expect(blank(withTimeline([{ ...timeline[0], id: 'C3' }, ...timeline]))).not.toBe(same);
+    // one box more is another text, not another state
+    expect(blank(with1(list(false, true) + list(false, true)))).not.toBe(same);
   });
 });
 
