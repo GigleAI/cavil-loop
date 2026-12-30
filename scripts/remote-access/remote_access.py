@@ -597,7 +597,10 @@ def serve(state, port, skill):
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
 
+    got = []   # 收到的停止信号
+
     def on_stop(signum, frame):
+        got.append(signum)
         # 停止信号（服务管理器的 stop / restart）：先不接新请求，在途的做完再退（GitHub#533）。
         # shutdown 要在另一个线程里调：它等 serve_forever 返回，而 serve_forever 就在本线程里。
         with svc.busy:
@@ -617,6 +620,11 @@ def serve(state, port, skill):
     httpd.server_close()
     sys.stderr.write("cavil-loop 远程入口：已停止%s\n" % ("（还有 %d 个请求没做完）" % left if left else ""))
     sys.stderr.flush()
+    # 被信号停下的，以 128 + 信号编号退出，不以 0 退出（GitHub#959）：旧版 enable 写的服务文件是
+    # Restart=on-failure，退出码 0 算「正常退出」，被别的程序误发 SIGTERM 后没人拉起；非 0 才会拉起。
+    # 这样已经开着的入口不用改服务文件。systemctl stop / disable 停的不受影响：systemd 不会再拉起它。
+    if got:
+        sys.exit(128 + got[0])
 
 
 def main():

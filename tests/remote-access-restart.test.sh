@@ -17,9 +17,7 @@
 #   4. 重启失败与恢复：命令失败 → 退避；进程没换新 → 算失败；中途被杀 → 算一次；正好 5 次后放弃；
 #      放弃后手动重启 / 磁盘代码再变 → 重新开始；记录读不懂 / 写不进 → 不重启
 #   5. 和开 / 关共用一把锁：关闭停在半路时检查不动手；检查停在半路时关闭等它；持锁进程被 kill -9 后锁立刻可拿
-#   5d. 旧服务文件的重启设置（GitHub#959）：开着的换成 always、不中断；关掉的、正在关的、
-#      读不到的、认不出是本功能写的都不动；重新加载失败下一轮重新核对后接着做；不碰旁边的文件、权限不变
-#   6. 停止信号到来时有一次保存在途：做完、带签名的回答发出后才退出
+#   6. 停止信号到来时有一次保存在途：做完、带签名的回答发出后才退出；被停止信号结束时退出码非 0（GitHub#959）
 #   7. 状态里的两行
 #   8. macOS：同一套规则（kickstart）
 #   9. 文档里给人的恢复命令按字面跑：三种 skill 目录名 + 开发副本，Linux / macOS；没开远程入口、登记缺失时的样子
@@ -370,89 +368,6 @@ chk "持锁进程被 kill -9 后：下一次检查拿得到锁（按上次中断
 t1=$(date +%s); ra Linux -- disable; t2=$(date +%s)
 chk "持锁进程被 kill -9 后：关闭不用等" "$(tail -1 <<<"$out") $(( t2 - t1 < 10 ))" "RESULT=disabled 1"
 
-echo "── 5d. 已经开着的入口：旧的重启设置换成 always ──"
-# world = 服务文件里的值 / systemd 生效的值 / 服务状态 / 转发条数
-UFILE="$H/.config/systemd/user/$UNIT"
-world() { echo "$(sed -n 's/^Restart=//p' "$UFILE" 2>/dev/null)/$(in_env Linux -- systemctl --user show -p Restart --value "$UNIT")/$(in_env Linux -- systemctl --user is-active "$UNIT")/$(jq '.Web // {} | length' "$FAKE_TS/serve.json")"; }
-old_policy() { sed -i 's/^Restart=always$/Restart=on-failure/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload; }
-ts_writes() { grep -c '^serve --' "$FAKE_TS/calls"; }
-fresh_world
-open_with Linux "$NEW"; cp "$UFILE" "$SANDBOX/unit.enable"; old_policy; chmod 600 "$UFILE"; echo "keep me" > "$UFILE.tmp"; rm -f "$FAKE_SVC"/hold.*
-pid0="$(cat "$FAKE_SVC/$UNIT.pid")"; w0="$(ts_writes)"; port0="$(cat "$RA_STATE/port")"
-chk "夹具：开着，设置是旧的" "$(world)" on-failure/on-failure/active/1
-ra Linux FAKE_SVC_MODE=fail -- auto-restart
-chk "服务状态读不到：不动" "$(world)" on-failure/on-failure/active/1
-ra Linux FAKE_SVC_RELOAD=fail -- auto-restart
-chk "重新加载失败：文件换了、还没生效、入口照常开着" "$(world)" always/on-failure/active/1
-chk_has "重新加载失败：记一行" "$out" "没能确认新设置生效"
-ra Linux -- auto-restart
-chk "下一轮接着做完" "$(world)" always/always/active/1
-chk "没有中断：进程没换、没重启、没碰转发、端口没变" "$(cat "$FAKE_SVC/$UNIT.pid") $(restarts) $(ts_writes) $(cat "$RA_STATE/port")" "$pid0 0 $w0 $port0"
-chk "换完的文件和现在 enable 写的一字不差、权限没放宽" "$(cmp "$UFILE" "$SANDBOX/unit.enable" && echo same) $(stat -c %a "$UFILE")" "same 600"
-chk "旁边原有的文件还在，没留下临时文件" "$(cat "$UFILE.tmp") $(cd "$(dirname "$UFILE")" && ls -d "$UNIT"* | tr '\n' ' ')" "keep me $UNIT $UNIT.tmp "
-n0="$(grep -c daemon-reload "$FAKE_SVC/calls")"; ra Linux -- auto-restart
-chk "换好之后：再一轮什么都不做、不说话" "$(( $(grep -c daemon-reload "$FAKE_SVC/calls") - n0 ))[$out]" "0[]"
-sed -i 's/^Restart=always$/Restart=no/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload; ra Linux -- auto-restart
-chk "人改成了别的值：不动" "$(world)" no/no/active/1
-sed -i 's/^Restart=no$/Restart=on-failure/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload
-# 认不出、读不到、不能安全替换：文件（内容、权限、是不是链接）一样不变，也不重新加载
-snap() { echo "$(stat -c '%F %a %h' "$UFILE") $(cksum < "$UFILE") $(ls -d "$UFILE"* | wc -l) $(grep -c daemon-reload "$FAKE_SVC/calls")"; }
-untouched() {   # <说明>：跑一轮检查，前后一样，入口照常在跑
-    local a; a="$(snap)"; ra Linux -- auto-restart
-    chk "不动：$1" "$(snap) $(in_env Linux -- systemctl --user is-active "$UNIT")" "$a active"
-}
-cp -p "$UFILE" "$SANDBOX/unit.old"
-put_old() { rm -f "$UFILE"; cp -p "$SANDBOX/unit.old" "$UFILE"; in_env Linux -- systemctl --user daemon-reload; }
-sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/sleep infinity|' "$UFILE"; in_env Linux -- systemctl --user daemon-reload
-untouched "同名服务是另一个程序"
-put_old; echo "# 人加的一行" >> "$UFILE"; in_env Linux -- systemctl --user daemon-reload
-untouched "人改过服务文件"
-put_old; mkdir "$UFILE.d"; printf '[Service]\nRestart=on-failure\n' > "$UFILE.d/me.conf"
-untouched "有附加覆盖"
-rm -r "$UFILE.d"; cp "$RA_STATE/ports" "$SANDBOX/ports.keep"; echo garbage > "$RA_STATE/ports"
-untouched "端口清单读不懂"
-free_port > "$RA_STATE/ports"
-untouched "当前端口没登记在本功能名下"
-cp "$SANDBOX/ports.keep" "$RA_STATE/ports"; cp "$RA_STATE/port" "$SANDBOX/port.keep"; free_port > "$RA_STATE/port"
-untouched "当前端口上没有本功能的入口"
-cp "$SANDBOX/port.keep" "$RA_STATE/port"; mv "$UFILE" "$SANDBOX/unit.real"; ln -s "$SANDBOX/unit.real" "$UFILE"
-untouched "服务文件是软链接"
-rm -f "$UFILE"; put_old; ln "$UFILE" "$SANDBOX/unit.hard"
-untouched "服务文件还有别的硬链接"
-rm -f "$SANDBOX/unit.hard"; chmod 555 "$(dirname "$UFILE")"
-untouched "目录写不进"
-chmod 755 "$(dirname "$UFILE")"
-# 重新加载失败之后情况变了：下一轮重新核对，不再往下做；变回来才接着做
-ra Linux FAKE_SVC_RELOAD=fail -- auto-restart
-chk "夹具：文件换了、还没生效" "$(world)" always/on-failure/active/1
-mkdir "$UFILE.d"; printf '[Service]\nRestart=no\n' > "$UFILE.d/me.conf"
-untouched "重新加载失败后，人加了附加覆盖"
-rm -r "$UFILE.d"; ra Linux -- auto-restart
-chk "对照：覆盖去掉后接着做完" "$(world)" always/always/active/1
-put_old
-# 换到一半时人来关闭：关闭等它做完再关，最后是关着的
-in_env Linux FAKE_SVC_HOLD=before-reload -- bash "$LINK/scripts/remote-access.sh" auto-restart > "$SANDBOX/check.out" 2>&1 &
-cpid=$!
-for i in $(seq 1 100); do [ -e "$FAKE_SVC/hold.before-reload.reached" ] && break; sleep 0.1; done
-in_env Linux -- bash "$LINK/scripts/remote-access.sh" disable > "$SANDBOX/disable.out" 2>&1 &
-dpid=$!
-sleep 1
-chk "换到一半时关闭：关闭在等" "$([ -e "$FAKE_SVC/hold.before-reload.reached" ] && echo held) $(kill -0 "$dpid" 2>/dev/null && echo waiting)" "held waiting"
-: > "$FAKE_SVC/hold.before-reload.go"; wait "$cpid"; wait "$dpid"
-chk "做完后关闭照常完成" "$(tail -1 "$SANDBOX/disable.out") $([ -e "$UFILE" ] && echo unit) $(in_env Linux -- systemctl --user is-active "$UNIT") $(jq -c '.Web // {}' "$FAKE_TS/serve.json")" "RESULT=disabled  inactive {}"
-ra Linux -- auto-restart
-chk "关掉的入口：不动、不重新打开" "$([ -e "$UFILE" ] && echo unit) $(in_env Linux -- systemctl --user is-active "$UNIT") $(jq -c '.Web // {}' "$FAKE_TS/serve.json")" " inactive {}"
-# 关闭停在「服务已停、文件还在」时来检查：拿不到锁、不动
-fresh_world
-open_with Linux "$NEW"; old_policy; rm -f "$FAKE_SVC"/hold.*
-in_env Linux FAKE_SVC_HOLD=after-stop -- bash "$LINK/scripts/remote-access.sh" disable > "$SANDBOX/disable.out" 2>&1 &
-dpid=$!
-for i in $(seq 1 100); do [ -e "$FAKE_SVC/hold.after-stop.reached" ] && break; sleep 0.1; done
-ra Linux -- auto-restart
-chk "关闭进行中：不动服务文件、不启动" "$(world)" on-failure/on-failure/inactive/1
-: > "$FAKE_SVC/hold.after-stop.go"; wait "$dpid"
-chk "关闭照常完成" "$(tail -1 "$SANDBOX/disable.out") $([ -e "$UFILE" ] && echo unit)" "RESULT=disabled "
-
 echo "── 6. 停止信号到来时有一次保存在途 ──"
 fresh_world
 SLOW="$SANDBOX/trees/slow"; rm -rf "$SLOW"; tree_from_repo "$SLOW"
@@ -480,6 +395,16 @@ in_env Linux -- systemctl --user try-restart "$UNIT"
 wait "$spid"
 chk "在途的保存做完了，回答带签名" "$(jq -c '[.status, .signed, .body.result]' "$SANDBOX/save.out")" '[200,true,"saved"]'
 chk "旧进程退出、新进程起来了" "$(kill -0 "$pid_before" 2>/dev/null && echo old-alive) $([ "$(cat "$FAKE_SVC/$UNIT.pid")" != "$pid_before" ] && echo new) $(running_fp | cut -c1-12)" " new ${FP_NEW:0:12}"
+
+# 旧服务文件是 Restart=on-failure：退出码 0 不会被拉起（GitHub#959）。直接起服务进程、直接取退出码
+sig_exit() {   # <信号> → 「<停之前答不答> <退出码>」
+    local p st="$SANDBOX/sig-$1" i up=no; p="$(free_port)"; mkdir -p "$st"
+    [ -n "$p" ] || { echo "拿不到空闲端口"; return; }
+    env HOME="$H" PATH="$SYS_PATH" python3 "$REPO_DIR/scripts/remote-access/remote_access.py" serve --state "$st" --port "$p" --skill "$REPO_DIR" 2>/dev/null &
+    for i in $(seq 1 50); do curl -sf -m 2 "http://127.0.0.1:$p/v1/hello" >/dev/null && { up=up; break; }; sleep 0.1; done
+    kill -"$1" $!; wait $!; echo "$up $?"
+}
+chk "被 SIGTERM 停下：退出码 143，不是 0" "$(sig_exit TERM)" "up 143"
 
 echo "── 7. 状态里的两行 ──"
 fresh_world

@@ -9,7 +9,7 @@
 #   bash scripts/remote-access.sh list [--machine]  列出已配对设备（--machine：给桌面客户端读的 DEVICE= 行）
 #   bash scripts/remote-access.sh revoke <设备名或编号>   撤销一台设备（立刻生效）
 #   bash scripts/remote-access.sh disable           关闭入口：停服务 + 撤掉转发（已配对设备清单保留）
-#   bash scripts/remote-access.sh auto-restart      （轮询每轮调用，不给人用）代码更新后入口还在跑旧代码时重启它（GitHub#533）；服务文件还是旧的重启设置时换掉（GitHub#959）
+#   bash scripts/remote-access.sh auto-restart      （轮询每轮调用，不给人用）代码更新后入口还在跑旧代码时重启它（GitHub#533）
 #
 # 默认是关的：不跑 enable / pair 就没有任何监听、没有任何转发。打开时：
 #   · 常驻服务只监听 127.0.0.1:<端口>（默认 47387）；
@@ -275,33 +275,28 @@ svc_file() {
     esac
 }
 
-# unit_render：Linux 服务文件的全文。enable 写的就是它；unit_restart_upgrade 靠它认出「这份文件是本功能写的、没人改过」。
-# Restart=always：被误发 SIGTERM 时 systemd 算「正常退出」，on-failure 不会拉起（GitHub#959）；和 macOS 的 KeepAlive 一致。
-# 改这份模板时：已经写在机器上的旧文件从此对不上，unit_restart_upgrade 就不再动它们。
-unit_render() {   # <python> <skill 目录> <端口> <PATH> <Restart 的值>
-    cat <<UNIT
-[Unit]
-Description=cavil-loop remote access (Tailscale only, GitHub#387)
-Documentation=https://github.com/GigleAI/cavil-loop
-
-[Service]
-ExecStart=$1 $2/scripts/remote-access/remote_access.py serve --state $STATE --port $3 --skill $2
-Environment="PATH=$4"
-Restart=$5
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-UNIT
-}
-
 svc_install_and_start() {   # <端口>
     local p="$1" skill py file out
     skill="$(stable_skill)"; py="$(command -v python3)"; file="$(svc_file)"
     mkdir -p "$(dirname "$file")" "$STATE"; chmod 700 "$STATE"
     case "$OS" in
         Linux)
-            unit_render "$py" "$skill" "$p" "$PATH" always > "$file"
+            # Restart=always：和 macOS 的 KeepAlive 一致，不管怎么退出都拉起（GitHub#959）。以前写的是 on-failure，
+            # 那些服务文件不去改：服务被 SIGTERM 停下时自己以非 0 退出（remote_access.py 的 serve），同样会拉起。
+            cat > "$file" <<UNIT
+[Unit]
+Description=cavil-loop remote access (Tailscale only, GitHub#387)
+Documentation=https://github.com/GigleAI/cavil-loop
+
+[Service]
+ExecStart=$py $skill/scripts/remote-access/remote_access.py serve --state $STATE --port $p --skill $skill
+Environment="PATH=$PATH"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
             systemctl --user daemon-reload >/dev/null 2>&1 || true
             # 先停再起：端口或版本变了时，换上新写的那份
             systemctl --user stop "$CAVIL_REMOTE_ACCESS_UNIT" >/dev/null 2>&1 || true
@@ -349,7 +344,8 @@ svc_stop_and_remove() {
     svc_probe
     [ "$SVC_STATE" = stopped ] || return 1
     rm -f "$file"
-    [ "$OS" = Linux ] && { systemctl --user daemon-reload >/dev/null 2>&1 || true; }
+    # 服务被停下时以非 0 退出（remote_access.py 的 serve），systemd 会留一条 failed 记录；reset-failed 清掉它
+    [ "$OS" = Linux ] && { systemctl --user daemon-reload; systemctl --user reset-failed "$CAVIL_REMOTE_ACCESS_UNIT"; } >/dev/null 2>&1 || true
     return 0
 }
 
@@ -502,50 +498,6 @@ wait_new_code() {
     return 1
 }
 
-# unit_restart_upgrade：已经开着的入口，把旧版 enable 写进服务文件的 Restart=on-failure 换成 always（GitHub#959）。
-# 只改这一行再重新加载，**不经过 enable**：不登记转发、不启动也不重启服务，关掉的入口不可能被它打开，连接也不断。
-# 只在 Linux、持锁、刚确认「服务在运行、登记的 skill 目录读得到、当前端口上回答的是本功能的入口」之后调用。
-# 动手前（unit_upgrade_ready）还要全部对得上，缺一样、读不到一样就原样不动：
-#   · 端口清单读得懂，当前端口登记在本功能名下；
-#   · 服务文件是自己名下的普通文件（不是链接、没有别的硬链接），全文和 enable 会写的一字不差——人改过一个字就不算；
-#   · systemd 用的就是这份文件、没有附加覆盖，生效的设置和磁盘上的对得上。
-# 上一轮换了文件但没能重新加载：文件已是新的、systemd 还是旧的（NeedDaemonReload=yes），这一轮重新核对后接着加载。
-unit_upgrade_ready() {   # <文件里应有的 Restart> <NeedDaemonReload 应有的值>；systemd 生效的 Restart 应是 on-failure
-    local file py path want now; file="$(svc_file)"
-    [ "$LEDGER" = ok ] && owns_port "$CUR_PORT" || return 1
-    [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] && [ "$(stat -c %h "$file" 2>/dev/null)" = 1 ] || return 1
-    py="$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$file" 2>/dev/null)" || return 1
-    path="$(sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$file" 2>/dev/null)" || return 1
-    unit_render "$py" "$UNIT_SKILL" "$CUR_PORT" "$path" "$1" | cmp -s - "$file" || return 1
-    now="$(systemctl --user show "$CAVIL_REMOTE_ACCESS_UNIT" -p Restart -p NeedDaemonReload -p FragmentPath -p DropInPaths 2>/dev/null)" || return 1
-    want="$(printf '%s\n' DropInPaths= "FragmentPath=$file" "NeedDaemonReload=$2" Restart=on-failure)"
-    [ "$(LC_ALL=C sort <<<"$now")" = "$want" ]
-}
-unit_restart_upgrade() {
-    [ "$OS" = Linux ] || return 0
-    local file tmp; file="$(svc_file)"
-    if unit_upgrade_ready on-failure no; then
-        # 临时文件独占新建（不碰旁边已有的文件），从原件复制来，权限跟着原件；换之前再核对一次原件
-        if ! tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)"; then
-            ra_log "服务文件旁边建不了临时文件（${file}），「被误杀后自动重启」还没生效，下一轮再试"; return 0
-        fi
-        if ! { cp -p "$file" "$tmp" && sed 's/^Restart=on-failure$/Restart=always/' "$file" > "$tmp" \
-               && [ "$(sed 's/^Restart=always$/Restart=on-failure/' "$tmp" | cksum)" = "$(cksum < "$file")" ] \
-               && unit_upgrade_ready on-failure no && mv -f "$tmp" "$file"; } 2>/dev/null; then
-            rm -f "$tmp"
-            ra_log "服务文件没能换（${file}），「被误杀后自动重启」还没生效，下一轮再试"; return 0
-        fi
-    elif ! unit_upgrade_ready always yes; then
-        return 0
-    fi
-    if systemctl --user daemon-reload >/dev/null 2>&1 \
-       && [ "$(systemctl --user show "$CAVIL_REMOTE_ACCESS_UNIT" -p Restart 2>/dev/null)" = Restart=always ]; then
-        ra_log "服务设置已换成「被误杀后自动重启」，入口没有中断"
-    else
-        ra_log "服务文件已换，但没能确认新设置生效；下一轮核对后再试"
-    fi
-}
-
 cmd_auto_restart() {
     case "$OS" in Linux|Darwin) ;; *) exit 0 ;; esac
     # 没开过远程入口（没有服务登记）：什么都不读，安静退出——绝大多数机器每轮走的是这一行
@@ -572,7 +524,6 @@ cmd_auto_restart() {
     disk_fp="$(jq -r '.fingerprint' <<<"$disk")"
     entry_hello "$CUR_PORT"
     if [ "$ENTRY" != ours ]; then ra_log "本机端口 $CUR_PORT 上的入口没有回答（或回答认不出），这一轮不检查"; exit 0; fi
-    unit_restart_upgrade
     restart_load
     if [ "$ENTRY_FP" = "$disk_fp" ]; then
         if [ "$REC" != none ]; then rm -f "$STATE/restart.json" 2>/dev/null || ra_log "重启记录删不掉（${STATE}/restart.json）"; fi

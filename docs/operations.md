@@ -4398,22 +4398,9 @@ What happens to requests still in progress depends on how it was ended:
 | A normal termination signal (SIGTERM) | No new requests are taken and these get up to 30 seconds to finish; any still unfinished then are cut off |
 | Killed by force (SIGKILL), killed for lack of memory, a crash | Cut off at once |
 
-**Getting this setting on an entry that is already open** (Linux only): nothing to do while a project is being polled on this machine. The first poll round after the daemon is updated changes that one line of the service file and reloads it; this step does not restart the service or drop connections. It takes the same lock as `enable` and `disable` and looks at the state only once it has it.
+An entry that was already open before the daemon was updated (Linux) does this once it runs the new code, see the next section: automatic while a project is being polled on this machine, otherwise restart it by hand with step 1 there. The restart drops connections briefly; pairings and the port stay. The service file is not changed: if a person has set `Restart` to `no`, the service still stays down.
 
-It changes nothing in these cases:
-
-| Case | How to get the new setting |
-|---|---|
-| The entry is closed | Nothing to do, and it is not opened; the next `enable` writes the new setting |
-| No project is being polled on this machine | It is changed once polling runs again; to have it now run `enable` again, which drops connections briefly |
-| A person has edited the service file, or added an override (`cavil-loop-remote.service.d/`) | Set `Restart` to `always` by hand, then run `systemctl --user daemon-reload` |
-| The service state, the port records or the entry's answer cannot be read or do not match | Find out with `status`; it is changed in the first round after things are back to normal |
-
-To check, run the line below; `always` means the setting is in use (a closed entry prints `no`):
-
-```bash
-systemctl --user show -p Restart --value cavil-loop-remote.service
-```
+To check, run `bash "$RA" status`: `ENTRY_CODE=same` means it runs the new code on disk.
 
 </details>
 
