@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { REMINDERS_KEY, REMINDER_NUMBERS, type Controller } from '../../src/app/controller';
 import type { Alert, Delivery, Desktop, DesktopEvent, Launch } from '../../src/app/desktop';
+import { addDue, emptyReminders, prune, type Numbers, type Part } from '../../src/data/reminders';
 import type { Capabilities, SourceSnapshot } from '../../src/shared/types';
 import { startFakeGitHub, loadCavilProjectPages, loadCavilRepoIssues, type FakeGitHub } from '../fake-github/server';
 import { Cache } from '../support/cache';
@@ -704,28 +705,57 @@ describe('「后台提醒」 switched off', () => {
     expect(p.asked.map((x) => x.key)).toEqual([key(A), key(B)].slice(0, times));
   });
 
+  const offOn = (c: Controller): void => { c.setBackgroundRefresh(false); c.setBackgroundRefresh(true); };
   it.each([
-    ['nothing', 1, (_c: Controller): void => {}],
-    ['off and on', 0, (c: Controller): void => { c.setBackgroundRefresh(false); c.setBackgroundRefresh(true); }],
-    ['which items remind, and back', 1, (c: Controller): void => { c.setNotifyScope('mine'); c.setNotifyScope('all'); }],
-  ] as const)('%s while activity is read: %i sent, and no more later', async (_what, times, change) => {
+    ['nothing', 'stays away', 1, (_c: Controller): void => {}],
+    ['off and on', 'stays away', 0, offOn],
+    ['which items remind, and back', 'stays away', 1, (c: Controller): void => { c.setNotifyScope('mine'); c.setNotifyScope('all'); }],
+    // the settings are changed by a person, in the app: the reading stays the run's
+    ['nothing', 'opens the app', 1, (_c: Controller): void => {}],
+    ['off and on', 'opens the app', 0, offOn],
+    ['off', 'opens the app', 0, (c: Controller): void => c.setBackgroundRefresh(false)],
+  ] as const)('%s while a run reads activity, the person %s: %i sent, and no more later', async (_what, person, times, change) => {
     const p = await inMemory([REPO], act);
     thread(B);
     const release = fake.holdWhen((e) => e.path.includes('/notifications'));
     const from = fake.log.length;
     const over = wakeLive(p);
     await waitUntil(() => fake.log.slice(from).some((l) => l.path.includes('/notifications')), 'reading the inbox');
+    const front = person === 'opens the app';
+    if (front) {
+      p.c.onDesktopEvent({ kind: 'active' });
+      p.c.onDesktopEvent({ kind: 'resumed' });
+    }
     change(p.c);
     release();
     await over;
-    clock.t += MIN;
-    await wakeLive(p);
+    // a reading of its own: the person's in front, or another run's
+    const again = async () => {
+      clock.t += MIN;
+      await (front ? p.c.syncNow() : wakeLive(p));
+      await settle(p);
+    };
+    await again();
     expect(keys()).toEqual(Array(times).fill(key(B)));
     // what comes after it does remind
-    clock.t += MIN;
-    thread(A);
-    await wakeLive(p);
+    thread(A, clock.t + 1000);
+    await again();
     expect(keys().slice(times)).toEqual([key(A)]);
+    // nor does the old one come back after a restart
+    await quit(p);
+    p.c.stopTimer();
+    await wake();
+    expect(shown.length).toBe(times + 1);
+  });
+
+  it('a run\'s activity joined by a to-do found in front: switched, only the run\'s part is void', () => {
+    const n: Numbers = { seq: 5, login: 1, pending: 2, activity: 3, background: 4, sources: { s: { n: 5, at: null } } };
+    const part = (x: number, bg: number | null): Part => ({ n: x, bg, sources: [['s', 5]], title: 't', body: 'b' });
+    const due = addDue(addDue([], { key: 'a', url: 'u', pending: null, activity: part(3, 4) }), { key: 'a', url: 'u', pending: part(2, null), activity: null });
+    expect(due.length).toBe(1);
+    const left = (now: Numbers) => prune({ ...emptyReminders(n), due }, now).due.map((d) => [d.pending !== null, d.activity !== null]);
+    expect(left(n)).toEqual([[true, true]]);
+    expect(left({ ...n, background: 6 })).toEqual([[true, false]]);
   });
 
   it('a run that comes all the same leaves nothing to be sent; in front, activity goes on', async () => {
@@ -893,7 +923,7 @@ it.each([['on', true], ['on and off again', false]])('activity switched %s, not 
 it('a record with a field missing or of another kind counts for nothing: a baseline, then as usual', async () => {
   await firstUse([REPO]);
   const good = row((c) => c.loadSnapshots().get(REMINDERS_KEY)! as any);
-  const wrong: ((r: any) => void)[] = [(r) => delete r.known[REPO_KEY].label, (r) => (r.known[REPO_KEY].keys = [1]), (r) => delete r.due, (r) => (r.login = 'x'), (r) => (r.due = [{ key: 'a' }]), (r) => (r.due = [{ key: 'a', url: 'b', pending: null, activity: null, token: null }]), (r) => (r.inbox = {})];
+  const wrong: ((r: any) => void)[] = [(r) => delete r.known[REPO_KEY].label, (r) => (r.known[REPO_KEY].keys = [1]), (r) => delete r.due, (r) => (r.login = 'x'), (r) => (r.due = [{ key: 'a' }]), (r) => (r.due = [{ key: 'a', url: 'b', pending: null, activity: { n: 1, sources: [], title: '', body: '' }, token: null }]), (r) => (r.inbox = {})];
   label(A);
   for (const spoil of wrong) {
     const bad = structuredClone(good);

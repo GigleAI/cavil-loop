@@ -48,6 +48,8 @@ export interface Known {
 export interface Part {
   n: number;
   sources: [string, number][];
+  /** the `background` number when the reading that found it began, if a background run's; null = a reading begun in front */
+  bg: number | null;
   title: string;
   body: string;
 }
@@ -57,8 +59,6 @@ export interface Due {
   url: string;
   pending: Part | null;
   activity: Part | null;
-  /** the `background` number when a background run found it; null = found in front */
-  bg: number | null;
   /** the notification's own token once it was handed over; null = not handed over */
   token: string | null;
 }
@@ -94,9 +94,9 @@ export function emptyReminders(n: Numbers): Reminders {
 
 function readPart(v: unknown): Part | null | undefined {
   if (v === null) return null;
-  if (!isObj(v) || !isNum(v.n) || !isStr(v.title) || !isStr(v.body) || !Array.isArray(v.sources)) return undefined;
+  if (!isObj(v) || !isNum(v.n) || !isStr(v.title) || !isStr(v.body) || !(v.bg === null || isNum(v.bg)) || !Array.isArray(v.sources)) return undefined;
   if (!v.sources.every((s) => Array.isArray(s) && s.length === 2 && isStr(s[0]) && isNum(s[1]))) return undefined;
-  return { n: v.n, title: v.title, body: v.body, sources: v.sources as [string, number][] };
+  return { n: v.n, bg: v.bg, title: v.title, body: v.body, sources: v.sources as [string, number][] };
 }
 
 /**
@@ -113,11 +113,11 @@ export function readReminders(raw: unknown, n: Numbers): Reminders {
   }
   const due: Due[] = [];
   for (const d of raw.due) {
-    if (!isObj(d) || !isStr(d.key) || !isStr(d.url) || !(d.token === null || isStr(d.token)) || !(d.bg === null || isNum(d.bg))) return none;
+    if (!isObj(d) || !isStr(d.key) || !isStr(d.url) || !(d.token === null || isStr(d.token))) return none;
     const pending = readPart(d.pending);
     const activity = readPart(d.activity);
     if (pending === undefined || activity === undefined) return none;
-    due.push({ key: d.key, url: d.url, pending, activity, bg: d.bg, token: d.token });
+    due.push({ key: d.key, url: d.url, pending, activity, token: d.token });
   }
   if (!Object.values(raw.fails).every(isNum)) return none;
   let inbox: Reminders['inbox'] = null;
@@ -134,7 +134,7 @@ export function readReminders(raw: unknown, n: Numbers): Reminders {
 /** Drop what the current numbers say is void. */
 export function prune(r: Reminders, n: Numbers): Reminders {
   const part = (p: Part | null, now: number): Part | null => {
-    if (!p || p.n !== now) return null;
+    if (!p || p.n !== now || (p.bg !== null && p.bg !== n.background)) return null;
     const sources = p.sources.filter(([k, a]) => n.sources[k]?.n === a);
     if (!sources.length) return null;
     return sources.length === p.sources.length ? p : { ...p, sources };
@@ -146,7 +146,6 @@ export function prune(r: Reminders, n: Numbers): Reminders {
     known: r.pending === n.pending ? Object.fromEntries(Object.entries(r.known).filter(([k, v]) => n.sources[k]?.n === v.n)) : {},
     inbox: r.inbox?.n === n.activity ? r.inbox : null,
     due: r.due.flatMap((d) => {
-      if (d.bg !== null && d.bg !== n.background) return [];
       const pending = part(d.pending, n.pending);
       const activity = part(d.activity, n.activity);
       if (!pending && !activity) return [];
@@ -162,7 +161,7 @@ export function addDue(due: Due[], next: Omit<Due, 'token'>): Due[] {
   const i = due.findIndex((d) => d.key === next.key && d.token === null);
   if (i < 0) return [...due, { ...next, token: null }];
   const was = due[i];
-  const joined: Due = { ...was, pending: next.pending ?? was.pending, activity: next.activity ?? was.activity, bg: was.bg === null || next.bg === null ? null : next.bg, url: next.pending ? next.url : was.url };
+  const joined: Due = { ...was, pending: next.pending ?? was.pending, activity: next.activity ?? was.activity, url: next.pending ? next.url : was.url };
   return due.map((d, j) => (j === i ? joined : d));
 }
 

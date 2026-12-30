@@ -156,7 +156,7 @@ interface ActivityAlert {
   session: number;
   /** GitHub#957: the activity number its read began under (a phone's; a desktop's never moves) */
   n: number;
-  /** … and the number of 「后台提醒」 when its round began: found with nobody in front, it goes out only under that one */
+  /** … and of 「后台提醒」 when its round began (`RoundReads.front` says whether it counts) */
   bg: number;
   /** the sources it reminds through, each as the addition it was (re-checked right before it goes out) */
   ctx: NoticeContext;
@@ -173,6 +173,13 @@ interface RoundReads {
   confirmed: string[];
   /** the pending rule's number when the reading began */
   n: number;
+  /** … and 「后台提醒」's */
+  bg: number;
+  /**
+   * whose reading it is, fixed when it began: a person's in front (true), a background run's (false); null = nobody had
+   * said who started the app, which their answer decides. Opening the app meanwhile does not make a run's reading the front's.
+   */
+  front: boolean | null;
   viewer: string | null;
   activity: Map<string, ActivityAlert>;
   at: number;
@@ -1846,6 +1853,7 @@ export class Controller {
       return;
     }
     const { read, viewer, activity } = round;
+    const owned = round.front ?? this.launch === 'person';
     this.confirmed = new Set(round.confirmed);
     // which items remind was changed while it read: it says nothing about them; the next round does
     const stale = round.n !== this.numbers.pending;
@@ -1878,10 +1886,10 @@ export class Controller {
       next.known[k] = { n: this.numbers.sources[k].n, label: labelOf(k), keys: this.pending.remindedBy(k) };
     }
     for (const [k, f] of this.deltaFails) if (f.count > 0 && configured.includes(k)) next.fails[k] = f.count;
-    // found with nobody in front: only 「后台提醒」 sends it
-    const bg = front ? null : this.numbers.background;
-    const add = (d: Omit<Due, 'token' | 'bg'>) => {
-      if (front || this.state.backgroundRefresh) next.due = addDue(next.due, { ...d, bg });
+    // what a background run read goes out only under the 「后台提醒」 it began under, whoever is in front by now
+    const under = (bg: number) => (owned ? null : bg);
+    const add = (d: Omit<Due, 'token'>) => {
+      if (owned || this.state.backgroundRefresh) next.due = addDue(next.due, d);
     };
     const through = (keys: string[]) => keys.map((k): [string, number] => [k, this.numbers.sources[k].n]);
     const left = this.activityReadNow && front && !this.activityCompared ? new Map<string, ActivityAlert>() : new Map(activity);
@@ -1891,13 +1899,11 @@ export class Controller {
       for (const k of carriers) if (!now.includes(k) && next.known[k] && !next.known[k].keys.includes(it.key)) next.known[k] = { ...next.known[k], keys: [...next.known[k].keys, it.key] };
       const a = left.get(it.key);
       left.delete(it.key);
-      const said: Part = { n: this.numbers.pending, sources: through(carriers), ...itemAlertText(it) };
-      add({ key: it.key, url: it.url, pending: said, activity: a ? this.activityPart(a) : null });
+      const said: Part = { n: round.n, bg: under(round.bg), sources: through(carriers), ...itemAlertText(it) };
+      add({ key: it.key, url: it.url, pending: said, activity: a ? this.activityPart(a, under(a.bg)) : null });
     }
     for (const a of left.values()) {
-      // 「后台提醒」 was switched while it was read (the to-dos: `stale`)
-      if (!front && a.bg !== this.numbers.background) continue;
-      const part = this.activityPart(a);
+      const part = this.activityPart(a, under(a.bg));
       if (part) add({ key: a.key, url: a.url, pending: null, activity: part });
     }
     if (this.activityReadNow) {
@@ -1931,11 +1937,11 @@ export class Controller {
     this.prefetchAppeared(appeared, this.reminding);
   }
 
-  /** a reminder of GitHub's activity as the record keeps it; null = none of its sources is the same addition any more */
-  private activityPart(a: ActivityAlert): Part | null {
-    if (a.n !== this.numbers.activity || !this.activityStillHolds(a)) return null;
+  /** a reminder of GitHub's activity as the record keeps it; null = a rule changed since its reading began, or none of its sources is the same addition any more */
+  private activityPart(a: ActivityAlert, bg: number | null): Part | null {
+    if (a.n !== this.numbers.activity || (bg !== null && bg !== this.numbers.background) || !this.activityStillHolds(a)) return null;
     const live = this.liveSources(a.ctx);
-    return { n: a.n, sources: live.map((k): [string, number] => [k, this.numbers.sources[k].n]), title: a.title, body: a.body };
+    return { n: a.n, bg, sources: live.map((k): [string, number] => [k, this.numbers.sources[k].n]), title: a.title, body: a.body };
   }
 
   /**
@@ -3236,8 +3242,9 @@ export class Controller {
     at('read');
     // GitHub#229: every read of this round went out after this stamp (a lower bound is what the check of a change needs)
     const issuedAt = this.stamp();
-    // GitHub#957: the rules the reading goes by
+    // GitHub#957: the rules the reading goes by, and whose it is
     const rules = { ...this.numbers };
+    const inFront = this.launch === 'unknown' ? null : this.bgRun === null && this.inFront();
     // GitHub#261: only records of this session and of the very addition of each source
     if (this.checksSession !== session) {
       this.checks.clear();
@@ -3449,7 +3456,7 @@ export class Controller {
       // GitHub#957: a phone goes by its record, and saves it before anything is sent
       at('store');
       const read = round.status.filter((st) => st.ok && current(st.sourceKey)).map((st) => st.sourceKey);
-      await this.tracked(run, this.compareReminders({ read, confirmed: read, n: rules.pending, viewer: round.viewer ?? this.state.viewer, activity, at: this.now() }));
+      await this.tracked(run, this.compareReminders({ read, confirmed: read, n: rules.pending, bg: rules.background, front: inFront, viewer: round.viewer ?? this.state.viewer, activity, at: this.now() }));
       if (run.signal.aborted || session !== this.session) return over();
     } else this.observePending(accepted, round.viewer ?? this.state.viewer, activity);
     // GitHub#266: the back end wrote it when it adopted the viewer, under the session check;
