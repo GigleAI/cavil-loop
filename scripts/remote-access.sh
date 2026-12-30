@@ -281,6 +281,7 @@ svc_install_and_start() {   # <端口>
     mkdir -p "$(dirname "$file")" "$STATE"; chmod 700 "$STATE"
     case "$OS" in
         Linux)
+            # Restart=always：被误发 SIGTERM 时 systemd 算「正常退出」，on-failure 不会拉起（GitHub#959）；和 macOS 的 KeepAlive 一致
             cat > "$file" <<UNIT
 [Unit]
 Description=cavil-loop remote access (Tailscale only, GitHub#387)
@@ -289,7 +290,7 @@ Documentation=https://github.com/GigleAI/cavil-loop
 [Service]
 ExecStart=$py $skill/scripts/remote-access/remote_access.py serve --state $STATE --port $p --skill $skill
 Environment="PATH=$PATH"
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

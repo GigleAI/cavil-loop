@@ -8,7 +8,8 @@ Type=exec
 # 没有这个文件服务就起不来——这是有意的：装着不配等于没开。
 EnvironmentFile=%h/.config/cavil-loop/public-assets.conf
 ExecStart=/usr/bin/env bash %h/.agents/skills/cavil-loop/scripts/public-assets/run.sh
-Restart=on-failure
+# always：被别的程序误发 SIGTERM 时 systemd 算「正常退出」，on-failure 不会拉起（GitHub#959）；systemctl stop 仍然停得住。
+Restart=always
 RestartSec=3
 
 [Install]

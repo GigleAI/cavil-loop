@@ -3047,6 +3047,19 @@ systemctl --user daemon-reload && systemctl --user enable --now cavil-loop-publi
 
 </details>
 
+<details><summary>服务被误杀、停用，以及服务配置更新后怎么生效</summary>
+
+- **被别的程序结束**（包括正常结束信号 SIGTERM）：systemd 等 3 秒后重新启动它，启动成功后恢复看图。配置写错、端口被占时会反复重试但起不来，原因看 `journalctl --user -u cavil-loop-public-assets`。
+- **要停用**：执行 `systemctl --user stop cavil-loop-public-assets.service`，它不会自己再起来；开机也不启动就把 `stop` 换成 `disable --now`。
+- **服务配置文件更新后**：托管安装由部署程序自动重新加载。手动安装、开发模式，或部署程序报告自动加载失败时，执行下面第一行；两种情况都不用重启服务。第二行打印 `always` 算生效。
+
+```bash
+systemctl --user daemon-reload
+systemctl --user show -p Restart --value cavil-loop-public-assets.service
+```
+
+</details>
+
 <details><summary>发图前自查</summary>
 
 发图前自查用 `node scripts/public-assets/check.mjs <目录或文件>`：逐个报公网拿不拿得到，任何文件里有令牌 / 密钥样式就点名并以退出码 1 结束（发布命令发布前也会跑；配了出图地址的项目，worker 不自己跑它，见下一节）。
@@ -3768,6 +3781,19 @@ bash "$RA" disable
 - 日志按盘上的样子返回，不另做处理：daemon 写 `poll.log` 之前已把 GitHub 令牌脱敏（开着脱敏的话），其余内容配对过的客户端都看得到。
 - 同一台机器上的其他系统用户能连到回环端口，但没有配对码和钥匙做不了任何事。
 - 常驻服务的代码在它启动那一刻读进内存。每轮轮询比一次它在跑的代码和磁盘上的代码，不一样就重启它——见下面「更新之后」。
+
+</details>
+
+<details><summary>服务被误杀后自动重启</summary>
+
+常驻服务被别的程序结束（包括正常结束信号 SIGTERM）时，会先做完在途的请求，退出后由服务管理器重新启动：Linux 等 5 秒，macOS 由 launchd 拉起。要关闭入口用 `disable`，它停下的服务不会自己再起来。
+
+这项设置写在 `enable` 生成的服务文件里，更新 daemon 不会改写已有的文件。Linux 上用下面第一行看，打印的不是 `always` 就执行第二行重新生成（配对和端口不变，远程连接会短暂断开）：
+
+```bash
+systemctl --user show -p Restart --value cavil-loop-remote.service
+bash "$HOME/.agents/skills/cavil-loop/scripts/remote-access.sh" enable
+```
 
 </details>
 

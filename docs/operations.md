@@ -3647,6 +3647,19 @@ Set `PUBLIC_ASSETS_ROOT` to the asset directory actually in use (`~/.local/state
 
 </details>
 
+<details><summary>When the service is killed by mistake, how to stop it, and how an updated unit file takes effect</summary>
+
+- **Ended by another program** (a normal termination signal, SIGTERM, included): systemd waits 3 seconds and starts it again; images are back once it has started. With a wrong config or a port in use it keeps retrying without coming up; the reason is in `journalctl --user -u cavil-loop-public-assets`.
+- **To stop it**: run `systemctl --user stop cavil-loop-public-assets.service`; it does not come back by itself. To keep it from starting at boot too, use `disable --now` instead of `stop`.
+- **After the unit file is updated**: on a managed install the deployer reloads it. On a manual install, in development mode, or when the deployer reports that the reload failed, run the first line below; neither case needs a restart of the service. The second line prints `always` when it is in effect.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user show -p Restart --value cavil-loop-public-assets.service
+```
+
+</details>
+
 <details><summary>Check images before posting</summary>
 
 Before posting images, run `node scripts/public-assets/check.mjs <dir or file>`: it reports per file whether the public can fetch it, and names any file containing a token / key pattern and exits 1 (the publish command runs it before publishing; workers of projects with an image address do not run it themselves, see the next section).
@@ -4371,6 +4384,19 @@ In order: open the entry; make a pairing code (`pair` opens the entry first when
 - The log is returned as it is on disk, with no processing of its own: the daemon already redacts GitHub tokens before writing `poll.log` (when that is on); everything else in it is visible to a paired client.
 - Other system users on the same machine can reach the loopback port, but can do nothing without a pairing code or a key.
 - The resident service holds its code in memory from the moment it started. Every poll round compares the code it runs with the code on disk and restarts it when they differ — see "After an update" below.
+
+</details>
+
+<details><summary>Automatic restart after the service is killed by mistake</summary>
+
+When another program ends the resident service (a normal termination signal, SIGTERM, included), it finishes the requests in flight, exits, and the service manager starts it again: after 5 seconds on Linux, by launchd on macOS. To close the entry use `disable`; a service it stopped does not come back by itself.
+
+This setting is in the service file `enable` writes, and updating the daemon does not rewrite an existing file. On Linux, check it with the first line below; when it prints anything but `always`, run the second to write the file again (pairings and port are kept, remote connections drop briefly):
+
+```bash
+systemctl --user show -p Restart --value cavil-loop-remote.service
+bash "$HOME/.agents/skills/cavil-loop/scripts/remote-access.sh" enable
+```
 
 </details>
 

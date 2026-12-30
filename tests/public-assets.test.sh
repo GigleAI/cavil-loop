@@ -11,6 +11,7 @@
 #      服务端拦截没生效时图片不发（严格模式下的图片发布见 tests/public-assets-strict.test.sh）
 #   ④ scripts/review-screenshot.mjs：登录状态副本只在原件旁边、权限 600，结束 / 被中断都删；
 #      原件在输出目录里或没被 git 忽略 → 拒绝
+#   ⑤ 服务单元配的是总是重启：防止改回 on-failure 后，被误发 SIGTERM 又一直停着（GitHub#959）
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -260,6 +261,10 @@ chk "原件不在被 git 忽略的路径里：拒绝（退出码 3），没截�
 chk "拒绝时没有留下副本" "$(ls -A "$PJ/tracked" | tr '\n' ' ')" "user.json "
 shot --out "$TMP/shots" > "$TMP/shot.out" 2>&1; rc=$?
 chk "不带登录状态：照常截图，不产生任何副本" "$rc/$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).storageState)' "$TMP/pw.json")" "0/null"
+
+echo "── 服务单元：被误杀后会自动重启 ──"
+chk "[Service] 段里只有一条重启配置，是 always" \
+    "$(sed -n '/^\[Service\]$/,/^\[Install\]$/{/^Restart=/p}' "$REPO_DIR/systemd/cavil-loop-public-assets.service")" "Restart=always"
 
 echo
 echo "结果：$pass 通过，$fail 失败"
