@@ -130,6 +130,13 @@ interface Remembered {
   commentUrl: string | null;
 }
 
+/** GitHub#957: what a phone keeps of the tracker between two starts: the baseline, and each thread as seen last */
+export interface ActivityState {
+  baselineAt: number;
+  /** thread id, its time, its latest comment's address */
+  seen: [string, number, string | null][];
+}
+
 export class ActivityTracker {
   /** thread id → what was seen last */
   private seen = new Map<string, Remembered>();
@@ -137,12 +144,26 @@ export class ActivityTracker {
   private baselineAt: number | null = null;
   /** the inbox as last read whole (for "is this thread still unread", and a 304 meaning "same as before") */
   private last: Thread[] = [];
+  /** the inbox was read whole since the last reset (GitHub#957: a baseline taken over from the last start is no read) */
+  private whole = false;
 
   /** Forget everything: sign-out, another account, the setting switched off. */
   reset(): void {
     this.seen.clear();
     this.baselineAt = null;
     this.last = [];
+    this.whole = false;
+  }
+
+  /** GitHub#957: what is remembered now; null = no baseline yet */
+  save(): ActivityState | null {
+    return this.baselineAt === null ? null : { baselineAt: this.baselineAt, seen: [...this.seen].map(([id, r]) => [id, r.updatedAt, r.commentUrl]) };
+  }
+
+  /** GitHub#957: go on from `s` (null = the next read is the baseline). The inbox as last read stays. */
+  restore(s: ActivityState | null): void {
+    this.baselineAt = s?.baselineAt ?? null;
+    this.seen = new Map((s?.seen ?? []).map(([id, updatedAt, commentUrl]) => [id, { updatedAt, commentUrl }]));
   }
 
   /** The inbox as last read whole (empty before the first read). */
@@ -152,7 +173,7 @@ export class ActivityTracker {
 
   /** Has a complete read happened (since the last reset)? */
   started(): boolean {
-    return this.baselineAt !== null;
+    return this.whole;
   }
 
   /**
@@ -174,6 +195,7 @@ export class ActivityTracker {
       if (!was || th.updatedAt > was.updatedAt || was.commentUrl !== th.commentUrl) this.seen.set(th.id, { updatedAt: Math.max(th.updatedAt, was?.updatedAt ?? 0), commentUrl: th.commentUrl });
     }
     if (first) this.baselineAt = readAt;
+    this.whole = true;
     this.last = list;
     return out;
   }

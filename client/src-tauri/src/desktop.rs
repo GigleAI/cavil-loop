@@ -34,7 +34,7 @@
 //                                    kept (default: window.rs STILL_MS) — a test of what closing,
 //                                    quitting and restarting keep sets it longer than the test
 
-use crate::bg_refresh::{with_open, Runs};
+use crate::bg_refresh::{wants_next, with_open, woken, Runs};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -92,9 +92,9 @@ pub struct Desktop {
     /// same item's n-th notification of two starts would get one id, and a click would take back both.
     run: String,
     pub hooks: TestHooks,
-    /// GitHub#779: the window's 「后台提醒」 setting as it last said it (off until it says), and when each open
+    /// GitHub#779: the window's 「后台提醒」 setting as it last said it (None until it says, GitHub#957), and when each open
     /// background run began (for the record of how long it took)
-    bg_on: std::sync::atomic::AtomicBool,
+    bg_on: Mutex<Option<bool>>,
     bg_started: Mutex<std::collections::HashMap<u64, std::time::Instant>>,
 }
 
@@ -118,7 +118,7 @@ impl Desktop {
             seq: AtomicU64::new(0),
             run: run_token(),
             hooks,
-            bg_on: std::sync::atomic::AtomicBool::new(false),
+            bg_on: Mutex::new(None),
             bg_started: Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -191,8 +191,12 @@ impl Desktop {
         }
     }
 
-    /// The system's id for one notification: what a click on it brings back.
-    pub fn notification_id(&self, alert: &Value) -> String {
+    /// The system's id for one notification: what a click on it brings back. `token` (GitHub#957): the window's own mark for
+    /// it, kept on disk — the same one gives the same id in any start of the app, so Notification Center can be asked for it.
+    pub fn notification_id(&self, alert: &Value, token: Option<&str>) -> String {
+        if let (Some("item"), Some(t)) = (alert["kind"].as_str(), token) {
+            return json!({ "key": alert["key"], "url": alert["url"], "run": t, "n": 0 }).to_string();
+        }
         let n = self.seq.fetch_add(1, Ordering::SeqCst);
         match alert["kind"].as_str() {
             Some("item") => json!({ "key": alert["key"], "url": alert["url"], "run": self.run, "n": n }).to_string(),
@@ -241,6 +245,28 @@ pub fn ids_for_item(ids: &[String], key: &str) -> Vec<String> {
         .collect()
 }
 
+/// GitHub#957: the tokens (`notification_id`) of these delivered notifications; ids that are not an item's are left out.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn tokens_of(ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .filter_map(|id| serde_json::from_str::<Value>(id).ok())
+        .filter(|v| v["key"].is_string())
+        .filter_map(|v| v["run"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Why the system did not take a notification; `unknown` (GitHub#957): it did not answer, so it may have been shown.
+pub struct NotTaken {
+    pub why: String,
+    pub unknown: bool,
+}
+
+impl From<String> for NotTaken {
+    fn from(why: String) -> NotTaken {
+        NotTaken { why, unknown: false }
+    }
+}
+
 /// The window came to the front (focused) or left it (lost focus, hidden) — GitHub#185: the
 /// window clears the unread badge when the user switches to it (and, only when ticked in Settings,
 /// the delivered notifications too — GitHub#369).
@@ -258,10 +284,6 @@ pub fn resumed<R: Runtime>(app: &AppHandle<R>) {
     d.push(json!({ "kind": "resumed" }));
 }
 
-/// GitHub#779: the earliest the next background wake-up is asked for, after the last one (iOS decides when, if at all)
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-pub const BG_EVERY_SECS: f64 = 15.0 * 60.0;
-
 /// GitHub#779: iOS woke the app in the background (run `run`, crate::bg_refresh): the window runs one round and says
 /// when it is done (`desktop_background_done`).
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -274,7 +296,9 @@ pub fn background_wake<R: Runtime>(app: &AppHandle<R>, run: u64, how: &str) {
         started.insert(run, std::time::Instant::now());
     }
     d.record(json!({ "op": "bgWake", "run": run, "how": how }));
-    d.push(json!({ "kind": "backgroundRefresh", "run": run }));
+    let setting = *d.bg_on.lock().unwrap();
+    // GitHub#957: the next one first: the system may end this process at any moment
+    woken(setting, |on| background_ask(app, on), || d.push(json!({ "kind": "backgroundRefresh", "run": run })));
 }
 
 /// GitHub#779: the system ended run `run` before the window was done: nothing of it is completed as finished; the next
@@ -287,15 +311,21 @@ pub fn background_expired<R: Runtime>(app: &AppHandle<R>, run: u64) {
     background_schedule(app);
 }
 
-/// GitHub#779: ask iOS for the next wake-up when the window's setting is on, take it back when off. Elsewhere: nothing.
+/// GitHub#779: ask iOS for the next wake-up, or take it back when the window said the setting is off (crate::bg_refresh
+/// `wants_next`). Also what going to the background does (GitHub#957).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn background_schedule<R: Runtime>(app: &AppHandle<R>) {
+    let setting = *app.state::<Desktop>().bg_on.lock().unwrap();
+    background_ask(app, wants_next(setting));
+}
+
+/// `on`: ask iOS for the next wake-up; otherwise take the asked one back. Elsewhere: nothing.
 #[allow(unused_variables)]
-fn background_schedule<R: Runtime>(app: &AppHandle<R>) {
+fn background_ask<R: Runtime>(app: &AppHandle<R>, on: bool) {
     #[cfg(target_os = "ios")]
     {
-        let d = app.state::<Desktop>();
-        let on = d.bg_on.load(Ordering::SeqCst);
-        let r = crate::apple::bg_schedule(on, BG_EVERY_SECS);
-        d.record(json!({ "op": "bgSchedule", "on": on, "error": r.as_ref().err() }));
+        let r = crate::apple::bg_schedule(on, crate::bg_refresh::EVERY_SECS);
+        app.state::<Desktop>().record(json!({ "op": "bgSchedule", "on": on, "error": r.as_ref().err() }));
         if let Err(e) = r {
             eprintln!("cavil: background refresh {}: {e}", if on { "request" } else { "cancel" });
         }
@@ -421,11 +451,11 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
 /// system (checked after the permission question, in one step with the hand-over: crate::bg_refresh::deliver), so it
 /// was not. Only a phone has background runs: elsewhere always None.
 #[allow(unused_variables)]
-async fn send_in_run(d: &Desktop, run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), String>> {
+async fn send_in_run(d: &Desktop, run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), NotTaken>> {
     #[cfg(target_os = "ios")]
     {
         if d.hooks.record.is_some() || d.hooks.refuse.is_some() {
-            return crate::apple::record_in_run(run).await.then(|| d.hooks.refuse.clone().map_or(Ok(()), Err));
+            return crate::apple::record_in_run(run).await.then(|| d.hooks.refuse.clone().map_or(Ok(()), |m| Err(m.into())));
         }
         crate::apple::notify_in_run(run, id, title, body).await
     }
@@ -436,14 +466,15 @@ async fn send_in_run(d: &Desktop, run: u64, id: &str, title: &str, body: &str) -
 }
 
 /// `run` (GitHub#779): sent at the end of background run `run` — shown only while the system has not ended that run;
-/// otherwise answered `expired` and not shown (the window sends it again with its next round).
+/// otherwise answered `expired` and not shown (the window sends it again with its next round). `token` (GitHub#957): the
+/// window's own mark for this notification (`notification_id`); `unknown` in the answer = the system did not answer.
 #[tauri::command]
-pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Option<u64>) -> Result<Value, String> {
+pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Option<u64>, token: Option<String>) -> Result<Value, String> {
     let d = app.state::<Desktop>();
-    let id = d.notification_id(&alert);
+    let id = d.notification_id(&alert, token.as_deref());
     let title = alert["title"].as_str().unwrap_or("").to_string();
     let body = alert["body"].as_str().unwrap_or("").to_string();
-    let result: Result<(), String> = if let Some(r) = run {
+    let result: Result<(), NotTaken> = if let Some(r) = run {
         match send_in_run(&d, r, &id, &title, &body).await {
             Some(res) => res,
             None => {
@@ -453,7 +484,7 @@ pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Op
         }
     } else if d.hooks.record.is_some() || d.hooks.refuse.is_some() {
         match &d.hooks.refuse {
-            Some(r) => Err(r.clone()),
+            Some(r) => Err(r.clone().into()),
             None => Ok(()),
         }
     } else {
@@ -461,7 +492,8 @@ pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Op
     };
     let answer = match &result {
         Ok(()) => json!({ "ok": true }),
-        Err(e) => json!({ "ok": false, "error": e }),
+        Err(e) if e.unknown => json!({ "ok": false, "error": e.why, "unknown": true }),
+        Err(e) => json!({ "ok": false, "error": e.why }),
     };
     d.record(json!({ "op": "notify", "id": id, "alert": alert, "result": answer }));
     Ok(answer)
@@ -470,7 +502,7 @@ pub async fn desktop_notify<R: Runtime>(app: AppHandle<R>, alert: Value, run: Op
 /// A real notification: macOS, iOS (GitHub#778: the same UserNotifications code), Windows (GitHub#577);
 /// elsewhere nothing is shown (and nothing is refused).
 #[allow(unused_variables)]
-async fn send<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, body: &str) -> Result<(), String> {
+async fn send<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, body: &str) -> Result<(), NotTaken> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         crate::apple::notify(id, title, body).await
@@ -479,7 +511,7 @@ async fn send<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, body: &str)
     {
         // a click on it does what a click on a macOS notification does (`on_click`)
         let h = app.clone();
-        crate::win::notify(id, title, body, move |id| on_click(&h, &id))
+        crate::win::notify(id, title, body, move |id| on_click(&h, &id)).map_err(NotTaken::from)
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]
     {
@@ -701,9 +733,48 @@ pub async fn desktop_background_done<R: Runtime>(app: AppHandle<R>, run: u64, fi
 #[tauri::command]
 pub async fn desktop_set_background_refresh<R: Runtime>(app: AppHandle<R>, on: bool) {
     let d = app.state::<Desktop>();
-    d.bg_on.store(on, Ordering::SeqCst);
+    *d.bg_on.lock().unwrap() = Some(on);
     d.record(json!({ "op": "bgSetting", "on": on }));
     background_schedule(&app);
+}
+
+/// GitHub#957: who started the app — answers once that is known (crate::bg_refresh `launched_by`), however long it takes: the
+/// window waits for it only so long. A phone's app only; anywhere else a person did.
+#[tauri::command]
+#[allow(unused_variables)]
+pub async fn desktop_launch<R: Runtime>(app: AppHandle<R>) -> Value {
+    #[cfg(target_os = "ios")]
+    loop {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let front = match app.run_on_main_thread(move || {
+            let _ = tx.send(crate::apple::in_front());
+        }) {
+            Ok(()) => rx.await.unwrap_or(false),
+            Err(_) => false,
+        };
+        let open = crate::apple::RUNS.lock().unwrap().as_ref().and_then(|r| r.open_run());
+        if let Some(v) = crate::bg_refresh::launched_by(front, open) {
+            app.state::<Desktop>().record(json!({ "op": "launch", "said": v }));
+            return v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    #[cfg(not(target_os = "ios"))]
+    json!({ "by": "person" })
+}
+
+/// GitHub#957: the tokens of this app's notifications in Notification Center; null = could not be read (then nothing whose
+/// outcome is unknown is sent again). Only a phone's window asks.
+#[tauri::command]
+pub async fn desktop_delivered_tokens() -> Option<Vec<String>> {
+    #[cfg(target_os = "ios")]
+    {
+        crate::apple::delivered_ids().await.map(|ids| tokens_of(&ids))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        None
+    }
 }
 
 #[tauri::command]
@@ -890,13 +961,13 @@ mod tests {
     #[test]
     fn notification_ids_bring_the_item_back_and_never_repeat() {
         let d = Desktop::new(TestHooks::default());
-        let a = d.notification_id(&json!({ "kind": "item", "key": "o/r#1", "url": "https://github.com/o/r/issues/1" }));
-        let b = d.notification_id(&json!({ "kind": "item", "key": "o/r#1", "url": "https://github.com/o/r/issues/1" }));
+        let a = d.notification_id(&json!({ "kind": "item", "key": "o/r#1", "url": "https://github.com/o/r/issues/1" }), None);
+        let b = d.notification_id(&json!({ "kind": "item", "key": "o/r#1", "url": "https://github.com/o/r/issues/1" }), None);
         assert_ne!(a, b);
         let v: Value = serde_json::from_str(&a).unwrap();
         assert_eq!(v["key"], "o/r#1");
         assert_eq!(v["url"], "https://github.com/o/r/issues/1");
-        let s: Value = serde_json::from_str(&d.notification_id(&json!({ "kind": "summary" }))).unwrap();
+        let s: Value = serde_json::from_str(&d.notification_id(&json!({ "kind": "summary" }), None)).unwrap();
         assert!(s.get("key").is_none());
     }
 
@@ -907,17 +978,40 @@ mod tests {
         let first = Desktop::new(TestHooks::default());
         let second = Desktop::new(TestHooks::default());
         let item = |k: &str| json!({ "kind": "item", "key": k, "url": "https://github.com/o/r/issues/1" });
-        let a1 = first.notification_id(&item("o/r#1"));
-        let b = first.notification_id(&item("o/r#2"));
-        let a2 = first.notification_id(&item("o/r#1"));
-        let a_earlier = second.notification_id(&item("o/r#1"));
-        let other_repo = first.notification_id(&item("o/r2#1"));
-        let summary = first.notification_id(&json!({ "kind": "summary" }));
+        let a1 = first.notification_id(&item("o/r#1"), None);
+        let b = first.notification_id(&item("o/r#2"), None);
+        let a2 = first.notification_id(&item("o/r#1"), None);
+        let a_earlier = second.notification_id(&item("o/r#1"), None);
+        let other_repo = first.notification_id(&item("o/r2#1"), None);
+        let summary = first.notification_id(&json!({ "kind": "summary" }), None);
         let ids = vec![a1.clone(), b.clone(), "not json".to_string(), a2.clone(), summary, "{\"key\":1}".to_string(), a_earlier.clone(), other_repo];
         assert_eq!(ids_for_item(&ids, "o/r#1"), vec![a1, a2, a_earlier]);
         assert_eq!(ids_for_item(&ids, "o/r#2"), vec![b]);
         assert!(ids_for_item(&ids, "o/r#3").is_empty());
         assert!(ids_for_item(&ids, "o/r#").is_empty());
+    }
+
+    /// GitHub#957: an id made from a kept token is the same in every start of the app, still brings its own item back, and is
+    /// told from every other by the token
+    #[test]
+    fn an_id_from_a_kept_token_survives_a_restart_and_two_are_never_mixed_up() {
+        let one = json!({ "kind": "item", "key": "o/r#1", "url": "https://github.com/o/r/issues/1" });
+        let two = json!({ "kind": "item", "key": "o/r2#22", "url": "https://github.com/o/r2/pull/22" });
+        let before = Desktop::new(TestHooks::default());
+        let after = Desktop::new(TestHooks::default());
+        let (a, b) = (before.notification_id(&one, Some("t1")), before.notification_id(&two, Some("t2")));
+        assert_eq!(after.notification_id(&one, Some("t1")), a);
+        assert_eq!(after.notification_id(&two, Some("t2")), b);
+        // the same item reminded of twice: two notifications
+        assert_ne!(before.notification_id(&one, Some("t3")), a);
+        for (id, alert) in [(&a, &one), (&b, &two)] {
+            let v: Value = serde_json::from_str(id).unwrap();
+            assert_eq!((&v["key"], &v["url"]), (&alert["key"], &alert["url"]));
+        }
+        let center = vec![b.clone(), "not json".to_string(), before.notification_id(&json!({ "kind": "summary" }), None), a.clone()];
+        assert_eq!(tokens_of(&center), vec!["t2", "t1"]);
+        assert_eq!(ids_for_item(&center, "o/r#1"), vec![a]);
+        assert_eq!(ids_for_item(&center, "o/r2#22"), vec![b]);
     }
 
     /// GitHub#369: a restart counts from 0 again, while a notification of the earlier start may still
@@ -928,8 +1022,8 @@ mod tests {
         let item = json!({ "kind": "item", "key": "o/r#1", "url": "https://github.com/o/r/issues/1" });
         let first = Desktop::new(TestHooks::default());
         let second = Desktop::new(TestHooks::default());
-        let a = first.notification_id(&item);
-        let b = second.notification_id(&item);
+        let a = first.notification_id(&item, None);
+        let b = second.notification_id(&item, None);
         let (va, vb): (Value, Value) = (serde_json::from_str(&a).unwrap(), serde_json::from_str(&b).unwrap());
         // "did happen": both are the first notification of their start, about the same item
         assert_eq!(va["n"], 0);
@@ -938,11 +1032,11 @@ mod tests {
         assert_ne!(va["run"], vb["run"]);
         assert_ne!(a, b);
         // within one start the run stays the same; the packaging check's notification carries it too
-        let c: Value = serde_json::from_str(&first.notification_id(&item)).unwrap();
+        let c: Value = serde_json::from_str(&first.notification_id(&item, None)).unwrap();
         assert_eq!(c["run"], va["run"]);
-        let s: Value = serde_json::from_str(&second.notification_id(&json!({ "kind": "summary" }))).unwrap();
+        let s: Value = serde_json::from_str(&second.notification_id(&json!({ "kind": "summary" }), None)).unwrap();
         assert_eq!(s["run"], vb["run"]);
-        assert_ne!(first.notification_id(&json!({ "kind": "summary" })), second.notification_id(&json!({ "kind": "summary" })));
+        assert_ne!(first.notification_id(&json!({ "kind": "summary" }), None), second.notification_id(&json!({ "kind": "summary" }), None));
     }
 
     /// GitHub#777: the list this build answers says what this build really does — the cfgs launch at

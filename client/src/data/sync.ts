@@ -65,6 +65,12 @@ export interface RoundExtra {
   viewer: ViewerTag | null;
   /** sources whose read of changes failed too often: read in full this round */
   forceFull: Set<string>;
+  /**
+   * GitHub#957: a phone's round in the background (about 30 s, maybe a new process): go on from the cache. A snapshot
+   * that passes every check but has no record of this process is read by changes, and nothing is read in full because
+   * time is up — the time of the latest full read stays, so the next round in front does it.
+   */
+  fromCache?: boolean;
   /** how often a board read by changes is read in full anyway (tests shorten it) */
   boardFullReadEveryMs?: number;
   /**
@@ -234,10 +240,12 @@ export async function syncRound(
     // not keep that snapshot, only a full read can fill them in
     // GitHub#429: nor for one whose loop registrations were read under another label setting (or not at all)
     // GitHub#462: nor for a repository snapshot whose closed pending items were read for another label (or not at all)
-    const usable =
-      prev && old && old.snapshotAt === prev.fetchedAt && relationsKnown(prev.items) && loopKnown(prev.items, loopLabel) && pendingKnown(src, prev, pendingLabel) ? old : null;
+    const sound = prev !== undefined && relationsKnown(prev.items) && loopKnown(prev.items, loopLabel) && pendingKnown(src, prev, pendingLabel);
+    const usable = sound && old && old.snapshotAt === prev.fetchedAt ? old : null;
+    // GitHub#957: the cache alone is enough to start from in the background
+    const cached = extra.fromCache === true && sound && !prev.partial && deltaReady(prev, src);
     // GitHub#545: a board read item by item is read in full only hourly; one that cannot be (or a repository) every 10 minutes
-    const byChanges = usable !== null && serverAt !== null && !extra.forceFull.has(src.key) && deltaReady(prev, src);
+    const byChanges = (usable !== null || cached) && serverAt !== null && !extra.forceFull.has(src.key) && deltaReady(prev, src);
     const fullEvery = byChanges && src.kind === 'project' ? Math.max(fullReadEveryMs, extra.boardFullReadEveryMs ?? BOARD_FULL_READ_EVERY_MS) : fullReadEveryMs;
     let checked: CheckResult | null = null;
     if (checking) {
@@ -255,7 +263,9 @@ export async function syncRound(
     // GitHub#558: a round meant to read by changes that got no GitHub clock reads every source in full —
     // not even "the check says unchanged" keeps a snapshot then (what the round promises when the clock is missing)
     // GitHub#718: a repository whose whole history is due (never read: just added, or cached before #718) is read in full now
-    const fullDue = !usable || clockMissing || now - usable.fullAt >= fullEvery || (src.kind === 'repo' && repoHistoryDue(prev, now));
+    const timeUp = !extra.fromCache && ((usable !== null && now - usable.fullAt >= fullEvery) || (src.kind === 'repo' && repoHistoryDue(prev, now)));
+    const fullDue = (!usable && !cached) || clockMissing || timeUp;
+    const fullAt = usable?.fullAt ?? prev?.fullReadAt ?? 0;
     // GitHub#545: items read too close to their last change are confirmed every round, whatever the check says
     const unsure = byChanges && prev ? unstableItems(prev, src).length > 0 : false;
     if (checked?.unchanged && usable && !fullDue && !unsure) {
@@ -265,7 +275,7 @@ export async function syncRound(
       return { kind: 'unchanged' };
     }
     // GitHub#545: read only what changed, when the snapshot allows it and a full read is not due
-    if (byChanges && !fullDue && checked && prev && usable) {
+    if (byChanges && !fullDue && checked && prev) {
       deltaTried.set(src.key, false);
       try {
         const d =
@@ -273,7 +283,7 @@ export async function syncRound(
             ? await readBoardChanges(client, src, prev, serverAt!, counts.get(src.key) ?? null, now, loopLabel, pageSink(src))
             : await readRepoChanges(client, src, prev, serverAt!, now, loopLabel, pendingLabel, undefined, pageSink(src));
         if (d.kind === 'read') {
-          checks.set(src.key, { ...checked.record, snapshotAt: d.snap.fetchedAt, fullAt: usable.fullAt });
+          checks.set(src.key, { ...checked.record, snapshotAt: d.snap.fetchedAt, fullAt });
           return { kind: 'read', snap: d.snap };
         }
         // anything a read of changes cannot handle: the full read below

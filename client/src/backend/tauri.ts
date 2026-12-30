@@ -14,7 +14,7 @@ export const tauriBackend: Backend = {
 };
 
 export const tauriDesktop: Desktop = {
-  notify: (alert, run) => invoke('desktop_notify', { alert, run: run ?? null }),
+  notify: (alert, run, token) => invoke('desktop_notify', { alert, run: run ?? null, token: token ?? null }),
   setBadge: (count) => invoke('desktop_badge', { count }),
   clearNotifications: () => invoke('desktop_clear_notifications'),
   clearItemNotifications: (key) => invoke('desktop_clear_item_notifications', { key }),
@@ -43,6 +43,8 @@ export const tauriDesktop: Desktop = {
   capabilities: () => invoke('desktop_capabilities'),
   backgroundDone: (run, finished) => invoke('desktop_background_done', { run, finished }),
   setBackgroundRefresh: (on) => invoke('desktop_set_background_refresh', { on }),
+  launch: () => invoke('desktop_launch'),
+  deliveredTokens: () => invoke('desktop_delivered_tokens'),
 };
 
 /**
