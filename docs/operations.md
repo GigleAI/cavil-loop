@@ -1000,8 +1000,9 @@ assembly, so projects that replace whole templates get it too):
   must both hold: the work ends with the delivery, and no product file changes — runtime code, shared libraries, live
   data, dependency lists, build / deploy / test configuration, existing tests. Text a program reads (prompt templates,
   site content) is product. The worker lists every changed file, uncommitted ones included, before deciding, and again
-  after the last commit; the reviewer lists them independently. One unclear file, or a list that cannot be read, means
-  the normal tests. The PR body says the regression was skipped and how the deliverable was checked; quick checks aimed
+  after the last commit; the reviewer lists them independently, and when a product file is among them it sends the PR
+  back for that only if the PR still claims the exemption, otherwise it reviews as usual. One unclear file, or a list
+  that cannot be read, means the normal tests. The PR body says the regression was skipped and how the deliverable was checked; quick checks aimed
   at the changed files still run.
   - Limits: this is a rule for the agents, no program enforces it. It saves local runs and queueing only: the PR's CI
     runs as configured, and a red check still bounces.

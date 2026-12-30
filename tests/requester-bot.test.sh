@@ -50,6 +50,9 @@ FAKE="$TEST_DIR/fixtures/requester-bot-fake-gh.py"
 unset CODING_AGENT_RELEASE_ROOT CLAUDE_PLUGIN_ROOT CAVIL_DEPLOY_ROOT CAVIL_DEPLOY_CONF \
       CODING_AGENT_CONFIG CODING_AGENT_RELEASE_LEASE_FD TICK_DIR REQUESTER_BOT_WEBHOOK_TIMEOUT REQUESTER_BOT_LOCK_WAIT
 
+# 派工身份也清掉：真派工那一组会拿它和自己的 PR 比对，不符就不接手（worker / 复审会话里单跑会红）
+for __v in $(compgen -v DISPATCH_); do unset "$__v"; done; unset __v
+
 SANDBOX=$(mktemp -d)
 cleanup() { [ -n "${KEEP_SANDBOX:-}" ] && { echo "SANDBOX=$SANDBOX"; return 0; }; rm -rf "$SANDBOX"; }
 trap cleanup EXIT
