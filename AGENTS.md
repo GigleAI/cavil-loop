@@ -793,5 +793,5 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L135**（踩过 5 次，最近 PR 352）运行派工脚本的测试，按夹具编号生成的固定 /tmp 路径不得与真实条目或其他测试相撞；编号按进程派生或隔离路径，并两份同时跑验证。
 - **L119**（踩过 2 次，最近 PR 955）跑真实窗口测试前确认固定的驱动端口没被同机其他工作区占用；被占用时隔离端口运行，或把结果记为无效。
 
-改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/remote-access/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`prompts/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/remote-access/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
