@@ -384,7 +384,7 @@ extern "C" {}
 
 /// What one wake-up holds on to until it is completed: the system's task, or (test mode) a UIKit background task.
 #[cfg(target_os = "ios")]
-enum Wake {
+pub enum Wake {
     System(Retained<objc2::runtime::AnyObject>),
     /// test mode only: `desktop::bg_proxy` — the same run, with UIKit's background time instead of the system's task
     Proxy(usize),
@@ -396,7 +396,7 @@ enum Wake {
 unsafe impl Send for Wake {}
 
 #[cfg(target_os = "ios")]
-static RUNS: Mutex<Option<crate::bg_refresh::Runs<Wake>>> = Mutex::new(None);
+pub static RUNS: Mutex<Option<crate::bg_refresh::Runs<Wake>>> = Mutex::new(None);
 
 /// GitHub#779: what the app tells iOS its refresh task is called: the bundle id + `.refresh` (Info.ios.plist lists the
 /// same name — tests/unit checks the two agree)

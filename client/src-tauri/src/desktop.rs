@@ -34,6 +34,7 @@
 //                                    kept (default: window.rs STILL_MS) — a test of what closing,
 //                                    quitting and restarting keep sets it longer than the test
 
+use crate::bg_refresh::{with_open, Runs};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -84,9 +85,6 @@ pub struct Desktop {
     /// events waiting for the window, oldest first, each with a number of its own (`next` / `claim`)
     queue: Mutex<VecDeque<(u64, Value)>>,
     event_id: AtomicU64,
-    /// GitHub#954: the newest background run the system has ended (runs are numbered upwards from 1); read and written
-    /// with `queue` locked
-    bg_ended: AtomicU64,
     wake: tokio::sync::Notify,
     seq: AtomicU64,
     /// GitHub#369: this start of the app, in every notification id. `seq` starts at 0 on every start,
@@ -116,7 +114,6 @@ impl Desktop {
         Desktop {
             queue: Mutex::new(VecDeque::new()),
             event_id: AtomicU64::new(0),
-            bg_ended: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
             seq: AtomicU64::new(0),
             run: run_token(),
@@ -143,14 +140,9 @@ impl Desktop {
         if ev["kind"] == "tick" && q.iter().any(|(_, e)| e["kind"] == "tick") {
             return;
         }
-        // the system ended this background run before it could be queued (`end_run`)
-        if ev["kind"] == "backgroundRefresh" && ev["run"].as_u64().is_some_and(|run| run <= self.bg_ended.load(Ordering::SeqCst)) {
-            return;
-        }
-        // only the newest one matters: the updater's status (a download reports every piece); a background run
-        // (GitHub#954: one is open at a time, so an earlier one still waiting is over)
-        if ev["kind"] == "update" || ev["kind"] == "backgroundRefresh" {
-            q.retain(|(_, e)| e["kind"] != ev["kind"]);
+        // the updater's status: only the newest one matters (a download reports every piece)
+        if ev["kind"] == "update" {
+            q.retain(|(_, e)| e["kind"] != "update");
         }
         q.push_back((self.event_id.fetch_add(1, Ordering::SeqCst), ev));
         drop(q);
@@ -176,20 +168,17 @@ impl Desktop {
         }
     }
 
-    /// The system ended background run `run`: a page that has not taken it yet must not start it any more. Everything
-    /// else waiting stays, a newer run too.
-    pub fn end_run(&self, run: u64) {
-        let mut q = self.queue.lock().unwrap();
-        self.bg_ended.fetch_max(run, Ordering::SeqCst);
-        q.retain(|(_, e)| !(e["kind"] == "backgroundRefresh" && e["run"] == run));
-    }
-
-    /// Take event `id`. False: it is not there any more (taken, replaced by a newer one of its kind, or a background run
-    /// the system has ended) — the page then does nothing with it and asks for the next.
-    pub fn claim(&self, id: u64) -> bool {
-        let mut q = self.queue.lock().unwrap();
-        let at = q.iter().position(|(n, _)| *n == id);
-        at.and_then(|i| q.remove(i)).is_some()
+    /// Take event `id`. False: it is not there any more (taken, or replaced by a newer one of its kind), or it is a
+    /// background run the system has ended or replaced — that one is put away here; the page does nothing with it and asks
+    /// for the next. Whether the run is open is asked of `runs` itself, held until the event is out of the queue: a copy of
+    /// that state kept here would be behind it for a moment, and a run could be taken in between.
+    pub fn claim<T>(&self, id: u64, runs: &Mutex<Option<Runs<T>>>) -> bool {
+        with_open(runs, |is_open| {
+            let mut q = self.queue.lock().unwrap();
+            let at = q.iter().position(|(n, _)| *n == id);
+            let Some((_, ev)) = at.and_then(|i| q.remove(i)) else { return false };
+            ev["kind"] != "backgroundRefresh" || ev["run"].as_u64().is_some_and(is_open)
+        })
     }
 
     /// Test mode: one line in the record file.
@@ -293,7 +282,6 @@ pub fn background_wake<R: Runtime>(app: &AppHandle<R>, run: u64, how: &str) {
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn background_expired<R: Runtime>(app: &AppHandle<R>, run: u64) {
     let d = app.state::<Desktop>();
-    d.end_run(run);
     let ms = d.bg_started.lock().unwrap().remove(&run).map(|t| t.elapsed().as_millis() as u64);
     d.record(json!({ "op": "bgExpired", "run": run, "ms": ms }));
     background_schedule(app);
@@ -727,22 +715,41 @@ pub async fn desktop_next_event<R: Runtime>(app: AppHandle<R>) -> (u64, Value) {
 /// GitHub#954: the page takes the event it was shown, before acting on it (`Desktop::next`).
 #[tauri::command]
 pub async fn desktop_claim_event<R: Runtime>(app: AppHandle<R>, id: u64) -> bool {
-    app.state::<Desktop>().claim(id)
+    // only a phone has background runs
+    #[cfg(target_os = "ios")]
+    let runs = &crate::apple::RUNS;
+    #[cfg(not(target_os = "ios"))]
+    let runs = &Mutex::new(None::<Runs<()>>);
+    app.state::<Desktop>().claim(id, runs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    type Open = Mutex<Option<Runs<()>>>;
+
+    /// background run 1, open, as the system's first wake-up leaves it
+    fn one_run() -> std::sync::Arc<Open> {
+        let runs = std::sync::Arc::new(Mutex::new(Some(Runs::default())));
+        assert_eq!(runs.lock().unwrap().as_mut().unwrap().start(()).0, 1);
+        runs
+    }
+
     /// what the window's page does (src/backend/tauri.ts `nextEvent`): look at the next event, take it, then act on it
-    async fn take(d: &Desktop) -> Value {
+    async fn take_with(d: &Desktop, runs: &Open) -> Value {
         loop {
             let next = tokio::time::timeout(std::time::Duration::from_secs(2), d.next()).await;
             let (id, ev) = next.expect("an event within 2 s");
-            if d.claim(id) {
+            if d.claim(id, runs) {
                 return ev;
             }
         }
+    }
+
+    /// `take_with` where no background run plays a part
+    async fn take(d: &Desktop) -> Value {
+        take_with(d, &Mutex::new(None)).await
     }
 
     /// nothing is waiting: a page that asks is still waiting after a while
@@ -759,32 +766,35 @@ mod tests {
         old
     }
 
-    /// GitHub#954: a reminder run and a click on a notification, the two that must reach a page
-    fn wake_and_click() -> [Value; 2] {
-        [json!({ "kind": "backgroundRefresh", "run": 7 }), json!({ "kind": "open", "key": "a#1", "url": "u1" })]
+    fn wake(run: u64) -> Value {
+        json!({ "kind": "backgroundRefresh", "run": run })
+    }
+
+    fn click() -> Value {
+        json!({ "kind": "open", "key": "a#1", "url": "u1" })
     }
 
     #[tokio::test]
     async fn an_event_answered_to_a_page_that_is_gone_still_reaches_the_next_page_once() {
-        for ev in wake_and_click() {
-            let d = std::sync::Arc::new(Desktop::new(TestHooks::default()));
+        for ev in [wake(1), click()] {
+            let (d, runs) = (std::sync::Arc::new(Desktop::new(TestHooks::default())), one_run());
             let old = request_of_a_page_that_is_gone(&d).await;
             d.push(ev.clone());
             // the old request is answered first …
             assert_eq!(old.await.unwrap().1, ev);
             // … and only then does the new page ask
-            assert_eq!(take(&d).await, ev);
+            assert_eq!(take_with(&d, &runs).await, ev);
             assert!(nothing_waits(&d).await);
         }
     }
 
     #[tokio::test]
     async fn a_new_page_waiting_next_to_the_old_ones_request_is_woken_too() {
-        for ev in wake_and_click() {
-            let d = std::sync::Arc::new(Desktop::new(TestHooks::default()));
+        for ev in [wake(1), click()] {
+            let (d, runs) = (std::sync::Arc::new(Desktop::new(TestHooks::default())), one_run());
             let old = request_of_a_page_that_is_gone(&d).await;
             let d2 = d.clone();
-            let new = tokio::spawn(async move { take(&d2).await });
+            let new = tokio::spawn(async move { take_with(&d2, &runs).await });
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             d.push(ev.clone());
             assert_eq!(new.await.unwrap(), ev);
@@ -795,27 +805,48 @@ mod tests {
 
     #[tokio::test]
     async fn a_click_a_page_took_before_it_went_is_not_done_again_by_the_next_page() {
-        let d = Desktop::new(TestHooks::default());
-        let [wake, click] = wake_and_click();
-        d.push(click.clone());
-        assert_eq!(take(&d).await, click);
+        let (d, runs) = (Desktop::new(TestHooks::default()), one_run());
+        d.push(click());
+        assert_eq!(take_with(&d, &runs).await, click());
         // that page never asks again; the next one gets what came after, nothing else
-        d.push(wake.clone());
-        assert_eq!(take(&d).await, wake);
+        d.push(wake(1));
+        assert_eq!(take_with(&d, &runs).await, wake(1));
         assert!(nothing_waits(&d).await);
     }
 
+    /// The two moments a run is over while its event still waits: the state changes first (apple.rs `expire` / `wake`),
+    /// the shell hears of it only afterwards. A page taking the event right then must be refused.
     #[tokio::test]
-    async fn a_background_run_replaced_by_a_newer_one_cannot_be_taken_and_takes_nothing_else_away() {
-        let d = Desktop::new(TestHooks::default());
-        d.push(json!({ "kind": "backgroundRefresh", "run": 1 }));
-        let (old, _) = d.next().await;
-        d.push(json!({ "kind": "open", "key": "a#1", "url": "u1" }));
-        d.push(json!({ "kind": "backgroundRefresh", "run": 2 }));
-        assert!(!d.claim(old));
-        assert_eq!(take(&d).await["key"], "a#1");
-        assert_eq!(take(&d).await["run"], 2);
-        assert!(nothing_waits(&d).await);
+    async fn a_background_run_that_is_over_cannot_be_taken_from_the_very_moment_it_ends() {
+        for replaced in [false, true] {
+            let (d, runs) = (std::sync::Arc::new(Desktop::new(TestHooks::default())), one_run());
+            d.push(wake(1));
+            let (shown, ev) = d.next().await;
+            assert_eq!(ev, wake(1));
+            d.push(click());
+            // the system is ending the run (it holds the runs) as the page takes the event: the page has to wait for the outcome
+            let mut held = runs.lock().unwrap();
+            let (d2, runs2) = (d.clone(), runs.clone());
+            let page = std::thread::spawn(move || d2.claim(shown, &runs2));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!page.is_finished());
+            if replaced {
+                assert_eq!(held.as_mut().unwrap().start(()), (2, Some(())));
+            } else {
+                assert_eq!(held.as_mut().unwrap().expire(), Some((1, ())));
+            }
+            drop(held);
+            // over, and nothing has told the shell yet: no newer event, no call of any kind
+            assert!(!page.join().unwrap());
+            // the click behind it is next; the run that is open can be taken
+            assert_eq!(take_with(&d, &runs).await, click());
+            if !replaced {
+                assert_eq!(runs.lock().unwrap().as_mut().unwrap().start(()).0, 2);
+            }
+            d.push(wake(2));
+            assert_eq!(take_with(&d, &runs).await, wake(2));
+            assert!(nothing_waits(&d).await);
+        }
     }
 
     #[tokio::test]
@@ -854,29 +885,6 @@ mod tests {
         d.push(json!({ "kind": "tick" }));
         let got = tokio::time::timeout(std::time::Duration::from_secs(2), waiter).await.expect("woken").unwrap();
         assert_eq!(got["kind"], "tick");
-    }
-
-    #[tokio::test]
-    async fn a_background_run_the_system_ended_cannot_be_taken_the_click_behind_it_and_the_next_run_can() {
-        let d = Desktop::new(TestHooks::default());
-        let [wake, click] = wake_and_click();
-        d.push(wake.clone());
-        // a page was shown it and has not taken it when time is up; no newer run comes to replace it
-        let (shown, ev) = d.next().await;
-        assert_eq!(ev, wake);
-        d.push(click.clone());
-        d.end_run(7);
-        assert!(!d.claim(shown));
-        assert_eq!(take(&d).await, click);
-        // ended before it was even queued: the two are told from different threads
-        d.push(wake);
-        assert!(nothing_waits(&d).await);
-        // the next run is a valid one, and the end of the one before does not touch it
-        let next = json!({ "kind": "backgroundRefresh", "run": 8 });
-        d.push(next.clone());
-        d.end_run(7);
-        assert_eq!(take(&d).await, next);
-        assert!(nothing_waits(&d).await);
     }
 
     #[test]

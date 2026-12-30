@@ -23,12 +23,15 @@ use std::sync::Mutex;
 /// was over by then and nothing was handed over.
 pub async fn deliver<T, R>(runs: &Mutex<Option<Runs<T>>>, id: u64, ask: impl Future<Output = ()>, submit: impl FnOnce() -> R) -> Option<R> {
     ask.await;
+    with_open(runs, |is_open| is_open(id).then(submit))
+}
+
+/// Do `act` while no run can begin or end: it is given the one answer to "is this run still open?", and what it does on
+/// that answer is done before the system's "time is up" or a newer wake-up can change it (GitHub#954: also how the
+/// window takes a wake-up, desktop.rs `claim`).
+pub fn with_open<T, R>(runs: &Mutex<Option<Runs<T>>>, act: impl FnOnce(&dyn Fn(u64) -> bool) -> R) -> R {
     let held = runs.lock().unwrap();
-    if held.as_ref().is_some_and(|r| r.is_open(id)) {
-        Some(submit())
-    } else {
-        None
-    }
+    act(&|id| held.as_ref().is_some_and(|r| r.is_open(id)))
 }
 
 /// The open run, if any, and the number the next one gets.
