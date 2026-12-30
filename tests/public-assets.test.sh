@@ -15,6 +15,8 @@
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
+# shellcheck source=lib/unit-setting.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/unit-setting.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(dirname "$TEST_DIR")}"
@@ -263,8 +265,8 @@ shot --out "$TMP/shots" > "$TMP/shot.out" 2>&1; rc=$?
 chk "不带登录状态：照常截图，不产生任何副本" "$rc/$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).storageState)' "$TMP/pw.json")" "0/null"
 
 echo "── 服务单元：被误杀后会自动重启 ──"
-chk "[Service] 段里只有一条重启配置，是 always" \
-    "$(sed -n '/^\[Service\]$/,/^\[Install\]$/{/^Restart=/p}' "$REPO_DIR/systemd/cavil-loop-public-assets.service")" "Restart=always"
+chk "[Service] 里最后生效的重启设置是 always" \
+    "$(unit_setting "$REPO_DIR/systemd/cavil-loop-public-assets.service" Service Restart)" always
 
 echo
 echo "结果：$pass 通过，$fail 失败"
