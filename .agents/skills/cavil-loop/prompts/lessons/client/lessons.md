@@ -88,3 +88,10 @@
 - 为什么：该参数没有传给 vitest 而是传给后面的 shell 脚本，单测实际按默认并发跑，组合命令退出 2。
 - 这样做是对的：复审发现后如实记为默认并发的结果，另用正确命令单独运行 shell 入口。
 - Seen 1×: #419 https://github.com/GigleAI/cavil-loop/pull/419#issuecomment-6817031207 [client/]
+
+### L326
+- 规则：外壳发给页面的消息不能在仅交出时就当作已处理，须定出页面在接手前、接手后消失时各是什么结果。
+- 适用：client/src-tauri/src/ 与 client/src/backend/ 里页面经外壳队列取事件的代码，且页面可能销毁或重载时。
+- 为什么：旧页面遗留的请求会取走新页面该收的提醒，而无条件重交又会让点击执行两次。
+- 这样做是对的：本次采用查看后按编号认领，并测旧请求先得到回答、新旧请求同时等待、认领后换页面不重做。
+- Seen 1×: #955 https://github.com/GigleAI/cavil-loop/issues/954#issuecomment-8198291780 [client/src-tauri/src/ · client/src/backend/]

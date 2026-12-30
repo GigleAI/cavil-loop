@@ -25,3 +25,10 @@
 - 为什么：序号每次启动归零，同一条目重启前后的通知可能编号相同而无法区分（方案复审读代码指出，未在真机复现）。
 - 这样做是对的：编号加入启动时生成的随机标识，用 Rust 单测和真实应用重启测试核对两次启动的编号不同。
 - Seen 1×: #370 https://github.com/GigleAI/cavil-loop/issues/369#issuecomment-6782831388 [client/src-tauri/src/]
+
+### L325
+- 规则：iOS 上系统收走最后一个窗口时拦住没有退出码的 ExitRequested，并在场景重连或后台唤醒时重建主窗口。
+- 适用：client/src-tauri/src/ 里改动应用运行事件、窗口生命周期，或升级窗口框架时。
+- 为什么：所用框架版本在 iOS 上走到退出分支后会 panic，系统回收后台界面就让整个 App 崩溃。
+- 这样做是对的：模拟器用例向真实场景委托发断开与重连，断言原进程存活、页面重新读取；系统自行回收单列为未验证。
+- Seen 1×: #955 https://github.com/GigleAI/cavil-loop/pull/955 [client/src-tauri/src/]

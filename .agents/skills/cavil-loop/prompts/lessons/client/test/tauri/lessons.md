@@ -40,13 +40,6 @@
 - 这样做是对的：按本测试独有的记录文件路径识别进程，超时强杀，并断言重启后首条记录是本次隐藏启动。
 - Seen 1×: #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6686306608 [client/test/tauri/]
 
-### L119
-- 规则：跑真实窗口测试前确认固定的驱动端口没被同机其他工作区占用；被占用时隔离端口运行，或把结果记为无效。
-- 适用：client/test/tauri/ 在同一台机器上多个工作区并行跑 WebDriver 测试时。
-- 为什么：端口冲突或会话串用会产生与被测代码无关的失败。
-- 这样做是对的：在临时副本里只替换两个驱动端口后运行，断言与阈值不变，也不终止别的工作区的驱动。
-- Seen 1×: #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6696625013 [client/test/tauri/]
-
 ### L234
 - 规则：改客户端默认搜索或过滤条件时跑 `npm run test:tauri`，依赖特定卡片的用例先显式设定搜索条件再找卡片。
 - 适用：client/test/tauri/ 里按固定条目查找看板卡片的真实 App 用例。

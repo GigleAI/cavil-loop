@@ -12,6 +12,13 @@
 - 这样做是对的：在负对照脚本的复制清单里加上 README.md 后重跑基线全过。
 - Seen 2×: #189 https://github.com/GigleAI/cavil-loop/pull/189#issuecomment-6685228898 [client/test/] · #326 https://github.com/GigleAI/cavil-loop/pull/326 [client/test/ · client/test/support/]
 
+### L119
+- 规则：跑真实窗口测试前确认固定的驱动端口没被同机其他工作区占用；被占用时隔离端口运行，或把结果记为无效。
+- 适用：client/test/tauri/ 在同一台机器上多个工作区并行跑 WebDriver 测试时。
+- 为什么：端口冲突或会话串用会产生与被测代码无关的失败。
+- 这样做是对的：在临时副本里只替换两个驱动端口后运行，断言与阈值不变，也不终止别的工作区的驱动。
+- Seen 2×: #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6696625013 [client/test/tauri/] · #955 https://github.com/GigleAI/cavil-loop/pull/955#issuecomment-8203187732 [client/test/]
+
 ### L194
 - 规则：客户端查询新增 GraphQL 字段时，回放录制数据的假 GitHub 测试要按请求实际选中的字段返回，或核对收到的查询。
 - 适用：client/test/ 里用录制数据回放看板查询的测试。
