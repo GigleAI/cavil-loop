@@ -54,7 +54,7 @@ interface Phone {
   said: (l: Launch) => void;
 }
 
-async function open(by: 'background' | 'person' | 'nobody yet', opts: { sources?: string[]; intercept?: (cmd: string, args: any) => void } = {}): Promise<Phone> {
+async function open(by: 'background' | 'person' | 'nobody yet', opts: { sources?: string[]; intercept?: (cmd: string, args: any) => void; capabilities?: Promise<Capabilities> } = {}): Promise<Phone> {
   const cache = new Cache(join(dir, 'cache.sqlite'));
   if (cache.getSetting('trustedCredentials', null) === null) cache.setSetting('trustedCredentials', trustedList(FAKE_TOKEN));
   cache.close();
@@ -98,7 +98,7 @@ async function open(by: 'background' | 'person' | 'nobody yet', opts: { sources?
     windowFrame: async () => ({ overlay: false, fullscreen: false }),
     startDrag: async () => {},
     toggleZoom: async () => {},
-    capabilities: async () => PHONE,
+    capabilities: async () => (await opts.capabilities) ?? PHONE,
     backgroundDone: async (run, finished) => {
       p.done.push({ run, finished });
       return true;
@@ -117,6 +117,35 @@ async function open(by: 'background' | 'person' | 'nobody yet', opts: { sources?
     // the event comes as well
     p.c.onDesktopEvent({ kind: 'backgroundRefresh', run });
   }
+  return p;
+}
+
+/** the system takes it: on the screen, in Notification Center */
+const take = (alert: ItemAlert, token: string): Delivery => {
+  shown.push({ alert, token });
+  center?.push(token);
+  return { ok: true };
+};
+/** the next hand-over of this start hangs until the test lets it go */
+function holdFirst(p: Phone): () => void {
+  let go!: () => void;
+  const held = new Promise<void>((r) => (go = r));
+  const n = p.asked.length + 1;
+  p.answer = async (alert, token) => {
+    if (p.asked.length === n) await held;
+    return take(alert, token);
+  };
+  return go;
+}
+/** opened by a person, read, put away — and still in memory */
+async function inMemory(sources = [BOARD, REPO], before?: (p: Phone) => void, o: Parameters<typeof open>[1] = {}) {
+  const p = await open('person', { ...o, sources });
+  before?.(p);
+  await p.c.start();
+  await settle(p);
+  p.c.onDesktopEvent({ kind: 'inactive' });
+  expect(shown).toEqual([]);
+  clock.t += MIN;
   return p;
 }
 
@@ -305,6 +334,26 @@ describe('woken after the system ended the app', () => {
     }
   });
 
+  it.each(['what the device can do', 'who started the app'])('%s is told only after the first read: that read counts, once', async (late) => {
+    await firstUse();
+    label(A);
+    clock.t += MIN;
+    const from = fake.log.length;
+    let able!: () => void;
+    const capabilities = late === 'what the device can do' ? new Promise<Capabilities>((r) => (able = () => r(PHONE))) : undefined;
+    const p = await open('nobody yet', { capabilities });
+    await p.c.start();
+    await settle(p);
+    expect(p.asked).toEqual([]);
+    const run = ++runs;
+    if (able) able();
+    else p.said({ by: 'background', run });
+    p.c.onDesktopEvent({ kind: 'backgroundRefresh', run });
+    expect(await ended(p, run)).toBe(true);
+    expect(keys()).toEqual([key(A)]);
+    expect(fake.log.slice(from).filter((l) => l.path.endsWith('/user')).length).toBe(1);
+  });
+
   it('a person opens the app: silent, and nothing is made up for later; what was still to be sent is dropped', async () => {
     await firstUse();
     label(A);
@@ -350,6 +399,67 @@ it('still in memory, longer than the full-read times: the background reads what 
   p.c.onDesktopEvent({ kind: 'resumed' });
   await p.c.syncNow();
   expect(kinds()).toEqual(['full', 'full']);
+});
+
+it.each([
+  ['nothing', true],
+  ['which items remind, and back', false],
+])('still in memory, %s changed during a background read: that read is good for a reminder: %s; the next one is in any case', async (what, good) => {
+  const p = await inMemory();
+  label(A);
+  const release = fake.holdWhen((e) => e.path.includes('/issues?'));
+  const from = fake.log.length;
+  const over = wakeLive(p);
+  await waitUntil(() => fake.log.slice(from).some((l) => l.path.includes('/issues?')), 'reading the repository');
+  if (what !== 'nothing') {
+    p.c.setNotifyScope('mine');
+    p.c.setNotifyScope('all');
+  }
+  release();
+  expect(await over).toBe(good);
+  expect(keys()).toEqual(good ? [key(A)] : []);
+  // new work is not lost by it
+  await wakeLive(p);
+  expect(keys()).toEqual([key(A)]);
+});
+
+describe('GitHub cannot be reached: what is still due waits until it can be checked', () => {
+  it.each([['taken off', 0], ['still on', 1]])('a to-do whose run was over, its label %s meanwhile: %i sent once it can', async (how, times) => {
+    const p = await inMemory();
+    label(A);
+    p.answer = async () => ({ ok: false, error: '', expired: true });
+    expect(await wakeLive(p)).toBe(false);
+    expect(p.asked.length).toBe(1);
+    p.answer = null;
+    if (how === 'taken off') unlabel(A);
+    fake.state.offline = true;
+    clock.t += MIN;
+    expect(await wakeLive(p)).toBe(false);
+    expect(p.asked.length).toBe(1);
+    expect(record().due.length).toBe(1);
+    fake.state.offline = false;
+    clock.t += 15 * MIN;
+    expect(await wakeLive(p)).toBe(true);
+    expect(keys()).toEqual(Array(times).fill(key(A)));
+    expect(record().due).toEqual([]);
+  });
+
+  it('activity handed over with no answer, then a restart', async () => {
+    await firstUse([BOARD, REPO], (x) => x.c.setGithubActivity(true));
+    clock.t += MIN;
+    thread(B);
+    const p = await open('background');
+    p.answer = () => new Promise(() => {});
+    starting(p);
+    await waitUntil(() => p.asked.length === 1, 'handed over');
+    await kill(p);
+    fake.state.offline = true;
+    expect((await wake()).asked).toEqual([]);
+    expect(record().due.length).toBe(1);
+    fake.state.offline = false;
+    clock.t += 15 * MIN;
+    expect((await wake()).asked).toEqual(p.asked);
+  });
 });
 
 describe('a hand-over cut short', () => {
@@ -476,6 +586,8 @@ it('the record cannot be saved: nothing is sent; the next time it can, once', as
   });
   expect(refused).toBeGreaterThan(0);
   expect(p.asked).toEqual([]);
+  // and the system is not told the check was done
+  expect(p.finished).toBe(false);
   // the item itself was read and saved
   expect(row((c) => c.loadSnapshots().get(REPO_KEY)!.items.find((i) => i.key === key(A))!.labels.map((l) => l.name))).toContain(LABEL);
   await wake();
@@ -540,6 +652,43 @@ describe('GitHub activity', () => {
   });
 });
 
+describe('「后台提醒」 switched off', () => {
+  const act = (x: Phone) => x.c.setGithubActivity(true);
+
+  it.each([['nothing switched', 2], ['switched off', 1]])('while a to-do is handed over and activity waits behind it, %s: %i handed over, also after switching it on again', async (what, times) => {
+    const p = await inMemory([BOARD, REPO], act);
+    label(A);
+    thread(B);
+    const go = holdFirst(p);
+    const over = wakeLive(p);
+    await waitUntil(() => p.asked.length === 1, 'the to-do on its way');
+    if (what === 'switched off') p.c.setBackgroundRefresh(false);
+    go();
+    await over;
+    p.c.setBackgroundRefresh(true);
+    clock.t += MIN;
+    await wakeLive(p);
+    await settle(p);
+    expect(p.asked.map((x) => x.key)).toEqual([key(A), key(B)].slice(0, times));
+  });
+
+  it('a run that comes all the same leaves nothing to be sent; in front, activity goes on', async () => {
+    await firstUse([BOARD, REPO], (x) => (act(x), x.c.setBackgroundRefresh(false)));
+    clock.t += MIN;
+    thread(B);
+    const p = await wake();
+    expect([p.asked, p.finished, record().due]).toEqual([[], false, []]);
+    const f = await open('person');
+    await f.c.start();
+    f.c.onDesktopEvent({ kind: 'active' });
+    clock.t += MIN;
+    thread(A);
+    await f.c.syncNow();
+    await settle(f);
+    expect(keys()).toEqual([key(A)]);
+  });
+});
+
 describe('something changes while it waits', () => {
   it.each([
     ['nothing', 1, (_c: Controller): void => {}],
@@ -599,7 +748,10 @@ describe('something changes while it waits', () => {
     expect(shown.length).toBe(times);
   });
 
-  it('ended between a change\'s number and the new setting: what was due before is not sent after the restart', async () => {
+  it.each([
+    ['saved, and the process ends before the record is cleaned', true],
+    ['not saved', false],
+  ])('a change with a reminder on its way, %s: number and setting are on disk together or not at all', async (_how, saved) => {
     await firstUse();
     label(A);
     label(B);
@@ -609,28 +761,47 @@ describe('something changes while it waits', () => {
     starting(p);
     await waitUntil(() => p.asked.length === 1, 'the first one on its way');
     await p.c.settled();
-    expect(record().due.length).toBe(2);
-    const n = row((c) => c.getSetting<any>(REMINDER_NUMBERS, null).pending);
-    // the process ends right after the number reached the disk
+    const disk = () => row((c) => [c.getSetting<any>(REMINDER_NUMBERS, null).pending as number, c.getSetting('notifyScope', 'all')] as const);
+    const [n] = disk();
     const call = p.backend.call.bind(p.backend);
-    let gone = false;
+    let tries = 0;
     p.backend.call = (async (cmd: string, args: any = {}) => {
-      if (gone) throw new Error('the process is gone');
-      if (cmd === 'setSetting' && args.key === REMINDER_NUMBERS) gone = true;
+      const rule = JSON.stringify(args).includes(REMINDER_NUMBERS);
+      if (rule) tries++;
+      if (!(rule && saved)) throw new Error('disk full');
       return call(cmd, args);
     }) as typeof p.backend.call;
     p.c.setNotifyScope('mine');
     await p.c.settled();
-    await kill(p);
-    expect(row((c) => [c.getSetting<any>(REMINDER_NUMBERS, null).pending > n, c.getSetting('notifyScope', 'all')])).toEqual([true, 'all']);
+    expect(tries).toBeGreaterThan(0);
+    expect(disk()).toEqual(saved ? [expect.any(Number), 'mine'] : [n, 'all']);
+    expect(disk()[0] > n).toBe(saved);
+    p.c.setNotifyScope('all');
+    await p.c.settled();
+    // nothing cleaned the record
     expect(record().due.length).toBe(2);
+    await kill(p);
     await wake();
-    expect(shown).toEqual([]);
-    // and reminding goes on from there
-    unlabel(A);
-    await wake();
+    // not saved = as if never changed: what was due is what the settings on disk ask for
+    expect(keys().sort()).toEqual(saved ? [] : [key(A), key(B)].sort());
+  });
+
+  it('a change that could not be saved: nothing is sent and the check is not done, until it is saved with its number', async () => {
+    let full = false;
+    const p = await inMemory([REPO], undefined, {
+      intercept: (_cmd, args) => {
+        if (full && JSON.stringify(args).includes(REMINDER_NUMBERS)) throw new Error('disk full');
+      },
+    });
+    full = true;
+    p.c.setNotifyScope('mine');
+    p.c.setNotifyScope('all');
     label(A);
-    await wake();
+    expect(await wakeLive(p)).toBe(false);
+    expect(p.asked).toEqual([]);
+    full = false;
+    clock.t += MIN;
+    expect(await wakeLive(p)).toBe(true);
     expect(keys()).toEqual([key(A)]);
   });
 });
@@ -638,7 +809,7 @@ describe('something changes while it waits', () => {
 it('a record with a field missing or of another kind counts for nothing: a baseline, then as usual', async () => {
   await firstUse([REPO]);
   const good = row((c) => c.loadSnapshots().get(REMINDERS_KEY)! as any);
-  const wrong: ((r: any) => void)[] = [(r) => delete r.known[REPO_KEY].label, (r) => (r.known[REPO_KEY].keys = [1]), (r) => delete r.due, (r) => (r.login = 'x'), (r) => (r.due = [{ key: 'a' }]), (r) => (r.inbox = {})];
+  const wrong: ((r: any) => void)[] = [(r) => delete r.known[REPO_KEY].label, (r) => (r.known[REPO_KEY].keys = [1]), (r) => delete r.due, (r) => (r.login = 'x'), (r) => (r.due = [{ key: 'a' }]), (r) => (r.due = [{ key: 'a', url: 'b', pending: null, activity: null, token: null }]), (r) => (r.inbox = {})];
   label(A);
   for (const spoil of wrong) {
     const bad = structuredClone(good);

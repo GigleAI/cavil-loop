@@ -7,8 +7,9 @@
 //
 // Two rows, on purpose (one could not say that the other is out of date):
 //   numbers   a setting. One counter that only goes up; the sign-in, each source's addition, the pending rule (the
-//             waiting label, which items remind, 「后台提醒」 on / off) and GitHub's activity on / off each hold the number
-//             they were last given. A change takes its number and saves it BEFORE the new setting is saved.
+//             waiting label, which items remind, 「后台提醒」 on / off), GitHub's activity on / off and 「后台提醒」 by itself each
+//             hold the number they were last given. A change takes its number, and both are saved in one write: on disk
+//             there is never a new setting with an old number. The record is saved only after them.
 //   record    a row of the snapshot table: the back end writes it only in the session it belongs to and drops it with
 //             the cache on sign-out. What is known, what still has to be sent — each under the numbers it was made with.
 // Only numbers are compared, never the settings themselves: changed and changed back is a change. A part whose number is
@@ -31,6 +32,8 @@ export interface Numbers {
   login: number;
   pending: number;
   activity: number;
+  /** 「后台提醒」 on / off once more: what a background run found, a to-do or activity, goes by it as well */
+  background: number;
   sources: Record<string, Addition>;
 }
 
@@ -54,6 +57,8 @@ export interface Due {
   url: string;
   pending: Part | null;
   activity: Part | null;
+  /** the `background` number when a background run found it; null = found in front */
+  bg: number | null;
   /** the notification's own token once it was handed over; null = not handed over */
   token: string | null;
 }
@@ -74,13 +79,13 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 
 /** The saved numbers; anything unreadable = new ones (from this moment on, so nothing kept under older ones counts). */
 export function readNumbers(raw: unknown, now: number): Numbers {
-  if (isObj(raw) && isNum(raw.seq) && isNum(raw.login) && isNum(raw.pending) && isNum(raw.activity) && isObj(raw.sources)) {
+  if (isObj(raw) && isNum(raw.seq) && isNum(raw.login) && isNum(raw.pending) && isNum(raw.activity) && isNum(raw.background) && isObj(raw.sources)) {
     const sources = Object.entries(raw.sources);
     if (sources.every(([, a]) => isObj(a) && isNum(a.n) && (a.at === null || isNum(a.at)))) {
-      return { seq: raw.seq, login: raw.login, pending: raw.pending, activity: raw.activity, sources: Object.fromEntries(sources) as Record<string, Addition> };
+      return { seq: raw.seq, login: raw.login, pending: raw.pending, activity: raw.activity, background: raw.background, sources: Object.fromEntries(sources) as Record<string, Addition> };
     }
   }
-  return { seq: now + 3, login: now + 1, pending: now + 2, activity: now + 3, sources: {} };
+  return { seq: now + 4, login: now + 1, pending: now + 2, activity: now + 3, background: now + 4, sources: {} };
 }
 
 export function emptyReminders(n: Numbers): Reminders {
@@ -108,11 +113,11 @@ export function readReminders(raw: unknown, n: Numbers): Reminders {
   }
   const due: Due[] = [];
   for (const d of raw.due) {
-    if (!isObj(d) || !isStr(d.key) || !isStr(d.url) || !(d.token === null || isStr(d.token))) return none;
+    if (!isObj(d) || !isStr(d.key) || !isStr(d.url) || !(d.token === null || isStr(d.token)) || !(d.bg === null || isNum(d.bg))) return none;
     const pending = readPart(d.pending);
     const activity = readPart(d.activity);
     if (pending === undefined || activity === undefined) return none;
-    due.push({ key: d.key, url: d.url, pending, activity, token: d.token });
+    due.push({ key: d.key, url: d.url, pending, activity, bg: d.bg, token: d.token });
   }
   if (!Object.values(raw.fails).every(isNum)) return none;
   let inbox: Reminders['inbox'] = null;
@@ -141,6 +146,7 @@ export function prune(r: Reminders, n: Numbers): Reminders {
     known: r.pending === n.pending ? Object.fromEntries(Object.entries(r.known).filter(([k, v]) => n.sources[k]?.n === v.n)) : {},
     inbox: r.inbox?.n === n.activity ? r.inbox : null,
     due: r.due.flatMap((d) => {
+      if (d.bg !== null && d.bg !== n.background) return [];
       const pending = part(d.pending, n.pending);
       const activity = part(d.activity, n.activity);
       if (!pending && !activity) return [];
@@ -156,7 +162,7 @@ export function addDue(due: Due[], next: Omit<Due, 'token'>): Due[] {
   const i = due.findIndex((d) => d.key === next.key && d.token === null);
   if (i < 0) return [...due, { ...next, token: null }];
   const was = due[i];
-  const joined: Due = { ...was, pending: next.pending ?? was.pending, activity: next.activity ?? was.activity, url: next.pending ? next.url : was.url };
+  const joined: Due = { ...was, pending: next.pending ?? was.pending, activity: next.activity ?? was.activity, bg: was.bg === null || next.bg === null ? null : next.bg, url: next.pending ? next.url : was.url };
   return due.map((d, j) => (j === i ? joined : d));
 }
 

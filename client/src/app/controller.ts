@@ -154,11 +154,28 @@ export const RETRY_SLACK_MS = 10_000;
 interface ActivityAlert {
   key: string;
   session: number;
+  /** GitHub#957: the activity number its read began under (a phone's; a desktop's never moves) */
+  n: number;
   /** the sources it reminds through, each as the addition it was (re-checked right before it goes out) */
   ctx: NoticeContext;
   url: string;
   title: string;
   body: string;
+}
+
+/** GitHub#957: one round's reads as a phone compares them. */
+interface RoundReads {
+  /** the sources read whole or confirmed unchanged */
+  read: string[];
+  /** … by the latest round alone (`read` may hold those of several while nobody said who started the app) */
+  confirmed: string[];
+  /** the pending rule's number when the reading began */
+  n: number;
+  /** the inbox was read whole */
+  inbox: boolean;
+  viewer: string | null;
+  activity: Map<string, ActivityAlert>;
+  at: number;
 }
 
 /** What a queued notification was decided on (see Controller.noticeContext). */
@@ -357,6 +374,8 @@ export const REMINDERS_KEY = '__reminders__';
 export const REMINDER_NUMBERS = 'reminderNumbers';
 /** GitHub#957: a phone's first read waits this long to learn who started the app; then it goes on from the cache and reminds of nothing yet */
 const LAUNCH_WAIT_MS = 2000;
+/** GitHub#957: a run told late takes over what the start read only this long after: the system gives a run about 30 s */
+const LAUNCH_READ_MS = 60_000;
 /** GitHub#545: reads of changes failing this many rounds in a row: the source is read in full */
 const DELTA_FAILS_MAX = 3;
 /** GitHub#373: which pending items remind ('all' / 'mine'), kept on this machine */
@@ -419,6 +438,14 @@ class Settings {
   setChecked(k: string, v: unknown): Promise<boolean> {
     this.values.set(k, v);
     return this.enqueue(() => this.backend.call('setSetting', { key: k, value: v })).then(
+      () => true,
+      () => false,
+    );
+  }
+  /** GitHub#957: several at once — the back end writes all of them or none. False: refused, or no answer */
+  setTogether(values: Record<string, unknown>): Promise<boolean> {
+    for (const [k, v] of Object.entries(values)) this.values.set(k, v);
+    return this.enqueue(() => this.backend.call('setSettings', { values })).then(
       () => true,
       () => false,
     );
@@ -1189,6 +1216,7 @@ export class Controller {
       if (done.wiped) this.dropMirror();
       // GitHub#957: another sign-in: no reminder kept before it counts
       this.bumpNumber('login');
+      void this.saveRule();
       this.rec = emptyReminders(this.numbers);
       this.cache.mirror('viewer', done.viewer ?? null);
       this.state = { ...this.state, viewer: done.viewer ?? null };
@@ -1364,6 +1392,7 @@ export class Controller {
     this.activityCompared = false;
     this.activityUndo = null;
     this.deferred = null;
+    this.unconfirm();
     this.badge();
   }
 
@@ -1623,7 +1652,15 @@ export class Controller {
   private startRun: number | null = null;
   private lastRun: number | null = null;
   /** what was read while `launch` was unknown */
-  private deferred: { read: Set<string>; viewer: string | null; activity: Map<string, ActivityAlert> } | null = null;
+  private deferred: RoundReads | null = null;
+  /** what the latest round made sure of: only that says a reminder kept from before still holds */
+  private confirmed = new Set<string>();
+  private inboxConfirmed = false;
+  /** the latest round's decisions were not kept (not saved, or a rule changed while it read): the run is not finished */
+  private undecided = false;
+  /** rules changed (each with its number) and not on disk yet; the write under way, if any */
+  private unsavedRules: Record<string, unknown> = {};
+  private rulesWrite: Promise<boolean> | null = null;
   /** compared since the app started: the first time, in front of a person, is silent */
   private compared = new Set<string>();
   private activityCompared = false;
@@ -1651,34 +1688,60 @@ export class Controller {
     for (const [k, a] of Object.entries(this.numbers.sources)) if (a.at !== null) this.sourceAddedAt.set(k, a.at);
   }
 
-  private saveNumbers(): void {
-    this.cache.setSetting(REMINDER_NUMBERS, structuredClone(this.numbers));
+  /**
+   * A setting reminders go by, written together with the numbers given for it (`bumpNumber` / `numberSource` before):
+   * both reach the disk or neither does. Not saved: kept, and tried again before the record is saved the next time —
+   * until then nothing is sent. A desktop has no numbers: written as any other setting.
+   */
+  private saveRule(k?: string, v?: unknown): Promise<boolean> {
+    if (!this.isPhone()) return k === undefined ? Promise.resolve(true) : this.cache.setChecked(k, v);
+    if (k !== undefined) this.unsavedRules[k] = v;
+    this.unsavedRules[REMINDER_NUMBERS] = structuredClone(this.numbers);
+    const values = { ...this.unsavedRules };
+    const write = this.cache.setTogether(values);
+    this.rulesWrite = write;
+    return write.then((ok) => {
+      // a later write holds all of this one: what is saved is decided by that one
+      if (this.rulesWrite === write) {
+        this.rulesWrite = null;
+        if (ok) this.unsavedRules = {};
+      }
+      return ok;
+    });
   }
 
-  /** A rule changes: its next number, saved before the change itself is (the caller saves that next). */
-  private bumpNumber(slot: 'login' | 'pending' | 'activity'): void {
-    if (!this.isPhone()) return;
-    this.numbers[slot] = ++this.numbers.seq;
-    this.saveNumbers();
+  private rulesSaved(): Promise<boolean> {
+    if (!Object.keys(this.unsavedRules).length) return Promise.resolve(true);
+    return this.rulesWrite ?? this.saveRule();
   }
 
-  /** A source is added (`at`: when; null: before numbers existed) or removed (undefined). */
+  /** A rule changes: its next number (the caller saves both with `saveRule`). */
+  private bumpNumber(slot: 'login' | 'pending' | 'activity' | 'background'): void {
+    if (this.isPhone()) this.numbers[slot] = ++this.numbers.seq;
+  }
+
+  /** A source is added (`at`: when; null: before numbers existed) or removed (undefined); saved like `bumpNumber`. */
   private numberSource(key: string, at: number | null | undefined): void {
     if (!this.isPhone()) return;
     if (at === undefined) delete this.numbers.sources[key];
     else this.numbers.sources[key] = { n: ++this.numbers.seq, at };
-    this.saveNumbers();
   }
 
   /** Every source configured now has its number (one from before numbers existed gets one: its next read is a baseline). */
   private prepareReminders(): void {
+    const seq = this.numbers.seq;
+    let gone = false;
     for (const { key } of this.state.sources) {
       if (this.numbers.sources[key]) continue;
       const at = this.sourceAddedAt.get(key) ?? (this.rec.inbox ? this.now() : null);
       if (at !== null) this.sourceAddedAt.set(key, at);
       this.numberSource(key, at);
     }
-    for (const key of Object.keys(this.numbers.sources)) if (!this.state.sources.some((s) => s.key === key)) this.numberSource(key, undefined);
+    for (const key of Object.keys(this.numbers.sources)) if (!this.state.sources.some((s) => s.key === key)) {
+      gone = true;
+      this.numberSource(key, undefined);
+    }
+    if (gone || this.numbers.seq !== seq) void this.saveRule();
   }
 
   /**
@@ -1700,7 +1763,16 @@ export class Controller {
     if (json === this.recQueued) return this.recWrite;
     this.recQueued = json;
     const row = { sourceKey: REMINDERS_KEY, fetchedAt: this.now(), items: [], reminders: JSON.parse(json) as Reminders } as unknown as SourceSnapshot;
-    const write = this.writeSnapshots(this.session, [row]).catch(() => false);
+    const session = this.session;
+    // it goes by the rules: they are on disk first
+    const rules = this.rulesSaved();
+    const write = this.cache
+      .enqueue(async () => {
+        if (!(await rules) || session !== this.session) return false;
+        const r = await this.backend.call<{ written: boolean }>('replaceSnapshots', { session, snapshots: [row] });
+        return r.written && session === this.session;
+      })
+      .catch(() => false);
     this.recWrite = write;
     void write.then((ok) => {
       if (!ok && this.recWrite === write) this.recQueued = null;
@@ -1712,10 +1784,13 @@ export class Controller {
   private async learnLaunch(able: Promise<void>): Promise<void> {
     const d = this.deps.desktop;
     if (!d?.launch) return;
+    // not known from the first moment on: what the device can do may be told late too
+    if (!this.launchSaid) this.launch = 'unknown';
     const said = (async () => {
-      await able;
-      if (!this.isPhone() || this.launchSaid) return;
-      this.launch = 'unknown';
+      // a record on disk says it is a phone
+      if (!this.isPhone()) await able;
+      if (this.launchSaid) return;
+      if (!this.isPhone()) return void (this.launch = 'person');
       const asked = d.launch!().then((l) => this.settleLaunch(l), () => {});
       await Promise.race([asked, this.launchHeard]);
     })();
@@ -1734,16 +1809,24 @@ export class Controller {
     this.launchSaid = true;
     this.launch = l.by;
     if (l.by === 'background') {
-      if (!this.startOver) this.startRun = l.run;
+      // told late: what the start read and nobody decided on yet is this run's round
+      if (!this.startOver || (this.deferred && Math.abs(this.now() - this.deferred.at) < LAUNCH_READ_MS)) this.startRun = l.run;
       void this.backgroundRound(l.run);
     }
     this.launchKnown();
     const d = this.deferred;
     this.deferred = null;
     if (!d) return;
-    this.reminding = this.reminding.then(() => this.compareReminders([...d.read], d.viewer, d.activity)).catch(() => undefined);
+    this.reminding = this.reminding.then(() => this.compareReminders(d)).catch(() => undefined);
     // read from the cache only: in front, what is due to be read in full is read now
     if (l.by === 'person' && this.signedIn) void this.syncNow();
+  }
+
+  /** a round that came to nothing made sure of nothing */
+  private unconfirm(): void {
+    this.confirmed.clear();
+    this.inboxConfirmed = false;
+    this.undecided = true;
   }
 
   private undoActivity(): void {
@@ -1757,14 +1840,17 @@ export class Controller {
    * due in one write; not saved = nothing is sent, and the next round finds it again. Nothing is reminded of what a source
    * the record does not hold for carries, nor of what a person sees by opening the app.
    */
-  private async compareReminders(read: string[], viewer: string | null, activity: Map<string, ActivityAlert>): Promise<void> {
+  private async compareReminders(round: RoundReads): Promise<void> {
     if (this.launch === 'unknown') {
-      const d = (this.deferred ??= { read: new Set(), viewer, activity: new Map() });
-      for (const k of read) d.read.add(k);
-      for (const [k, a] of activity) d.activity.set(k, a);
-      d.viewer = viewer;
+      const d = this.deferred;
+      this.deferred = !d ? round : { ...round, read: [...new Set([...(d.n === round.n ? d.read : []), ...round.read])], activity: new Map([...d.activity, ...round.activity]) };
       return;
     }
+    const { read, viewer, activity } = round;
+    this.confirmed = new Set(round.confirmed);
+    this.inboxConfirmed = round.inbox;
+    // which items remind was changed while it read: it says nothing about them; the next round does
+    const stale = round.n !== this.numbers.pending;
     this.prepareReminders();
     const session = this.session;
     const front = this.inFront();
@@ -1783,16 +1869,22 @@ export class Controller {
     );
     const told = new Set(configured.flatMap((k) => (first.has(k) ? [] : this.rec.known[k].keys)));
     for (const k of configured) if (!now.includes(k) && this.snapshots.has(k)) this.pending.setContext(this.snapshots.get(k)!);
-    const { appeared } = this.pending.observe(now.map((k) => this.snapshots.get(k)!), configured, { told, first });
+    const { appeared: found } = this.pending.observe(now.map((k) => this.snapshots.get(k)!), configured, { told, first });
+    const appeared = stale ? [] : found;
     if (!this.active) for (const it of appeared) this.unread.add(it.key);
 
     const before = this.rec;
     const next: Reminders = { ...before, known: { ...before.known }, due: before.due, fails: {} };
-    for (const k of now) {
+    for (const k of stale ? [] : now) {
       this.compared.add(k);
       next.known[k] = { n: this.numbers.sources[k].n, label: labelOf(k), keys: this.pending.remindedBy(k) };
     }
     for (const [k, f] of this.deltaFails) if (f.count > 0 && configured.includes(k)) next.fails[k] = f.count;
+    // found with nobody in front: only 「后台提醒」 sends it
+    const bg = front ? null : this.numbers.background;
+    const add = (d: Omit<Due, 'token' | 'bg'>) => {
+      if (front || this.state.backgroundRefresh) next.due = addDue(next.due, { ...d, bg });
+    };
     const through = (keys: string[]) => keys.map((k): [string, number] => [k, this.numbers.sources[k].n]);
     const left = this.activityReadNow && front && !this.activityCompared ? new Map<string, ActivityAlert>() : new Map(activity);
     for (const it of appeared) {
@@ -1802,11 +1894,11 @@ export class Controller {
       const a = left.get(it.key);
       left.delete(it.key);
       const said: Part = { n: this.numbers.pending, sources: through(carriers), ...itemAlertText(it) };
-      next.due = addDue(next.due, { key: it.key, url: it.url, pending: said, activity: a ? this.activityPart(a) : null });
+      add({ key: it.key, url: it.url, pending: said, activity: a ? this.activityPart(a) : null });
     }
     for (const a of left.values()) {
       const part = this.activityPart(a);
-      if (part) next.due = addDue(next.due, { key: a.key, url: a.url, pending: null, activity: part });
+      if (part) add({ key: a.key, url: a.url, pending: null, activity: part });
     }
     if (this.activityReadNow) {
       const state = this.activity.save();
@@ -1818,6 +1910,7 @@ export class Controller {
     const undo = this.activityUndo;
     const saved = await this.saveReminders();
     if (session !== this.session) return;
+    this.undecided = stale || !saved;
     if (!saved) {
       // back to what is on disk — but only what this round put there: a setting may have changed meanwhile
       for (const k of Object.keys(next.known)) {
@@ -1840,12 +1933,15 @@ export class Controller {
 
   /** a reminder of GitHub's activity as the record keeps it; null = none of its sources is the same addition any more */
   private activityPart(a: ActivityAlert): Part | null {
-    if (!this.activityStillHolds(a)) return null;
+    if (a.n !== this.numbers.activity || !this.activityStillHolds(a)) return null;
     const live = this.liveSources(a.ctx);
-    return { n: this.numbers.activity, sources: live.map((k): [string, number] => [k, this.numbers.sources[k].n]), title: a.title, body: a.body };
+    return { n: a.n, sources: live.map((k): [string, number] => [k, this.numbers.sources[k].n]), title: a.title, body: a.body };
   }
 
-  /** What of an entry may still be said now; null = nothing; 'wait' = a source it came through was not read since the start. */
+  /**
+   * What of an entry may still be said now; null = nothing; 'wait' = cannot tell: no source the latest round made sure of
+   * carries it, and one it came through was not made sure of. Activity holds as well when that round read the inbox.
+   */
   private stillDue(d: Due): Due | 'wait' | null {
     const cur = pruneRecord({ ...this.rec, due: [d] }, this.numbers).due[0];
     if (!cur) return null;
@@ -1853,14 +1949,19 @@ export class Controller {
     if (pending) {
       const live = pending.sources.map(([k]) => k);
       const carriers = this.pending.carriers(d.key);
-      if (!live.some((k) => carriers.includes(k))) {
-        if (live.some((k) => !this.pending.wasRead(k))) return 'wait';
+      if (!live.some((k) => this.confirmed.has(k) && carriers.includes(k))) {
+        if (live.some((k) => !this.confirmed.has(k))) return 'wait';
         pending = null;
       }
     }
     if (activity) {
       const holding = this.activitySourcesOf()(d.key).map((c) => c.key);
-      if (!this.activityOn() || !activity.sources.some(([k]) => holding.includes(k))) activity = null;
+      const live = activity.sources.map(([k]) => k);
+      if (!this.activityOn()) activity = null;
+      else if (!live.some((k) => (this.inboxConfirmed || this.confirmed.has(k)) && holding.includes(k))) {
+        if (live.some((k) => !this.confirmed.has(k))) return 'wait';
+        activity = null;
+      }
     }
     if (!pending && !activity) return null;
     return pending === d.pending && activity === d.activity ? d : { ...d, pending, activity };
@@ -1882,6 +1983,8 @@ export class Controller {
   private async sendReminders(run?: number): Promise<void> {
     const era = this.desktopEra;
     const over = () => era !== this.desktopEra;
+    // 「后台提醒」 switched off: a run sends nothing more (what was found in front goes out in front)
+    const off = () => run !== undefined && !this.state.backgroundRefresh;
     const d = this.deps.desktop;
     if (!d) return;
     let center: string[] | null | undefined;
@@ -1898,6 +2001,10 @@ export class Controller {
       };
       // a background run began meanwhile: what is left goes out at its end
       if (over() || (run === undefined && this.bgRun !== null)) return;
+      if (off()) {
+        await this.saveReminders();
+        return;
+      }
       if (!this.rec.due.includes(cur)) continue;
       if (cur.token !== null) {
         if (center === undefined) center = (await d.deliveredTokens?.().catch(() => null)) ?? null;
@@ -1910,7 +2017,11 @@ export class Controller {
       }
       const was = cur;
       const say = this.stillDue(cur);
-      if (say === 'wait') continue;
+      if (say === 'wait') {
+        // (a token put back above is put back on disk)
+        await this.saveReminders();
+        continue;
+      }
       if (say === null) {
         put(null);
         await this.saveReminders();
@@ -1924,7 +2035,7 @@ export class Controller {
       }
       let asked = false;
       const answer = await (this.toDesktop((shell) => {
-        if (!this.rec.due.includes(cur) || this.stillDue(cur) !== cur) return null;
+        if (off() || !this.rec.due.includes(cur) || this.stillDue(cur) !== cur) return null;
         asked = true;
         return shell.notify({ kind: 'item', key: cur.key, url: cur.url, ...dueText(cur) }, run, token);
       }) ?? Promise.resolve(null)).then(
@@ -2069,6 +2180,7 @@ export class Controller {
       this.forgetActivity();
       this.activityViewer = viewer;
     }
+    const n = this.numbers.activity;
     let read: { threads: Thread[] | null; etag: string; readAt: number; skew: number; pollSecs: number | null };
     try {
       read = await this.readInbox(client);
@@ -2078,7 +2190,7 @@ export class Controller {
       if (refused) this.set({ githubActivityProblem: e.message });
       return out;
     }
-    if (signal.aborted || session !== this.session || !this.activityOn()) return out;
+    if (signal.aborted || session !== this.session || !this.activityOn() || n !== this.numbers.activity) return out;
     this.activityEtag = read.etag;
     this.activityNextAt = this.now() + (read.pollSecs ?? ACTIVITY_POLL_SECS) * 1000;
     if (this.state.githubActivityProblem) this.set({ githubActivityProblem: null });
@@ -2099,11 +2211,11 @@ export class Controller {
       if (c.readComment && reads < COMMENT_READS_PER_ROUND) {
         reads++;
         comment = await this.readComment(client, c.thread.commentUrl!);
-        if (signal.aborted || session !== this.session) return new Map();
+        if (signal.aborted || session !== this.session || n !== this.numbers.activity) return new Map();
       }
       const text = activityText(c, comment, viewer);
       const item = this.findItem(c.thread.key);
-      out.set(c.thread.key, { key: c.thread.key, session, ctx: ctxs[i], url: item?.url ?? threadWebUrl(c.thread, this.deps.endpoints, comment), ...text });
+      out.set(c.thread.key, { key: c.thread.key, session, n, ctx: ctxs[i], url: item?.url ?? threadWebUrl(c.thread, this.deps.endpoints, comment), ...text });
     }
     return out;
   }
@@ -2359,7 +2471,8 @@ export class Controller {
    * decided are handed to the shell marked with the run, and the shell is told the run is done. Who owns what, at every
    * step (one rule: the newest wake-up owns the round and what is due; an older one only ends itself):
    *   wake-up              `bgRun` = this run at once — from then on every notification decided waits in the record
-   *   start under way      waited for; the system launched the app for this run (GitHub#957): the start's round is its round
+   *   start under way      waited for; the system launched the app for this run (GitHub#957): the start's round is its round,
+   *                        also when this is told a little late (`LAUNCH_READ_MS`)
    *   not signed in / off  done, not finished; `bgRun` let go if still this run's
    *   the round            the one sync round (`syncNow`): a newer wake-up during it shares it and queues one more read
    *   after the round      a newer wake-up came meanwhile (`bgRun` is not this run): done, not finished, nothing touched —
@@ -2368,7 +2481,7 @@ export class Controller {
    *                        is due again by then), then everything due goes out marked with this run (`sendReminders`); the
    *                        shell hands it to the system only while the run is open (src-tauri/src/bg_refresh.rs
    *                        `deliver`, after the permission question too) — refused ones stay due
-   *   done                 finished only when the round read every source and nothing was refused
+   *   done                 finished only when the round read every source, what it decided is saved, and nothing is left due
    *   sign-out             what is due is dropped with the account (`dropMirror`)
    * Whatever stays due goes out with the next round, background or in front, or after a restart; checked again first.
    */
@@ -2390,7 +2503,7 @@ export class Controller {
             this.bgRun = null;
             await this.flushReminders(run);
             const s = this.state.sync;
-            finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok) && this.rec.due.length === 0;
+            finished = this.signedIn && !s.offline && !s.problem && s.sources.every((st) => st.ok) && this.rec.due.length === 0 && !this.undecided && (await this.recWrite);
           }
         }
       }
@@ -2734,7 +2847,7 @@ export class Controller {
     this.bumpEpoch(src.key);
     this.sourceAddedAt.set(src.key, this.now());
     this.numberSource(src.key, this.now());
-    this.cache.setSetting('sources', sources);
+    void this.saveRule('sources', sources);
     const view = this.state.view.selected ? { ...this.state.view, selected: [...this.state.view.selected, src.key] } : this.state.view;
     this.cache.setSetting('view', view);
     // a Project brings its saved web view along (again when it is removed and added back)
@@ -2762,7 +2875,7 @@ export class Controller {
     // … and what is still to be filled in for a page opened on GitHub. Work already on its way holds a claim (`boardClaims`)
     if (this.webDrafts.some((d) => d.boards.some((b) => b.projectKey === key))) this.storeWebDrafts(this.webDrafts.map((d) => ({ ...d, boards: d.boards.filter((b) => b.projectKey !== key) })));
     this.numberSource(key, undefined);
-    this.cache.setSetting('sources', sources);
+    void this.saveRule('sources', sources);
     this.cache.deleteSnapshot(key);
     this.snapshots.delete(key);
     this.checks.delete(key);
@@ -3066,7 +3179,9 @@ export class Controller {
     this.publishManual();
     // the dropped round goes on alone until its next check; whatever it ends in is nobody's business
     const done = this.runRound(run).catch((e) => {
-      if (!abort.signal.aborted) throw e;
+      if (abort.signal.aborted) return;
+      this.unconfirm();
+      throw e;
     });
     return Promise.race([done, gone]).finally(() => {
       if (this.round === run) this.round = null;
@@ -3121,6 +3236,8 @@ export class Controller {
     at('read');
     // GitHub#229: every read of this round went out after this stamp (a lower bound is what the check of a change needs)
     const issuedAt = this.stamp();
+    // GitHub#957: the pending rule the reading goes by
+    const pendingRule = this.numbers.pending;
     // GitHub#261: only records of this session and of the very addition of each source
     if (this.checksSession !== session) {
       this.checks.clear();
@@ -3285,6 +3402,7 @@ export class Controller {
     if (run.signal.aborted) return;
     const over = () => {
       // logged out / another account logged in meanwhile: nothing of this round may land
+      if (!run.signal.aborted) this.unconfirm();
       this.set({ sync: { ...this.state.sync, syncing: false } });
     };
     if (session !== this.session) return over();
@@ -3331,7 +3449,7 @@ export class Controller {
       // GitHub#957: a phone goes by its record, and saves it before anything is sent
       at('store');
       const read = round.status.filter((st) => st.ok && current(st.sourceKey)).map((st) => st.sourceKey);
-      await this.tracked(run, this.compareReminders(read, round.viewer ?? this.state.viewer, activity));
+      await this.tracked(run, this.compareReminders({ read, confirmed: read, n: pendingRule, inbox: this.activityReadNow, viewer: round.viewer ?? this.state.viewer, activity, at: this.now() }));
       if (run.signal.aborted || session !== this.session) return over();
     } else this.observePending(accepted, round.viewer ?? this.state.viewer, activity);
     // GitHub#266: the back end wrote it when it adopted the viewer, under the session check;
@@ -3522,7 +3640,9 @@ export class Controller {
     if (typeof on !== 'boolean' || on === this.state.backgroundRefresh) return;
     // GitHub#957: what was known and due before does not count after; the next read is a baseline
     this.bumpNumber('pending');
-    this.cache.setSetting(BACKGROUND_REFRESH, on);
+    // … and what a background run found is not sent, whatever it is
+    this.bumpNumber('background');
+    void this.saveRule(BACKGROUND_REFRESH, on);
     this.set({ backgroundRefresh: on });
     this.pruneReminders();
     if (this.state.capabilities?.backgroundRefresh) this.toDesktop((d) => d.setBackgroundRefresh?.(on) ?? null)?.catch(() => {});
@@ -3542,7 +3662,7 @@ export class Controller {
   setGithubActivity(on: unknown): void {
     if (typeof on !== 'boolean' || on === this.state.githubActivity) return;
     this.bumpNumber('activity');
-    this.cache.setSetting(GITHUB_ACTIVITY, on);
+    void this.saveRule(GITHUB_ACTIVITY, on);
     if (!on) this.forgetActivity();
     this.pruneReminders();
     this.set({ githubActivity: on, githubActivityProblem: null, githubMarkReadProblem: null, ...this.inboxNow() });
@@ -3564,7 +3684,7 @@ export class Controller {
   setNotifyScope(scope: unknown): void {
     if ((scope !== 'all' && scope !== 'mine') || scope === this.state.notifyScope) return;
     this.bumpNumber('pending');
-    this.cache.setSetting(NOTIFY_SCOPE, scope);
+    void this.saveRule(NOTIFY_SCOPE, scope);
     this.labelVersion++;
     const known = this.rec.known;
     this.pending.setAudience({ scope, viewer: this.state.viewer });
@@ -3963,7 +4083,7 @@ export class Controller {
     };
     const known = this.rec.known;
     if (next.human !== this.state.handBack.human) this.bumpNumber('pending');
-    this.cache.setSetting('handBack', next);
+    void this.saveRule('handBack', next);
     // The same label is what reminders count: another name is recounted silently
     // (a settings change is not new work arriving).
     // GitHub#462: a repository's closed items carrying the new pending label are not held yet — read them now
@@ -4492,7 +4612,7 @@ export class Controller {
       this.patchRename(id, { status: 'client', client: 'old', doing: undefined, problem: why });
       return false;
     };
-    const written = this.cache.setChecked(REPO_LABELS_SETTING, r.repoLabels);
+    const written = this.saveRule(REPO_LABELS_SETTING, r.repoLabels);
     // GitHub#957: the record is saved after the setting it goes by
     this.pruneReminders(known);
     if (!(await written)) return fail(t('客户端的标签名没能存到本机'));
@@ -4526,7 +4646,7 @@ export class Controller {
     if (next === this.state.repoLabels) return;
     const known = this.rec.known;
     this.bumpNumber('pending');
-    this.cache.setSetting(REPO_LABELS_SETTING, next);
+    void this.saveRule(REPO_LABELS_SETTING, next);
     this.applyRepoLabels(next);
     this.pruneReminders(known);
   }

@@ -140,6 +140,18 @@ pub async fn dispatch(e: &Arc<Engine>, cmd: &str, a: Value) -> Result<Value, Str
             e.store().set_setting(k, a.get("value").unwrap_or(&Value::Null))?;
             Ok(Value::Null)
         }
+        // GitHub#957: settings that only make sense together (a phone's reminder rule and its number)
+        "setSettings" => {
+            let Some(Value::Object(values)) = a.get("values") else {
+                return Err(tr("缺少参数 {k}", &[("k", "values")]));
+            };
+            if let Some(k) = values.keys().find(|k| SECRET_KEYS.contains(&k.as_str()) || BACKEND_ONLY_KEYS.contains(&k.as_str())) {
+                return Err(tr("这个设置只能由登录流程写：{k}", &[("k", k)]));
+            }
+            let rows: Vec<(&str, Value)> = values.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            e.store().write_all(&rows, false)?;
+            Ok(Value::Null)
+        }
         "replaceSnapshots" => {
             let snaps = match a.get("snapshots") {
                 Some(Value::Array(v)) => v.clone(),
