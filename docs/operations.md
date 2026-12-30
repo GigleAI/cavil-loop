@@ -942,6 +942,8 @@ so projects that replace the whole review template get it too).
   complete record → the missing one is run in the project's default scope. A concrete doubt is checked with 1–3
   cases. The cost: a slow test may have been run by the worker only; to have the reviewer always run one itself,
   say so in the project's `REVIEW.md`. Workers keep to the project's default test scope and do not widen it to be safe.
+- **One-off deliveries** — a video, a one-time report or export that touches no product file skips the project's tests;
+  the reviewer lists the changed files itself and checks the deliverable instead. The rules are in the next section.
 - **A failure unrelated to the change** — a failed test must be fixed when it is related to the change, when that
   cannot be told, or when it still fails run alone. It counts as an unrelated flaky failure only when the diff
   explains why it cannot reach that test (shared components, styles, dependencies, test config and test data
@@ -993,9 +995,24 @@ assembly, so projects that replace whole templates get it too):
   is used to turn it green; a changed limit comes with the measured time and the load at that moment in the PR body. A
   one-off failure confirmed as unrelated to the change is still only recorded, not fixed.
 
+- **One-off deliveries** (promotional material, a one-time report, a one-time data export, tidying documents) skip the
+  project's regression, browser acceptance and heavy-test queue, and their scripts get no permanent tests. Two conditions
+  must both hold: the work ends with the delivery, and no product file changes — runtime code, shared libraries, live
+  data, dependency lists, build / deploy / test configuration, existing tests. Text a program reads (prompt templates,
+  site content) is product. The worker lists every changed file, uncommitted ones included, before deciding, and again
+  after the last commit; the reviewer lists them independently, and when a product file is among them it sends the PR
+  back for that only if the PR still claims the exemption, otherwise it reviews as usual. One unclear file, or a list
+  that cannot be read, means the normal tests. The PR body says the regression was skipped and how the deliverable was checked; quick checks aimed
+  at the changed files still run.
+  - Limits: this is a rule for the agents, no program enforces it. It saves local runs and queueing only: the PR's CI
+    runs as configured, and a red check still bounces.
+  - A general rule such as "every PR runs the full acceptance" does not apply to a one-off delivery. To have one tested
+    anyway, name it in the project's documents, `REVIEW.md` or prompt additions ("one-off deliveries run it too"), or
+    ask for it in the issue. Hard rules always apply.
+
 Where the project's documents, `REVIEW.md` or hard rules are more specific, they win: tests they ask for are still
 written, tests they limit are not. To change a rule for one project, it can also be written in the project's prompt
-additions (`<name>.extra.md`), which come later and win.
+additions (`<name>.extra.md`), which come later and win. One-off deliveries follow their own order, given above.
 
 </details>
 
