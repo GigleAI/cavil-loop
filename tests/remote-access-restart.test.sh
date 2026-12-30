@@ -396,15 +396,39 @@ wait "$spid"
 chk "在途的保存做完了，回答带签名" "$(jq -c '[.status, .signed, .body.result]' "$SANDBOX/save.out")" '[200,true,"saved"]'
 chk "旧进程退出、新进程起来了" "$(kill -0 "$pid_before" 2>/dev/null && echo old-alive) $([ "$(cat "$FAKE_SVC/$UNIT.pid")" != "$pid_before" ] && echo new) $(running_fp | cut -c1-12)" " new ${FP_NEW:0:12}"
 
-# 旧服务文件是 Restart=on-failure：退出码 0 不会被拉起（GitHub#959）。直接起服务进程、直接取退出码
-sig_exit() {   # <信号> → 「<停之前答不答> <退出码>」
-    local p st="$SANDBOX/sig-$1" i up=no; p="$(free_port)"; mkdir -p "$st"
-    [ -n "$p" ] || { echo "拿不到空闲端口"; return; }
-    env HOME="$H" PATH="$SYS_PATH" python3 "$REPO_DIR/scripts/remote-access/remote_access.py" serve --state "$st" --port "$p" --skill "$REPO_DIR" 2>/dev/null &
-    for i in $(seq 1 50); do curl -sf -m 2 "http://127.0.0.1:$p/v1/hello" >/dev/null && { up=up; break; }; sleep 0.1; done
-    kill -"$1" $!; wait $!; echo "$up $?"
+# 旧服务文件是 Restart=on-failure：程序自己以非 0 退出才会被拉起，退出码 0 和「被 SIGTERM 直接结束」都算正常退出（GitHub#959）。
+# bash 的 wait 把后两种里的「被信号结束」也报成 143，分不开；所以用 Python 起真实服务进程：自己退出 = 143，被信号结束 = -15。
+# 取端口、建目录、起进程、等它答 200、发信号，任何一步失败都打印「没准备好」，断言就红。
+sig_exit() {   # <服务程序>
+    env HOME="$H" PATH="$SYS_PATH" python3 - "$1" "$REPO_DIR" "$SANDBOX" <<'PY' || echo "没准备好"
+import socket, subprocess, sys, tempfile, time, urllib.request
+prog, skill, sandbox = sys.argv[1:]
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+p = subprocess.Popen([sys.executable, prog, "serve", "--state", tempfile.mkdtemp(dir=sandbox), "--port", str(port), "--skill", skill], stderr=subprocess.DEVNULL)
+try:
+    for _ in range(100):
+        if p.poll() is not None:
+            sys.exit(1)
+        try:
+            ok = urllib.request.urlopen("http://127.0.0.1:%d/v1/hello" % port, timeout=2).status == 200
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        sys.exit(1)
+    if not ok:
+        sys.exit(1)
+    p.terminate()
+    print(p.wait(20))
+finally:
+    if p.poll() is None:
+        p.kill()
+PY
 }
-chk "被 SIGTERM 停下：退出码 143，不是 0" "$(sig_exit TERM)" "up 143"
+chk "被 SIGTERM 停下：程序自己以 143 退出（不是 0，也不是被信号直接结束）" "$(sig_exit "$REPO_DIR/scripts/remote-access/remote_access.py")" 143
+chk "自检：服务起不来时报「没准备好」，不会当成通过" "$(sig_exit "$SANDBOX/没有这个程序.py")" "没准备好"
 
 echo "── 7. 状态里的两行 ──"
 fresh_world

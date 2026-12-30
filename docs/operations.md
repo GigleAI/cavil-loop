@@ -4400,6 +4400,8 @@ What happens to requests still in progress depends on how it was ended:
 
 An entry that was already open before the daemon was updated (Linux) does this once it runs the new code, see the next section: automatic while a project is being polled on this machine, otherwise restart it by hand with step 1 there. The restart drops connections briefly; pairings and the port stay. The service file is not changed: if a person has set `Restart` to `no`, the service still stays down.
 
+To stop the service, use `disable`. Running `systemctl --user stop cavil-loop-remote.service` directly also stops it, but systemd then shows it as `failed`: that only says the program ended with a non-zero exit code, and it does not come back; `disable` clears that record.
+
 To check, run `bash "$RA" status`: `ENTRY_CODE=same` means it runs the new code on disk.
 
 </details>

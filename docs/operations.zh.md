@@ -3797,6 +3797,8 @@ bash "$RA" disable
 
 更新 daemon 之前就打开着的入口（Linux）换上新代码后才会这样，见下一节：这台机器上有项目在轮询时自动换，否则照那一节第 1 步手动重启；重启时连接会短暂断开，配对和端口不变。服务文件不会被改动：人把 `Restart` 改成 `no` 的，仍然不会被拉起。
 
+要停下服务，用 `disable`。直接执行 `systemctl --user stop cavil-loop-remote.service` 也停得住，但系统会把它显示成 `failed`：这只是说程序以非 0 退出，不会再起来；`disable` 会清掉这条记录。
+
 想确认时跑 `bash "$RA" status`，有 `ENTRY_CODE=same` 就是在跑磁盘上的新代码。
 
 </details>
