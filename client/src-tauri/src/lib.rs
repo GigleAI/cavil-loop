@@ -388,6 +388,88 @@ fn set_window_zoom(app: &tauri::AppHandle, percent: u32) {
     }
 }
 
+/// What the main window's links go by: the addresses that may leave the app, and test mode's record of them.
+struct LinkRules {
+    endpoints: cavil_core::http::Endpoints,
+    record: Option<PathBuf>,
+}
+
+/// The main window's page and the rules it lives by, on every system — the one place they are set: at start, and on iOS
+/// again each time the window has to be opened anew (GitHub#954, `reopen_main`).
+fn main_window(app: &tauri::AppHandle) -> WebviewWindowBuilder<'_, tauri::Wry, tauri::AppHandle> {
+    let rules = app.state::<LinkRules>();
+    let open_ep = rules.endpoints.clone();
+    let nav_record = rules.record.clone();
+    let new_window_record = rules.record.clone();
+    let engine = app.state::<AppState>().engine.clone();
+    let open_engine = engine.clone();
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        // The window does the syncing; hidden (closed, or started at login) it must keep
+        // running. By default macOS's WebKit suspends a page that is not on screen — at once
+        // when it was never shown, after about 5 minutes otherwise (GitHub#169, found on the
+        // CI Macs). WebKit honours this from macOS 14 on, which is why the app requires
+        // macOS 14 (maintainer's choice on PR #173): on 11–13 nothing keeps a hidden page running.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        // The board drags cards with the page's own HTML5 drag and drop (BoardView.tsx).
+        // Tauri's native drag-drop handler (on by default, it turns dropped files into
+        // window events) answers "handled" for every drag; on macOS that keeps WebKit from
+        // ever giving the page dragover / drop, so cards lifted but never landed
+        // (GitHub#295; tauri-runtime-wry 2.12 / wry 0.57, wkwebview/drag_drop.rs). Nothing
+        // in the app uses dropped files, so it is off on every platform (Windows needs the
+        // same for HTML5 drag and drop; Linux never blocked it). A dropped file still
+        // cannot navigate the window: on_navigation below refuses non-app URLs.
+        .disable_drag_drop_handler()
+        // Links never navigate the app window; when something asks it to (a dropped link), only a
+        // GitHub address goes on to the system browser.
+        .on_navigation(move |url| {
+            if is_app_url(url) {
+                return true;
+            }
+            if is_allowed_external(url.as_str(), &open_ep) {
+                record_shell(&nav_record, "navigation", url.as_str());
+                let e = open_engine.clone();
+                let u = url.to_string();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = e.open_external(&u).await {
+                        eprintln!("cavil: opening {u} in the browser failed: {err}");
+                    }
+                });
+            }
+            false
+        })
+        // `<a target="_blank">` (the detail view's GitHub HTML): never a new window; any web address
+        // (http / https, whatever the site — GitHub#539) goes to the system browser, the back end's
+        // `open_external` refuses every other kind
+        .on_new_window(move |url, _features| {
+            record_shell(&new_window_record, "new-window", url.as_str());
+            let e = engine.clone();
+            let u = url.to_string();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = e.open_external(&u).await {
+                    eprintln!("cavil: opening {u} in the browser failed: {err}");
+                }
+            });
+            NewWindowResponse::Deny
+        })
+}
+
+/// GitHub#954, iOS: open the main window again if it is gone. To save memory iOS takes a background app's scene away, and
+/// the window with it; the app lives on (`RunEvent::ExitRequested` below). It gets a window again when the system gives it
+/// a scene, or before a background run (the window does the reading; with no scene yet, the next one adopts it). A window
+/// that is there is left alone. On the main thread.
+#[cfg(target_os = "ios")]
+fn reopen_main(app: &tauri::AppHandle) {
+    if app.get_webview_window("main").is_some() {
+        return;
+    }
+    if let Err(e) = main_window(app).build() {
+        eprintln!("cavil: the window could not be opened again: {e}");
+        return;
+    }
+    // the kept zoom level, as at start
+    zoom(app, None);
+}
+
 /// The app: the desktop program's `main` calls it, iOS starts it through the mobile entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -548,12 +630,9 @@ pub fn run() {
             });
             app.manage(AppState { engine: engine.clone() });
 
-            let open_ep = endpoints.clone();
-            let open_engine = engine.clone();
-            let nav_record = selection.opened_file.clone();
-            let new_window_record = selection.opened_file.clone();
             let handle = app.handle().clone();
-            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            app.manage(LinkRules { endpoints: endpoints.clone(), record: selection.opened_file.clone() });
+            let win = main_window(&handle);
             #[cfg(desktop)]
             let win = win
                 .title("Cavil Loop")
@@ -561,54 +640,6 @@ pub fn run() {
                 .min_inner_size(cavil_core::window_state::MIN_W, cavil_core::window_state::MIN_H)
                 .maximized(place.maximized)
                 .visible(!smoke && !notify_check && !hidden);
-            let win = win
-                // The window does the syncing; hidden (closed, or started at login) it must keep
-                // running. By default macOS's WebKit suspends a page that is not on screen — at once
-                // when it was never shown, after about 5 minutes otherwise (GitHub#169, found on the
-                // CI Macs). WebKit honours this from macOS 14 on, which is why the app requires
-                // macOS 14 (maintainer's choice on PR #173): on 11–13 nothing keeps a hidden page running.
-                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-                // The board drags cards with the page's own HTML5 drag and drop (BoardView.tsx).
-                // Tauri's native drag-drop handler (on by default, it turns dropped files into
-                // window events) answers "handled" for every drag; on macOS that keeps WebKit from
-                // ever giving the page dragover / drop, so cards lifted but never landed
-                // (GitHub#295; tauri-runtime-wry 2.12 / wry 0.57, wkwebview/drag_drop.rs). Nothing
-                // in the app uses dropped files, so it is off on every platform (Windows needs the
-                // same for HTML5 drag and drop; Linux never blocked it). A dropped file still
-                // cannot navigate the window: on_navigation below refuses non-app URLs.
-                .disable_drag_drop_handler()
-                // Links never navigate the app window; when something asks it to (a dropped link), only a
-                // GitHub address goes on to the system browser.
-                .on_navigation(move |url| {
-                    if is_app_url(url) {
-                        return true;
-                    }
-                    if is_allowed_external(url.as_str(), &open_ep) {
-                        record_shell(&nav_record, "navigation", url.as_str());
-                        let e = open_engine.clone();
-                        let u = url.to_string();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(err) = e.open_external(&u).await {
-                                eprintln!("cavil: opening {u} in the browser failed: {err}");
-                            }
-                        });
-                    }
-                    false
-                })
-                // `<a target="_blank">` (the detail view's GitHub HTML): never a new window; any web address
-                // (http / https, whatever the site — GitHub#539) goes to the system browser, the back end's
-                // `open_external` refuses every other kind
-                .on_new_window(move |url, _features| {
-                    record_shell(&new_window_record, "new-window", url.as_str());
-                    let e = engine.clone();
-                    let u = url.to_string();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(err) = e.open_external(&u).await {
-                            eprintln!("cavil: opening {u} in the browser failed: {err}");
-                        }
-                    });
-                    NewWindowResponse::Deny
-                });
             // GitHub#467: on macOS the page's top row is the title bar — the page is drawn under it, the
             // title text is hidden and the three window buttons sit in that 52 px row, centred
             // (src/renderer/TopBar.tsx leaves them room and moves the window). Elsewhere: the system's title bar.
@@ -649,7 +680,14 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             {
                 let (w, e) = (handle.clone(), handle.clone());
-                let r = apple::bg_register(move |run| desktop::background_wake(&w, run, "system"), move |run| desktop::background_expired(&e, run));
+                let r = apple::bg_register(
+                    move |run| {
+                        let h = w.clone();
+                        let _ = w.run_on_main_thread(move || reopen_main(&h));
+                        desktop::background_wake(&w, run, "system");
+                    },
+                    move |run| desktop::background_expired(&e, run),
+                );
                 desk.record(json!({ "op": "bgRegister", "error": r.as_ref().err() }));
                 if let Err(err) = r {
                     eprintln!("cavil: background refresh not registered: {err}");
@@ -736,6 +774,8 @@ pub fn run() {
                     desktop::set_active(w.app_handle(), true);
                     desktop::resumed(w.app_handle());
                 }
+                // GitHub#954: the system took the scene the window was in
+                WindowEvent::Destroyed if w.label() == "main" => w.state::<Desktop>().record(json!({ "op": "windowGone" })),
                 WindowEvent::Suspended if w.label() == "main" => {
                     desktop::set_active(w.app_handle(), false);
                     // GitHub#779, test mode only: a background run without the system's task (desktop.rs `bg_proxy`)
@@ -766,6 +806,7 @@ pub fn run() {
             desktop::desktop_login_item,
             desktop::desktop_set_login_item,
             desktop::desktop_next_event,
+            desktop::desktop_claim_event,
             desktop::desktop_close_window,
             desktop::desktop_window_frame,
             desktop::desktop_start_drag,
@@ -794,6 +835,7 @@ pub fn run() {
         desktop::desktop_login_item,
         desktop::desktop_set_login_item,
         desktop::desktop_next_event,
+        desktop::desktop_claim_event,
         desktop::desktop_close_window,
         desktop::desktop_window_frame,
         desktop::desktop_start_drag,
@@ -813,6 +855,15 @@ pub fn run() {
         // last: the window's place was just written into that profile
         if let (RunEvent::Exit, Some(d)) = (&_ev, &throwaway_at_exit) {
             let _ = std::fs::remove_dir_all(d);
+        }
+        // GitHub#954: the system took the scene of the app in the background, and the last window with it. Exiting is what
+        // tauri does then by default; on iOS that aborts the app (tao 0.37 loses its event loop's state on an exit it
+        // means to ignore). Needed even once that is fixed: only an app that stays can open its window again.
+        #[cfg(target_os = "ios")]
+        match &_ev {
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::SceneRequested { .. } => reopen_main(_app),
+            _ => {}
         }
         // the Dock icon clicked while the window is hidden: it comes back
         #[cfg(target_os = "macos")]

@@ -23,7 +23,9 @@
 //                                    foreground, GitHub#778) or "resize <width> <height>" (the window
 //                                    takes that size, GitHub#333), "quit" (the app quits the way its
 //                                    Quit menu item does) or "restart" (the restart an installed
-//                                    update asks for, updater::restart_now)
+//                                    update asks for, updater::restart_now); iOS (GitHub#954): "scene gone" /
+//                                    "scene back" (the system takes the app's scene away in the background and
+//                                    gives it one again, apple::scene_message)
 //   CAVIL_CLIENT_TEST_SYSTEM         GitHub#577: the system `desktop_system` names (macos / windows / other)
 //   CAVIL_CLIENT_TEST_BG_PROXY_MS    GitHub#779, iOS: going to the background starts one background-reminder run this
 //                                    many ms later, held by UIKit's background time instead of the system's task
@@ -32,6 +34,7 @@
 //                                    kept (default: window.rs STILL_MS) — a test of what closing,
 //                                    quitting and restarting keep sets it longer than the test
 
+use crate::bg_refresh::{with_open, Runs};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -79,7 +82,9 @@ impl TestHooks {
 }
 
 pub struct Desktop {
-    queue: Mutex<VecDeque<Value>>,
+    /// events waiting for the window, oldest first, each with a number of its own (`next` / `claim`)
+    queue: Mutex<VecDeque<(u64, Value)>>,
+    event_id: AtomicU64,
     wake: tokio::sync::Notify,
     seq: AtomicU64,
     /// GitHub#369: this start of the app, in every notification id. `seq` starts at 0 on every start,
@@ -108,6 +113,7 @@ impl Desktop {
     pub fn new(hooks: TestHooks) -> Desktop {
         Desktop {
             queue: Mutex::new(VecDeque::new()),
+            event_id: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
             seq: AtomicU64::new(0),
             run: run_token(),
@@ -131,26 +137,48 @@ impl Desktop {
     /// (after the machine slept, one round is enough).
     pub fn push(&self, ev: Value) {
         let mut q = self.queue.lock().unwrap();
-        if ev["kind"] == "tick" && q.iter().any(|e| e["kind"] == "tick") {
+        if ev["kind"] == "tick" && q.iter().any(|(_, e)| e["kind"] == "tick") {
             return;
         }
         // the updater's status: only the newest one matters (a download reports every piece)
         if ev["kind"] == "update" {
-            q.retain(|e| e["kind"] != "update");
+            q.retain(|(_, e)| e["kind"] != "update");
         }
-        q.push_back(ev);
+        q.push_back((self.event_id.fetch_add(1, Ordering::SeqCst), ev));
         drop(q);
-        self.wake.notify_one();
+        // every request that waits: the one of a page that is gone may be among them (`next`)
+        self.wake.notify_waiters();
     }
 
-    /// The next event; waits until there is one.
-    pub async fn next(&self) -> Value {
+    /// The next event and its number; waits until there is one. GitHub#954: it only shows the event — the page takes it
+    /// with `claim` before it acts on it. A page can go while its request waits here (iOS takes a background app's window,
+    /// or the web engine's process ends and the page loads anew), and nothing says so in time: what that request is then
+    /// answered with must still be there for the next page. What was claimed is never shown again, so nothing is done twice.
+    pub async fn next(&self) -> (u64, Value) {
         loop {
-            if let Some(e) = self.queue.lock().unwrap().pop_front() {
+            let woken = self.wake.notified();
+            tokio::pin!(woken);
+            // listening before the look: an event pushed in between wakes it
+            woken.as_mut().enable();
+            let first = self.queue.lock().unwrap().front().cloned();
+            if let Some(e) = first {
                 return e;
             }
-            self.wake.notified().await;
+            woken.await;
         }
+    }
+
+    /// Take event `id`. False: it is not there any more (taken, or replaced by a newer one of its kind), or it is a
+    /// background run the system has ended or replaced — that one is put away here; the page does nothing with it and asks
+    /// for the next. Whether the run is open is asked of `runs` itself, held until the event is out of the queue: a copy of
+    /// that state kept here would be behind it for a moment, and a run could be taken in between.
+    pub fn claim<T>(&self, id: u64, runs: &Mutex<Option<Runs<T>>>) -> bool {
+        with_open(runs, |is_open| {
+            let mut q = self.queue.lock().unwrap();
+            let at = q.iter().position(|(n, _)| *n == id);
+            let Some((_, ev)) = at.and_then(|i| q.remove(i)) else { return false };
+            ev["kind"] != "backgroundRefresh" || ev["run"].as_u64().is_some_and(is_open)
+        })
     }
 
     /// Test mode: one line in the record file.
@@ -368,6 +396,15 @@ pub fn spawn_background<R: Runtime>(app: AppHandle<R>) {
                         // GitHub#778: what a phone's return to the foreground does (lib.rs, `WindowEvent::Resumed`)
                         set_active(&app, true);
                         resumed(&app);
+                    } else if line == "scene gone" || line == "scene back" {
+                        #[cfg(target_os = "ios")]
+                        {
+                            let (h, back) = (app.clone(), line == "scene back");
+                            let _ = app.run_on_main_thread(move || {
+                                let found = crate::apple::scene_message(back);
+                                h.state::<Desktop>().record(json!({ "op": if back { "sceneBack" } else { "sceneGone" }, "found": found }));
+                            });
+                        }
                     } else if line == "activate" {
                         // the same handler the window's focus runs (a headless test display may never focus it)
                         set_active(&app, true);
@@ -670,14 +707,147 @@ pub async fn desktop_set_background_refresh<R: Runtime>(app: AppHandle<R>, on: b
 }
 
 #[tauri::command]
-pub async fn desktop_next_event<R: Runtime>(app: AppHandle<R>) -> Value {
+pub async fn desktop_next_event<R: Runtime>(app: AppHandle<R>) -> (u64, Value) {
     let d = app.state::<Desktop>();
     d.next().await
+}
+
+/// GitHub#954: the page takes the event it was shown, before acting on it (`Desktop::next`).
+#[tauri::command]
+pub async fn desktop_claim_event<R: Runtime>(app: AppHandle<R>, id: u64) -> bool {
+    // only a phone has background runs
+    #[cfg(target_os = "ios")]
+    let runs = &crate::apple::RUNS;
+    #[cfg(not(target_os = "ios"))]
+    let runs = &Mutex::new(None::<Runs<()>>);
+    app.state::<Desktop>().claim(id, runs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Open = Mutex<Option<Runs<()>>>;
+
+    /// background run 1, open, as the system's first wake-up leaves it
+    fn one_run() -> std::sync::Arc<Open> {
+        let runs = std::sync::Arc::new(Mutex::new(Some(Runs::default())));
+        assert_eq!(runs.lock().unwrap().as_mut().unwrap().start(()).0, 1);
+        runs
+    }
+
+    /// what the window's page does (src/backend/tauri.ts `nextEvent`): look at the next event, take it, then act on it
+    async fn take_with(d: &Desktop, runs: &Open) -> Value {
+        loop {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), d.next()).await;
+            let (id, ev) = next.expect("an event within 2 s");
+            if d.claim(id, runs) {
+                return ev;
+            }
+        }
+    }
+
+    /// `take_with` where no background run plays a part
+    async fn take(d: &Desktop) -> Value {
+        take_with(d, &Mutex::new(None)).await
+    }
+
+    /// nothing is waiting: a page that asks is still waiting after a while
+    async fn nothing_waits(d: &Desktop) -> bool {
+        tokio::time::timeout(std::time::Duration::from_millis(50), d.next()).await.is_err()
+    }
+
+    /// a page's request that is waiting in the shell; the page itself is gone, so nobody will claim what it is answered
+    async fn request_of_a_page_that_is_gone(d: &std::sync::Arc<Desktop>) -> tokio::task::JoinHandle<(u64, Value)> {
+        let d2 = d.clone();
+        let old = tokio::spawn(async move { d2.next().await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!old.is_finished());
+        old
+    }
+
+    fn wake(run: u64) -> Value {
+        json!({ "kind": "backgroundRefresh", "run": run })
+    }
+
+    fn click() -> Value {
+        json!({ "kind": "open", "key": "a#1", "url": "u1" })
+    }
+
+    #[tokio::test]
+    async fn an_event_answered_to_a_page_that_is_gone_still_reaches_the_next_page_once() {
+        for ev in [wake(1), click()] {
+            let (d, runs) = (std::sync::Arc::new(Desktop::new(TestHooks::default())), one_run());
+            let old = request_of_a_page_that_is_gone(&d).await;
+            d.push(ev.clone());
+            // the old request is answered first …
+            assert_eq!(old.await.unwrap().1, ev);
+            // … and only then does the new page ask
+            assert_eq!(take_with(&d, &runs).await, ev);
+            assert!(nothing_waits(&d).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_page_waiting_next_to_the_old_ones_request_is_woken_too() {
+        for ev in [wake(1), click()] {
+            let (d, runs) = (std::sync::Arc::new(Desktop::new(TestHooks::default())), one_run());
+            let old = request_of_a_page_that_is_gone(&d).await;
+            let d2 = d.clone();
+            let new = tokio::spawn(async move { take_with(&d2, &runs).await });
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            d.push(ev.clone());
+            assert_eq!(new.await.unwrap(), ev);
+            assert!(nothing_waits(&d).await);
+            old.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_a_page_took_before_it_went_is_not_done_again_by_the_next_page() {
+        let (d, runs) = (Desktop::new(TestHooks::default()), one_run());
+        d.push(click());
+        assert_eq!(take_with(&d, &runs).await, click());
+        // that page never asks again; the next one gets what came after, nothing else
+        d.push(wake(1));
+        assert_eq!(take_with(&d, &runs).await, wake(1));
+        assert!(nothing_waits(&d).await);
+    }
+
+    /// The two moments a run is over while its event still waits: the state changes first (apple.rs `expire` / `wake`),
+    /// the shell hears of it only afterwards. A page taking the event right then must be refused.
+    #[tokio::test]
+    async fn a_background_run_that_is_over_cannot_be_taken_from_the_very_moment_it_ends() {
+        for replaced in [false, true] {
+            let (d, runs) = (std::sync::Arc::new(Desktop::new(TestHooks::default())), one_run());
+            d.push(wake(1));
+            let (shown, ev) = d.next().await;
+            assert_eq!(ev, wake(1));
+            d.push(click());
+            // the system is ending the run (it holds the runs) as the page takes the event: the page has to wait for the outcome
+            let mut held = runs.lock().unwrap();
+            let (d2, runs2) = (d.clone(), runs.clone());
+            let page = std::thread::spawn(move || d2.claim(shown, &runs2));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!page.is_finished());
+            if replaced {
+                assert_eq!(held.as_mut().unwrap().start(()), (2, Some(())));
+            } else {
+                assert_eq!(held.as_mut().unwrap().expire(), Some((1, ())));
+            }
+            drop(held);
+            // over, and nothing has told the shell yet: no newer event, no call of any kind
+            assert!(!page.join().unwrap());
+            // the click behind it is next; the run that is open can be taken
+            assert_eq!(take_with(&d, &runs).await, click());
+            if !replaced {
+                assert_eq!(runs.lock().unwrap().as_mut().unwrap().start(()).0, 2);
+            }
+            d.push(wake(2));
+            assert_eq!(take_with(&d, &runs).await, wake(2));
+            assert!(nothing_waits(&d).await);
+        }
+    }
 
     #[tokio::test]
     async fn a_waiting_beat_is_not_queued_twice_and_clicks_keep_their_order() {
@@ -686,12 +856,12 @@ mod tests {
         d.push(json!({ "kind": "open", "key": "a#1", "url": "u1" }));
         d.push(json!({ "kind": "tick" }));
         d.push(json!({ "kind": "open", "key": "a#2", "url": "u2" }));
-        assert_eq!(d.next().await["kind"], "tick");
-        assert_eq!(d.next().await["key"], "a#1");
-        assert_eq!(d.next().await["key"], "a#2");
+        assert_eq!(take(&d).await["kind"], "tick");
+        assert_eq!(take(&d).await["key"], "a#1");
+        assert_eq!(take(&d).await["key"], "a#2");
         // after the waiting beat was taken, a new one queues again
         d.push(json!({ "kind": "tick" }));
-        assert_eq!(d.next().await["kind"], "tick");
+        assert_eq!(take(&d).await["kind"], "tick");
     }
 
     #[tokio::test]
@@ -700,17 +870,17 @@ mod tests {
         d.push(json!({ "kind": "update", "status": { "got": 1 } }));
         d.push(json!({ "kind": "tick" }));
         d.push(json!({ "kind": "update", "status": { "got": 2 } }));
-        assert_eq!(d.next().await["kind"], "tick");
-        assert_eq!(d.next().await["status"]["got"], 2);
+        assert_eq!(take(&d).await["kind"], "tick");
+        assert_eq!(take(&d).await["status"]["got"], 2);
         d.push(json!({ "kind": "update", "status": { "got": 3 } }));
-        assert_eq!(d.next().await["status"]["got"], 3);
+        assert_eq!(take(&d).await["status"]["got"], 3);
     }
 
     #[tokio::test]
     async fn next_waits_for_a_later_push() {
         let d = std::sync::Arc::new(Desktop::new(TestHooks::default()));
         let d2 = d.clone();
-        let waiter = tokio::spawn(async move { d2.next().await });
+        let waiter = tokio::spawn(async move { take(&d2).await });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         d.push(json!({ "kind": "tick" }));
         let got = tokio::time::timeout(std::time::Duration::from_secs(2), waiter).await.expect("woken").unwrap();

@@ -331,6 +331,50 @@ pub fn shown_badge() -> i64 {
     }
 }
 
+/// GitHub#954, iOS, test mode only: what the system does to an app it left in the background for long. It takes the
+/// app's scene away (`connect` false) and gives it one again when the person comes back (`connect` true). A simulator
+/// cannot be made to do that, so the scene's own delegate (tao's) gets the system's messages from here. The disconnect
+/// arrives from the run loop, outside every callback of the app, as the system's does. Returns what was found: the
+/// system's version and each connected scene's delegate class. On the main thread.
+#[cfg(target_os = "ios")]
+pub fn scene_message(connect: bool) -> serde_json::Value {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::sel;
+    let system = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersionString().to_string();
+    let mut delegates: Vec<String> = Vec::new();
+    let mut sent = 0;
+    // SAFETY: UIKit's and Foundation's own methods with these signatures, on the main thread
+    unsafe {
+        let app: Option<Retained<AnyObject>> = AnyClass::get(c"UIApplication").and_then(|c| msg_send![c, sharedApplication]);
+        let scenes: Option<Retained<AnyObject>> = app.and_then(|a| msg_send![&*a, connectedScenes]);
+        let scenes: Option<Retained<NSArray<AnyObject>>> = scenes.and_then(|s| msg_send![&*s, allObjects]);
+        for i in 0..scenes.as_ref().map_or(0, |s| s.count()) {
+            let scene = scenes.as_ref().unwrap().objectAtIndex(i);
+            let delegate: Option<Retained<AnyObject>> = msg_send![&*scene, delegate];
+            let Some(delegate) = delegate else {
+                delegates.push("none".to_string());
+                continue;
+            };
+            let class = delegate.class().name().to_string_lossy().into_owned();
+            let ours = class == "TaoSceneDelegate";
+            delegates.push(class);
+            if !ours {
+                continue;
+            }
+            if connect {
+                let session: Option<Retained<AnyObject>> = msg_send![&*scene, session];
+                let options: Option<Retained<AnyObject>> = AnyClass::get(c"UISceneConnectionOptions").and_then(|c| msg_send![c, new]);
+                let (Some(session), Some(options)) = (session, options) else { continue };
+                let () = msg_send![&*delegate, scene: &*scene, willConnectToSession: &*session, options: &*options];
+            } else {
+                let () = msg_send![&*delegate, performSelectorOnMainThread: sel!(sceneDidDisconnect:), withObject: &*scene, waitUntilDone: Bool::NO];
+            }
+            sent += 1;
+        }
+    }
+    serde_json::json!({ "system": system, "delegates": delegates, "sent": sent })
+}
+
 // ---- GitHub#779, iOS: the background reminder (the rule each wake-up follows: crate::bg_refresh) ----------------
 
 // BGTaskScheduler lives in the BackgroundTasks framework; it is reached by name below, so only the link is needed
@@ -340,7 +384,7 @@ extern "C" {}
 
 /// What one wake-up holds on to until it is completed: the system's task, or (test mode) a UIKit background task.
 #[cfg(target_os = "ios")]
-enum Wake {
+pub enum Wake {
     System(Retained<objc2::runtime::AnyObject>),
     /// test mode only: `desktop::bg_proxy` — the same run, with UIKit's background time instead of the system's task
     Proxy(usize),
@@ -352,7 +396,7 @@ enum Wake {
 unsafe impl Send for Wake {}
 
 #[cfg(target_os = "ios")]
-static RUNS: Mutex<Option<crate::bg_refresh::Runs<Wake>>> = Mutex::new(None);
+pub static RUNS: Mutex<Option<crate::bg_refresh::Runs<Wake>>> = Mutex::new(None);
 
 /// GitHub#779: what the app tells iOS its refresh task is called: the bundle id + `.refresh` (Info.ios.plist lists the
 /// same name — tests/unit checks the two agree)
