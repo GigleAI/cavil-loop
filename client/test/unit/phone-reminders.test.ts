@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { REMINDERS_KEY, REMINDER_NUMBERS, type Controller } from '../../src/app/controller';
 import type { Alert, Delivery, Desktop, DesktopEvent, Launch } from '../../src/app/desktop';
-import { addDue, emptyReminders, prune, type Numbers, type Part } from '../../src/data/reminders';
 import type { Capabilities, SourceSnapshot } from '../../src/shared/types';
 import { startFakeGitHub, loadCavilProjectPages, loadCavilRepoIssues, type FakeGitHub } from '../fake-github/server';
 import { Cache } from '../support/cache';
@@ -748,14 +747,35 @@ describe('「后台提醒」 switched off', () => {
     expect(shown.length).toBe(times + 1);
   });
 
-  it('a run\'s activity joined by a to-do found in front: switched, only the run\'s part is void', () => {
-    const n: Numbers = { seq: 5, login: 1, pending: 2, activity: 3, background: 4, sources: { s: { n: 5, at: null } } };
-    const part = (x: number, bg: number | null): Part => ({ n: x, bg, sources: [['s', 5]], title: 't', body: 'b' });
-    const due = addDue(addDue([], { key: 'a', url: 'u', pending: null, activity: part(3, 4) }), { key: 'a', url: 'u', pending: part(2, null), activity: null });
-    expect(due.length).toBe(1);
-    const left = (now: Numbers) => prune({ ...emptyReminders(n), due }, now).due.map((d) => [d.pending !== null, d.activity !== null]);
-    expect(left(n)).toEqual([[true, true]]);
-    expect(left({ ...n, background: 6 })).toEqual([[true, false]]);
+  // switching it also starts the to-dos over (a baseline), so neither half of the joined one is left
+  it.each([
+    ['nothing switched', [B, A], (_c: Controller): void => {}],
+    ['off and on', [B], offOn],
+  ] as const)('a run\'s activity joined by a to-do found in front, waiting behind another one, %s: %j sent', async (_what, sent, change) => {
+    const p = await inMemory([REPO], act);
+    label(B);
+    thread(A);
+    // the run is over before anything is handed over: both stay due
+    p.answer = async () => ({ ok: false, error: '', expired: true });
+    await wakeLive(p);
+    p.c.onDesktopEvent({ kind: 'active' });
+    clock.t += MIN;
+    label(A);
+    const before = p.asked.length;
+    const go = holdFirst(p);
+    await p.c.syncNow();
+    await waitUntil(() => p.asked.length > before, 'B on its way');
+    const joined = record().due.find((d: any) => d.key === key(A));
+    expect([joined.pending !== null, joined.activity !== null, joined.token]).toEqual([true, true, null]);
+    change(p.c);
+    go();
+    await settle(p);
+    clock.t += MIN;
+    await p.c.syncNow();
+    await settle(p);
+    expect(keys()).toEqual(sent.map(key));
+    // one notification, both said
+    if (sent.length === 2) expect(shown[1].alert.body.split('\n').length).toBe(2);
   });
 
   it('a run that comes all the same leaves nothing to be sent; in front, activity goes on', async () => {
