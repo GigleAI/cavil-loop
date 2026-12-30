@@ -16,6 +16,8 @@
 #   【5】worker 四个入口的提示词第一行是维护者给的身份句（GitHub#758），复审两份不带，整份替换模板的项目不加
 #   【6】测试跑多少（GitHub#921）：复审分快慢测试、慢测试先核对已有结果；worker 照项目默认范围，不扩大；
 #        与改动无关的偶发失败（GitHub#940）：两边同一组判断条件，CI 变红仍照拦
+#   【8】一次性交付不跑项目测试（GitHub#956）：规则送到六份成品，排在后面、写着「以这一段为准」的几处都带例外；
+#        从成品里取出清单命令，在真实 git 仓库里跑
 #
 # ── Problem numbers in review lists (GitHub#646); read before changing ──
 # Reviews number problems 「问题 1」「问题 2」, never `#1`: GitHub turns `#1` into a link to issue 1, and the lists
@@ -519,6 +521,80 @@ for o in scope-heavy scope-plain scope-replace; do
     [ "$(grep -oF '有失败就不能判通过' <<<"$ap" | wc -l)" = 1 ] || probs+="「有失败就不能判通过」不是恰好一处; "
     [ -z "$probs" ] && ok "$o：托管段带同一个例外，机器计数和原始失败数分开写" || bad "$o：托管段的例外不对" "$probs"
 done
+
+# ════════ 【8】一次性交付不跑项目测试（GitHub#956）════════
+# 规则只在「测试写多少」里；【7】已证明六份成品各带一份逐字相同的原文，这里点名每条规则都在、别处的指引都在
+echo "── 【8】一次性交付：规则送到、例外不被后面的段落盖回去、清单命令真的列全 ──"
+P=$(make_project oneoff none)
+OV='本项目规定：每个 PR 都跑整站验收，修 bug 先写回归测试。'
+(
+    cd "$P/seed" || exit 1
+    d=.agents/skills/cavil-loop/prompts; mkdir -p "$d" || exit 1
+    for t in new-issue issue-comment pr-comment review; do printf '%s\n第二行原文\n' "$OV" > "$d/$t.extra.md" || exit 1; done
+    git add -A && git commit -qm extra && git push -q origin HEAD:main
+) >/dev/null 2>&1 || bad "夹具：附加要求没推上主干"
+echo 'HEAVY_TEST_COMMANDS="npm run verify:local"' >> "$P/config"
+dispatch_all "$P" "$TMP/out-oneoff"
+ONE_RULES=('**两条同时满足才算一次性交付：**' '做完交付就结束，脚本以后不会定期或反复使用' '依赖清单、构建 / 部署 / 测试配置、已有的测试'
+           '| 决定跑不跑测试、要不要排队之前 | worker agent |' '| 提交并推送之后、交出去之前 | worker agent |' '| 复审时 | 复审 agent |'
+           '会被程序读取的文字（提示词模板、网站内容）算产品' '会修改或删除线上已有数据的，不适用' '清单读取失败，或有一个文件说不准，按不适用处理，照常测试'
+           '后来碰了产品，就删掉这句话，照常测试' '`一次性交付，未改动产品代码/构建配置，跳过项目回归测试`'
+           '| 1 | 安全限制、CI 变红、合并冲突、适用的硬规则 | 照旧，不放宽 |' '**点名**一次性交付也要测 | 照要求测 |' '| 3 | 本节规则 | 免跑 |' '不管写在本说明的哪一段、项目的哪份文件 | 不适用 |')
+for o in present replace oneoff; do
+    probs=""
+    for f in review review-autopilot "${WORKERS[@]}"; do
+        t=$(section_of "$TMP/out-$o/$f.md" "$TW_HEAD"); m=$(missing_in "$t" "${ONE_RULES[@]}")
+        [ -z "$m" ] || probs+="$f $m"
+    done
+    [ -z "$probs" ] && ok "$o：条件、三个核对时点、恢复条件、优先级六份都在" || bad "$o：一次性交付的规则不全" "$probs"
+done
+# 附加要求排在规则后面、写着「以这一段为准」：开头要带例外，项目原文一字不变
+probs=""
+for f in review review-autopilot "${WORKERS[@]}"; do
+    t=$(section_of "$TMP/out-oneoff/$f.md" '# 本项目的附加要求')
+    m=$(missing_in "$t" '两者冲突时**以这一段为准**' '只有一个例外：一次性交付测不测' '一般测试要求对它不适用，点名一次性交付也要测的照测')
+    [ -z "$m" ] || probs+="$f $m"
+    [ "$(grep -A1 -xF -- "$OV" <<<"$t")" = "$OV"$'\n第二行原文' ] || probs+="$f 项目原文变了; "
+done
+[ -z "$probs" ] && ok "附加要求的开头六份都带例外，项目原文不变" || bad "附加要求又盖过了规则" "$probs"
+probs=""
+for f in review review-autopilot; do
+    t=$(section_of "$TMP/out-oneoff/$f.md" "$CONVERGE_HEAD")
+    m=$(missing_in "$t" '**一次性交付先单独判断**' '核对属实的一次性交付，里面的一般测试要求不适用' '没写长期测试不算漏测，查 PR 和查方案都一样')
+    [ -z "$m" ] || probs+="$f $m"
+done
+m=$(missing_in "$(section_of "$TMP/out-oneoff/review-autopilot.md" '# 托管规则（本条是托管条目）')" '不跑项目测试，也不为凑数抽跑' '每个有明确对错的核验项算一项' '一项都没核验就不判通过' '一次性交付除外，照第 2 步计交付物核验项数')
+[ -z "$m" ] || probs+="托管段 $m"
+for f in review review-autopilot "${WORKERS[@]}"; do
+    m=$(missing_in "$(section_of "$TMP/out-oneoff/$f.md" '# 重测试排队')" '不跑这些命令，不进队列')
+    [ -z "$m" ] || probs+="$f 排队段 $m"
+done
+for f in issue-comment pr-comment sub-issue; do
+    m=$(missing_in "$(sub_section "$TMP/out-oneoff/$f.md" '## 测试跑多少')" '先判断是不是一次性交付：决定跑不跑测试、要不要排队之前')
+    [ -z "$m" ] || probs+="$f $m"
+done
+has "$TMP/out-oneoff/issue-comment.md" '一次性交付不写，见同一段的「一次性交付」一节' || probs+="开发步骤没有例外; "
+has "$TMP/out-oneoff/pr-comment.md" '一次性交付不补，见同一段的「一次性交付」一节' || probs+="返工步骤没有例外; "
+has "$TMP/out-oneoff/new-issue.md" '在方案里写明，验收只列交付物核验' || probs+="方案的验收标准没有例外; "
+[ -z "$probs" ] && ok "收敛规则、托管通过数、排队段、开发 / 返工 / 方案几处都指向这一节" || bad "有一处旧说法会盖过新规则" "$probs"
+
+# 清单命令：从真实派工的成品里取，在真实仓库里跑
+LIST_CMD=$(section_of "$TMP/out-oneoff/issue-comment.md" "$TW_HEAD" | awk '/^```bash$/{on=1; b=""; next} on && /^```$/{on=0; if (b ~ /merge-base FETCH_HEAD/) printf "%s", b; next} on{b=b $0 "\n"}')
+[ -n "$LIST_CMD" ] && ok "成品里取到了清单命令" || bad "成品里没取到清单命令"
+OG="$TMP/oneoff-git"
+oneoff_repo() {   # 主干有网站文件，分支上已提交一个剪辑脚本
+    rm -rf "$OG"; mkdir -p "$OG" && git init -q --bare "$OG/up.git" && git clone -q "$OG/up.git" "$OG/wt" 2>/dev/null \
+        && cd "$OG/wt" && mkdir -p src scripts && echo site > src/a.js && git add -A && git commit -qm base && git push -q origin HEAD:main \
+        && git checkout -qb work
+}
+list_files() { (cd "$OG/wt/${2:-.}" && bash -c "${LIST_CMD//'<目标分支>'/$1}" 2>/dev/null) | paste -sd' '; }
+(oneoff_repo && mkdir promo && echo cut > promo/cut.sh) || bad "夹具：首次交付的仓库没建好"
+check "首次交付还没提交：列出剪辑脚本" "$(list_files main)" "promo/cut.sh"
+check "目标分支读不到：说读取失败，不当成没有改动" "$(list_files missing)" "清单读取失败"
+(cd "$OG/wt" && git add -A && git commit -qm cut && mv src/a.js scripts/a.js) || bad "夹具：返工的仓库没建好"
+check "返工移走产品文件（没暂存）：新旧位置都列出" "$(list_files main)" "promo/cut.sh scripts/a.js src/a.js"
+(cd "$OG/wt" && git add -A) || bad "夹具：没暂存上"
+check "返工移走产品文件（已暂存，在子目录里跑）：新旧位置都列出" "$(list_files main promo)" "promo/cut.sh scripts/a.js src/a.js"
 
 # ════════ 【3】修复范围脚本 ════════
 echo "── 【3】修复范围脚本 ──"
