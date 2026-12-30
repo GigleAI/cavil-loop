@@ -38,7 +38,7 @@
 - 适用：client/src/ 里经控制层设置队列保存、且后续逻辑依赖写入成功的改动。
 - 为什么：队列在前一项失败后仍执行下一项且调用方拿不到结果（复审按代码路径推导，未注入故障实测）。
 - 这样做是对的：本次取消了依赖两次写入的迁移与完成标记，只改缺字段时的默认值，写入路径不变。
-- Seen 1×: #306 https://github.com/GigleAI/cavil-loop/issues/298#issuecomment-6737274915 [client/src/]
+- Seen 2×: #306 https://github.com/GigleAI/cavil-loop/issues/298#issuecomment-6737274915 [client/src/] · #960 https://github.com/GigleAI/cavil-loop/pull/960#issuecomment-8208588111 [client/src/app/]
 
 ### L249
 - 规则：客户端用「标签列表里没有」证明摘除成功前，确认该次读取的标签列表完整（总数一致，或返回数未达查询上限）。
