@@ -267,7 +267,13 @@ chk "不带登录状态：照常截图，不产生任何副本" "$rc/$(node -e '
 echo "── 服务单元：被误杀后会自动重启 ──"
 chk "[Service] 里最后生效的重启设置是 always" \
     "$(unit_setting "$REPO_DIR/systemd/cavil-loop-public-assets.service" Service Restart)" always
-{ cat "$REPO_DIR/systemd/cavil-loop-public-assets.service"; printf '[Service]\nEnvironment=FOO=bar\\\\\n  Restart = on-failure\n'; } > "$TMP/override.service"
+override_unit() {   # <原件> <新文件>：复制原件，再在后面改回旧设置；哪一步失败都算这个文件失败
+    cat "$1" > "$2" && printf '[Service]\nEnvironment=FOO=bar\\\\\n  Restart = on-failure\n' >> "$2" && return 0
+    echo "  ❌ 夹具：服务文件的副本没做成（$1）"; fail=$((fail + 1)); return 1
+}
+override_unit "$REPO_DIR/systemd/cavil-loop-public-assets.service" "$TMP/override.service"
+chk "自检：副本做不成（读不到、写不进）都会记成失败，整个文件变红" \
+    "$(fail=0; { override_unit "$TMP/没有这个文件" "$TMP/x.service"; override_unit "$REPO_DIR/systemd/cavil-loop-public-assets.service" "$TMP/没有这个目录/x"; } >/dev/null 2>&1; echo "$fail")" 2
 chk "这条检查认得出后面的覆盖：上一行以反斜杠结尾也不当成 always" "$(unit_setting "$TMP/override.service" Service Restart)" unsupported
 
 echo

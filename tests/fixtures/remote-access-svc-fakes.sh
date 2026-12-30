@@ -6,7 +6,8 @@
 #
 # install_live_svc_fakes <目录>：在 <目录>/bin 写出 systemctl 和 launchctl，状态放在 $FAKE_SVC：
 #   systemctl --user  daemon-reload / enable [--now] / disable [--now] / start / stop / try-restart /
-#                     is-active / show -p <属性> [--value] / cat。属性认 ActiveState、Restart、NeedDaemonReload：
+#                     is-active / show -p <属性> [--value] / cat。属性认 ActiveState、Restart、NeedDaemonReload、
+#                     FragmentPath、DropInPaths（<unit>.d/ 里的 .conf）：
 #                     Restart 是上一次 daemon-reload 时服务文件里的值，和文件现在的值不同 = NeedDaemonReload=yes。服务登记 = $HOME/.config/systemd/user/<unit>，
 #                     按它的 ExecStart 起进程，pid 在 $FAKE_SVC/<unit>.pid；进程活着 = active。
 #                     try-restart 只重启正在运行的（照 systemd 手册：停着的什么都不做，退出 0）。
@@ -82,6 +83,8 @@ prop() {
     case "$1" in
         Restart) cat "$S/$u.restart" 2>/dev/null || echo no ;;
         NeedDaemonReload) if [ "$(prop Restart)" = "$(file_restart "$file")" ]; then echo no; else echo yes; fi ;;
+        FragmentPath) if [ -f "$file" ]; then echo "$file"; fi ;;
+        DropInPaths) local d; for d in "$file".d/*.conf; do [ -f "$d" ] && printf '%s ' "$d"; done | sed 's/ $//' ;;
         *) state ;;
     esac
 }

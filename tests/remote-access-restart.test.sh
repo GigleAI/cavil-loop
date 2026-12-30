@@ -17,7 +17,8 @@
 #   4. 重启失败与恢复：命令失败 → 退避；进程没换新 → 算失败；中途被杀 → 算一次；正好 5 次后放弃；
 #      放弃后手动重启 / 磁盘代码再变 → 重新开始；记录读不懂 / 写不进 → 不重启
 #   5. 和开 / 关共用一把锁：关闭停在半路时检查不动手；检查停在半路时关闭等它；持锁进程被 kill -9 后锁立刻可拿
-#   5d. 旧服务文件的重启设置（GitHub#959）：开着的换成 always、不中断；关掉的、正在关的、读不到的不动；重新加载失败下一轮接着做
+#   5d. 旧服务文件的重启设置（GitHub#959）：开着的换成 always、不中断；关掉的、正在关的、
+#      读不到的、认不出是本功能写的都不动；重新加载失败下一轮重新核对后接着做；不碰旁边的文件、权限不变
 #   6. 停止信号到来时有一次保存在途：做完、带签名的回答发出后才退出
 #   7. 状态里的两行
 #   8. macOS：同一套规则（kickstart）
@@ -376,8 +377,8 @@ world() { echo "$(sed -n 's/^Restart=//p' "$UFILE" 2>/dev/null)/$(in_env Linux -
 old_policy() { sed -i 's/^Restart=always$/Restart=on-failure/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload; }
 ts_writes() { grep -c '^serve --' "$FAKE_TS/calls"; }
 fresh_world
-open_with Linux "$NEW"; old_policy; rm -f "$FAKE_SVC"/hold.*
-pid0="$(cat "$FAKE_SVC/$UNIT.pid")"; w0="$(ts_writes)"; port0="$(cat "$RA_STATE/port")"; sed 's/^Restart=.*//' "$UFILE" > "$SANDBOX/unit.rest"
+open_with Linux "$NEW"; cp "$UFILE" "$SANDBOX/unit.enable"; old_policy; chmod 600 "$UFILE"; echo "keep me" > "$UFILE.tmp"; rm -f "$FAKE_SVC"/hold.*
+pid0="$(cat "$FAKE_SVC/$UNIT.pid")"; w0="$(ts_writes)"; port0="$(cat "$RA_STATE/port")"
 chk "夹具：开着，设置是旧的" "$(world)" on-failure/on-failure/active/1
 ra Linux FAKE_SVC_MODE=fail -- auto-restart
 chk "服务状态读不到：不动" "$(world)" on-failure/on-failure/active/1
@@ -387,12 +388,48 @@ chk_has "重新加载失败：记一行" "$out" "没能确认新设置生效"
 ra Linux -- auto-restart
 chk "下一轮接着做完" "$(world)" always/always/active/1
 chk "没有中断：进程没换、没重启、没碰转发、端口没变" "$(cat "$FAKE_SVC/$UNIT.pid") $(restarts) $(ts_writes) $(cat "$RA_STATE/port")" "$pid0 0 $w0 $port0"
-chk "服务文件别的内容不变" "$(sed 's/^Restart=.*//' "$UFILE" | cmp - "$SANDBOX/unit.rest" && echo same)" same
+chk "换完的文件和现在 enable 写的一字不差、权限没放宽" "$(cmp "$UFILE" "$SANDBOX/unit.enable" && echo same) $(stat -c %a "$UFILE")" "same 600"
+chk "旁边原有的文件还在，没留下临时文件" "$(cat "$UFILE.tmp") $(cd "$(dirname "$UFILE")" && ls -d "$UNIT"* | tr '\n' ' ')" "keep me $UNIT $UNIT.tmp "
 n0="$(grep -c daemon-reload "$FAKE_SVC/calls")"; ra Linux -- auto-restart
 chk "换好之后：再一轮什么都不做、不说话" "$(( $(grep -c daemon-reload "$FAKE_SVC/calls") - n0 ))[$out]" "0[]"
 sed -i 's/^Restart=always$/Restart=no/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload; ra Linux -- auto-restart
 chk "人改成了别的值：不动" "$(world)" no/no/active/1
 sed -i 's/^Restart=no$/Restart=on-failure/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload
+# 认不出、读不到、不能安全替换：文件（内容、权限、是不是链接）一样不变，也不重新加载
+snap() { echo "$(stat -c '%F %a %h' "$UFILE") $(cksum < "$UFILE") $(ls -d "$UFILE"* | wc -l) $(grep -c daemon-reload "$FAKE_SVC/calls")"; }
+untouched() {   # <说明>：跑一轮检查，前后一样，入口照常在跑
+    local a; a="$(snap)"; ra Linux -- auto-restart
+    chk "不动：$1" "$(snap) $(in_env Linux -- systemctl --user is-active "$UNIT")" "$a active"
+}
+cp -p "$UFILE" "$SANDBOX/unit.old"
+put_old() { rm -f "$UFILE"; cp -p "$SANDBOX/unit.old" "$UFILE"; in_env Linux -- systemctl --user daemon-reload; }
+sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/sleep infinity|' "$UFILE"; in_env Linux -- systemctl --user daemon-reload
+untouched "同名服务是另一个程序"
+put_old; echo "# 人加的一行" >> "$UFILE"; in_env Linux -- systemctl --user daemon-reload
+untouched "人改过服务文件"
+put_old; mkdir "$UFILE.d"; printf '[Service]\nRestart=on-failure\n' > "$UFILE.d/me.conf"
+untouched "有附加覆盖"
+rm -r "$UFILE.d"; cp "$RA_STATE/ports" "$SANDBOX/ports.keep"; echo garbage > "$RA_STATE/ports"
+untouched "端口清单读不懂"
+free_port > "$RA_STATE/ports"
+untouched "当前端口没登记在本功能名下"
+cp "$SANDBOX/ports.keep" "$RA_STATE/ports"; cp "$RA_STATE/port" "$SANDBOX/port.keep"; free_port > "$RA_STATE/port"
+untouched "当前端口上没有本功能的入口"
+cp "$SANDBOX/port.keep" "$RA_STATE/port"; mv "$UFILE" "$SANDBOX/unit.real"; ln -s "$SANDBOX/unit.real" "$UFILE"
+untouched "服务文件是软链接"
+rm -f "$UFILE"; put_old; ln "$UFILE" "$SANDBOX/unit.hard"
+untouched "服务文件还有别的硬链接"
+rm -f "$SANDBOX/unit.hard"; chmod 555 "$(dirname "$UFILE")"
+untouched "目录写不进"
+chmod 755 "$(dirname "$UFILE")"
+# 重新加载失败之后情况变了：下一轮重新核对，不再往下做；变回来才接着做
+ra Linux FAKE_SVC_RELOAD=fail -- auto-restart
+chk "夹具：文件换了、还没生效" "$(world)" always/on-failure/active/1
+mkdir "$UFILE.d"; printf '[Service]\nRestart=no\n' > "$UFILE.d/me.conf"
+untouched "重新加载失败后，人加了附加覆盖"
+rm -r "$UFILE.d"; ra Linux -- auto-restart
+chk "对照：覆盖去掉后接着做完" "$(world)" always/always/active/1
+put_old
 # 换到一半时人来关闭：关闭等它做完再关，最后是关着的
 in_env Linux FAKE_SVC_HOLD=before-reload -- bash "$LINK/scripts/remote-access.sh" auto-restart > "$SANDBOX/check.out" 2>&1 &
 cpid=$!

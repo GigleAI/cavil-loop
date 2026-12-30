@@ -4398,9 +4398,18 @@ What happens to requests still in progress depends on how it was ended:
 | A normal termination signal (SIGTERM) | No new requests are taken and these get up to 30 seconds to finish; any still unfinished then are cut off |
 | Killed by force (SIGKILL), killed for lack of memory, a crash | Cut off at once |
 
-**Getting this setting on an entry that is already open** (Linux only): nothing to do. After the daemon is updated, the next poll round that finds the entry open with the old setting in its service file changes that one line and reloads it; the service is not restarted and connections stay up. It takes the same lock as `enable` and `disable` and looks at the state only once it has it; a closed entry is left alone and never opened by this. A state that cannot be read waits for the next round.
+**Getting this setting on an entry that is already open** (Linux only): nothing to do while a project is being polled on this machine. The first poll round after the daemon is updated changes that one line of the service file and reloads it; this step does not restart the service or drop connections. It takes the same lock as `enable` and `disable` and looks at the state only once it has it.
 
-To check, run the line below; `always` means the setting is in use (a closed entry prints `no`). If a person has set this line to another value, it is not changed back.
+It changes nothing in these cases:
+
+| Case | How to get the new setting |
+|---|---|
+| The entry is closed | Nothing to do, and it is not opened; the next `enable` writes the new setting |
+| No project is being polled on this machine | It is changed once polling runs again; to have it now run `enable` again, which drops connections briefly |
+| A person has edited the service file, or added an override (`cavil-loop-remote.service.d/`) | Set `Restart` to `always` by hand, then run `systemctl --user daemon-reload` |
+| The service state, the port records or the entry's answer cannot be read or do not match | Find out with `status`; it is changed in the first round after things are back to normal |
+
+To check, run the line below; `always` means the setting is in use (a closed entry prints `no`):
 
 ```bash
 systemctl --user show -p Restart --value cavil-loop-remote.service
