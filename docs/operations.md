@@ -4398,24 +4398,13 @@ What happens to requests still in progress depends on how it was ended:
 | A normal termination signal (SIGTERM) | No new requests are taken and these get up to 30 seconds to finish; any still unfinished then are cut off |
 | Killed by force (SIGKILL), killed for lack of memory, a crash | Cut off at once |
 
-**Getting this setting on an entry that is already open** (Linux only): it is in the service file `enable` writes, and updating the daemon does not rewrite an existing file. Only an entry that is open now and is to stay open needs its file written again; leave a closed one alone, the next `enable` writes the new setting. `enable` reopens a closed entry, so do not run it by itself to "upgrade"; run the whole block below, which acts only when the entry is open and still has the old setting:
+**Getting this setting on an entry that is already open** (Linux only): nothing to do. After the daemon is updated, the next poll round that finds the entry open with the old setting in its service file changes that one line and reloads it; the service is not restarted and connections stay up. It takes the same lock as `enable` and `disable` and looks at the state only once it has it; a closed entry is left alone and never opened by this. A state that cannot be read waits for the next round.
+
+To check, run the line below; `always` means the setting is in use (a closed entry prints `no`). If a person has set this line to another value, it is not changed back.
 
 ```bash
-RA="$HOME/.agents/skills/cavil-loop/scripts/remote-access.sh"
-ra_check() { bash "$RA" status | grep -E '^(PORT|DEVICES|RESULT)='; systemctl --user show -p Restart --value cavil-loop-remote.service; }
-before="$(ra_check)"; echo "$before"
-case "$before" in *DEVICES=[0-9]*RESULT=open*on-failure) bash "$RA" enable && ra_check ;; *) echo SKIPPED ;; esac
+systemctl --user show -p Restart --value cavil-loop-remote.service
 ```
-
-Remote connections drop briefly while it runs. Judge by what it prints:
-
-| Printed | Meaning |
-|---|---|
-| Two groups of status lines with `RESULT=enabled` between them; the second has `RESULT=open` and `always`, with the same `PORT` and `DEVICES` as the first | Done |
-| `RESULT=closed` and `SKIPPED` | The entry is closed or was never installed; nothing was changed, nothing to do |
-| `RESULT=open`, `always` and `SKIPPED` | It already has the new setting; nothing was changed |
-| Anything else with `SKIPPED` (`RESULT=unknown` or `RESULT=partial`, for example) | The state is not clear; nothing was changed. Find out with `status` first, do not go straight to `enable` |
-| A second group that differs from the first row, or no second group | Not done. Do not keep re-running it; look at the reason `enable` printed and at `status` |
 
 </details>
 

@@ -54,7 +54,7 @@ fi
 
 # 远程入口（GitHub#533）：它是常驻进程，代码在启动时读进内存，部署 / 更新只换磁盘上的文件。这里每轮
 # 比一次「入口在跑的代码」和「磁盘上的代码」，有证据不一样才重启（只重启正在运行的，有退避和上限，
-# 和开 / 关远程入口共用一把锁）。没开过远程入口的机器只做一次文件存在检查。出任何问题都不能挡住本轮轮询。
+# 和开 / 关远程入口共用一把锁），服务文件还是旧的重启设置就换掉（GitHub#959）。没开过远程入口的机器只做一次文件存在检查。出任何问题都不能挡住本轮轮询。
 if [ -f "$CODING_AGENT_RELEASE_ROOT/scripts/remote-access.sh" ]; then
     bash "$CODING_AGENT_RELEASE_ROOT/scripts/remote-access.sh" auto-restart 2>&1 | sed 's/^/[cavil-loop] /' >&2 || true
 fi

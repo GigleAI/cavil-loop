@@ -9,7 +9,7 @@
 #   bash scripts/remote-access.sh list [--machine]  列出已配对设备（--machine：给桌面客户端读的 DEVICE= 行）
 #   bash scripts/remote-access.sh revoke <设备名或编号>   撤销一台设备（立刻生效）
 #   bash scripts/remote-access.sh disable           关闭入口：停服务 + 撤掉转发（已配对设备清单保留）
-#   bash scripts/remote-access.sh auto-restart      （轮询每轮调用，不给人用）代码更新后入口还在跑旧代码时重启它（GitHub#533）
+#   bash scripts/remote-access.sh auto-restart      （轮询每轮调用，不给人用）代码更新后入口还在跑旧代码时重启它（GitHub#533）；服务文件还是旧的重启设置时换掉（GitHub#959）
 #
 # 默认是关的：不跑 enable / pair 就没有任何监听、没有任何转发。打开时：
 #   · 常驻服务只监听 127.0.0.1:<端口>（默认 47387）；
@@ -496,6 +496,33 @@ wait_new_code() {
     return 1
 }
 
+# unit_restart_upgrade：已经开着的入口，把旧版 enable 写进服务文件的 Restart=on-failure 换成 always（GitHub#959）。
+# 只在 Linux、持锁、刚读到服务在运行之后调用。只改这一行再重新加载，**不经过 enable**：不登记转发、不启动也不重启
+# 服务，所以关掉的入口不可能被它打开，连接也不断。只认旧版写的那一整行，人改成别的值就不动。
+# 文件已换、但还没重新加载（上一轮重新加载失败或中途被杀）：systemd 报 NeedDaemonReload=yes，这一轮接着做。
+unit_restart_upgrade() {
+    [ "$OS" = Linux ] || return 0
+    local file now; file="$(svc_file)"
+    if grep -qx 'Restart=on-failure' "$file" 2>/dev/null; then
+        if ! { sed 's/^Restart=on-failure$/Restart=always/' "$file" > "$file.tmp" && mv "$file.tmp" "$file"; } 2>/dev/null; then
+            rm -f "$file.tmp" 2>/dev/null || true
+            ra_log "服务文件写不进（${file}），「被误杀后自动重启」还没生效，下一轮再试"; return 0
+        fi
+    elif grep -qx 'Restart=always' "$file" 2>/dev/null; then
+        now="$(systemctl --user show "$CAVIL_REMOTE_ACCESS_UNIT" -p Restart -p NeedDaemonReload 2>/dev/null)" || return 0
+        case "$now" in *Restart=on-failure*) ;; *) return 0 ;; esac
+        case "$now" in *NeedDaemonReload=yes*) ;; *) return 0 ;; esac
+    else
+        return 0
+    fi
+    if systemctl --user daemon-reload >/dev/null 2>&1 \
+       && now="$(systemctl --user show "$CAVIL_REMOTE_ACCESS_UNIT" -p Restart 2>/dev/null)" && [ "$now" = Restart=always ]; then
+        ra_log "服务设置已换成「被误杀后自动重启」，入口没有中断"
+    else
+        ra_log "服务文件已换，但没能确认新设置生效；还没重新加载的话下一轮再试"
+    fi
+}
+
 cmd_auto_restart() {
     case "$OS" in Linux|Darwin) ;; *) exit 0 ;; esac
     # 没开过远程入口（没有服务登记）：什么都不读，安静退出——绝大多数机器每轮走的是这一行
@@ -516,6 +543,7 @@ cmd_auto_restart() {
         stopped) exit 0 ;;   # 人没开或关掉了：不替人打开
         *) ra_log "读不到常驻服务的状态，这一轮不检查"; exit 0 ;;
     esac
+    unit_restart_upgrade
     if ! unit_skill; then ra_log "读不到服务登记里的 skill 目录（$(svc_file)），这一轮不检查"; exit 0; fi
     local disk disk_fp
     if ! disk="$(code_info "$UNIT_SKILL")"; then ra_log "读不到 ${UNIT_SKILL} 里入口代码的指纹，这一轮不检查"; exit 0; fi

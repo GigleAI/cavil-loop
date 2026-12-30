@@ -3795,24 +3795,13 @@ bash "$RA" disable
 | 正常结束信号（SIGTERM） | 先不接新请求，最多等 30 秒让它们做完；到时间还没做完的会中断 |
 | 强制结束（SIGKILL）、内存不足被杀、崩溃 | 立刻中断 |
 
-**已经打开的入口怎么用上这项设置**（只限 Linux）：设置写在 `enable` 生成的服务文件里，更新 daemon 不会改写已有的文件。只有现在开着、而且还要继续开着的入口才需要重新生成；关掉的不用管，下次 `enable` 时自然就是新的。`enable` 会重新打开关掉的入口，所以不要单独跑它来「升级」，整段执行下面的命令，它只在入口开着、设置还是旧的时候才动手：
+**已经打开的入口怎么用上这项设置**（只限 Linux）：不用做任何事。更新 daemon 之后，下一轮轮询看到入口开着、服务文件里还是旧设置，就只改那一行并重新加载，不重启服务，连接不断。它和 `enable`、`disable` 用同一把锁，拿到锁才看状态；关掉的入口不动，也不会被打开。状态读不到就等下一轮。
+
+想确认时跑下面这条，打印 `always` 就是已经用上（入口关着时打印 `no`）。人自己把这一项改成别的值时不会被改回去。
 
 ```bash
-RA="$HOME/.agents/skills/cavil-loop/scripts/remote-access.sh"
-ra_check() { bash "$RA" status | grep -E '^(PORT|DEVICES|RESULT)='; systemctl --user show -p Restart --value cavil-loop-remote.service; }
-before="$(ra_check)"; echo "$before"
-case "$before" in *DEVICES=[0-9]*RESULT=open*on-failure) bash "$RA" enable && ra_check ;; *) echo SKIPPED ;; esac
+systemctl --user show -p Restart --value cavil-loop-remote.service
 ```
-
-执行时远程连接会短暂断开。按打印的内容判断：
-
-| 打印的内容 | 意思 |
-|---|---|
-| 前后两组状态，中间有 `RESULT=enabled`；后一组是 `RESULT=open` 和 `always`，`PORT`、`DEVICES` 与前一组相同 | 完成 |
-| `RESULT=closed` 和 `SKIPPED` | 入口关着或没装过，什么都没动，不用管 |
-| `RESULT=open`、`always` 和 `SKIPPED` | 已经是新设置，什么都没动 |
-| 别的内容加 `SKIPPED`（例如 `RESULT=unknown`、`RESULT=partial`） | 状态不明，什么都没动。先用 `status` 查清，不要直接跑 `enable` |
-| 后一组和第一行说的不一样，或没有后一组 | 没完成。不要反复重跑，先看 `enable` 打印的原因和 `status` |
 
 </details>
 

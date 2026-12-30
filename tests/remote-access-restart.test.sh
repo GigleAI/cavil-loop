@@ -17,6 +17,7 @@
 #   4. 重启失败与恢复：命令失败 → 退避；进程没换新 → 算失败；中途被杀 → 算一次；正好 5 次后放弃；
 #      放弃后手动重启 / 磁盘代码再变 → 重新开始；记录读不懂 / 写不进 → 不重启
 #   5. 和开 / 关共用一把锁：关闭停在半路时检查不动手；检查停在半路时关闭等它；持锁进程被 kill -9 后锁立刻可拿
+#   5d. 旧服务文件的重启设置（GitHub#959）：开着的换成 always、不中断；关掉的、正在关的、读不到的不动；重新加载失败下一轮接着做
 #   6. 停止信号到来时有一次保存在途：做完、带签名的回答发出后才退出
 #   7. 状态里的两行
 #   8. macOS：同一套规则（kickstart）
@@ -367,6 +368,53 @@ ra Linux CAVIL_REMOTE_FAKE_NOW=$T0 -- auto-restart
 chk "持锁进程被 kill -9 后：下一次检查拿得到锁（按上次中断算失败）" "$(rec)" '{"tries":1,"inflight":false}'
 t1=$(date +%s); ra Linux -- disable; t2=$(date +%s)
 chk "持锁进程被 kill -9 后：关闭不用等" "$(tail -1 <<<"$out") $(( t2 - t1 < 10 ))" "RESULT=disabled 1"
+
+echo "── 5d. 已经开着的入口：旧的重启设置换成 always ──"
+# world = 服务文件里的值 / systemd 生效的值 / 服务状态 / 转发条数
+UFILE="$H/.config/systemd/user/$UNIT"
+world() { echo "$(sed -n 's/^Restart=//p' "$UFILE" 2>/dev/null)/$(in_env Linux -- systemctl --user show -p Restart --value "$UNIT")/$(in_env Linux -- systemctl --user is-active "$UNIT")/$(jq '.Web // {} | length' "$FAKE_TS/serve.json")"; }
+old_policy() { sed -i 's/^Restart=always$/Restart=on-failure/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload; }
+ts_writes() { grep -c '^serve --' "$FAKE_TS/calls"; }
+fresh_world
+open_with Linux "$NEW"; old_policy; rm -f "$FAKE_SVC"/hold.*
+pid0="$(cat "$FAKE_SVC/$UNIT.pid")"; w0="$(ts_writes)"; port0="$(cat "$RA_STATE/port")"; sed 's/^Restart=.*//' "$UFILE" > "$SANDBOX/unit.rest"
+chk "夹具：开着，设置是旧的" "$(world)" on-failure/on-failure/active/1
+ra Linux FAKE_SVC_MODE=fail -- auto-restart
+chk "服务状态读不到：不动" "$(world)" on-failure/on-failure/active/1
+ra Linux FAKE_SVC_RELOAD=fail -- auto-restart
+chk "重新加载失败：文件换了、还没生效、入口照常开着" "$(world)" always/on-failure/active/1
+chk_has "重新加载失败：记一行" "$out" "没能确认新设置生效"
+ra Linux -- auto-restart
+chk "下一轮接着做完" "$(world)" always/always/active/1
+chk "没有中断：进程没换、没重启、没碰转发、端口没变" "$(cat "$FAKE_SVC/$UNIT.pid") $(restarts) $(ts_writes) $(cat "$RA_STATE/port")" "$pid0 0 $w0 $port0"
+chk "服务文件别的内容不变" "$(sed 's/^Restart=.*//' "$UFILE" | cmp - "$SANDBOX/unit.rest" && echo same)" same
+n0="$(grep -c daemon-reload "$FAKE_SVC/calls")"; ra Linux -- auto-restart
+chk "换好之后：再一轮什么都不做、不说话" "$(( $(grep -c daemon-reload "$FAKE_SVC/calls") - n0 ))[$out]" "0[]"
+sed -i 's/^Restart=always$/Restart=no/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload; ra Linux -- auto-restart
+chk "人改成了别的值：不动" "$(world)" no/no/active/1
+sed -i 's/^Restart=no$/Restart=on-failure/' "$UFILE"; in_env Linux -- systemctl --user daemon-reload
+# 换到一半时人来关闭：关闭等它做完再关，最后是关着的
+in_env Linux FAKE_SVC_HOLD=before-reload -- bash "$LINK/scripts/remote-access.sh" auto-restart > "$SANDBOX/check.out" 2>&1 &
+cpid=$!
+for i in $(seq 1 100); do [ -e "$FAKE_SVC/hold.before-reload.reached" ] && break; sleep 0.1; done
+in_env Linux -- bash "$LINK/scripts/remote-access.sh" disable > "$SANDBOX/disable.out" 2>&1 &
+dpid=$!
+sleep 1
+chk "换到一半时关闭：关闭在等" "$([ -e "$FAKE_SVC/hold.before-reload.reached" ] && echo held) $(kill -0 "$dpid" 2>/dev/null && echo waiting)" "held waiting"
+: > "$FAKE_SVC/hold.before-reload.go"; wait "$cpid"; wait "$dpid"
+chk "做完后关闭照常完成" "$(tail -1 "$SANDBOX/disable.out") $([ -e "$UFILE" ] && echo unit) $(in_env Linux -- systemctl --user is-active "$UNIT") $(jq -c '.Web // {}' "$FAKE_TS/serve.json")" "RESULT=disabled  inactive {}"
+ra Linux -- auto-restart
+chk "关掉的入口：不动、不重新打开" "$([ -e "$UFILE" ] && echo unit) $(in_env Linux -- systemctl --user is-active "$UNIT") $(jq -c '.Web // {}' "$FAKE_TS/serve.json")" " inactive {}"
+# 关闭停在「服务已停、文件还在」时来检查：拿不到锁、不动
+fresh_world
+open_with Linux "$NEW"; old_policy; rm -f "$FAKE_SVC"/hold.*
+in_env Linux FAKE_SVC_HOLD=after-stop -- bash "$LINK/scripts/remote-access.sh" disable > "$SANDBOX/disable.out" 2>&1 &
+dpid=$!
+for i in $(seq 1 100); do [ -e "$FAKE_SVC/hold.after-stop.reached" ] && break; sleep 0.1; done
+ra Linux -- auto-restart
+chk "关闭进行中：不动服务文件、不启动" "$(world)" on-failure/on-failure/inactive/1
+: > "$FAKE_SVC/hold.after-stop.go"; wait "$dpid"
+chk "关闭照常完成" "$(tail -1 "$SANDBOX/disable.out") $([ -e "$UFILE" ] && echo unit)" "RESULT=disabled "
 
 echo "── 6. 停止信号到来时有一次保存在途 ──"
 fresh_world

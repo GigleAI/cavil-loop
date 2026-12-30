@@ -6,7 +6,8 @@
 #
 # install_live_svc_fakes <目录>：在 <目录>/bin 写出 systemctl 和 launchctl，状态放在 $FAKE_SVC：
 #   systemctl --user  daemon-reload / enable [--now] / disable [--now] / start / stop / try-restart /
-#                     is-active / show -p ActiveState --value / cat。服务登记 = $HOME/.config/systemd/user/<unit>，
+#                     is-active / show -p <属性> [--value] / cat。属性认 ActiveState、Restart、NeedDaemonReload：
+#                     Restart 是上一次 daemon-reload 时服务文件里的值，和文件现在的值不同 = NeedDaemonReload=yes。服务登记 = $HOME/.config/systemd/user/<unit>，
 #                     按它的 ExecStart 起进程，pid 在 $FAKE_SVC/<unit>.pid；进程活着 = active。
 #                     try-restart 只重启正在运行的（照 systemd 手册：停着的什么都不做，退出 0）。
 #   launchctl         bootstrap gui/<uid> <plist> / bootout gui/<uid>/<label> / kickstart -k gui/<uid>/<label> /
@@ -16,8 +17,10 @@
 # 测试用的开关：
 #   FAKE_SVC_RESTART=fail   try-restart / kickstart 报错退出 1，什么都不做
 #   FAKE_SVC_RESTART=noop   try-restart / kickstart 报成功，但进程不换
+#   FAKE_SVC_RELOAD=fail    daemon-reload 报错退出 1，什么都不做
 #   FAKE_SVC_HOLD=<名字>    在 <名字> 这一步停住：写 $FAKE_SVC/hold.<名字>.reached，等 $FAKE_SVC/hold.<名字>.go 出现
-#                           （after-stop：disable / stop 停完进程之后；before-restart：try-restart / kickstart 动手之前）
+#                           （after-stop：disable / stop 停完进程之后；before-restart：try-restart / kickstart 动手之前；
+#                           before-reload：daemon-reload 动手之前）
 #   FAKE_SVC_MODE=fail      连不上（stderr + 退出 1）
 # 每次调用记一行到 $FAKE_SVC/calls。
 
@@ -59,9 +62,9 @@ echo "$*" >> "$S/calls"
 [ "${FAKE_SVC_MODE:-}" = fail ] && { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
 [ "${1:-}" = --user ] && shift
 cmd="${1:-}"; shift || true
-now=0; value=0; units=()
+now=0; value=0; units=(); props=()
 while [ $# -gt 0 ]; do
-    case "$1" in --now) now=1 ;; --value) value=1 ;; -p|--property) shift ;; --property=*) ;; -*) ;; *) units+=("$1") ;; esac
+    case "$1" in --now) now=1 ;; --value) value=1 ;; -p|--property) props+=("$2"); shift ;; --property=*) props+=("${1#--property=}") ;; -*) ;; *) units+=("$1") ;; esac
     shift
 done
 u="${units[0]:-}"
@@ -74,9 +77,21 @@ start_unit() {
     echo $(( $(cat "$S/$u.starts" 2>/dev/null || echo 0) + 1 )) > "$S/$u.starts"
     launch "$u" "${argv[@]}"
 }
+file_restart() { sed -n 's/^Restart=//p' "$1" 2>/dev/null | tail -1; }
+prop() {
+    case "$1" in
+        Restart) cat "$S/$u.restart" 2>/dev/null || echo no ;;
+        NeedDaemonReload) if [ "$(prop Restart)" = "$(file_restart "$file")" ]; then echo no; else echo yes; fi ;;
+        *) state ;;
+    esac
+}
 state() { if alive "$u"; then echo active; else echo inactive; fi; }
 case "$cmd" in
-    daemon-reload) exit 0 ;;
+    daemon-reload)
+        hold before-reload
+        [ "${FAKE_SVC_RELOAD:-}" = fail ] && { echo "Failed to reload daemon" >&2; exit 1; }
+        for f in "$HOME"/.config/systemd/user/*.service; do [ -f "$f" ] && file_restart "$f" > "$S/$(basename "$f").restart"; done
+        exit 0 ;;
     enable) echo enabled > "$S/$u.enabled"; [ "$now" = 1 ] && start_unit; exit 0 ;;
     start) start_unit; exit $? ;;
     disable) echo disabled > "$S/$u.enabled"; [ "$now" = 1 ] && { halt "$u"; hold after-stop; }; exit 0 ;;
@@ -88,7 +103,7 @@ case "$cmd" in
         alive "$u" || exit 0
         halt "$u"; start_unit; exit $? ;;
     is-active) a="$(state)"; echo "$a"; [ "$a" = active ] ;;
-    show) if [ "$value" = 1 ]; then state; else echo "ActiveState=$(state)"; fi ;;
+    show) for k in "${props[@]:-ActiveState}"; do if [ "$value" = 1 ]; then prop "$k"; else echo "$k=$(prop "$k")"; fi; done ;;
     cat) [ -f "$file" ] || { echo "No files found for $u." >&2; exit 1; }; echo "# $file"; cat "$file" ;;
     *) exit 0 ;;
 esac

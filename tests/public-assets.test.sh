@@ -267,6 +267,8 @@ chk "不带登录状态：照常截图，不产生任何副本" "$rc/$(node -e '
 echo "── 服务单元：被误杀后会自动重启 ──"
 chk "[Service] 里最后生效的重启设置是 always" \
     "$(unit_setting "$REPO_DIR/systemd/cavil-loop-public-assets.service" Service Restart)" always
+{ cat "$REPO_DIR/systemd/cavil-loop-public-assets.service"; printf '[Service]\nEnvironment=FOO=bar\\\\\n  Restart = on-failure\n'; } > "$TMP/override.service"
+chk "这条检查认得出后面的覆盖：上一行以反斜杠结尾也不当成 always" "$(unit_setting "$TMP/override.service" Service Restart)" unsupported
 
 echo
 echo "结果：$pass 通过，$fail 失败"
