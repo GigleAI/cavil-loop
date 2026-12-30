@@ -58,14 +58,14 @@
 | 提交并推送之后、交出去之前 | worker agent | PR 最终提交的完整清单。多出产品文件就先补常规测试再交 |
 | 复审时 | 复审 agent | 自己对所审的提交列清单，不采信 worker agent 的自述 |
 
-后两个时点先 `git fetch origin <目标分支>`，再用 `git diff --no-renames --no-relative --ignore-submodules=none --name-only origin/<目标分支>...<提交>`；第一个时点用：
+后两个时点先 `git fetch origin <目标分支>`，再用 `git diff --no-renames --no-relative --ignore-submodules=dirty --name-only origin/<目标分支>...<提交>`；第一个时点用：
 
 ```bash
 target=<目标分支>
 (
   cd "$(git rev-parse --show-toplevel)" && git fetch -q origin "$target" && b=$(git merge-base FETCH_HEAD HEAD) &&
-  a=$(git diff --no-renames --no-relative --ignore-submodules=none --name-only "$b") &&
-  c=$(git diff --cached --no-renames --no-relative --ignore-submodules=none --name-only "$b") &&
+  a=$(git diff --no-renames --no-relative --ignore-submodules=dirty --name-only "$b") &&
+  c=$(git diff --cached --no-renames --no-relative --ignore-submodules=dirty --name-only "$b") &&
   n=$(git ls-files --others --exclude-standard) &&
   printf '%s\n' "$a" "$c" "$n" | sed '/^$/d' | sort -u
 ) || echo '清单读取失败'
@@ -77,7 +77,7 @@ target=<目标分支>
 
 - 列出来但确定不提交的临时文件不算；最终提交的清单会再查一次。
 - 新增文件会被产品引用、自动加载或打包发布的，算碰了产品。
-- 列出子项目目录，表示它的版本变了；产品用到它就算碰了产品。
+- 列出子项目目录，表示主仓库引用的版本变了；产品用到它就算碰了产品。子项目里还没提交的内容进不了这个 PR，不会列出；这次本来就要更新子项目的，先按碰了产品处理。
 - 会被程序读取的文字（提示词模板、网站内容）算产品，不算文档。
 - 脚本运行时会修改或删除线上已有数据的，不适用。只新增上传交付物的可以。
 - 清单读取失败，或有一个文件说不准，按不适用处理，照常测试。清单为空说明还没有可判断的内容，写完再核对，此时不决定免跑。

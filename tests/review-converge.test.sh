@@ -46,6 +46,9 @@ ok()  { echo "  ✅ $1"; pass=$((pass + 1)); }
 bad() { echo "  ❌ $1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; fail=$((fail + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "期望「$3」，实得「$2」"; fi; }
 
+# 准备步骤失败就整套停下、退出码非零：后面的步骤可能把失败盖过去（下一次推送会把没推上的提交一起带上），GitHub#956
+fixture_die() { bad "夹具没准备好：$1"; report_counts "$pass" "$fail"; exit 1; }
+
 CONVERGE_HEAD='# 复审收敛规则：首轮一次报全，之后只复核修复'
 MD_HEAD='# 本项目的审查标准（仓库根目录 REVIEW.md）'
 MD_BODY='本项目的独特审查标准：数据口径错一律必须改'
@@ -57,15 +60,15 @@ UNREAD_WORKER='REVIEW.md 未能读取（daemon 拼这份说明时读不到主干
 # 继承来的派工环境（本测试可能正跑在一个复审 / 托管派工的会话里）一律清掉，每次派工只带这里写明的变量
 CLEAN_ENV=(-u DISPATCH_PROMPT_KIND -u DISPATCH_AUTOPILOT -u DISPATCH_AUTOPILOT_ISSUE -u DISPATCH_AUTOPILOT_PR
            -u DISPATCH_AUTOPILOT_WHERE -u CODING_AGENT_RELEASE_ROOT -u CODING_AGENT_CONFIG -u DISPATCH_STUCK_RELEASE)
-mkdir -p "$TMP/bin" "$TMP/home"
-bash "$TEST_DIR/lib/fake_gh_client.sh" install "$TMP/bin/gh" python3 "$TEST_DIR/lib/fake_github.py"
+mkdir -p "$TMP/bin" "$TMP/home" || fixture_die "临时目录"
+bash "$TEST_DIR/lib/fake_gh_client.sh" install "$TMP/bin/gh" python3 "$TEST_DIR/lib/fake_github.py" || fixture_die "假 gh"
 cat > "$TMP/bin/tmux" <<'SH'
 #!/usr/bin/env bash
 case "$1" in has-session) exit 1 ;; ls|list-sessions) exit 0 ;; esac
 exit 0
 SH
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/claude"
-chmod +x "$TMP/bin/tmux" "$TMP/bin/claude"
+chmod +x "$TMP/bin/tmux" "$TMP/bin/claude" || fixture_die "假 tmux / claude"
 
 N_NEW=962001; N_CMT=962002; N_PR=962003; N_SUB=962004; N_PARENT=962050
 items_json() {
@@ -85,9 +88,9 @@ items_json() {
 make_project() {
     local d="$TMP/proj-$1"
     git init -q --bare -b main "$d/upstream.git"
-    git clone -q "$d/upstream.git" "$d/seed" 2>/dev/null || return 1
+    git clone -q "$d/upstream.git" "$d/seed" 2>/dev/null
     (
-        cd "$d/seed" || exit 1
+        cd "$d/seed"
         echo x > f
         case "$2" in
             remote) printf '# REVIEW\n\n%s\n' "$MD_BODY" > REVIEW.md ;;
@@ -95,14 +98,14 @@ make_project() {
         esac
         if [ "${3:-}" = replace ]; then
             local P=.agents/skills/cavil-loop/prompts t
-            mkdir -p "$P" || exit 1
+            mkdir -p "$P"
             printf '项目自己的复审模板，整份替换工具的。\n' > "$P/review.template.md"
             for t in new-issue issue-comment pr-comment; do printf '项目自己的 worker 模板，整份替换工具的。\n' > "$P/$t.template.md"; done
         fi
         git add -A && git commit -qm init && git push -q origin HEAD:main
-    ) >/dev/null 2>&1 || return 1
-    git clone -q "$d/upstream.git" "$d/project" 2>/dev/null || return 1
-    mkdir -p "$d/state" "$d/wt" "$d/gh" || return 1
+    ) >/dev/null 2>&1
+    git clone -q "$d/upstream.git" "$d/project" 2>/dev/null
+    mkdir -p "$d/state" "$d/wt" "$d/gh"
     cat > "$d/config" <<CONF
 REPO="example/rc"
 PROJECT_ROOT="$d/project"
@@ -130,24 +133,30 @@ GH_TOKEN="fake-token-for-test"
 CONF
     chmod 600 "$d/config"
     echo '{}' > "$d/gh/events.json"; echo '{}' > "$d/gh/perms.json"; echo loop-bot > "$d/gh/me"
-    items_json > "$d/gh/items.json" || return 1
+    items_json > "$d/gh/items.json"
     jq -n --arg n "$N_NEW" --arg c "$N_CMT" --arg p "$N_PR" --arg s "$N_SUB" \
-        '{($n): ["pending/agent"], ($c): ["pending/agent"], ($p): ["pending/agent"], ($s): ["pending/agent"]}' > "$d/gh/labels.base" || return 1
-    echo "$d"
+        '{($n): ["pending/agent"], ($c): ["pending/agent"], ($p): ["pending/agent"], ($s): ["pending/agent"]}' > "$d/gh/labels.base"
 }
 
-# 准备步骤失败就整套停下、退出码非零：后面的步骤可能把失败盖过去（下一次推送会把没推上的提交一起带上），GitHub#956
-fixture_die() { bad "夹具没准备好：$1"; report_counts "$pass" "$fail"; exit 1; }
-new_project() { P=$(make_project "$@") || fixture_die "项目 $1"; }
+# new_project <同 make_project 的参数>：建好后 P = 项目目录。整段在 set -e 下跑，任何一步失败都停。
+# 别放进 if / || / && 里调用，也别给 make_project 加 ||：bash 在条件里会让 set -e 失效
+new_project() {
+    local rc
+    (set -e; make_project "$@"); rc=$?
+    [ "$rc" -eq 0 ] || fixture_die "项目 $1"
+    P="$TMP/proj-$1"
+}
+add_config() { printf '%s\n' "$@" >> "$P/config" || fixture_die "配置没写进去：$*"; }
+drop_config() { local k; for k in "$@"; do sed -i "/^$k=/d" "$P/config" || fixture_die "配置没删掉：$k"; done; }
 
 # dispatch_all <项目目录> <输出目录>：真实派工脚本写出 new-issue / issue-comment / pr-comment / sub-issue /
 # review（issue 评论派工，DISPATCH_PROMPT_KIND=review）/ review-autopilot（再加托管标记）六份提示词
 dispatch_all() {
     local d="$1" out="$2" name f
-    mkdir -p "$out"
+    mkdir -p "$out" || fixture_die "输出目录 $out"
     for name in new-issue issue-comment pr-comment sub-issue review review-autopilot; do
-        prompt_files_clear "$REPO_DIR" "$d/state"
-        cp "$d/gh/labels.base" "$d/gh/labels.json"
+        prompt_files_clear "$REPO_DIR" "$d/state" || fixture_die "旧提示词没清掉"
+        cp "$d/gh/labels.base" "$d/gh/labels.json" || fixture_die "标签没复位"
         local extra=() cmd=()
         case "$name" in
             new-issue) cmd=(dispatch-new-issue.sh "$N_NEW") ;;
@@ -211,29 +220,34 @@ expect_set() {   # <标签> <输出目录> present|absent|unreadable
     if [ -z "$probs" ]; then ok "$tag：真实派工的复审 ×2、worker ×4 都符合「$st」"; else bad "$tag" "$probs"; fi
 }
 
-# 自检：把整套再起一遍，让第一次推送失败一次 → 停在准备这一步、退出码 1；没拦下就会一路跑下去，由 timeout 收住
+# 自检：把整套再起一遍，让准备项目时的一步失败一次 → 停在准备这一步、退出码 1；没拦下就会一路跑下去，由 timeout 收住。
+# 推送：失败会被下一次推送盖过去；权限：排在中间、后面的步骤都还能成功
 if [ -z "${FIXTURE_SELFTEST:-}" ]; then
-    mkdir -p "$TMP/selftest"
-    cat > "$TMP/selftest/git" <<SH
+    selftest() {   # <说明> <命令> <参数里含什么就失败>
+        local d="$TMP/selftest-$2" real rc
+        real=$(command -v "$2") && mkdir -p "$d" && cat > "$d/$2" <<SH || fixture_die "自检的包装命令"
 #!/usr/bin/env bash
-if [ "\$1" = push ] && [ ! -e "$TMP/selftest/hit" ]; then : > "$TMP/selftest/hit"; exit 128; fi
-exec "$(command -v git)" "\$@"
+case "\$*" in *"$3"*) [ -e "$d/hit" ] || { : > "$d/hit"; exit 1; } ;; esac
+exec "$real" "\$@"
 SH
-    chmod +x "$TMP/selftest/git"
-    FIXTURE_SELFTEST=1 PATH="$TMP/selftest:$PATH" timeout 60 bash "$TEST_DIR/review-converge.test.sh" > "$TMP/selftest/out" 2>&1
-    check "自检：准备步骤失败 → 整套退出码 1，并说出是哪个项目" \
-        "$? $([ -e "$TMP/selftest/hit" ] && echo hit) $(grep -c '夹具没准备好：项目 present' "$TMP/selftest/out")" "1 hit 1"
+        chmod +x "$d/$2" || fixture_die "自检的包装命令"
+        FIXTURE_SELFTEST=1 PATH="$d:$PATH" timeout 60 bash "$TEST_DIR/review-converge.test.sh" > "$d/out" 2>&1; rc=$?
+        check "自检：$1失败 → 整套退出码 1，并说出是哪个项目" \
+            "$rc $([ -e "$d/hit" ] && echo hit) $(grep -c '夹具没准备好：项目 present' "$d/out")" "1 hit 1"
+    }
+    selftest "推送" git "push -q origin HEAD:main"
+    selftest "设置配置权限" chmod "/proj-present/config"
 fi
 
 echo "── 【1】【2】REVIEW.md 三态 × 全部入口（真实派工脚本）──"
 new_project present remote; dispatch_all "$P" "$TMP/out-present"; expect_set "主干有 REVIEW.md" "$TMP/out-present" present
 new_project absent none; dispatch_all "$P" "$TMP/out-absent"; expect_set "主干没有 REVIEW.md" "$TMP/out-absent" absent
 # 只在本地工作区有：不捡本地文件
-printf '# REVIEW\n\n%s\n' "$MD_BODY" > "$P/project/REVIEW.md"
+printf '# REVIEW\n\n%s\n' "$MD_BODY" > "$P/project/REVIEW.md" || fixture_die "本地 REVIEW.md"
 dispatch_all "$P" "$TMP/out-local"; expect_set "只在本地工作区有" "$TMP/out-local" absent
 # 远端引用不在：远端连不上（派工前的同步拉取失败），本地的远端分支引用也删了
-new_project noref remote; git -C "$P/project" remote set-url origin "$TMP/nonexistent.git"
-git -C "$P/project" update-ref -d refs/remotes/origin/main
+new_project noref remote
+{ git -C "$P/project" remote set-url origin "$TMP/nonexistent.git" && git -C "$P/project" update-ref -d refs/remotes/origin/main; } || fixture_die "远端引用没删掉"
 dispatch_all "$P" "$TMP/out-noref"; expect_set "远端引用不在" "$TMP/out-noref" unreadable
 new_project dir dir; dispatch_all "$P" "$TMP/out-dir"; expect_set "主干上 REVIEW.md 是目录" "$TMP/out-dir" unreadable
 new_project replace remote replace; dispatch_all "$P" "$TMP/out-replace"
@@ -243,7 +257,7 @@ has "$TMP/out-replace/new-issue.md" '项目自己的 worker 模板' && ok "替�
 
 # 托管条目又开了外部内容保护：方案复审不跑范围命令（不留第二条读正文的路径），B 类每轮全量；不是托管条目的
 # 复审照常带方案模式的命令。标记行一律不留在成品里
-new_project guarded remote; echo 'AUTOPILOT_OUTSIDER_GUARD="on"' >> "$P/config"
+new_project guarded remote; add_config 'AUTOPILOT_OUTSIDER_GUARD="on"'
 dispatch_all "$P" "$TMP/out-guarded"
 f="$TMP/out-guarded/review-autopilot.md"
 if [ -s "$f" ] && has "$f" 'B 类每一轮都按全量轮审' && ! has "$f" ' plan <issue 编号>' && ! has "$f" 'fingerprint <评论 id>' \
@@ -298,8 +312,7 @@ done
 # 平常轮次的快速检查要求还在（不是整条删掉了事）
 echo "── 【3b】只为解冲突的复核轮：测试范围各处一致 ──"
 new_project realmd none
-cp "$REPO_DIR/REVIEW.md" "$P/seed/REVIEW.md"
-(cd "$P/seed" && git add REVIEW.md && git commit -qm review && git push -q origin HEAD:main) >/dev/null 2>&1 || fixture_die "真实的 REVIEW.md 没推上主干"
+(cp "$REPO_DIR/REVIEW.md" "$P/seed/REVIEW.md" && cd "$P/seed" && git add REVIEW.md && git commit -qm review && git push -q origin HEAD:main) >/dev/null 2>&1 || fixture_die "真实的 REVIEW.md 没推上主干"
 dispatch_all "$P" "$TMP/out-realmd"
 CONFLICT_SCOPE='只跑手工解过冲突的文件、以及为跟上主干另外改动的地方对应的测试'
 section_of() { awk -v h="$2" 'index($0, h)==1{on=1; print; next} on && /^# /{exit} on{print}' "$1"; }
@@ -380,12 +393,12 @@ OWNER_LINE='You are the owner and long-term maintainer of this codebase, and its
 AP_HEAD='# 托管规则（本条是托管条目）'; RL_HEAD='# 往返记录（本项目开启了'; BL_HEAD='# 等前置规则（本项目开启了等前置标签'
 # 两组配置，各经真实派工写出 worker 四份：off = 托管、往返记录、等前置全关；on = 三项全开、worker 按托管条目派工
 new_project owner-off none
-sed -i -e '/^LABEL_AUTOPILOT=/d' -e '/^ENABLE_ROUND_LOG=/d' "$P/config"
-printf 'LABEL_AUTOPILOT=""\nENABLE_ROUND_LOG=false\n' >> "$P/config"
+drop_config LABEL_AUTOPILOT ENABLE_ROUND_LOG
+add_config 'LABEL_AUTOPILOT=""' 'ENABLE_ROUND_LOG=false'
 dispatch_all "$P" "$TMP/out-owner-off"
 new_project owner-on remote
-sed -i -e '/^LABEL_PENDING_BLOCKED=/d' -e '/^ENABLE_ROUND_LOG=/d' "$P/config"
-printf 'LABEL_PENDING_BLOCKED="pending/blocked"\nENABLE_ROUND_LOG=true\n' >> "$P/config"
+drop_config LABEL_PENDING_BLOCKED ENABLE_ROUND_LOG
+add_config 'LABEL_PENDING_BLOCKED="pending/blocked"' 'ENABLE_ROUND_LOG=true'
 WORKER_AUTOPILOT=1 dispatch_all "$P" "$TMP/out-owner-on"
 for O in "$TMP/out-owner-off" "$TMP/out-owner-on"; do
     probs=""; tag=${O##*/out-}
@@ -469,11 +482,11 @@ done
 # 两个项目各经真实派工写出六份：heavy = 只登记了本机整套验收、另有一条没登记的云端浏览器验收；plain = 什么都没登记。
 # 慢测试的定义三条取并集、两个项目逐字相同；托管段排在最后、冲突时以它为准，所以要看它没有留下盖过新规则的旧说法
 echo "── 【6】测试跑多少：复审分快慢、worker 不扩大范围 ──"
-new_project scope-heavy remote; echo 'HEAVY_TEST_COMMANDS="npm run verify:local"' >> "$P/config"
+new_project scope-heavy remote; add_config 'HEAVY_TEST_COMMANDS="npm run verify:local"'
 dispatch_all "$P" "$TMP/out-scope-heavy"
-new_project scope-plain remote; echo 'HEAVY_TEST_COMMANDS=""' >> "$P/config"
+new_project scope-plain remote; add_config 'HEAVY_TEST_COMMANDS=""'
 dispatch_all "$P" "$TMP/out-scope-plain"
-new_project scope-replace remote replace; echo 'HEAVY_TEST_COMMANDS="npm run verify:local"' >> "$P/config"
+new_project scope-replace remote replace; add_config 'HEAVY_TEST_COMMANDS="npm run verify:local"'
 dispatch_all "$P" "$TMP/out-scope-replace"
 sub_section() { awk -v h="$2" 'index($0, h)==1{on=1; print; next} on && /^##? /{exit} on{print}' "$1"; }
 SCOPE_HEAD='## 五、测试跑多少'
@@ -551,7 +564,7 @@ OV='本项目规定：每个 PR 都跑整站验收，修 bug 先写回归测试�
     for t in new-issue issue-comment pr-comment review; do printf '%s\n第二行原文\n' "$OV" > "$d/$t.extra.md" || exit 1; done
     git add -A && git commit -qm extra && git push -q origin HEAD:main
 ) >/dev/null 2>&1 || fixture_die "附加要求没推上主干"
-echo 'HEAVY_TEST_COMMANDS="npm run verify:local"' >> "$P/config"
+add_config 'HEAVY_TEST_COMMANDS="npm run verify:local"'
 dispatch_all "$P" "$TMP/out-oneoff"
 ONE_RULES=('**两条同时满足才算一次性交付：**' '做完交付就结束，脚本以后不会定期或反复使用' '依赖清单、构建 / 部署 / 测试配置、已有的测试'
            '| 决定跑不跑测试、要不要排队之前 | worker agent |' '| 提交并推送之后、交出去之前 | worker agent |' '| 复审时 | 复审 agent |'
@@ -623,10 +636,15 @@ final_files() { local c="${FINAL_CMD//'<目标分支>'/main}"; (cd "$OG/wt/docs"
         && cd "$OG/wt" && git checkout -q -B main origin/main && git -c protocol.file.allow=always submodule add -q "$OG/sub" site \
         && git config -f .gitmodules submodule.site.ignore all && git add -A && git commit -qm sub && git push -q origin HEAD:main \
         && git checkout -q -B work && git config diff.relative true && mkdir docs && echo hi > docs/a.md \
-        && cd site && git config user.name t && echo 2 > app.js && git commit -qam v2 \
-        && cd .. && git add -f site docs
+        && git add docs && echo tmp > site/tmp.txt
 ) >/dev/null 2>&1 || fixture_die "带子项目的仓库没建好"
-check "子项目版本变了、还没提交：排队前的清单列出它" "$(list_files main docs)" "docs/a.md site"
+check "子项目里只多了不提交的临时文件：不算换版本，不列出它" "$(list_files main docs)" "docs/a.md"
+(cd "$OG/wt/site" && echo 2 > app.js) || fixture_die "子项目里的文件没改上"
+check "子项目里改了文件、还没在子项目里提交：进不了这个 PR，同样不列" "$(list_files main docs)" "docs/a.md"
+(cd "$OG/wt/site" && git commit -qam v2) || fixture_die "子项目的新版本没提交上"
+check "子项目换了版本、还没暂存：排队前的清单列出它" "$(list_files main docs)" "docs/a.md site"
+(cd "$OG/wt" && git add -f site) || fixture_die "子项目版本没暂存上"
+check "子项目换了版本、已暂存：排队前的清单列出它" "$(list_files main docs)" "docs/a.md site"
 (cd "$OG/wt" && git commit -qm bump) || fixture_die "子项目版本没提交上"
 check "提交以后：最终提交的清单也列出它（在子目录里跑）" "$(final_files)" "docs/a.md site"
 check "对照：不带那几个参数，在同一处确实会漏" "$(cd "$OG/wt/docs" && git diff --name-only origin/main...HEAD | paste -sd' ')" "a.md"
