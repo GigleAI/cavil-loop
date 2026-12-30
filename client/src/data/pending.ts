@@ -109,6 +109,17 @@ export function concernsViewer(it: Item, viewer: string, linked: Item[] = []): b
   return follows(it);
 }
 
+/**
+ * GitHub#957: what a phone compares a read with — its record (data/reminders.ts), which outlives the app — instead of
+ * what this tracker held before.
+ */
+export interface Basis {
+  /** the items already reminded of (or history), through the sources the record holds for */
+  told: Set<string>;
+  /** the sources the record does not hold for: what they carry is a baseline */
+  first: Set<string>;
+}
+
 export class PendingTracker {
   /** per baselined source: pending items by key, as of its latest complete read */
   private bySource = new Map<string, Map<string, Item>>();
@@ -116,6 +127,8 @@ export class PendingTracker {
   private held = new Map<string, SourceSnapshot>();
   /** what reminds now: one entry per item (the most recently updated copy), pending and within the audience */
   private alert = new Map<string, Item>();
+  /** see `setContext` */
+  private context = new Map<string, SourceSnapshot>();
 
   constructor(
     /** GitHub#569: one name, or each item's repository's name (shared/repoLabels.ts handBackFor) */
@@ -128,10 +141,12 @@ export class PendingTracker {
     this.bySource.clear();
     this.held.clear();
     this.alert.clear();
+    this.context.clear();
   }
 
   /** Drop sources no longer configured (their items stop counting; nothing is notified). */
   prune(configured: string[]): void {
+    for (const k of [...this.context.keys()]) if (!configured.includes(k)) this.context.delete(k);
     for (const k of [...this.bySource.keys()]) {
       if (configured.includes(k)) continue;
       this.bySource.delete(k);
@@ -178,9 +193,9 @@ export class PendingTracker {
    * also when the sources read for the first time this round are left out: a first read is a
    * baseline for what it carries and for what it tells about other sources' items alike.
    */
-  observe(fresh: SourceSnapshot[], configured: string[]): PendingChange {
+  observe(fresh: SourceSnapshot[], configured: string[], basis?: Basis): PendingChange {
     this.prune(configured);
-    const before = new Set(this.alert.keys());
+    const before = basis?.told ?? new Set(this.alert.keys());
     const first: string[] = [];
     for (const snap of fresh) {
       if (!configured.includes(snap.sourceKey)) continue;
@@ -189,16 +204,38 @@ export class PendingTracker {
       // items that were pending all along — a baseline, like a first read
       const held = this.held.get(snap.sourceKey);
       const relisted = held !== undefined && (held.pendingLabel ?? '') !== (snap.pendingLabel ?? '');
-      if (!this.bySource.has(snap.sourceKey) || relisted) first.push(snap.sourceKey);
+      if (!basis && (!this.bySource.has(snap.sourceKey) || relisted)) first.push(snap.sourceKey);
+      this.context.delete(snap.sourceKey);
       this.bySource.set(snap.sourceKey, this.pendingOf(snap));
       this.held.set(snap.sourceKey, snap);
     }
     const all = [...this.bySource.keys()];
+    if (basis) first.push(...all.filter((k) => basis.first.has(k)));
     this.alert = this.alertOf(all);
     const known = first.length ? this.alertOf(all.filter((k) => !first.includes(k))) : this.alert;
     const appeared: Item[] = [];
-    for (const [key, it] of this.alert) if (known.has(key) && !before.has(key)) appeared.push(it);
+    // GitHub#957, going by a record: only through a source that was read or confirmed this round
+    const through = (key: string) => !basis || fresh.some((s) => this.bySource.get(s.sourceKey)?.has(key));
+    for (const [key, it] of this.alert) if (known.has(key) && !before.has(key) && through(key)) appeared.push(it);
     return { appeared };
+  }
+
+  /**
+   * GitHub#957: a source not read yet since the app started, as the cache has it: it counts nothing, it only helps to
+   * judge whom another source's items concern (a pull request follows its issue).
+   */
+  setContext(snap: SourceSnapshot): void {
+    if (!this.bySource.has(snap.sourceKey)) this.context.set(snap.sourceKey, snap);
+  }
+
+  /** GitHub#957: was this source read since the app started (or the last reset)? */
+  wasRead(sourceKey: string): boolean {
+    return this.bySource.has(sourceKey);
+  }
+
+  /** GitHub#957: what this source counts of what reminds now */
+  remindedBy(sourceKey: string): string[] {
+    return [...(this.bySource.get(sourceKey)?.keys() ?? [])].filter((k) => this.alert.has(k));
   }
 
   /** Reminding now: one entry per item, the most recently updated copy. */
@@ -242,7 +279,7 @@ export class PendingTracker {
     }
     const viewer = this.audience.viewer;
     if (this.audience.scope !== 'mine' || !viewer || pending.size === 0) return pending;
-    const merged = new Map(mergeSnapshots(sources.flatMap((k) => this.held.get(k) ?? []), null).items.map((it) => [it.key, it] as const));
+    const merged = new Map(mergeSnapshots([...sources.flatMap((k) => this.held.get(k) ?? []), ...this.context.values()], null).items.map((it) => [it.key, it] as const));
     // pull request → the issues linked to it: the ones its description names, the ones GitHub lists
     // for it (a repository list knows a sidebar link only this way), and the ones that list it
     const links = new Map<string, Set<string>>();

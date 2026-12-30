@@ -134,7 +134,12 @@ describe('the back end only signs requests for the GitHub API', () => {
     const { b } = await signedIn();
     for (const key of ['trustedCredentials', 'cacheCredential', 'cacheOwner', 'grantClientId']) {
       await expect(b.call('setSetting', { key, value: ['x'] }), key).rejects.toThrow(/只能由登录流程写/);
+      // GitHub#957: nor among several — and then none of them is written
+      await expect(b.call('setSettings', { values: { probe: 1, [key]: ['x'] } }), key).rejects.toThrow(/只能由登录流程写/);
     }
+    expect((await b.call<{ settings: Record<string, unknown> }>('init')).settings.probe).toBeUndefined();
+    await b.call('setSettings', { values: { probe: 1 } });
+    expect((await b.call<{ settings: Record<string, unknown> }>('init')).settings.probe).toBe(1);
     // and the window is never told them
     const init = await b.call<{ settings: Record<string, unknown> }>('init');
     expect(Object.keys(init.settings)).not.toContain('trustedCredentials');

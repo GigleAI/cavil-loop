@@ -21,7 +21,10 @@ export type Alert =
  * What the system did with one notification. `expired` (GitHub#779): handed over for a background run the system had
  * already ended — the shell did not show it, so it is sent again with the next round.
  */
-export type Delivery = { ok: true } | { ok: false; error: string; expired?: true };
+export type Delivery = { ok: true } | { ok: false; error: string; expired?: true; /** GitHub#957: the system did not answer: shown or not is not known */ unknown?: true };
+
+/** GitHub#957: who started the app: the system, for background run `run`, or a person (it is in front) */
+export type Launch = { by: 'background'; run: number } | { by: 'person' };
 
 /** Something the shell tells the window: time for a sync round, a notification was clicked, or the updater changed. */
 export type DesktopEvent =
@@ -42,9 +45,11 @@ export type DesktopEvent =
 export interface Desktop {
   /**
    * resolves with what the system did (macOS may refuse: not allowed in System Settings). `run` (GitHub#779): sent by
-   * background run `run` — the shell shows it only while that run is still open, otherwise answers `expired`
+   * background run `run` — the shell shows it only while that run is still open, otherwise answers `expired`.
+   * `token` (GitHub#957): what tells this notification from every other in the system's id — kept by the window, so a
+   * later start of the app can ask whether it was shown (`deliveredTokens`)
    */
-  notify(a: Alert, run?: number): Promise<Delivery>;
+  notify(a: Alert, run?: number, token?: string): Promise<Delivery>;
   /** 0 clears the badge */
   setBadge(count: number): Promise<void>;
   /** take back this app's notifications still in Notification Center (GitHub#185) */
@@ -91,6 +96,10 @@ export interface Desktop {
   backgroundDone?(run: number, finished: boolean): Promise<boolean>;
   /** GitHub#779: the 「后台提醒」 setting, said at start and on every change (only where the device has it) */
   setBackgroundRefresh?(on: boolean): Promise<void>;
+  /** GitHub#957: who started the app; answers once the shell knows (absent: a person, as on every desktop) */
+  launch?(): Promise<Launch>;
+  /** GitHub#957: the tokens of this app's notifications in Notification Center now; null = could not be read */
+  deliveredTokens?(): Promise<string[] | null>;
 }
 
 /** GitHub#577: the systems the window words some things differently for */

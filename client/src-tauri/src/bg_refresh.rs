@@ -10,9 +10,14 @@
 //   - a notification of a run is handed to the system (`deliver`) only while that run is open: checked after every wait
 //     (the permission question can take up to a minute) and under the same lock the system's "time is up" takes, so
 //     the check and the hand-over are one step — the run either was open when the system took it, or it is refused
-// A run cut short sends nothing of its own: the window holds the notifications a background round decides and hands
-// them over only at its end, each marked with the run. Refused, they stay with the window and go out with its next
-// round (src/app/controller.ts `held`). A source counts only once it was read completely (src/data/pending.ts), so "not
+//   - the next wake-up is asked for before anything else a wake-up does, and again when the app goes to the background
+//     (GitHub#957: a process the system ends early must not be the last one woken); taken back only when the window said
+//     the setting is off — before it has said anything, nothing is taken back
+//   - who started the app (GitHub#957): a person, when it is in front; the system, when a run is open and it is not;
+//     otherwise nobody can say yet
+// A run cut short sends nothing of its own: the window keeps the notifications a background round decides in its record
+// and hands them over only at its end, each marked with the run. Refused, they stay due and go out with a later round,
+// also after a restart (src/app/controller.ts `sendReminders`). A source counts only once it was read completely (src/data/pending.ts), so "not
 // finished" is never read as "nothing new".
 
 use std::future::Future;
@@ -32,6 +37,32 @@ pub async fn deliver<T, R>(runs: &Mutex<Option<Runs<T>>>, id: u64, ask: impl Fut
 pub fn with_open<T, R>(runs: &Mutex<Option<Runs<T>>>, act: impl FnOnce(&dyn Fn(u64) -> bool) -> R) -> R {
     let held = runs.lock().unwrap();
     act(&|id| held.as_ref().is_some_and(|r| r.is_open(id)))
+}
+
+/// The earliest the next wake-up is asked for, from the moment of asking. iOS decides when, if at all; this only says "not
+/// before" (GitHub#957: 5 minutes, it was 15).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const EVERY_SECS: f64 = 5.0 * 60.0;
+
+/// Ask for the next wake-up (true) or take the asked one back (false)? `setting`: 「后台提醒」 as the window said it, None =
+/// not said yet — a process woken in the background may end before its window says anything.
+pub fn wants_next(setting: Option<bool>) -> bool {
+    setting != Some(false)
+}
+
+/// A wake-up began: the next one is asked for first, then the window is told of this one.
+pub fn woken(setting: Option<bool>, schedule: impl FnOnce(bool), tell: impl FnOnce()) {
+    schedule(wants_next(setting));
+    tell();
+}
+
+/// Who started the app, as the window is told (src/app/desktop.ts `Launch`); None = cannot be said yet.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn launched_by(in_front: bool, open_run: Option<u64>) -> Option<serde_json::Value> {
+    if in_front {
+        return Some(serde_json::json!({ "by": "person" }));
+    }
+    open_run.map(|run| serde_json::json!({ "by": "background", "run": run }))
 }
 
 /// The open run, if any, and the number the next one gets.
@@ -66,6 +97,12 @@ impl<T> Runs<T> {
     /// Run `id` is the one still open (neither done nor ended by the system).
     pub fn is_open(&self, id: u64) -> bool {
         matches!(&self.open, Some((open, _)) if *open == id)
+    }
+
+    /// The number of the open run.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn open_run(&self) -> Option<u64> {
+        self.open.as_ref().map(|(id, _)| *id)
     }
 
     /// The system says time is up: the open run's number and task, if one is open.
@@ -113,6 +150,29 @@ mod tests {
             std::task::Poll::Pending => None,
         }))
         .await
+    }
+
+    /// GitHub#957: the chain of wake-ups does not break when the process ends early or before the window has spoken
+    #[test]
+    fn a_wake_up_asks_for_the_next_one_first_and_only_a_clear_off_takes_it_back() {
+        for (setting, asks) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let steps = Mutex::new(vec![]);
+            woken(setting, |on| steps.lock().unwrap().push(if on { "ask" } else { "take back" }), || steps.lock().unwrap().push("tell"));
+            assert_eq!(*steps.lock().unwrap(), vec![if asks { "ask" } else { "take back" }, "tell"], "{setting:?}");
+        }
+        assert_eq!(EVERY_SECS, 300.0);
+    }
+
+    #[test]
+    fn who_started_the_app_is_said_only_once_it_is_known() {
+        let mut r = Runs::default();
+        assert_eq!(launched_by(false, r.open_run()), None);
+        let (id, _) = r.start(());
+        assert_eq!(launched_by(false, r.open_run()), Some(serde_json::json!({ "by": "background", "run": id })));
+        // a person has it in front, whatever the system woke it for
+        assert_eq!(launched_by(true, r.open_run()), Some(serde_json::json!({ "by": "person" })));
+        r.expire();
+        assert_eq!(launched_by(false, r.open_run()), None);
     }
 
     #[test]

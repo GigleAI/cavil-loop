@@ -22,6 +22,7 @@ use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
     UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
+use crate::desktop::NotTaken;
 use std::sync::{Mutex, OnceLock};
 
 /// What a click on a notification does (set once at start): gets the notification's id.
@@ -185,17 +186,65 @@ pub fn clear_delivered_for(key: &str) {
 /// One notification. Resolves with what the system said: Ok once it accepted the request (that is not
 /// proof it was on screen), Err with its own words
 /// (e.g. "Notifications are not allowed for this application").
-pub async fn notify(id: &str, title: &str, body: &str) -> Result<(), String> {
+pub async fn notify(id: &str, title: &str, body: &str) -> Result<(), NotTaken> {
     if !bundled() {
-        return Err(cavil_core::i18n::tr("未打包的开发版不能发系统通知", &[]));
+        return Err(cavil_core::i18n::tr("未打包的开发版不能发系统通知", &[]).into());
     }
     // the answer itself is not needed: a refusal comes back from the request below, in the system's words
     let asked = ask_permission();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(60), asked).await;
-    let answered = add_request(id, title, body);
+    taken(add_request(id, title, body)).await
+}
+
+/// The system's answer to one request, waited for 15 s. None by then: whether it was shown is not known (GitHub#957).
+async fn taken(answered: tokio::sync::oneshot::Receiver<Result<(), String>>) -> Result<(), NotTaken> {
     match tokio::time::timeout(std::time::Duration::from_secs(15), answered).await {
-        Ok(Ok(r)) => r,
-        _ => Err(cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[])),
+        Ok(Ok(r)) => r.map_err(NotTaken::from),
+        _ => Err(NotTaken { why: cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[]), unknown: true }),
+    }
+}
+
+/// GitHub#957, iOS: the ids of this app's notifications in Notification Center; None = the system did not say (within 10 s).
+#[cfg(target_os = "ios")]
+pub async fn delivered_ids() -> Option<Vec<String>> {
+    if !bundled() {
+        return None;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), delivered_request()).await.ok()?.ok()
+}
+
+/// Everything Objective-C stays here: only the receiver crosses an await.
+#[cfg(target_os = "ios")]
+fn delivered_request() -> tokio::sync::oneshot::Receiver<Vec<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    let done = RcBlock::new(move |list: std::ptr::NonNull<NSArray<UNNotification>>| {
+        // SAFETY: the system hands a valid array that lives for the call
+        let list = unsafe { list.as_ref() };
+        let ids = (0..list.count()).map(|i| list.objectAtIndex(i).request().identifier().to_string()).collect();
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(ids);
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().getDeliveredNotificationsWithCompletionHandler(&done);
+    rx
+}
+
+/// GitHub#957, iOS: does a person have the app in front (or is it just coming there)? UIApplication's own `applicationState`:
+/// 0 active, 1 inactive (a start by hand passes through it), 2 background. On the main thread.
+#[cfg(target_os = "ios")]
+pub fn in_front() -> bool {
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(cls) = AnyClass::get(c"UIApplication") else { return false };
+    // SAFETY: `sharedApplication` and `applicationState` are UIApplication's own methods with these signatures; the caller
+    // runs this on the main thread, as UIKit requires
+    unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return false;
+        }
+        let state: objc2_foundation::NSInteger = msg_send![app, applicationState];
+        state != 2
     }
 }
 
@@ -445,18 +494,15 @@ fn expire() -> Option<u64> {
 /// request goes to the system only if the run is still open then, in one step with that check (`bg_refresh::deliver`).
 /// None: the run was over, nothing handed over.
 #[cfg(target_os = "ios")]
-pub async fn notify_in_run(run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), String>> {
+pub async fn notify_in_run(run: u64, id: &str, title: &str, body: &str) -> Option<Result<(), NotTaken>> {
     if !bundled() {
-        return Some(Err(cavil_core::i18n::tr("未打包的开发版不能发系统通知", &[])));
+        return Some(Err(cavil_core::i18n::tr("未打包的开发版不能发系统通知", &[]).into()));
     }
     let asked = async {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(60), ask_permission()).await;
     };
     let answered = crate::bg_refresh::deliver(&RUNS, run, asked, || add_request(id, title, body)).await?;
-    Some(match tokio::time::timeout(std::time::Duration::from_secs(15), answered).await {
-        Ok(Ok(r)) => r,
-        _ => Err(cavil_core::i18n::tr("系统没有回应这条通知（等了 15 秒）", &[])),
-    })
+    Some(taken(answered).await)
 }
 
 /// GitHub#779, test mode (no real notification): the same one-step check, with nothing to ask and nothing handed over.

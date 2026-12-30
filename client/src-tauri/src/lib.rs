@@ -722,7 +722,7 @@ pub fn run() {
                 let h = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let alert = json!({ "kind": "summary", "title": tr("Cavil Loop 通知检查", &[]), "body": tr("打包检查发出的一条测试通知", &[]) });
-                    let line = match desktop::desktop_notify(h.clone(), alert, None).await {
+                    let line = match desktop::desktop_notify(h.clone(), alert, None, None).await {
                         // accepted = the system took the request without an error; whether it was on screen is not known here
                         Ok(v) if v["ok"] == true => "CAVIL_NOTIFY_OK accepted by the system (on screen or not: not known)".to_string(),
                         Ok(v) => format!("CAVIL_NOTIFY_REFUSED {}", v["error"].as_str().unwrap_or("")),
@@ -778,6 +778,8 @@ pub fn run() {
                 WindowEvent::Destroyed if w.label() == "main" => w.state::<Desktop>().record(json!({ "op": "windowGone" })),
                 WindowEvent::Suspended if w.label() == "main" => {
                     desktop::set_active(w.app_handle(), false);
+                    // GitHub#957: the next wake-up is asked for now too, not only after a run
+                    desktop::background_schedule(w.app_handle());
                     // GitHub#779, test mode only: a background run without the system's task (desktop.rs `bg_proxy`)
                     #[cfg(target_os = "ios")]
                     desktop::bg_proxy(w.app_handle());
@@ -815,6 +817,8 @@ pub fn run() {
             desktop::desktop_capabilities,
             desktop::desktop_background_done,
             desktop::desktop_set_background_refresh,
+            desktop::desktop_launch,
+            desktop::desktop_delivered_tokens,
             updater::desktop_update_status,
             updater::desktop_update_check,
             updater::desktop_update_set_auto,
@@ -843,7 +847,9 @@ pub fn run() {
         desktop::desktop_system,
         desktop::desktop_capabilities,
         desktop::desktop_background_done,
-        desktop::desktop_set_background_refresh
+        desktop::desktop_set_background_refresh,
+        desktop::desktop_launch,
+        desktop::desktop_delivered_tokens
     ]);
     let app = builder.build(tauri::generate_context!()).expect("error while building the app");
     app.run(move |_app, _ev: RunEvent| {
