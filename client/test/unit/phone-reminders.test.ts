@@ -444,6 +444,38 @@ describe('GitHub cannot be reached: what is still due waits until it can be chec
     expect(record().due).toEqual([]);
   });
 
+  // the inbox answers: that says nothing about whether the board still holds the item
+  it.each([['read', false, 1], ['read', true, 0], ['not read', true, 0]])('activity handed over with no answer, the board alone %s, the item taken off it: %s: %i sent again', async (board, off, times) => {
+    await firstUse([BOARD], (x) => x.c.setGithubActivity(true));
+    clock.t += MIN;
+    thread(B);
+    const p = await open('background');
+    p.answer = () => new Promise(() => {});
+    starting(p);
+    await waitUntil(() => p.asked.length === 1, 'handed over');
+    await kill(p);
+    // the board is read whole: what is gone from it is seen
+    row((c) => {
+      const s = c.loadSnapshots().get(BOARD_KEY)! as SourceSnapshot;
+      delete s.syncedThrough;
+      c.replaceSnapshots([s]);
+    });
+    if (off) for (const pg of fake.state.projects.get('org/gigleai/11')!) pg.items.nodes = pg.items.nodes.filter((n: any) => n.content?.number !== B);
+    if (board === 'not read') fake.state.failProjectPage.set('org/gigleai/11', 0);
+    const from = fake.log.length;
+    const next = await wake();
+    expect(fake.log.slice(from).some((l) => l.path.includes('/notifications') && l.status === 200)).toBe(true);
+    expect(next.asked).toEqual(Array(times).fill(p.asked[0]));
+    expect(next.finished).toBe(board === 'read');
+    // cannot tell: kept
+    expect(record().due.length).toBe(board === 'read' ? 0 : 1);
+    if (board === 'read') return;
+    fake.state.failProjectPage.clear();
+    clock.t += 15 * MIN;
+    expect((await wake()).asked).toEqual([]);
+    expect(record().due).toEqual([]);
+  });
+
   it('activity handed over with no answer, then a restart', async () => {
     await firstUse([BOARD, REPO], (x) => x.c.setGithubActivity(true));
     clock.t += MIN;
@@ -672,6 +704,30 @@ describe('「后台提醒」 switched off', () => {
     expect(p.asked.map((x) => x.key)).toEqual([key(A), key(B)].slice(0, times));
   });
 
+  it.each([
+    ['nothing', 1, (_c: Controller): void => {}],
+    ['off and on', 0, (c: Controller): void => { c.setBackgroundRefresh(false); c.setBackgroundRefresh(true); }],
+    ['which items remind, and back', 1, (c: Controller): void => { c.setNotifyScope('mine'); c.setNotifyScope('all'); }],
+  ] as const)('%s while activity is read: %i sent, and no more later', async (_what, times, change) => {
+    const p = await inMemory([REPO], act);
+    thread(B);
+    const release = fake.holdWhen((e) => e.path.includes('/notifications'));
+    const from = fake.log.length;
+    const over = wakeLive(p);
+    await waitUntil(() => fake.log.slice(from).some((l) => l.path.includes('/notifications')), 'reading the inbox');
+    change(p.c);
+    release();
+    await over;
+    clock.t += MIN;
+    await wakeLive(p);
+    expect(keys()).toEqual(Array(times).fill(key(B)));
+    // what comes after it does remind
+    clock.t += MIN;
+    thread(A);
+    await wakeLive(p);
+    expect(keys().slice(times)).toEqual([key(A)]);
+  });
+
   it('a run that comes all the same leaves nothing to be sent; in front, activity goes on', async () => {
     await firstUse([BOARD, REPO], (x) => (act(x), x.c.setBackgroundRefresh(false)));
     clock.t += MIN;
@@ -804,6 +860,34 @@ describe('something changes while it waits', () => {
     expect(await wakeLive(p)).toBe(true);
     expect(keys()).toEqual([key(A)]);
   });
+});
+
+it.each([['on', true], ['on and off again', false]])('activity switched %s, not saved, and nothing else new: the check is done only once it is saved', async (_how, on) => {
+  let full = false;
+  let tries = 0;
+  const p = await inMemory([REPO], undefined, {
+    intercept: (_cmd, args) => {
+      if (!JSON.stringify(args).includes(REMINDER_NUMBERS) || !full) return;
+      tries++;
+      throw new Error('disk full');
+    },
+  });
+  // GitHub refuses the inbox: the record stays as it is
+  fake.state.inbox.refuse = 403;
+  const n = row((c) => c.getSetting<any>(REMINDER_NUMBERS, null).activity);
+  const disk = () => row((c) => [c.getSetting('githubActivity', false), c.getSetting<any>(REMINDER_NUMBERS, null).activity > n]);
+  full = true;
+  p.c.setGithubActivity(true);
+  if (!on) p.c.setGithubActivity(false);
+  await p.c.settled();
+  const before = tries;
+  expect(await wakeLive(p)).toBe(false);
+  expect(tries).toBeGreaterThan(before);
+  expect(disk()).toEqual([false, false]);
+  full = false;
+  clock.t += MIN;
+  expect(await wakeLive(p)).toBe(true);
+  expect(disk()).toEqual([on, true]);
 });
 
 it('a record with a field missing or of another kind counts for nothing: a baseline, then as usual', async () => {
