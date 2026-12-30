@@ -24,6 +24,8 @@
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
+# shellcheck source=lib/unit-setting.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/unit-setting.sh"
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=fixtures/install-fakes.sh
@@ -176,6 +178,8 @@ chk "转发：这个端口 → 本机回环同一端口" "$(mapping)" "{\"box.ta
 unit_file="$H/.config/systemd/user/$UNIT"
 chk_has "服务文件：启动的是服务程序，带状态目录、端口、skill 目录" "$(cat "$unit_file" 2>/dev/null)" \
     "scripts/remote-access/remote_access.py serve --state $RA_STATE --port $PORT --skill $SKILL"
+chk "服务文件：[Service] 里最后生效的重启设置是 always（被误发 SIGTERM 后会自动拉起，GitHub#959）" \
+    "$(unit_setting "$unit_file" Service Restart)" always
 chk "后台任务：已启用、在跑" "$(cat "$FAKE_SD/$UNIT.enabled") $(cat "$FAKE_SD/$UNIT.active")" "enabled active"
 chk "状态目录只有本人能进" "$(stat -c %a "$RA_STATE")" 700
 ra Linux -- status

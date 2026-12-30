@@ -17,7 +17,7 @@
 #   4. 重启失败与恢复：命令失败 → 退避；进程没换新 → 算失败；中途被杀 → 算一次；正好 5 次后放弃；
 #      放弃后手动重启 / 磁盘代码再变 → 重新开始；记录读不懂 / 写不进 → 不重启
 #   5. 和开 / 关共用一把锁：关闭停在半路时检查不动手；检查停在半路时关闭等它；持锁进程被 kill -9 后锁立刻可拿
-#   6. 停止信号到来时有一次保存在途：做完、带签名的回答发出后才退出
+#   6. 停止信号到来时有一次保存在途：做完、带签名的回答发出后才退出；被停止信号结束时退出码非 0（GitHub#959）
 #   7. 状态里的两行
 #   8. macOS：同一套规则（kickstart）
 #   9. 文档里给人的恢复命令按字面跑：三种 skill 目录名 + 开发副本，Linux / macOS；没开远程入口、登记缺失时的样子
@@ -395,6 +395,40 @@ in_env Linux -- systemctl --user try-restart "$UNIT"
 wait "$spid"
 chk "在途的保存做完了，回答带签名" "$(jq -c '[.status, .signed, .body.result]' "$SANDBOX/save.out")" '[200,true,"saved"]'
 chk "旧进程退出、新进程起来了" "$(kill -0 "$pid_before" 2>/dev/null && echo old-alive) $([ "$(cat "$FAKE_SVC/$UNIT.pid")" != "$pid_before" ] && echo new) $(running_fp | cut -c1-12)" " new ${FP_NEW:0:12}"
+
+# 旧服务文件是 Restart=on-failure：程序自己以非 0 退出才会被拉起，退出码 0 和「被 SIGTERM 直接结束」都算正常退出（GitHub#959）。
+# bash 的 wait 把后两种里的「被信号结束」也报成 143，分不开；所以用 Python 起真实服务进程：自己退出 = 143，被信号结束 = -15。
+# 取端口、建目录、起进程、等它答 200、发信号，任何一步失败都打印「没准备好」，断言就红。
+sig_exit() {   # <服务程序>
+    env HOME="$H" PATH="$SYS_PATH" python3 - "$1" "$REPO_DIR" "$SANDBOX" <<'PY' || echo "没准备好"
+import socket, subprocess, sys, tempfile, time, urllib.request
+prog, skill, sandbox = sys.argv[1:]
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+p = subprocess.Popen([sys.executable, prog, "serve", "--state", tempfile.mkdtemp(dir=sandbox), "--port", str(port), "--skill", skill], stderr=subprocess.DEVNULL)
+try:
+    for _ in range(100):
+        if p.poll() is not None:
+            sys.exit(1)
+        try:
+            ok = urllib.request.urlopen("http://127.0.0.1:%d/v1/hello" % port, timeout=2).status == 200
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        sys.exit(1)
+    if not ok:
+        sys.exit(1)
+    p.terminate()
+    print(p.wait(20))
+finally:
+    if p.poll() is None:
+        p.kill()
+PY
+}
+chk "被 SIGTERM 停下：程序自己以 143 退出（不是 0，也不是被信号直接结束）" "$(sig_exit "$REPO_DIR/scripts/remote-access/remote_access.py")" 143
+chk "自检：服务起不来时报「没准备好」，不会当成通过" "$(sig_exit "$SANDBOX/没有这个程序.py")" "没准备好"
 
 echo "── 7. 状态里的两行 ──"
 fresh_world

@@ -281,6 +281,8 @@ svc_install_and_start() {   # <端口>
     mkdir -p "$(dirname "$file")" "$STATE"; chmod 700 "$STATE"
     case "$OS" in
         Linux)
+            # Restart=always：和 macOS 的 KeepAlive 一致，不管怎么退出都拉起（GitHub#959）。以前写的是 on-failure，
+            # 那些服务文件不去改：服务被 SIGTERM 停下时自己以非 0 退出（remote_access.py 的 serve），同样会拉起。
             cat > "$file" <<UNIT
 [Unit]
 Description=cavil-loop remote access (Tailscale only, GitHub#387)
@@ -289,7 +291,7 @@ Documentation=https://github.com/GigleAI/cavil-loop
 [Service]
 ExecStart=$py $skill/scripts/remote-access/remote_access.py serve --state $STATE --port $p --skill $skill
 Environment="PATH=$PATH"
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]
@@ -342,7 +344,8 @@ svc_stop_and_remove() {
     svc_probe
     [ "$SVC_STATE" = stopped ] || return 1
     rm -f "$file"
-    [ "$OS" = Linux ] && { systemctl --user daemon-reload >/dev/null 2>&1 || true; }
+    # 服务被停下时以非 0 退出（remote_access.py 的 serve），systemd 会留一条 failed 记录；reset-failed 清掉它
+    [ "$OS" = Linux ] && { systemctl --user daemon-reload; systemctl --user reset-failed "$CAVIL_REMOTE_ACCESS_UNIT"; } >/dev/null 2>&1 || true
     return 0
 }
 
