@@ -527,8 +527,8 @@ table.items th, table.items td.col-updated, table.items td.col-subIssues, table.
 .tab-page[data-front="no"] { visibility: hidden; pointer-events: none; }
 .tab-page > .board-page, .tab-page > .settings { flex: 1; min-height: 0; }
 
-/* ---- detail: fills its tab, the content centred (GitHub#397; it floated over the board before) ---- */
-.detail { flex: 1; display: flex; flex-direction: column; background: var(--surface); min-height: 0; overflow: auto; padding: 4px max(0px, calc((100% - 980px) / 2)) 12px; }
+/* ---- detail: fills its tab, the content as wide as the window (GitHub#397; no centred column since GitHub#962) ---- */
+.detail { flex: 1; display: flex; flex-direction: column; background: var(--surface); min-height: 0; overflow: auto; padding: 4px 0 12px; }
 .detail:focus { outline: none; }
 /* GitHub#442: the default way to open an item floats over the board, stuck to the right (GitHub#155 / #260, as before #397) */
 .detail.floating { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; flex: none; padding: 0; border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); }
