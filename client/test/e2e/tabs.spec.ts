@@ -159,6 +159,11 @@ test('GitHub#442: a click opens the floating panel, ⌘ / Ctrl + click or the ri
   await expect(home(page).getByTestId('tab-close')).toHaveCount(0);
   const box = (await detail(page).boundingBox())!;
   expect(box.width).toBeGreaterThan(page.viewportSize()!.width - 2);
+  // GitHub#962: and so does what is in it — title, discussion, reply box — not a centred column
+  for (const part of ['.detail-title-row', '.timeline iframe', '.reply']) {
+    const b = (await detail(page).locator(part).first().boundingBox())!;
+    expect([Math.round(b.x), Math.round(page.viewportSize()!.width - b.x - b.width)], part).toEqual([16, 16]);
+  }
   await shot(page, '442-03-detail-tab');
 
   // back home: the tab stays; a plain click on an item that has a tab goes to that tab (no panel)
