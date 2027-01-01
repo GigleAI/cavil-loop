@@ -451,7 +451,7 @@ e3_reset() {   # 条目重新挂上触发标签、清掉失败次数和会话记
 }
 # 起会话记一行；git show 经验文件、跑整理程序这两步各有一个开关让它失败，其余照常
 printf '#!/usr/bin/env bash\n[ "$1" = new-session ] && echo "$*" >> "%s"\nexec "%s" "$@"\n' "$E3/sessions" "$E2E/bin/tmux" > "$E3/bin/tmux"
-printf '#!/usr/bin/env bash\ncase "$*" in *" show origin/main:%s") [ ! -e "%s" ] || exit 128 ;; esac\nexec "%s" "$@"\n' "$LREL" "$E3/no-read" "$(command -v git)" > "$E3/bin/git"
+printf '#!/usr/bin/env bash\ncase "$*" in *" show refs/remotes/origin/main:%s") [ ! -e "%s" ] || exit 128 ;; esac\nexec "%s" "$@"\n' "$LREL" "$E3/no-read" "$(command -v git)" > "$E3/bin/git"
 printf '#!/usr/bin/env bash\ncase "$*" in *"retrospective_lessons.py prompt"*) [ ! -e "%s" ] || exit 127 ;; esac\nexec "%s" "$@"\n' "$E3/no-python" "$(command -v python3)" > "$E3/bin/python3"
 chmod +x "$E3/bin/"* || fixture_die "会失败的 git / python3"
 refused_round() {   # <说明> <失败次数> <原因>
