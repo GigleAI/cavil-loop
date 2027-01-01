@@ -684,7 +684,7 @@ def review(repo, job, queue, root, *, directories):
     # read the tree); any of them failing is "cannot tell", which waits without using an attempt.
     exists = remote_report(project, base, number, [])
     if exists is None:
-        raise NotReady(f'cannot read {ref} (fetch, branch or tree read failed) to see whether '
+        raise NotReady(f'cannot read origin/{base} (fetch, branch or tree read failed) to see whether '
                        f'PR #{number} already has a report')
     if exists:
         return

@@ -266,8 +266,9 @@ chk "复审的派工说明：补充说明、经验、审查标准都是新的" "
 # 下面三个是单独的程序，各自拉主干
 mkdir -p "$TMP/bin"
 printf '#!/usr/bin/env bash\ncase "$*" in *pulls/7*) echo "main %s" ;; *) echo "{}" ;; esac\n' "$PR_HEAD" > "$TMP/bin/gh" && chmod +x "$TMP/bin/gh"
-stale; (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" 3 main) >/dev/null 2>&1
-chk "新工作树从新主干切出来" "$(git -C "$TMP/wt/issue-3" rev-parse HEAD 2>&1)" "$NEW"
+new_worktree() { (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" "$1" main) >/dev/null 2>&1; git -C "$TMP/wt/issue-$1" rev-parse HEAD 2>&1; }
+stale
+chk "新工作树从新主干切出来" "$(new_worktree 3)" "$NEW"
 stale
 chk "交出 PR 前的冲突检查：和新主干比，有冲突" "$(cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/conflict-check.sh" --result-fd 3 --repo acme/widget 7 3>&1 >/dev/null 2>&1 | sed 1d | jq -r '"\(.status) \(.files)"')" 'conflict ["f"]'
 stale
@@ -279,6 +280,11 @@ retro = importlib.util.module_from_spec(spec); spec.loader.exec_module(retro)
 print(retro.remote_report(sys.argv[2], 'main', 9, []))
 PY
 )" "True"
+
+# 拉不到：派工说明和新工作树都用上次拉到的那份，不是一个用旧的、一个用本地 main（这时已是新的）
+stale; fixture git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
+sync_project_checkout >/dev/null 2>&1
+chk "拉不到主干：派工说明和新工作树同是上次拉到的那份" "$(marks "$(compose_prompt_template new-issue 4 2>/dev/null)") $(new_worktree 4)" "MARK-extra-OLD MARK-lesson-OLD MARK-template-OLD $OLD"
 
 # 上面逐个跑的是现有入口；新加的靠这一条：给 git 的主干引用都写全名。release.sh 不在派工里（发版检出是专用的）
 short='(git [^`]*[^/]|["'"'"'])origin/(main|\$\{?(base|BASE)|\{base|<)'

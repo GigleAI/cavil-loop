@@ -30,8 +30,11 @@ else
     # 新分支从【最新的 upstream base】切，而不是可能过时的本地 ${BASE_BRANCH}：
     # 先 fetch，基于 origin/$BASE_BRANCH 建分支。不碰主项目工作区（主 checkout
     # 常有未提交 WIP，绝不能 pull/reset/改 HEAD）——只更新 remote-tracking ref。
-    if base_fetch 2>/dev/null; then
-        log "  新建分支 $BRANCH ← origin/${BASE_BRANCH}（已 fetch 取最新）"
+    # 拉不到时用本机上次拉到的那份：派工说明读的也是它；从没拉到过才看本地分支。
+    fetched="已 fetch 取最新"
+    base_fetch 2>/dev/null || fetched="⚠️ 这次没拉到，用本机上次拉到的"
+    if git show-ref --verify --quiet "$(base_ref)"; then
+        log "  新建分支 $BRANCH ← origin/${BASE_BRANCH}（${fetched}）"
         git branch "$BRANCH" "$(base_ref)"
     else
         log "  ⚠️ 取不到 origin/${BASE_BRANCH}，回退本地 $BASE_BRANCH"
