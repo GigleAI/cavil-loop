@@ -18,6 +18,7 @@
 #   ⑤ 认领只做成一部分 → 复原成原样、读回一致 → 1；复原前人改了 → 78；读回读不到 → 77
 #   ⑥ 交任务开始后起程序报错 → 77，doing/agent 留着
 #   ⑦ 真实轮询主程序：失败次数到上限减一时，77 / 78 不留言、不写标签、计数不动；确定失败（1）照旧转人工
+#   ⑧ 真实轮询主程序：查不清远端有没有任务分支 → 第一次就转人工，什么都不建、不再自动试；人恢复后接着远端那份做
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -427,6 +428,31 @@ fresh; mkissue 66 "pending/agent"; preset_fail issue-66; live 66
 poll
 chk "已送出：失败次数清零" "$(fails_of issue-66)" 0
 chk "已送出：标签是 doing/agent" "$(labels_of 66)" "doing/agent"
+
+echo "── ⑧ 真实轮询主程序：查不清远端有没有任务分支（GitHub#938）──"
+# 远端已有一份做了一半的任务分支，本机没见过；只让「问远端有没有它」这一条命令失败
+mkdir -p "$SANDBOX/gitbin" || fixture_die "假 git 的目录"
+{ printf '#!/usr/bin/env bash\nif [ -e "%s/remote_down" ] && [[ " $* " == *" ls-remote origin refs/heads/feature/issue-"* ]]; then\n    echo "git $*" >> "%s"; echo "fatal: injected" >&2; exit 128\nfi\nexec "%s" "$@"\n' \
+    "$GD" "$CALLS" "$(command -v git)" > "$SANDBOX/gitbin/git" && chmod +x "$SANDBOX/gitbin/git"; } || fixture_die "假 git"
+(cd "$SANDBOX/seed" && git -c user.email=t@x -c user.name=t commit -q --allow-empty -m "half done" && git push -q origin HEAD:refs/heads/feature/issue-71) >/dev/null 2>&1 \
+    || fixture_die "远端的任务分支"
+task_tip=$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/feature/issue-71) || fixture_die "任务分支的提交号"
+fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue 71 "pending/agent"; : > "$GD/remote_down"
+asked() { grep -c '^git .*ls-remote origin refs/heads/feature/issue-71$' "$CALLS"; }
+built() { echo "$([ -e "$W/wt/issue-71" ] && echo dir)/$(git -C "$W/project" branch --list feature/issue-71)/$(grep -c '^tmux new-session' "$CALLS")"; }
+poll
+chk "第一次就转人工：标签、留言各一次，不计失败" "$(labels_of 71) $(comments_on 71) $(fails_of issue-71)" "pending/human 1 0"
+chk "到达性 · 确实问过远端一次" "$(asked)" 1
+chk "没有建目录、分支，也没有起会话" "$(built)" "//0"
+poll
+chk "人没恢复之前不再自动试：没有再问远端，没有再留言" "$(asked) $(comments_on 71) $(labels_of 71)" "1 1 pending/human"
+# 人照留言做：先跑里面那条命令（故障修好之后），再换回标签
+rm -f "$GD/remote_down"
+cmd=$(jq -r '.["71"][0].body' "$GD/comments.json" | grep -oE 'git ls-remote [^`]+' | head -1)
+chk "留言里的命令照字面跑：看得到远端那个分支" "$(cd "$W/project" && bash -c "$cmd" 2>&1 | cut -f2)" "refs/heads/feature/issue-71"
+setlabels 71 "pending/agent"; poll
+chk "恢复后派出去了，从远端任务分支的提交接着做" \
+    "$(labels_of 71) $(git -C "$W/wt/issue-71" rev-parse HEAD) $(git -C "$W/wt/issue-71" symbolic-ref HEAD)" "doing/agent $task_tip refs/heads/feature/issue-71"
 
 echo
 echo "结果：$pass 通过 / $fail 失败"

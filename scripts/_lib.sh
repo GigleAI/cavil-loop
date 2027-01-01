@@ -452,6 +452,8 @@ REQUESTER_BOT_DISPATCH_CLEAR=()
 # 75（条目锁等不到）、76（恢复派工最后一次核对没过）是早就有的「什么都没做」，不在此列。
 DISPATCH_RC_UNKNOWN=77
 DISPATCH_RC_WITHDRAWN=78
+# create-worktree.sh 告诉 dispatch-new-issue.sh：查不清远端有没有任务分支，什么都没建（派工脚本据此转人工，不传给轮询）
+WORKTREE_RC_BRANCH_UNKNOWN=79
 
 # 派工时要摘的标签：全部触发标签 + 等外部机器人 / 等前置标签（这两种被人又打了触发标签时一并摘）。
 # 每行一个，去空去重，不含 doing/agent。
@@ -5631,17 +5633,18 @@ pr_conflict_verdict() {
     fi
 }
 
-# 目标分支名 → 最新提交，每行 "<分支>\t<提交>"。只认 refs/heads/<分支> 的**整名**
-# （ls-remote 的模式是按尾部匹配的，refs/heads/x/main 也会被 main 匹配上）。
-# 失败返回非 0，什么都不输出——调用方必须把它当「本轮不查」，不能当「没变」。
-pr_conflict_base_tips() {
+# 远端分支名 → 最新提交，每行 "<分支>\t<提交>"；成功而没有某个分支那一行 = 远端确定没有它。只认 refs/heads/<分支>
+# 的**整名**（ls-remote 的模式是按尾部匹配的，refs/heads/x/main 也会被 main 匹配上）。
+# 失败返回非 0，什么都不输出 = 没问到，调用方不能当「没变」或「没有」。
+# 用它的：等人 PR 的冲突检查；建工作目录前问远端有没有任务分支（create-worktree.sh）。
+remote_branch_tips() {
     local out rc=0 b sha ref line
     [ $# -gt 0 ] || return 0
     local -a pats=()
     for b in "$@"; do pats+=("refs/heads/$b"); done
     out=$(git -C "$PROJECT_ROOT" ls-remote origin "${pats[@]}" 2>&1) || rc=$?
     if [ "$rc" -ne 0 ]; then
-        log "  ⚠️ 取目标分支最新提交失败（git ls-remote 退出码 ${rc}），本轮不查等人 PR 的冲突:"
+        log "  ⚠️ 问远端分支的最新提交失败（git ls-remote 退出码 ${rc}）:"
         while IFS= read -r line; do [ -n "$line" ] && log "    $line"; done <<< "$out"
         return 1
     fi
@@ -5813,7 +5816,7 @@ pending_human_conflict_tick() {
 
     bases=$(printf '%s\n' "${todo[@]}" | cut -f3 | awk 'NF && !seen[$0]++')
     # shellcheck disable=SC2086
-    tips=$(pr_conflict_base_tips $bases) || return 0
+    tips=$(remote_branch_tips $bases) || { log "  没取到目标分支最新提交，本轮不查等人 PR 的冲突"; return 0; }
 
     local row
     for row in "${todo[@]}"; do
@@ -9978,9 +9981,10 @@ base_file_read() {   # <输出文件> <相对仓库根的路径>...
     rm -f "$out"; echo absent
 }
 
-# 项目经验文件该去哪读：remote = 主干；local = 确定没有 origin（不是 git 仓库 / 没配远端），看本地工作区；
-# unknown = 查不出来。只有 git 明确回答「没有」才算 local——当成没有会去读本地那份，主干上的规则就悄悄没了
-project_lessons_origin() {
+# 项目有没有远端：remote = 有；local = 确定没有 origin（不是 git 仓库 / 没配远端）；unknown = 查不出来。
+# 只有 git 明确回答「没有」才算 local——当成没有，经验文件会去读本地那份、主干上的规则就悄悄没了，
+# 新工作目录会从本地 main 开始、丢开远端已有的任务分支
+project_origin_state() {
     local d="$PROJECT_ROOT" names rc=0
     git -C "$d" rev-parse --verify -q "$(base_ref)" >/dev/null 2>&1 || rc=$?
     [ "$rc" != 0 ] || { echo remote; return 0; }
@@ -10004,7 +10008,7 @@ project_lessons_origin() {
 project_lessons_read() {   # <输出文件>
     local rels=() rel err
     while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels lessons.md)
-    case "$(project_lessons_origin)" in
+    case "$(project_origin_state)" in
         remote) base_file_read "$1" "${rels[@]}"; return ;;
         local) ;;
         *) rm -f "$1"; echo unreadable; return 0 ;;
@@ -10286,7 +10290,7 @@ lessons_list_make() {   # <名单文件>；失败 = 非 0，stdout 是一行原�
 lessons_check() {
     local d err rc=0
     d=$(mktemp -d) || return 1
-    if [ "$(project_lessons_origin)" != local ] && ! err=$(base_fetch 2>&1); then
+    if [ "$(project_origin_state)" != local ] && ! err=$(base_fetch 2>&1); then
         printf '%s\n' "$err" | redact_pipe
         echo "拉不到最新的主干，没有检查：先照上面的报错修好"; rc=1
     else

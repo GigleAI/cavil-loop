@@ -290,6 +290,11 @@ prep mkdir -p "$TMP/bin"
 put "$TMP/bin/gh" "#!/usr/bin/env bash
 case \"\$*\" in *pulls/7*) echo 'main $PR_HEAD' ;; *) echo '{}' ;; esac"
 prep chmod +x "$TMP/bin/gh"
+# 会失败的 git：命令里有 $GIT_DOWN 的那几次记下命中、退出 128，其余照常
+put "$TMP/bin/git" "#!/usr/bin/env bash
+case \"\${GIT_DOWN:+ \$* }\" in *\" \${GIT_DOWN:-} \"*) echo \"\$*\" >> '$TMP/git-down'; echo 'fatal: injected' >&2; exit 128 ;; esac
+exec '$(command -v git)' \"\$@\""
+prep chmod +x "$TMP/bin/git"
 # 建工作树，报出它停在哪个提交、挂在哪个分支上
 new_worktree() {   # <编号>
     (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" "$1" main) >/dev/null 2>&1
@@ -311,6 +316,24 @@ chk "本地已有任务分支（带没推的提交）和同名标签：沿用本
 git_q "$TMP/project" update-ref "refs/remotes/origin/$task-9" "$OLD"
 stale
 chk "远端确定没有了，本机还留着旧引用：从新主干开始" "$(new_worktree 9)" "$NEW refs/heads/$task-9"
+git_q "$TMP/seed" push origin "$PR_HEAD:refs/heads/x/refs/heads/$task-11"
+chk "远端只有一个末尾名称相同的长分支名：不算有，从新主干开始" "$(new_worktree 11)" "$NEW refs/heads/$task-11"
+# 查不清 ≠ 没有：什么都不建，用约定的退出码告诉派工脚本；之后查清了，照样从远端那份接着做
+unsure() {   # <编号> [让哪条 git 命令失败]：退出码 有没有目录 有没有分支
+    local rc=0
+    (cd "$TMP/project" && GIT_DOWN="${2:-}" PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" "$1" main) >/dev/null 2>&1 || rc=$?
+    echo "$rc $([ -e "$TMP/wt/issue-$1" ] && echo dir)/$(git -C "$TMP/project" branch --list "$task-$1")"
+}
+git_q "$TMP/seed" push origin "$PR_HEAD:refs/heads/$task-10" "$PR_HEAD:refs/heads/$task-12"
+git_q "$TMP/project" update-ref "refs/remotes/origin/$task-10" "$OLD"
+for c in "10|本机留着它的旧引用" "12|本机从没见过它"; do
+    prep rm -f "$TMP/git-down"
+    chk "查询失败（${c#*|}）：确实问过远端，没建目录和分支" \
+        "$(unsure "${c%%|*}" ls-remote) $(grep -c "ls-remote origin refs/heads/$task-${c%%|*}\$" "$TMP/git-down")" "$WORKTREE_RC_BRANCH_UNKNOWN / 1"
+    chk "查询恢复（${c#*|}）：从远端任务分支的提交接着做" "$(new_worktree "${c%%|*}")" "$PR_HEAD refs/heads/$task-${c%%|*}"
+done
+stale
+chk "确定没有任务分支，只是拉不下来主干：用本机上次拉到的那份" "$(GIT_DOWN=fetch new_worktree 13)" "$OLD refs/heads/$task-13"
 git_q "$TMP/project" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 git_q "$TMP/project" fetch origin "refs/heads/$task-7"
 chk "跟踪全部分支、没有同名标签：同样从远端那份接着做" "$(new_worktree 7)" "$PR_HEAD refs/heads/$task-7"
@@ -332,14 +355,16 @@ print(retro.remote_report(sys.argv[2], 'main', 9, []))
 PY
 )" "True"
 
-# 拉不到：派工说明和新工作树都用上次拉到的那份，不是一个用旧的、一个用本地 main（这时已是新的）
+# 整个断网：派工说明用上次拉到的那份；工作树不建，因为问不到远端有没有任务分支；本地已有任务分支的照旧能接着做
 stale; git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
 sync_project_checkout >/dev/null 2>&1
-chk "拉不到主干：派工说明和新工作树同是上次拉到的那份" "$(marks "$(compose_prompt_template new-issue 4 2>/dev/null)") $(new_worktree 4)" "MARK-extra-OLD MARK-lesson-OLD MARK-template-OLD $OLD refs/heads/$task-4"
-
-git_q "$TMP/project" update-ref "refs/remotes/origin/$task-10" "$OLD"
-new_worktree 10 >/dev/null
-chk "没问到远端，而本机以前见过任务分支：停下，不从主干重来" "$([ -e "$TMP/wt/issue-10" ] && echo built) $(git -C "$TMP/project" branch --list "$task-10")" " "
+chk "断网：派工说明用上次拉到的那份" "$(marks "$(compose_prompt_template new-issue 4 2>/dev/null)")" "MARK-extra-OLD MARK-lesson-OLD MARK-template-OLD"
+chk "断网、本地没有任务分支：不建目录和分支" "$(unsure 4)" "$WORKTREE_RC_BRANCH_UNKNOWN /"
+git_q "$TMP/project" branch "$task-14" "$PR_HEAD"
+chk "断网、本地已有任务分支：沿用本地的" "$(new_worktree 14)" "$PR_HEAD refs/heads/$task-14"
+git_q "$TMP/project" remote remove origin
+git_q "$TMP/project" update-ref -d refs/remotes/origin/main
+chk "确定没配远端：从本地主干开始" "$(new_worktree 15)" "$NEW refs/heads/$task-15"
 
 # 上面逐个跑的是现有入口；新加的靠这一条：读、拉、推主干都写全名。release.sh 不在派工里（发版检出是专用的）
 name='(main|\$\{?(base|BASE)|\{base|<)'

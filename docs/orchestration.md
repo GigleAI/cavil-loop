@@ -114,11 +114,17 @@ The two are taken from a branch of their own. Both fetch first and fall back to 
 | | Branch | This fetch fails | Never fetched on this machine |
 |---|---|---|---|
 | **The dispatch prompt** (template, addition, lessons, `REVIEW.md`) | the project's configured base branch, `main` by default | the copy fetched last time; dispatch goes on | with a remote: dispatch stops; without one: the template, addition and lessons are read from the main checkout's files |
-| **A new issue's working directory** | always `main`, whatever base branch the project configures | the copy fetched last time | this machine's own `main` branch |
+| **A new issue's working directory** | always `main`, whatever base branch the project configures | see below first: it pauses when it cannot tell whether the remote has the task branch; when it can tell and only the fetch fails, the copy fetched last time | this machine's own `main` branch |
 
 In a project whose base branch is not `main`, the prompt and the new working directory therefore come from two branches and can differ.
 
-When the issue's task branch already exists, the working directory does not start from `main`: a local one is kept and reused; with none locally but one on the remote, work continues from the remote one, and when that fetch fails the dispatch stops and is tried again next round.
+When the issue's task branch already exists, the working directory does not start from `main`. A local one is kept and reused; with none locally, the remote is asked:
+
+| The remote's answer | What happens |
+|---|---|
+| it has the branch | work continues from the remote one; when it cannot be fetched, the dispatch stops and is tried again next round |
+| it certainly does not, or the project has no remote | starts from `main` |
+| cannot tell (network, credentials or remote address at fault) | pauses the first time: no branch, no working directory, the item goes to `pending/human` with a comment on how to check. Once a person puts the dispatch label back, the remote is asked again |
 
 </details>
 
