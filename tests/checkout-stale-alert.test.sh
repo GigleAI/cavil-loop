@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # kind: unit
-# 主 checkout 长期落后的告警（`check_checkout_staleness` + `sync_project_checkout`）。
+# 派工前同步主 checkout（`sync_project_checkout`）、长期落后的告警（`check_checkout_staleness`），
+# 以及读主干的每个入口读的都是刚拉到的那份（最后一组）。
 #
 # 跑法：bash tests/checkout-stale-alert.test.sh
 # 依赖：git。**不碰网络**——`gh` 被换成记录调用并吐固定 JSON 的 shell 函数，
@@ -20,6 +21,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
+# 派工会话带进来的这些会让测试跑到已安装的版本上
+unset CODING_AGENT_RELEASE_ROOT CLAUDE_PLUGIN_ROOT ${!DISPATCH_@}
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -214,6 +217,73 @@ echo dirty > "$TMP/project/wip"
 git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
 sync_project_checkout >/dev/null 2>&1
 chk "fetch 失败 → 不开 issue" "$(grep -c -- '-X POST' "$GH_CALLS")" "0"
+
+echo "▶ 读主干的每个入口都读刚拉到的那份（GitHub#938）"
+
+# 现场：项目只跟踪开发分支（普通的 git fetch 不更新本机的主干引用），还有个本地分支正好叫 origin/main。
+# 两个都停在旧主干上；新主干上每份文件都换了内容。哪个入口写了短名、或没把主干拉下来，读到的就是 OLD
+export CHECKOUT_STALE_ALERT_COMMITS=1
+SKP=.agents/skills/cavil-loop/prompts
+main_files() {   # <OLD|NEW>：主干上的这几份都写成这一版
+    (cd "$TMP/seed" && mkdir -p "$SKP" docs/retrospectives \
+        && echo "MARK-template-$1" > "$SKP/new-issue.template.md" && echo "MARK-extra-$1" > "$SKP/new-issue.extra.md" \
+        && echo "MARK-extra-$1" > "$SKP/review.extra.md" && echo "MARK-standard-$1" > REVIEW.md && echo "$1" > f \
+        && printf '# 项目复盘经验\n\n<!-- next-id: 2 -->\n\n## 硬规则\n\n### L1\n- 规则：MARK-lesson-%s\n- Seen 3×: #1 · #2 · #3\n\n## 待确认\n\n## 观察中\n' "$1" > "$SKP/lessons.md" \
+        && git add -A && git commit -q -m "$1" && git push -q origin main) >/dev/null 2>&1
+}
+fixture() { "$@" || { chk "夹具没准备好：$*" failed ok; echo "通过 $pass，失败 $fail"; report_counts "$pass" "$fail"; exit 1; }; }
+setup_repo 0
+fixture main_files OLD
+fixture git_q "$TMP/seed" push origin main:dev
+fixture git_q "$TMP/project" pull --ff-only origin main
+OLD=$(git -C "$TMP/seed" rev-parse HEAD)
+fixture prompt_dir_ensure
+# PR 改了 f 的同一行：和新主干冲突，和旧主干不冲突
+fixture git_q "$TMP/seed" checkout -b pr
+echo PR > "$TMP/seed/f"
+fixture git_q "$TMP/seed" commit -am pr
+fixture git_q "$TMP/seed" push origin HEAD:refs/pull/7/head
+PR_HEAD=$(git -C "$TMP/seed" rev-parse HEAD)
+fixture git_q "$TMP/seed" checkout main
+echo report > "$TMP/seed/docs/retrospectives/pr-9.md"   # 复盘报告只在新主干上有
+fixture main_files NEW
+NEW=$(git -C "$TMP/seed" rev-parse HEAD)
+fixture git_q "$TMP/project" config remote.origin.fetch '+refs/heads/dev:refs/remotes/origin/dev'
+fixture git_q "$TMP/project" update-ref refs/heads/origin/main "$OLD"
+stale() { fixture git_q "$TMP/project" update-ref refs/remotes/origin/main "$OLD"; }   # 每个入口都从「还没拉」开始
+marks() { grep -ohE 'MARK-[a-z]+-(OLD|NEW)' "$1" | sort -u | paste -sd' '; }
+
+stale; echo wip > "$TMP/project/wip"; : > "$GH_CALLS"; rm -f "$TMP/state/checkout-stale-alert"
+sync_project_checkout >/dev/null 2>&1
+chk "落后告警：数出落后 1 个提交，远端那一行是新主干" \
+    "$(grep -c '落后 1 commit' "$GH_CALLS") $(grep -c "^| \`origin/main\` | \`$(git -C "$TMP/seed" rev-parse --short HEAD) NEW" "$GH_CALLS")" "1 1"
+rm "$TMP/project/wip"
+stale; sync_project_checkout >/dev/null 2>&1
+chk "同步：干净的主 checkout 前进到新主干" "$(git -C "$TMP/project" rev-parse HEAD)" "$NEW"
+chk "新任务的派工说明：模板、补充说明、经验都是新的" "$(marks "$(compose_prompt_template new-issue 3 2>/dev/null)")" "MARK-extra-NEW MARK-lesson-NEW MARK-template-NEW"
+chk "复审的派工说明：补充说明、经验、审查标准都是新的" "$(marks "$(compose_prompt_template review 5 2>/dev/null)")" "MARK-extra-NEW MARK-lesson-NEW MARK-standard-NEW"
+
+# 下面三个是单独的程序，各自拉主干
+mkdir -p "$TMP/bin"
+printf '#!/usr/bin/env bash\ncase "$*" in *pulls/7*) echo "main %s" ;; *) echo "{}" ;; esac\n' "$PR_HEAD" > "$TMP/bin/gh" && chmod +x "$TMP/bin/gh"
+stale; (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" 3 main) >/dev/null 2>&1
+chk "新工作树从新主干切出来" "$(git -C "$TMP/wt/issue-3" rev-parse HEAD 2>&1)" "$NEW"
+stale
+chk "交出 PR 前的冲突检查：和新主干比，有冲突" "$(cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/conflict-check.sh" --result-fd 3 --repo acme/widget 7 3>&1 >/dev/null 2>&1 | sed 1d | jq -r '"\(.status) \(.files)"')" 'conflict ["f"]'
+stale
+chk "合并后复盘：看得到新主干上已有的报告" "$(python3 -B - "$REPO_DIR/scripts" "$TMP/project" <<'PY' 2>&1
+import importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location('retro', sys.argv[1] + '/post-merge-retrospective.py')
+retro = importlib.util.module_from_spec(spec); spec.loader.exec_module(retro)
+print(retro.remote_report(sys.argv[2], 'main', 9, []))
+PY
+)" "True"
+
+# 上面逐个跑的是现有入口；新加的靠这一条：给 git 的主干引用都写全名。release.sh 不在派工里（发版检出是专用的）
+short='(git [^`]*[^/]|["'"'"'])origin/(main|\$\{?(base|BASE)|\{base|<)'
+short_refs() { (cd "$1" && grep -nE "$short" scripts/*.sh scripts/*.py prompts/*.md .agents/skills/cavil-loop/prompts/*.extra.md | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|^scripts/release\.sh:'); }
+chk "脚本和提示词里没有给 git 写短名 origin/<主干> 的" "$(short_refs "$REPO_DIR" | cut -d: -f1,2 | paste -sd' ')" ""
 
 echo
 echo "通过 $pass，失败 $fail"

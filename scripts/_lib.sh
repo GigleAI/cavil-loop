@@ -9717,7 +9717,7 @@ checkout_stale_alert_open() {
 | --- | --- |
 | 主 checkout | \`${PROJECT_ROOT}\` |
 | 本地 \`$base\` | \`$(git -C "$PROJECT_ROOT" log -1 --format='%h %s' "refs/heads/$base" 2>/dev/null | head -c 100)\` |
-| \`origin/$base\` | \`$(git -C "$PROJECT_ROOT" log -1 --format='%h %s' "origin/$base" 2>/dev/null | head -c 100)\` |
+| \`origin/$base\` | \`$(git -C "$PROJECT_ROOT" log -1 --format='%h %s' "$(base_ref)" 2>/dev/null | head -c 100)\` |
 | 落后 | ${behind} commit |
 
 **影响范围**：派工 prompt 本身**不受影响** —— find_project_prompt_file 把 \`origin/$base\` 当唯一真值直读远端，主 checkout 再旧也拿得到最新模板（GigleTutor-Web#516 的结构性修复）。真正受影响的是：人在主 checkout 上手工看到的代码是旧的，以及任何直接读工作区文件的流程（如常驻「最新站」刷新）。
@@ -9757,7 +9757,7 @@ check_checkout_staleness() {
     local threshold="${CHECKOUT_STALE_ALERT_COMMITS:-0}" behind
     case "$threshold" in ''|*[!0-9]*) return 0 ;; esac
     [ "$threshold" -gt 0 ] || return 0
-    behind=$(git -C "$PROJECT_ROOT" rev-list --count "refs/heads/$base..origin/$base" 2>/dev/null || echo "")
+    behind=$(git -C "$PROJECT_ROOT" rev-list --count "refs/heads/$base..$(base_ref)" 2>/dev/null || echo "")
     case "$behind" in ''|*[!0-9]*) return 0 ;; esac
     if [ "$behind" -ge "$threshold" ]; then
         checkout_stale_alert_open "$base" "$behind" "$reason"
@@ -9860,8 +9860,9 @@ config_notice_tick() {
     return 0
 }
 
-# 主干在本机的引用，和把它拉到最新。两边都写全名：`git fetch origin main` 只在项目跟踪着主干时才顺手更新
-# origin/main（只跟踪开发分支的项目会一直读旧主干），而短名 origin/main 会先认本机同名的分支或标签
+# 主干在本机的引用，和把它拉到最新。凡是读主干的都用这两个，不写短名：`git fetch origin main` 只在项目跟踪着
+# 主干时才顺手更新 origin/main（只跟踪开发分支的项目会一直读旧主干），而短名 origin/main 会先认本机同名的分支或
+# 标签。一处写全名、一处写短名，同一次派工就新旧混用。tests/checkout-stale-alert.test.sh 扫全部脚本和提示词
 base_ref() { printf 'refs/remotes/origin/%s\n' "${BASE_BRANCH:-main}"; }
 base_fetch() { git -C "$PROJECT_ROOT" fetch -q origin "+refs/heads/${BASE_BRANCH:-main}:$(base_ref)"; }
 
@@ -9892,7 +9893,7 @@ sync_project_checkout() {
         check_checkout_staleness "$base" "主 checkout 有未提交改动（daemon 不碰人的工作区）"
         return 0
     fi
-    if git -C "$PROJECT_ROOT" merge --ff-only "origin/$base" --quiet 2>/dev/null; then
+    if git -C "$PROJECT_ROOT" merge --ff-only "$(base_ref)" --quiet 2>/dev/null; then
         log "sync_project_checkout: 主 checkout → $(git -C "$PROJECT_ROOT" log -1 --format='%h %s' 2>/dev/null | head -c 80)"
         check_checkout_staleness "$base" ""
     else
@@ -9923,7 +9924,6 @@ project_prompt_rels() {   # <文件名>
 # 找不到返回空串（不含 skill 默认——那是 base 专属的兜底，见 find_prompt_template）。
 find_project_prompt_file() {
     local file="$1" tag="$2"   # tag 只用于临时文件命名，避免 base / overlay 互相覆盖
-    local base="${BASE_BRANCH:-main}"
     local remote_copy="$STATE_DIR/prompt-remote-${tag}-${file}"
     local rels=() rel c
     while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels "$file")
@@ -9934,16 +9934,12 @@ find_project_prompt_file() {
     # 一个很隐蔽的坑——文件在 main 上**已经删了**，本地那条老分支还留着，于是 daemon
     # 捡起早就废弃的那份当 base。实测：tutor 把 .template.md 迁成 .extra.md 之后，
     # base 捡到本地分支上的旧覆写，跟新增量拼在一起，合成 558 行（应为 382）且内容重复。
-    if git -C "$PROJECT_ROOT" rev-parse --verify -q "origin/${base}" >/dev/null 2>&1; then
-        for rel in "${rels[@]}"; do
-            if git -C "$PROJECT_ROOT" show "origin/${base}:${rel}" > "$remote_copy" 2>/dev/null \
-               && [ -s "$remote_copy" ]; then
-                echo "$remote_copy"
-                return
-            fi
-        done
-        rm -f "$remote_copy"
-        echo ""      # 远端可读但没有这个文件 = 它确实不存在，别去本地捡尸
+    if git -C "$PROJECT_ROOT" rev-parse --verify -q "$(base_ref)" >/dev/null 2>&1; then
+        case "$(base_file_read "$remote_copy" "${rels[@]}")" in
+            present*) echo "$remote_copy" ;;
+            absent) echo "" ;;      # 远端可读但没有这个文件 = 它确实不存在，别去本地捡尸
+            *) log "⚠️ 主干上的项目 prompt 文件 ${file} 读不出来，这一份不带它"; echo "" ;;
+        esac
         return
     fi
 
@@ -11210,14 +11206,13 @@ review_md_review_section() {   # <状态> <文件>
 
 # worker prompt 里的那一句：只给路径，不贴全文
 review_md_worker_section() {   # <状态>
-    local base="${BASE_BRANCH:-main}"
     case "$1" in
         present)
             printf '# 本项目的审查标准（仓库根目录 REVIEW.md）\n\n'
-            printf '本项目主干的仓库根目录有 `REVIEW.md`，写的是复审重点看什么、什么算必须改。交出 PR 或方案之前，先读它（`git show origin/%s:REVIEW.md`）按它自查一遍；复审会按它定级。\n' "$base" ;;
+            printf '本项目主干的仓库根目录有 `REVIEW.md`，写的是复审重点看什么、什么算必须改。交出 PR 或方案之前，先读它（`git show %s:REVIEW.md`）按它自查一遍；复审会按它定级。\n' "$(base_ref)" ;;
         unreadable)
             printf '# 本项目的审查标准（仓库根目录 REVIEW.md）\n\n'
-            printf 'REVIEW.md 未能读取（daemon 拼这份说明时读不到主干上的它，不代表没有）：交出前照上文自查；能读到 `origin/%s:REVIEW.md` 时按它再自查一遍。\n' "$base" ;;
+            printf 'REVIEW.md 未能读取（daemon 拼这份说明时读不到主干上的它，不代表没有）：交出前照上文自查；能读到 `%s:REVIEW.md` 时按它再自查一遍。\n' "$(base_ref)" ;;
     esac
 }
 

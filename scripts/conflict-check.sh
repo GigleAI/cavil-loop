@@ -55,13 +55,15 @@ read -r BASE HEAD_OID <<<"$STEP_OUT"
     || fail_with read-pr "read-pr:bad-answer"
 git check-ref-format --branch "$BASE" >/dev/null 2>&1 3>&- || fail_with read-pr "read-pr:bad-base"
 
+# full names on both sides, like base_ref / base_fetch in _lib.sh (not sourced here: a step script needs no project config)
+REF="refs/remotes/origin/$BASE"
 # the base may be briefly unreachable: step_git tries twice
-step_git fetch fetch -q origin "$BASE" "pull/$P/head" || fail_with fetch "$STEP_DIAG"
-git rev-parse -q --verify "origin/$BASE^{commit}" >/dev/null 2>&1 3>&- || fail_with verify "verify:no-base"
+step_git fetch fetch -q origin "+refs/heads/$BASE:$REF" "pull/$P/head" || fail_with fetch "$STEP_DIAG"
+git rev-parse -q --verify "$REF^{commit}" >/dev/null 2>&1 3>&- || fail_with verify "verify:no-base"
 git rev-parse -q --verify "$HEAD_OID^{commit}" >/dev/null 2>&1 3>&- || fail_with verify "verify:no-head"
 
 rc=0
-MT=$(git merge-tree --write-tree --name-only "$HEAD_OID" "origin/$BASE" 2>/dev/null 3>&-) || rc=$?
+MT=$(git merge-tree --write-tree --name-only "$HEAD_OID" "$REF" 2>/dev/null 3>&-) || rc=$?
 if [ "$rc" -eq 0 ]; then
     step_result "$(jq -nc --arg b "$BASE" --arg h "$HEAD_OID" '{step: "conflict-check", status: "clean", base: $b, head: $h}')"
 elif [ "$rc" -eq 1 ] && grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$' <<<"${MT%%$'\n'*}"; then

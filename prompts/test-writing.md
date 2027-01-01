@@ -58,7 +58,7 @@
 | 提交并推送之后、交出去之前 | worker agent | PR 最终提交的完整清单。多出产品文件就先补常规测试再交 |
 | 复审时 | 复审 agent | 自己对所审的提交列清单，不采信 worker agent 的自述 |
 
-后两个时点先 `git fetch origin <目标分支>`，再用 `git diff --no-renames --no-relative --ignore-submodules=dirty --name-only origin/<目标分支>...<提交>`；第一个时点用：
+后两个时点用 `git fetch -q origin <目标分支> && git diff --no-renames --no-relative --ignore-submodules=dirty --name-only FETCH_HEAD...<提交>`；第一个时点用：
 
 ```bash
 target=<目标分支>

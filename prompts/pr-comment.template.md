@@ -169,7 +169,7 @@ flip_label() { cavil_step flip-label "$@"; }   # <编号> --add … --remove …
 
 - **`clean`**：照常交。只是落后主干、没有冲突时**不要**合主干——每轮都合只会给 PR 塞无意义的合并提交。
 - **`conflict`**（冲突文件在 `files` 里，目标分支在 `base` 里）：
-  1. `git merge --no-edit "origin/<base>"`，逐个文件解冲突：读懂两边各自要做什么，保住双方意图；**不许**整文件选一边了事（`git checkout --ours/--theirs`、`-X ours/theirs`）
+  1. `git merge --no-edit "refs/remotes/origin/<base>"`，逐个文件解冲突：读懂两边各自要做什么，保住双方意图；**不许**整文件选一边了事（`git checkout --ours/--theirs`、`-X ours/theirs`）
   2. 解完列出主干这次带进来的新约定（写身份、命令行参数、路径写法、新加的 helper 等），逐条核对本 PR 新增的代码有没有跟上——git 不报冲突不等于没有遗漏
   3. **只跑手工解过冲突的文件、以及为跟上主干另外改动的地方对应的测试**（项目附加要求另有更严规定时照项目的），通过后 `git commit --no-edit`，普通 `git push`。**不 rebase、不强推**：改写已推送的历史会让人看过的 review 定位错乱
      - 解冲突前已经跑过的测试、整套测试、项目每轮例行跑的快速检查，都不为解冲突再跑一遍；推送后的自动检查会跑

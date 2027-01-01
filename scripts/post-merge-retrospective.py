@@ -676,7 +676,7 @@ def review(repo, job, queue, root, *, directories):
     if remote.casefold() not in {url.casefold() for url in expected}:
         raise ValueError('Project origin does not match source REPO; refusing publication')
     base = os.environ.get('BASE_BRANCH', 'main')
-    ref = f'origin/{base}'
+    ref = base_ref(base)
     report_folder = report_dir()
     report_file = report_path(number, report_folder)
     # Remote report is the durable completion marker, including crash after push. The same
@@ -962,16 +962,22 @@ def job_merged_at(repo, job):
     return None
 
 
+def base_ref(base):
+    """The base branch's ref, in full like `base_ref` in _lib.sh: the short name means a local branch or
+    tag of that name first, and a plain `git fetch origin` leaves it old when the project does not track it."""
+    return f'refs/remotes/origin/{base}'
+
+
 def remote_report(project, base, number, fetched):
     """True / False whether origin/<base> has this PR's report (report_on_ref); None when git can't tell
     (fetch failed, the branch can't be resolved, the tree can't be read)."""
     if not fetched:
         try:
-            command(['git', 'fetch', 'origin'], project)
+            command(['git', 'fetch', 'origin', f'+refs/heads/{base}:{base_ref(base)}'], project)
         except Exception:
             return None
         fetched.append(True)
-    ref = f'origin/{base}'
+    ref = base_ref(base)
     if subprocess.run(['git', 'rev-parse', '-q', '--verify', f'{ref}^{{commit}}'], cwd=project,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
         return None

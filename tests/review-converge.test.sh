@@ -302,7 +302,7 @@ else bad "托管复审里段落顺序不对" "REVIEW.md=$l_md 收敛=$l_cv 托�
 if has "$f" "bash '$REPO_DIR/scripts/review-scope.sh' --repo 'example/rc' pr" && ! has "$f" '@@SCOPE_CMD@@'; then
     ok "收敛段里的修复范围命令已渲染"
 else bad "收敛段里的修复范围命令没渲染对" "$(grep -m1 'review-scope' "$f")"; fi
-has "$TMP/out-present/new-issue.md" 'git show origin/main:REVIEW.md' && ok "自查句里的读法已渲染成主干分支" || bad "自查句里没有 origin/main"
+has "$TMP/out-present/new-issue.md" 'git show refs/remotes/origin/main:REVIEW.md' && ok "自查句里的读法已渲染成主干分支" || bad "自查句里没有主干分支"
 for s in '没输出、退出码不是 0、第一行不是上面两种' '全量轮里不存在「修复范围以外」' '**交人记录**：不打回' '只剩建议时判通过' \
          '上文清单里写明「判不通过」的条目一律是「必须改」' 'worker 这一轮交出的评论、方案和 PR 正文，总在本轮审查范围内' \
          'fingerprint <评论 id> --issue <issue 编号> --expect'; do
@@ -630,9 +630,9 @@ check "返工移走产品文件（没暂存）：新旧位置都列出" "$(list_
 check "返工移走产品文件（已暂存，在子目录里跑）：新旧位置都列出" "$(list_files main promo)" "promo/cut.sh scripts/a.js src/a.js"
 
 # 项目把子项目设成「平时不显示差异」、本机设成「只列当前目录」：两种清单照样列全
-FINAL_CMD=$(section_of "$TMP/out-oneoff/review.md" "$TW_HEAD" | grep -oE 'git diff [^`]*origin/<目标分支>\.\.\.<提交>')
+FINAL_CMD=$(section_of "$TMP/out-oneoff/review.md" "$TW_HEAD" | grep -oE 'git fetch [^`]*FETCH_HEAD\.\.\.<提交>')
 [ -n "$FINAL_CMD" ] && ok "成品里取到了最终提交的清单命令" || bad "成品里没取到最终提交的清单命令"
-final_files() { local c="${FINAL_CMD//'<目标分支>'/main}"; (cd "$OG/wt/docs" && git fetch -q origin main && bash -c "${c//'<提交>'/HEAD}") | sort | paste -sd' '; }
+final_files() { local c="${FINAL_CMD//'<目标分支>'/main}"; (cd "$OG/wt/docs" && bash -c "${c//'<提交>'/HEAD}") | sort | paste -sd' '; }
 (
     oneoff_repo && git init -q "$OG/sub" && cd "$OG/sub" && echo 1 > app.js && git add -A && git commit -qm v1 \
         && cd "$OG/wt" && git checkout -q -B main origin/main && git -c protocol.file.allow=always submodule add -q "$OG/sub" site \
