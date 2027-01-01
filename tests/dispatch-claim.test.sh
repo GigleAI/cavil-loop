@@ -432,13 +432,13 @@ chk "已送出：标签是 doing/agent" "$(labels_of 66)" "doing/agent"
 echo "── ⑧ 真实轮询主程序：查不清远端有没有任务分支（GitHub#938）──"
 # 远端已有一份做了一半的任务分支，本机没见过；只让「问远端有没有它」这一条命令失败
 mkdir -p "$SANDBOX/gitbin" || fixture_die "假 git 的目录"
-{ printf '#!/usr/bin/env bash\nif [ -e "%s/remote_down" ] && [[ " $* " == *" ls-remote origin refs/heads/feature/issue-"* ]]; then\n    echo "git $*" >> "%s"; echo "fatal: injected" >&2; exit 128\nfi\nexec "%s" "$@"\n' \
+{ printf '#!/usr/bin/env bash\nif [ -e "%s/remote_down" ] && [[ " $* " == *" ls-remote "*" refs/heads/feature/issue-"* ]]; then\n    echo "git $*" >> "%s"; echo "fatal: injected" >&2; exit 128\nfi\nexec "%s" "$@"\n' \
     "$GD" "$CALLS" "$(command -v git)" > "$SANDBOX/gitbin/git" && chmod +x "$SANDBOX/gitbin/git"; } || fixture_die "假 git"
+fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue 71 "pending/agent"; : > "$GD/remote_down"   # 先克隆，再推任务分支：本机没见过它
 (cd "$SANDBOX/seed" && git -c user.email=t@x -c user.name=t commit -q --allow-empty -m "half done" && git push -q origin HEAD:refs/heads/feature/issue-71) >/dev/null 2>&1 \
     || fixture_die "远端的任务分支"
 task_tip=$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/feature/issue-71) || fixture_die "任务分支的提交号"
-fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue 71 "pending/agent"; : > "$GD/remote_down"
-asked() { grep -c '^git .*ls-remote origin refs/heads/feature/issue-71$' "$CALLS"; }
+asked() { grep -c '^git .*ls-remote .*refs/heads/feature/issue-71$' "$CALLS"; }
 built() { echo "$([ -e "$W/wt/issue-71" ] && echo dir)/$(git -C "$W/project" branch --list feature/issue-71)/$(grep -c '^tmux new-session' "$CALLS")"; }
 poll
 chk "第一次就转人工：标签、留言各一次，不计失败" "$(labels_of 71) $(comments_on 71) $(fails_of issue-71)" "pending/human 1 0"

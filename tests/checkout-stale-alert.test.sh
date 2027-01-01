@@ -329,7 +329,7 @@ git_q "$TMP/project" update-ref "refs/remotes/origin/$task-10" "$OLD"
 for c in "10|本机留着它的旧引用" "12|本机从没见过它"; do
     prep rm -f "$TMP/git-down"
     chk "查询失败（${c#*|}）：确实问过远端，没建目录和分支" \
-        "$(unsure "${c%%|*}" ls-remote) $(grep -c "ls-remote origin refs/heads/$task-${c%%|*}\$" "$TMP/git-down")" "$WORKTREE_RC_BRANCH_UNKNOWN / 1"
+        "$(unsure "${c%%|*}" ls-remote) $(grep -c "ls-remote .*refs/heads/$task-${c%%|*}\$" "$TMP/git-down")" "$WORKTREE_RC_BRANCH_UNKNOWN / 1"
     chk "查询恢复（${c#*|}）：从远端任务分支的提交接着做" "$(new_worktree "${c%%|*}")" "$PR_HEAD refs/heads/$task-${c%%|*}"
 done
 stale
