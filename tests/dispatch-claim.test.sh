@@ -576,7 +576,7 @@ poll; chk "下一轮照有记录处理：交人" "$(state_of)" "pending/human �
 # 状态文件读不出 = 不知道谁停着。已有空闲会话和工作目录的条目也不许派、不许再留言、不计失败
 half 90; refuse_human_label; poll; heal; live 90; mkdir -p "$W/wt/issue-90"; mkissue 91 "pending/agent"; cp "$SF" "$W/good.json"
 given() { grep -cE '^tmux (paste-buffer|new-session)' "$CALLS"; }
-for how in 读不了 空的 半截 不是对象 两份 这一项不是对象; do
+for how in 读不了 空的 半截 不是对象 两份 这一项不是对象 编号带前导零; do
     case "$how" in
         读不了) chmod 000 "$SF" ;;
         空的) : > "$SF" ;;
@@ -584,6 +584,7 @@ for how in 读不了 空的 半截 不是对象 两份 这一项不是对象; do
         不是对象) echo '[]' > "$SF" ;;
         两份) cat "$W/good.json" "$W/good.json" > "$SF" ;;
         这一项不是对象) jq '.dispatch_hold = "x"' "$W/good.json" > "$SF" ;;
+        编号带前导零) jq '.dispatch_hold |= {"090": .["90"]}' "$W/good.json" > "$SF" ;;   # 认不出是哪一条停着
     esac
     : > "$W/state/poll.log"; poll; chmod 600 "$SF"
     # 同一轮里别的环节也写这个文件：不许把它写成一份「没有暂停记录」的好文件，那样下一轮就放行了
@@ -614,7 +615,7 @@ confirm; poll; chk "再换回派工标签：开工；别的坏记录照旧停着
 # 中途某一步的命令自己出错（PR #966 第 10 轮复审）：不许当成「没有记录」「删掉记录」「人撤回了」。拦的是真实命令行里带
 # 某段文字的那一次调用；三种坏法轮着来：退出 2、退出 0 但没输出、输出认不出的东西。到没到达看 hit
 mkdir -p "$SANDBOX/faultbin"
-for c in jq python3; do
+for c in jq python3 tr; do
     printf '#!/bin/bash\nif [ -s "%s/fault" ]; then { read -r how; read -r what; } < "%s/fault"\n    if [[ "$*" == *"$what"* ]]; then echo x >> "%s/hit"; case "$how" in exit) exit 2 ;; empty) exit 0 ;; junk) echo "held 9x"; exit 0 ;; esac; fi\nfi\nexec "%s" "$@"\n' \
         "$GD" "$GD" "$W" "$(command -v $c)" > "$SANDBOX/faultbin/$c"; chmod +x "$SANDBOX/faultbin/$c"
 done
@@ -659,6 +660,22 @@ chk "取不出标签：不当成人撤回，记录在，不写" "$(hit) $(state_
 fault empty "$TAKE_LABELS"; poll; chk "取标签没输出：也不当成一个标签都没有" "$(hit) $(state_of)" "拦到 $midway yes1"
 poll; chk "取得出了：接着交人，不派" "$(state_of)" "$done_"
 
+# 只挂着多机分工追加的派工标签：名单漏掉它，就会把「还停着」看成「人撤回了」
+EXTRA='LABEL_PENDING_AGENT_EXTRA="pending/agent/05, ,pending/agent/06"'
+half 108 pending/agent/06 "$FAULT
+$EXTRA"; refuse_human_label; poll; heal
+chk "只挂追加标签的条目：停在留言之后" "$(state_of)" "pending/agent/06 留言1 起0 没目录 yes1"
+fault exit ', \n'; poll; rm -f "$GD/fault"
+chk "拆标签的命令出错的那一轮：照样认得出它停着，接着交人" "$(state_of)" "$done_"
+poll; chk "之后停着不动" "$(state_of)" "$done_"
+as_maint DELETE pending/human; as_maint POST pending/agent/06; poll
+chk "对照 · 人重新挂上追加标签：派" "$(state_of)" "$started"
+
+# 摘标签时名字没转成网址：少了名字的地址指的是这个条目的全部标签，不许发
+half 109 bug,pending/agent "$FAULT"; fault exit '@uri'; poll
+chk "标签名转不出来：没有发删除请求，别的标签都在，记录在" "$(hit) $(state_of) 删$(grep -c "^gh api -X DELETE $R/issues/109/labels" "$CALLS")" "拦到 bug,pending/agent,pending/human 留言1 起0 没目录 yes1 删0"
+poll; chk "转得出来了：只摘派工标签，别的标签不动" "$(state_of)" "bug,$done_"
+
 half 92; refuse_human_label; poll; poll
 chk "一直写不成：每次占一次，仍然只有一条留言" "$(state_of)" "$midway yes2"
 sf_edit '.dispatch_hold["92"].tries = 10'
@@ -690,6 +707,7 @@ queued() {   # <配置行> <标签逗号串>... → 每条一个字：在 / 不
 }
 chk "排得进队列 · 有派工标签或 doing/agent 就算，不管还挂着什么；托管标签要没有挡工标签" \
     "$(queued 'LABEL_AUTOPILOT="autopilot"' pending/agent doing/agent pending/review,pending/human autopilot autopilot,pending/human pending/human bug "")" "在在在在不不不不"
+chk "排得进队列 · 多机分工追加的每一枚都算，空的和只有空格的不算" "$(queued "$EXTRA" pending/agent/05 pending/agent/06 pending/agent/07 " ")" "在在不不"
 chk "排得进队列 · greedy：没有挡工标签就算" "$(queued 'DISPATCH_MODE="greedy"' "" bug pending/human pending/blocked pending/agent,pending/human)" "在在不不在"
 
 # 不靠派工标签排进来的：greedy 兜底

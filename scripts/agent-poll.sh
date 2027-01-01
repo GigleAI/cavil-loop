@@ -828,13 +828,10 @@ collect_queue_rows pr "$LABEL_PENDING_AGENT_DEFAULT" "$WORKER_MODEL" "" ""
 # 必须排在 greedy 兜底趟**之前**：greedy 入队时 trigger_label 留空，下游会回落成
 # LABEL_PENDING_AGENT_DEFAULT，于是派工后摘掉的是 pending/agent 而不是 pending/agent/05，
 # 那个 /05 标签就永远留在条目上，下一轮又被捡起来。走这一趟才会带对触发 label。
-if [ -n "${LABEL_PENDING_AGENT_EXTRA:-}" ]; then
-    while IFS= read -r _extra_label; do
-        [ -n "$_extra_label" ] || continue
-        collect_queue_rows issue "$_extra_label" "$WORKER_MODEL" "" ""
-        collect_queue_rows pr    "$_extra_label" "$WORKER_MODEL" "" ""
-    done < <(printf '%s\n' "$LABEL_PENDING_AGENT_EXTRA" | tr ',' '\n')
-fi
+for _extra_label in ${TRIGGER_LABELS_EXTRA[@]+"${TRIGGER_LABELS_EXTRA[@]}"}; do
+    collect_queue_rows issue "$_extra_label" "$WORKER_MODEL" "" ""
+    collect_queue_rows pr    "$_extra_label" "$WORKER_MODEL" "" ""
+done
 # 托管（GitHub#114）：只挂托管标签、没有任何状态 / 触发标签的 issue，当作普通派工标签收进来。
 # 挂着别的标签的托管 issue 已经在某个流程里（上面几趟或复审那趟会收，或在等人 / 等 PR），不在这里收。
 # 授权不成立（标签不是维护者打的）不派：只打托管标签不等于有人说了开工。

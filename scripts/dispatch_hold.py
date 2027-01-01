@@ -25,16 +25,18 @@ import uuid
 
 FAST_TRIES = 10
 SLOW_SECS = 3600
+NUMBER = re.compile(r"[1-9][0-9]*")
 
 
 def load(path):
-    """状态文件必须恰好是一个 JSON 对象，dispatch_hold（有的话）必须是「编号 → 记录」的对象。"""
+    """状态文件必须恰好是一个 JSON 对象，dispatch_hold（有的话）必须是「编号 → 记录」的对象。
+    编号只认 GitHub 的写法（正整数、没有前导零）：认不出是哪一条停着 = 不知道谁停着，整份算读不出。"""
     with open(path, encoding="utf-8") as f:
         state = json.load(f)
     if not isinstance(state, dict):
         raise ValueError("state is not an object")
     holds = state.get("dispatch_hold", {})
-    if not isinstance(holds, dict) or not all(re.fullmatch(r"[0-9]+", k) for k in holds):
+    if not isinstance(holds, dict) or not all(NUMBER.fullmatch(k) for k in holds):
         raise ValueError("bad dispatch_hold")
     return state, holds
 
@@ -88,7 +90,7 @@ def run(path, op, *a):
     if op == "scan":
         return " ".join(["held", *holds]) if holds else "none"
     n = a[0]
-    if not re.fullmatch(r"[0-9]+", n):
+    if not NUMBER.fullmatch(n):
         raise ValueError("bad number")
     if op == "open":
         if a[1] not in ("new", "replace"):

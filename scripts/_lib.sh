@@ -342,23 +342,27 @@ SELFHEAL_ONLY_OWN_WORKERS="${SELFHEAL_ONLY_OWN_WORKERS:-false}"
 # 剩下的下一轮又会把同一条活重新捡起来，worker 无限重开。
 # 以前这里是三个变量硬写在五处 --remove 后面，加一个触发 label 就得记得改五个地方；
 # 收进一个函数是为了新增 label 时不会漏。
-trigger_labels_all() {
-    printf '%s\n' \
-        "$LABEL_PENDING_AGENT_DEFAULT" \
-        "$LABEL_PENDING_AGENT_FABLE" \
-        "${LABEL_PENDING_REVIEW:-}" \
-        "${LABEL_PENDING_AGENT:-}"
-    if [ -n "${LABEL_PENDING_AGENT_EXTRA:-}" ]; then
-        printf '%s\n' "${LABEL_PENDING_AGENT_EXTRA}" | tr ',' '\n'
-    fi
-    return 0
-}
-
-# 上面那个列表去空 + 去重后的数组形式，直接展开给 `gh_label_flip --remove`。
+#
+# 名单只在这里生成，只用 shell 内建命令，不经管道和外部程序：那样某一步出错时名单会悄悄短一截，短掉的那枚标签
+# 「还挂着」就看不出来，停着等人确认的条目会被当成人已撤回（PR #966 问题 28）。
+# TRIGGER_LABELS_ALL = 去空、去重后的全部；TRIGGER_LABELS_EXTRA = 其中多机分工追加的那几枚（agent-poll.sh 逐枚入队）。
 # 空串必须滤掉：gh_label_flip 拿到空 label 会去 DELETE 一个空路径。
 trigger_labels_array() {
-    mapfile -t TRIGGER_LABELS_ALL < <(trigger_labels_all | awk 'NF && !seen[$0]++')
+    local l x rest="${LABEL_PENDING_AGENT_EXTRA:-}"
+    TRIGGER_LABELS_ALL=(); TRIGGER_LABELS_EXTRA=()
+    rest="${rest//$'\n'/,},"
+    while [ -n "$rest" ]; do
+        l="${rest%%,*}"; rest="${rest#*,}"
+        if [[ "$l" == *[![:space:]]* ]]; then TRIGGER_LABELS_EXTRA+=("$l"); fi
+    done
+    for l in "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_AGENT_FABLE" "${LABEL_PENDING_REVIEW:-}" "${LABEL_PENDING_AGENT:-}" \
+             ${TRIGGER_LABELS_EXTRA[@]+"${TRIGGER_LABELS_EXTRA[@]}"}; do
+        [[ "$l" == *[![:space:]]* ]] || continue
+        for x in ${TRIGGER_LABELS_ALL[@]+"${TRIGGER_LABELS_ALL[@]}"}; do [ "$x" != "$l" ] || continue 2; done
+        TRIGGER_LABELS_ALL+=("$l")
+    done
 }
+trigger_labels_all() { trigger_labels_array; printf '%s\n' "${TRIGGER_LABELS_ALL[@]}"; }   # 同一份，每行一枚
 
 # ── 外部需求机器人（GitHub#95 / #97 / #100，可选，默认关闭）──
 # 有的项目让另一个 AI 助手（有自己的 GitHub 账号，下称「外部需求机器人」）直接给项目开
@@ -566,7 +570,7 @@ dispatch_doc_eq() { [ "$(printf '%s\n%s\n' "$1" "$2" | jq -cs '.[0] == .[1]' 2>/
 #   0 = 全部生效；1 = 某一次写没生效（读回和写之前一样，后面的不再写）；77 = 读不回；78 = 读回有别的变化
 DISPATCH_NOW_DOC=""
 dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数组> <要摘的标签 JSON 数组> <日志前缀>
-    local num="$1" add="$3" rm="$4" what="$5" l want now op ops
+    local num="$1" add="$3" rm="$4" what="$5" l want now op ops enc
     DISPATCH_NOW_DOC="$2"
     # 先把清单整份算出来，以 end 收尾：算不出来不是「没有要换的」
     ops=$(printf '%s\n%s\n' "$add" "$rm" | jq -rs 'if length == 2 and all(.[]; type == "array")
@@ -579,8 +583,11 @@ dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数�
             run_gh "$what #${num}：加 $l" gh_write api -X POST "repos/$REPO/issues/$num/labels" -f "labels[]=$l" >/dev/null || true
         else
             want=$(printf '%s' "$DISPATCH_NOW_DOC" | jq -c --arg l "$l" '.labels -= [$l]')
+            # 名字没转出来就不发：少了名字的地址指的是这个条目的全部标签
+            enc=$(printf '%s' "$l" | jq -sRr @uri) || enc=""
+            if [ -z "$enc" ]; then log "$what #${num}：标签名 $l 转不成网址，没有发请求，之后不再写"; return 1; fi
             run_gh "$what #${num}：摘 $l" \
-                gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$(printf '%s' "$l" | jq -sRr @uri)" >/dev/null || true
+                gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$enc" >/dev/null || true
         fi
         if ! now=$(dispatch_item_doc "$num") || [ -z "$now" ]; then
             log "$what #${num}：写完读不回条目，之后不再写"; return "$DISPATCH_RC_UNKNOWN"
@@ -773,15 +780,13 @@ dispatch_hold_body() {   # <编号> <记号>
 3. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`${label:-$LABEL_PENDING_AGENT_DEFAULT}\`。daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。")"
 }
 # 条目（按它现在的标签）还排得进派工队列吗：挂着任何一枚派工标签或 doing/agent；或没有挡工标签、又靠托管标签 /
-# greedy 兜底排得进来。0 = 排得进；1 = 排不进；2 = 判不了（派工标签名单取不出来）
+# greedy 兜底排得进来。0 = 排得进
 dispatch_hold_queued() {   # <labels_csv>
-    local l seen=""
+    local l
     [ -n "${TRIGGER_LABELS_ALL+x}" ] || trigger_labels_array
-    for l in ${TRIGGER_LABELS_ALL[@]+"${TRIGGER_LABELS_ALL[@]}"} "$LABEL_AGENT_DOING"; do
+    for l in "${TRIGGER_LABELS_ALL[@]}" "$LABEL_AGENT_DOING"; do
         case ",$1," in *",$l,"*) return 0 ;; esac
-        [ "$l" != "$LABEL_PENDING_AGENT_DEFAULT" ] || seen=1
     done
-    [ -n "$seen" ] || return 2
     greedy_skip_reason "$1" >/dev/null && return 1
     [ "${DISPATCH_MODE:-label}" != greedy ] || return 0
     [ -n "${LABEL_AUTOPILOT:-}" ] && [[ ",$1," == *",$LABEL_AUTOPILOT,"* ]]
