@@ -42,7 +42,7 @@ prompt_dir_ensure || { log "派工 #${ISSUE}：建不出提示词目录 $(prompt
 heavy_launch_prepare "$ISSUE" || exit 1
 
 # 1. 建 worktree。开工前要先问远端有没有任务分支，问不清就暂停、等人确认后再继续（GitHub#938，维护者选的），不计
-# 失败、不自动重试。暂停的记录要在问之前写好，规矩见 _lib.sh 的 DISPATCH_HOLD_FAST_TRIES 上方
+# 失败、不自动重试。暂停的记录要在问之前写好，规矩见 _lib.sh 的 DISPATCH_HOLD_PY 上方
 if [ -z "${STUCK_REL_CTX:-}" ]; then
     _r=0; dispatch_hold_open "$ISSUE" || _r=$?
     if [ "$_r" != 0 ]; then
@@ -58,7 +58,7 @@ if [ "$_wt" = "$WORKTREE_RC_BRANCH_UNKNOWN" ] || [ "$_wt" -gt 128 ]; then
     if [ -z "${STUCK_REL_CTX:-}" ]; then _r=0; dispatch_hold_step "$ISSUE" || _r=$?; fi
     DISPATCH_PHASE=done; exit "$_r"
 fi
-if [ -z "${STUCK_REL_CTX:-}" ] && ! dispatch_hold_put "$ISSUE"; then
+if [ -z "${STUCK_REL_CTX:-}" ] && ! dispatch_hold_drop "$ISSUE"; then
     # 留着记录开工，下一轮会把正在干活的条目交给人
     log "派工 #${ISSUE}：远端问清了，暂停记录却删不掉 → 不开工，下一轮照有记录处理"
     DISPATCH_PHASE=done; exit "$DISPATCH_RC_UNKNOWN"

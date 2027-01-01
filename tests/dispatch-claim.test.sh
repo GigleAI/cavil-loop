@@ -3,7 +3,7 @@
 # parts: 2
 # 派工先认领、再交任务（GitHub#700）。
 #
-# 跑法：bash tests/dispatch-claim.test.sh     （第 1 份是 ①–⑦，约 1.5 分钟；第 2 份是 ⑧⑨，约 2 分钟）
+# 跑法：bash tests/dispatch-claim.test.sh     （第 1 份是 ①–⑦，约 1.5 分钟；第 2 份是 ⑧⑨，约 2.5 分钟）
 # 依赖：bash、jq、python3、git。不碰网络：常驻假 GitHub（tests/lib/fake_github.py，按状态回答、记下每次调用）
 # + 假 tmux（记下送任务 / 起程序，和假 GitHub 的调用写进同一条时间线），HOME 指向临时目录；
 # 派工脚本、轮询主程序都是真脚本。
@@ -611,6 +611,54 @@ N=200; as_maint POST pending/human; as_maint DELETE pending/agent; poll
 chk "照日志在 GitHub 上把标签换成等人：坏记录清掉" "$(labels_of 200) $(rec)" "pending/human 无记录"
 confirm; poll; chk "再换回派工标签：开工；别的坏记录照旧停着" "$(labels_of 200) $(labels_of 201)" "doing/agent pending/agent"
 
+# 中途某一步的命令自己出错（PR #966 第 10 轮复审）：不许当成「没有记录」「删掉记录」「人撤回了」。拦的是真实命令行里带
+# 某段文字的那一次调用；三种坏法轮着来：退出 2、退出 0 但没输出、输出认不出的东西。到没到达看 hit
+mkdir -p "$SANDBOX/faultbin"
+for c in jq python3; do
+    printf '#!/bin/bash\nif [ -s "%s/fault" ]; then { read -r how; read -r what; } < "%s/fault"\n    if [[ "$*" == *"$what"* ]]; then echo x >> "%s/hit"; case "$how" in exit) exit 2 ;; empty) exit 0 ;; junk) echo "held 9x"; exit 0 ;; esac; fi\nfi\nexec "%s" "$@"\n' \
+        "$GD" "$GD" "$W" "$(command -v $c)" > "$SANDBOX/faultbin/$c"; chmod +x "$SANDBOX/faultbin/$c"
+done
+FAULT="PATH=\"$SANDBOX/faultbin:\$PATH\""
+fault() { printf '%s\n%s\n' "$1" "$2" > "$GD/fault"; rm -f "$W/hit"; }          # <坏法> <命令行里的文字>
+hit() { rm -f "$GD/fault"; if [ -s "$W/hit" ]; then echo 拦到; else echo 没拦到; fi; }
+ROUND_SCAN="state.json scan"; HOLD_OPEN="state.json open"; HOLD_TAKE="state.json take"; HOLD_POSTED="state.json posted"; HOLD_DROP="state.json drop"
+TAKE_LABELS='"=" + (.labels'
+
+# 列不出谁停着：旧会话、只有工作目录、已认领而会话没了，三个入口都不放行
+for way in "exit 旧会话" "empty 只有目录" "junk 已认领"; do
+    half 101 pending/agent "$FAULT"; refuse_human_label; poll; heal
+    case "$way" in
+        *旧会话) live 101; keep=pending/agent ;;
+        *只有目录) mkdir -p "$W/wt/issue-101"; keep=pending/agent ;;
+        *已认领) setlabels 101 doing/agent; keep=doing/agent ;;
+    esac
+    fault "${way%% *}" "$ROUND_SCAN"; poll
+    chk "列不出谁停着（${way#* }，${way%% *}）：不派，不翻标签，记录在" "$(hit) $(labels_of 101) 送$(given) $(rec)" "拦到 $keep 送0 yes1"
+    poll; chk "读得出了（${way#* }）：先交人" "$(labels_of 101) 留言$(comments_on 101) 送$(given) $(rec)" "pending/human 留言1 送0 无记录"
+    confirm; poll; chk "对照（${way#* }）：人再挂，派一次" "$(labels_of 101) 送$(given)" "doing/agent 送1"
+done
+
+# 记录生成不出来、次数占不上、发送结果记不下来、删不掉
+half 102 pending/agent "$FAULT"; fault empty "$HOLD_OPEN"; poll
+chk "第一份记录没生成：不问远端、不派，算一次失败" "$(hit) $(state_of) 问$(asked_of 102) 失败$(fails_of issue-102)" "拦到 $nothing 无记录 问0 失败1"
+poll; chk "下一轮生成出来了、远端仍问不清：照常交人" "$(state_of)" "$done_"
+half 103 pending/agent "$FAULT"; touch "$GD/F_issues_103"; poll; rm -f "$GD/F_issues_103"; w0=$(writes); fault exit "$HOLD_TAKE"; poll
+chk "次数占不上：不留言、不换标签，记录没变" "$(hit) $(state_of) 写$(( $(writes) - w0 ))" "拦到 $nothing no0 写0"
+heal; poll; chk "占得上了：接着交人，只有一条留言" "$(state_of)" "$done_"
+half 104 pending/agent "$FAULT"; refuse_human_label; fault exit "$HOLD_POSTED"; poll
+chk "留言发了、结果记不下来：还是「结果不明」，记录没丢" "$(hit) $(state_of)" "拦到 $midway unknown1"
+heal; poll; chk "下一轮先找到那条留言，只换标签" "$(state_of)" "$done_"
+half 105 pending/agent "$FAULT"; fault exit "$HOLD_DROP"; poll
+chk "交完了、记录删不掉：标签已换好，记录留着" "$(hit) $(state_of)" "拦到 pending/human 留言1 起0 没目录 yes1"
+poll; chk "下一轮补删" "$(state_of)" "$done_"
+confirm; heal; poll; chk "对照 · 人再挂：派" "$(state_of)" "$started"
+
+# 取不出标签 ≠ 人撤回了（真撤回、真交完在上面各有用例）
+half 106 pending/agent "$FAULT"; refuse_human_label; poll; heal; fault exit "$TAKE_LABELS"; poll
+chk "取不出标签：不当成人撤回，记录在，不写" "$(hit) $(state_of)" "拦到 $midway yes1"
+fault empty "$TAKE_LABELS"; poll; chk "取标签没输出：也不当成一个标签都没有" "$(hit) $(state_of)" "拦到 $midway yes1"
+poll; chk "取得出了：接着交人，不派" "$(state_of)" "$done_"
+
 half 92; refuse_human_label; poll; poll
 chk "一直写不成：每次占一次，仍然只有一条留言" "$(state_of)" "$midway yes2"
 sf_edit '.dispatch_hold["92"].tries = 10'
@@ -626,6 +674,13 @@ heal; chmod 000 "$SF"; poll; chmod 600 "$SF"
 chk "会话没了、状态文件这一轮读不出：自愈不翻标签" "$(state_of)" "doing/agent 留言1 起0 没目录 yes1"
 poll
 chk "自愈不把它翻回派工标签，接着做完" "$(state_of)" "$done_"
+
+# 停着的条目会话又活了（结束会话没成功，或人自己开的）：卡住检测不判它，免得两边同时管一条
+half 107 pending/agent 'STUCK_WORKER_QUIET_SECS=60'; live 107; : > "$TD/no_paste"; refuse_human_label; poll; live 107; poll
+watched() { jq -r '(.stuck_workers // {}) | has("107")' "$SF"; }
+chk "停着的条目：卡住检测不开始计时" "$(state_of) $(watched)" "doing/agent 留言1 起0 没目录 yes2 false"
+sf_edit 'del(.dispatch_hold)'; poll
+chk "对照 · 同一条没有暂停记录时：开始计时" "$(watched)" "true"
 
 # 「条目还排不排得进派工队列」逐行核对：真实的 _lib.sh，两种派工方式
 queued() {   # <配置行> <标签逗号串>... → 每条一个字：在 / 不

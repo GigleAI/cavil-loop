@@ -5933,6 +5933,7 @@ The daemon goes on with it every round and does not start the work until it is f
 |---|---|
 | GitHub cannot be written | tries again every round, and once an hour after 10 tries |
 | The comments cannot be read whole, so it cannot tell whether its own got through | does not post again, waits until they can be read |
+| A step of the daemon itself failed (the record was not saved, the labels could not be taken out) | treats the item as still paused, does not start it, tries again next round |
 | Someone closed the issue | writes nothing more; goes on when it is reopened |
 | Someone removed the dispatch label and nothing else queues the item | writes nothing more and drops the pause; a dispatch label added later counts as a new dispatch |
 
@@ -5942,11 +5943,11 @@ To follow it: `grep '暂停 #' "$STATE_DIR/poll.log" | tail`.
 
 <details><summary>When the local state file cannot be read, or this item's record is broken</summary>
 
-Which items are paused is kept in `$STATE_DIR/state.json` under `dispatch_hold`: written before the remote is asked, removed once the answer is clear.
+Which items are paused is kept in `$STATE_DIR/state.json` under `dispatch_hold`: written before the remote is asked (when it cannot be written, the remote is not asked, the work does not start, and it counts as one failed dispatch), removed once the answer is clear.
 
 | `poll.log` says | Effect | What to do |
 |---|---|---|
-| `不知道哪些条目停着` (cannot tell which items are paused) | The state file cannot be read or is broken. The daemon cannot tell which items are paused, so it starts no issue at all and does no self-heal; nothing is shown on GitHub | Fix the file's permissions, or put a backup back. The next round goes on by itself |
+| `不知道哪些条目停着` (cannot tell which items are paused) | The state file cannot be read or is broken, or the program that reads it did not run. The daemon cannot tell which items are paused, so it starts no issue at all and does no self-heal; nothing is shown on GitHub | Seen once: nothing to do, the next round reads it again. Seen every round: fix the file's permissions or put a backup back, and make sure `python3 --version` runs. The next round then goes on by itself |
 | `暂停记录读不出或不成形` (this pause record is broken) | Only this item stays paused; the daemon writes nothing more to it, and nothing new is shown on GitHub | Check the remote as in step 1 above; on GitHub remove the dispatch label and add `pending/human`; wait a minute or two, then put the dispatch label back |
 
 Do not delete `state.json` to get going again: the pause records go with it, and an item that still carries its dispatch label would be started next round without anyone confirming.
