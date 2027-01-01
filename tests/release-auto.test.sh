@@ -2039,7 +2039,7 @@ has "「Mac 发布了交给它的版本」这项检查红了（和测试、打�
 has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）交给 Mac 已经超过 12 小时还没发布" "$B" "… which version, and handed over when — the real check's line, through the job's output"
 has "- Mac 运行情况未知：GitHub 上没有 Mac 状态记录" "$B" "… what the Mac last said"
 lacks "::error::" "$B" "… without the log's own markup"
-has "没有构建、也没有发布开发版。" "$B" "… that no development build was made that night"
+has "这一晚没有构建、也没有发布开发版，原因见" "$B" "… that no development build was made that night"
 lacks "失败在发布之前" "$B" "… never 'failed before publishing'"
 lacks "这次要发的" "$B" "… nor a version this run never tried to publish"
 lacks "不受影响" "$B" "… nor that installed apps miss nothing"
@@ -2056,25 +2056,46 @@ for f in exe exe.sig; do echo x > "$MAC_WS/client/dist-release/Cavil-Loop-$RF_DE
 jq -n '[[{id:2, tag_name:"client/v0.5.3-dev.641", draft:false, prerelease:true, published_at:"2026-11-24T00:00:00Z", target_commitish:("b"*40), assets:[]}]]' > "$MAC_WS/list.json"
 mac_job dev-release '{steps:{"actions/download-artifact@v8.0.2":{exit:0}, "Release notes":{exit:0}}}'
 check "a higher development build is out → the hand-over job is green and says it skipped" "$(jq -r '.steps.handover.outcome + ":" + .outputs.handover' "$TMP/mac-job.out")" "success:skip"
-while IFS='|' read -r did want why; do
-    rf_repo; RF_HANDOVER="$did" run_report "mac-handover=failure"
+while IFS='|' read -r did res want why; do
+    rf_repo; RF_HANDOVER="$did" run_report "mac-handover=failure dev-release=$res"
     B="$(body_of 1)"
     has "$want" "$B" "$why"
-    if [ "$did" != create ] && [ "$did" != fill ]; then lacks "这一晚构建的开发版 \`0.5.3-dev.640\` 已交给 Mac" "$B" "… never 'handed over this night'"; fi
-    lacks "没有完整发出" "$B" "… nor 'it did not go out'"
+    has "\`0.5.3-dev.640\` 现在还没有完整公开（核对结果：$RF_DEV_CHECK）" "$B" "… with where that version stands now"
+    if [ "$did" != create ] && [ "$did" != fill ]; then lacks "这次运行把开发版" "$B" "… never 'handed over by this run'"; fi
+    lacks "失败在发布之前" "$B" "… nor 'failed before publishing'"
 done <<'EOF'
-skip|已经有更高的开发版公开，这一晚构建的开发版 `0.5.3-dev.640` 没有交给 Mac。|skipped for a higher build → the report says it was not handed over
-create|这一晚构建的开发版 `0.5.3-dev.640` 已交给 Mac；等它公开后|handed over → said
-fill|这一晚构建的开发版 `0.5.3-dev.640` 已交给 Mac；等它公开后|handed over, into a draft already there → said
-handed|开发版 `0.5.3-dev.640` 在这次运行之前就已交给 Mac，这一晚没有再交一次|another run had handed it over → said
-published|开发版 `0.5.3-dev.640` 已经公开，是别的运行交的那一份|another run's is out already → said
-|这一晚构建的开发版 `0.5.3-dev.640` 有没有交给 Mac 不知道|nothing read from the step → not known
+skip|success|没有把开发版 `0.5.3-dev.640` 交给 Mac。|skipped for a higher build → the report says it was not handed over
+create|success|这次运行把开发版 `0.5.3-dev.640` 交给了 Mac。|handed over → said
+fill|success|这次运行把开发版 `0.5.3-dev.640` 交给了 Mac。|handed over, into a draft already there → said
+handed|success|开发版 `0.5.3-dev.640` 已经交给过 Mac，没有再交一次。|handed over before → said
+published|success|开发版 `0.5.3-dev.640` 已经完整公开，没有再交一次。|out already → said
+|success|这次运行有没有把开发版 `0.5.3-dev.640` 交给 Mac 不知道。|green without a word from the step → not known
+|cancelled|这次运行有没有把开发版 `0.5.3-dev.640` 交给 Mac 不知道。|the hand-over cut off → not known
+|skipped|交给 Mac 那一步没有运行（见下表），这次运行没有把开发版 `0.5.3-dev.640` 交给 Mac。|the hand-over never ran (the Mac build cancelled) → not handed over
 EOF
-rf_repo; run_report "mac-handover=failure package=cancelled size=skipped dev-release=skipped"
-B="$(body_of 1)"
-has "这一晚的开发版没有交给 Mac：它前面有任务被取消或没有运行" "$B" "the Mac build cancelled (no runner) → not handed over, and not called a failure"
-has "这次要发的 \`0.5.3-dev.640\` 没有完整发出" "$B" "… with where that version stands"
-lacks "失败在发布之前" "$B" "… never 'failed before publishing'"
+# the hand-over cut off: the release page says whether the version is public now, never which run put it there
+while IFS='|' read -r rc line want why; do
+    rf_repo; RF_DEV_RC="$rc" RF_DEV_CHECK="$line" run_report "mac-handover=failure dev-release=cancelled"
+    B="$(body_of 1)"
+    has "交给 Mac 不知道。\`0.5.3-dev.640\` $want（核对结果：$line）" "$B" "the hand-over cut off, $why → both said, each on its own"
+    for w in "之前的运行" "不是这次"; do lacks "$w" "$B" "… never '$w'"; done
+done <<'EOF'
+0|COMPLETE client/v0.5.3-dev.640：9 个文件都已上传完成|现在已经完整公开|the version is out
+1|INCOMPLETE client/v0.5.3-dev.640：没有这个发版|现在还没有完整公开|the version is not out
+2|UNKNOWN 读不到发版列表：HTTP 502|现在有没有完整公开读不出|the release page cannot be read
+EOF
+# nothing built, for two different reasons of the real plan: the report says it was not built, not why
+while IFS='|' read -r latest why; do
+    BUILD="$(node --input-type=module -e 'const { plan } = await import(process.argv[2]); const h = "a".repeat(40); console.log(plan({ latest: { tag: "client/v0.5.3-dev.640", ...JSON.parse(process.argv[3]) }, head: h, force: false, changed: false }).build)' \
+        - "$REPO_DIR/client/scripts/dev-plan.mjs" "$latest")"
+    rf_repo; RF_MODE_BUILD="$BUILD" run_report "mac-handover=failure $NO_BUILD"
+    B="$(body_of 1)"
+    has "这一晚没有构建、也没有发布开发版，原因见 \`client build mode\` 任务的日志。" "$B" "$why → not built, and where the reason is"
+    lacks "没有新改动" "$B" "… never 'nothing new'"
+done <<'EOF'
+{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","complete":true,"state":"complete","hidden":null}|the plan: the client did not change
+{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","complete":true,"state":"complete","hidden":{"tag":"client/v0.5.3-dev.641","kind":"tag","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}|the plan: this commit's build was public once and is hidden now
+EOF
 rf_repo; run_report "mac-handover=failure package=failure size=skipped dev-release=skipped"
 B="$(body_of 1)"
 has "失败在发布之前" "$B" "a build red too → the build's own sentence as before"

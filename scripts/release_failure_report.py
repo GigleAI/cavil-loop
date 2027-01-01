@@ -251,32 +251,40 @@ def nightly_mac_check(needs):
     return head + "（和测试、打包无关）。检查给出的情况：\n\n" + "\n".join(f"- {l}" for l in lines)
 
 
-# What the hand-over step did with this night's build, by the word `handover.mjs create` hands on as the
-# dev-release job's output `handover`: the job also succeeds when it had nothing to hand over.
-HANDED_OVER = "这一晚构建的开发版{v}已交给 Mac；等它公开后，装着开发版的 App 才能收到。"
+# What the hand-over step did, by the word `handover.mjs create` hands on as the dev-release job's output
+# `handover`.
 HANDOVER = {
-    "create": HANDED_OVER,
-    "fill": HANDED_OVER,
-    "handed": "开发版{v}在这次运行之前就已交给 Mac，这一晚没有再交一次；等它公开后，装着开发版的 App 才能收到。",
-    "published": "开发版{v}已经公开，是别的运行交的那一份，这一晚没有再交一次。",
-    "skip": "已经有更高的开发版公开，这一晚构建的开发版{v}没有交给 Mac。",
+    "create": "这次运行把开发版{v}交给了 Mac。",
+    "fill": "这次运行把开发版{v}交给了 Mac。",
+    "handed": "交接那一步运行时，开发版{v}已经交给过 Mac，没有再交一次。",
+    "published": "交接那一步运行时，开发版{v}已经完整公开，没有再交一次。",
+    "skip": "交接那一步运行时已经有更高的开发版公开，没有把开发版{v}交给 Mac。",
 }
 
 
 def nightly_build_line(needs):
     """What became of this night's development build when the check of the Mac is red and nothing on the
-    build's way failed (GitHub#908)."""
+    build's way failed (GitHub#908). Each sentence comes from the one source that proves it, and claims no
+    more than that (review rounds 1 and 2 on PR #964):
+      built or not         the mode job's output `build`; not why — the plan says no for several reasons
+      handed over or not   the hand-over step's own word. Without it only a job that never ran (skipped)
+                           proves "not": a green one may have skipped, one cut off may have handed over
+      public now or not    the release page (CLIENT_DEV_CHECK_RC); it does not tell which run's it is"""
     mode = needs.get("mode") if isinstance(needs.get("mode"), dict) else {}
     dev = needs.get("dev-release") if isinstance(needs.get("dev-release"), dict) else {}
     if (mode.get("outputs") or {}).get("build") == "false":
-        return "这一晚客户端比上一个开发版没有新改动，没有构建、也没有发布开发版。"
-    if dev.get("result") == "success":
-        v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
-        line = HANDOVER.get((dev.get("outputs") or {}).get("handover"),
-                            "没取到交接那一步的结果，这一晚构建的开发版{v}有没有交给 Mac 不知道，见下表那一行的日志。")
-        return line.format(v=f" `{v}` " if v else "")
-    return client_nightly_body(needs, "这一晚的开发版没有交给 Mac：它前面有任务被取消或没有运行（见下表）。" if dev.get("result") == "skipped"
-                               else "交给 Mac 那一步没有跑完（见下表），这一晚的开发版有没有交出不知道。")
+        return "这一晚没有构建、也没有发布开发版，原因见 `client build mode` 任务的日志。"
+    v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
+    line = os.environ.get("CLIENT_DEV_CHECK", "").strip() or "没有结果"
+    rc = os.environ.get("CLIENT_DEV_CHECK_RC", "").strip()
+    did = HANDOVER.get((dev.get("outputs") or {}).get("handover")) or (
+        "交给 Mac 那一步没有运行（见下表），这次运行没有把开发版{v}交给 Mac。" if dev.get("result") == "skipped"
+        else "没取到交给 Mac 那一步的结果（见下表），这次运行有没有把开发版{v}交给 Mac 不知道。")
+    now = ("没取到这次的版本号，它现在有没有公开不知道。" if not v
+           else f"`{v}` 现在已经完整公开（核对结果：{line}）。" if rc == "0"
+           else f"`{v}` 现在还没有完整公开（核对结果：{line}），完整公开后装着开发版的 App 才能收到。" if rc == "1"
+           else f"`{v}` 现在有没有完整公开读不出（核对结果：{line}）。")
+    return did.format(v=f" `{v}` " if v else "") + now
 
 
 def client_nightly_hint(needs):
@@ -307,12 +315,11 @@ def client_nightly_hint(needs):
     return f"{full}\n\n{rest}" if full else rest
 
 
-def client_nightly_body(needs, where=None):
-    """client_nightly_hint's part about the development build this run tried to publish. where = the
-    opening sentence when nothing on the build's way failed (nightly_build_line)."""
+def client_nightly_body(needs):
+    """client_nightly_hint's part about the development build this run tried to publish."""
     res = (needs.get("dev-release") or {}).get("result") if isinstance(needs.get("dev-release"), dict) else None
-    where = where or ("失败在发布那一步。" if res == "failure"
-                      else "失败在发布之前（测试、打包或体积检查），发布那一步没有运行。")
+    where = ("失败在发布那一步。" if res == "failure"
+             else "失败在发布之前（测试、打包或体积检查），发布那一步没有运行。")
     v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
     line = os.environ.get("CLIENT_DEV_CHECK", "").strip()
     rc = os.environ.get("CLIENT_DEV_CHECK_RC", "").strip()
