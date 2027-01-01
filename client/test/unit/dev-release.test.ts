@@ -719,8 +719,8 @@ describe('filling the draft the Mac was handed (GitHub#826)', () => {
 
   it('the nightly check reports a draft that lost its Windows files (what 757–761 looked like), which it used to miss', () => {
     const now = Date.parse('2026-12-04T13:00:00Z');
-    const left = { id: 1, tag_name: 'client/v0.5.4-dev.757', draft: true, prerelease: true, published_at: null, target_commitish: SHA, created_at: '2026-12-03T22:23:34Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440 }] };
-    const fresh = { ...left, id: 2, tag_name: tag, created_at: '2026-12-04T12:28:06Z', assets: handed() };
+    const left = { id: 1, tag_name: 'client/v0.5.4-dev.757', draft: true, prerelease: true, published_at: null, target_commitish: SHA, created_at: '2026-12-03T22:23:34Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440, updated_at: '2026-12-03T22:50:00Z' }] };
+    const fresh = { ...left, id: 2, tag_name: tag, created_at: '2026-12-04T12:28:06Z', assets: handed().map((a) => ({ ...a, updated_at: '2026-12-04T12:45:00Z' })) };
     expect(stale([left, fresh], 12, now)).toEqual([expect.objectContaining({ tag: 'client/v0.5.4-dev.757', handed: false })]);
   });
 });

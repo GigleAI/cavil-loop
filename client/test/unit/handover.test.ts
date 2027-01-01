@@ -6,13 +6,15 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { channelOf, createPlan, handedOver, stale, waiting } from '../../scripts/handover.mjs';
+import { channelOf, createPlan, handedOver, stale, staleReport, waiting } from '../../scripts/handover.mjs';
 import { devFiles, macFiles, windowsFiles } from '../../scripts/dev-release.mjs';
 import { tempDir } from './helpers';
 import { FAKE_GH } from './fake-gh-releases';
 
 const SHA = 'a'.repeat(40);
-const asset = (name: string) => ({ name, state: 'uploaded', size: 10 });
+const asset = (name: string) => ({ name, state: 'uploaded', size: 10, updated_at: '2026-11-25T10:00:00Z' });
+/** these files, uploaded at `t` */
+const up = (names: string[], t: unknown) => names.map((n) => ({ ...asset(n), updated_at: t }));
 let id = 1;
 /** a draft handed to the Mac: never public, on a full commit, both Windows files uploaded */
 const draft = (v: string, over: Record<string, unknown> = {}) => ({
@@ -68,22 +70,73 @@ describe('the hand-over to the Mac', () => {
     expect(waiting([draft('0.6.0')])).toMatchObject({ channel: 'stable' });
   });
 
-  it('too long: older than the hours given, or a creation time that cannot be read', () => {
+  // GitHub#908: 0.5.6 was handed over at 20:43 on a commit of 02:22; the check at 23:44 said 21 hours
+  it('too long counts from the hand-over (the Windows files uploaded), never from the release\'s created_at, its commit\'s time', () => {
+    const now = Date.parse('2026-12-20T23:44:00Z');
+    const COMMIT = '2026-12-20T02:22:56Z';
+    const at = (v: string, t: string) => draft(v, { created_at: COMMIT, assets: up(windowsFiles(v), t) });
+    const list = [at('0.5.6', '2026-12-20T20:43:43Z'), at('0.5.7', '2026-12-20T10:43:43Z')];
+    expect(stale(list, 12, now).map((d) => [d.version, d.at])).toEqual([['0.5.7', '2026-12-20T10:43:43Z']]);
+    expect(stale(list, 14, now)).toEqual([]);
+    const lines = staleReport(list, 12, now);
+    expect(lines.filter((l) => l.includes('client/v'))).toEqual([expect.stringContaining('client/v0.5.7（aaaaaaa，交给 Mac 于 2026-12-20T10:43:43Z）交给 Mac 已经超过 12 小时')]);
+  });
+
+  it('the time of the hand-over, by what the draft holds; one that cannot be read counts as too long', () => {
     const now = Date.parse('2026-11-25T23:00:00Z');
-    const list = [draft('0.5.3-dev.1', { created_at: '2026-11-25T10:00:00Z' }), draft('0.5.3-dev.2', { created_at: '2026-11-25T22:00:00Z' }), draft('0.5.3-dev.3', { created_at: undefined })];
-    expect(stale(list, 12, now).map((d) => d.version)).toEqual(['0.5.3-dev.1', '0.5.3-dev.3']);
-    expect(stale(list, 14, now).map((d) => d.version)).toEqual(['0.5.3-dev.3']);
+    const [OLD, NEW] = ['2026-11-25T10:00:00Z', '2026-11-25T22:00:00Z'];
+    const v = '0.5.3-dev.1';
+    const [exe, sig] = windowsFiles(v);
+    const mac = macFiles(v);
+    const cases: [string, Record<string, unknown>, string | null][] = [
+      ['both Windows files: the later upload', { assets: [...up([exe], OLD), ...up([sig], NEW)] }, NEW],
+      ['files the Mac put in since do not restart the clock', { updated_at: NEW, assets: [...up([exe, sig], OLD), ...up(mac, NEW)] }, OLD],
+      ['handed over again (the Windows files replaced): from the new upload', { assets: [...up(mac.slice(0, 1), OLD), ...up([exe, sig], NEW)] }, NEW],
+      ['no Windows file: the first upload of any file', { updated_at: NEW, assets: [...up(mac.slice(0, 1), NEW), ...up(mac.slice(1, 2), OLD)] }, OLD],
+      ['no file: the draft\'s last change', { updated_at: NEW, assets: [] }, NEW],
+      ['no file, an old draft', { updated_at: OLD, assets: [] }, OLD],
+      ['one Windows time unreadable: not guessed from the other', { updated_at: NEW, assets: [...up([exe], NEW), ...up([sig], undefined)] }, null],
+      ['Windows times unreadable: not taken from the Mac\'s files', { updated_at: NEW, assets: [...up([exe, sig], 'soon'), ...up(mac, NEW)] }, null],
+      ['no file and no time of the draft', { updated_at: undefined, assets: [] }, null],
+      ['no list of files: not "no file"', { updated_at: NEW, assets: undefined }, null],
+    ];
+    for (const [why, over, at] of cases) {
+      const d = draft(v, { created_at: NEW, ...over });
+      expect(stale([d], 12, now).map((x) => x.at), why).toEqual(at === NEW ? [] : [at]);
+      expect(stale([d], 0.5, now).map((x) => x.at), why).toEqual([at]);
+    }
+  });
+
+  it('a time that cannot be read is red too, and the report says so instead of "too long"; next to a known one, each line says its own (GitHub#908)', () => {
+    const now = Date.parse('2026-11-25T23:00:00Z');
+    const unread = (v: string) => draft(v, { assets: up(windowsFiles(v), undefined) });
+    const known = draft('0.5.3-dev.1'); // handed over 13 hours ago
+    const NOT_KNOWN = 'client/v0.5.3-dev.2（aaaaaaa，交给 Mac 的时间读不出）还没发布，等了多久不知道';
+    const KNOWN = 'client/v0.5.3-dev.1（aaaaaaa，交给 Mac 于 2026-11-25T10:00:00Z）交给 Mac 已经超过 12 小时还没发布';
+
+    const only = staleReport([unread('0.5.3-dev.2')], 12, now);
+    expect(only[0]).toContain('有开发版还没发出，等了多久不知道（交给 Mac 的时间读不出）');
+    expect(only.at(-1)).toContain(NOT_KNOWN);
+    expect(only.join('\n')).not.toMatch(/超过|小时|一直/);
+
+    const both = staleReport([known, unread('0.5.3-dev.2')], 12, now);
+    expect(both[0]).toContain('最早的 0.5.3-dev.1 已经交给 Mac 13 小时（不算 0.5.3-dev.2：交给 Mac 的时间读不出）');
+    expect(both.filter((l) => l.includes('client/v'))).toEqual([expect.stringContaining(KNOWN), expect.stringContaining(NOT_KNOWN)]);
+
+    // its Windows files gone and no time left to read: still not "too long"
+    const broken = staleReport([draft('0.5.3-dev.2', { updated_at: undefined, assets: [] })], 12, now).at(-1);
+    expect(broken).toContain(`${NOT_KNOWN}，而且交接文件不全`);
+    expect(broken).not.toContain('超过');
   });
 
   it('too long also covers a never-public draft that is no longer a complete hand-over (GitHub#826), and says which it is', () => {
     const now = Date.parse('2026-11-25T23:00:00Z');
-    const old = '2026-11-25T10:00:00Z';
     const list = [
-      draft('0.5.3-dev.1', { created_at: old }),
-      draft('0.5.3-dev.2', { created_at: old, assets: [asset('Cavil-Loop-0.5.3-dev.2-arm64.app.tar.gz.sig')] }),
-      draft('0.5.3-dev.3', { created_at: old, published_at: '2026-11-24T00:00:00Z' }),
+      draft('0.5.3-dev.1'),
+      draft('0.5.3-dev.2', { assets: [asset('Cavil-Loop-0.5.3-dev.2-arm64.app.tar.gz.sig')] }),
+      draft('0.5.3-dev.3', { published_at: '2026-11-24T00:00:00Z' }),
       pub('0.5.3-dev.4'),
-      draft('0.5.3-dev.5', { created_at: old, tag_name: 'release/v2026.11.01.1' }),
+      draft('0.5.3-dev.5', { tag_name: 'release/v2026.11.01.1' }),
     ];
     expect(stale(list, 12, now).map((d) => [d.version, d.handed])).toEqual([['0.5.3-dev.1', true], ['0.5.3-dev.2', false]]);
   });
@@ -130,12 +183,15 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     mkdirSync(out);
     for (const f of windowsFiles(V)) writeFileSync(join(out, f), `${f} bytes`);
     writeFileSync(join(dir, 'notes.md'), '开发版\n');
+    const said = join(dir, 'github-output');
+    writeFileSync(said, '');
     const r = spawnSync(process.execPath, [script, 'create', '--version', V, '--sha', SHA, '--dir', out, '--notes-file', join(dir, 'notes.md'), '--repo', 'o/r'], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, GITHUB_OUTPUT: said },
       encoding: 'utf8',
     });
     const calls = (JSON.parse(readFileSync(state, 'utf8')).calls as string[][]);
-    return { code: r.status, out: r.stdout + r.stderr, calls, writes: calls.filter((c) => c[0] === 'release').map((c) => c[1]) };
+    // said: what it hands the failure report — every green ending has a word of its own (GitHub#908)
+    return { code: r.status, out: r.stdout + r.stderr, calls, writes: calls.filter((c) => c[0] === 'release').map((c) => c[1]), said: readFileSync(said, 'utf8') };
   }
   const T = `client/v${V}`;
 
@@ -143,6 +199,7 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     const r = run([pub(V)], [T]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('已经完整发出');
+    expect(r.said).toBe('handover=published\n');
     expect(r.writes).toEqual([]);
     // the tag was really read
     expect(r.calls.some((c) => c[0] === 'api' && c[1].includes('/git/ref/tags/'))).toBe(true);
@@ -159,6 +216,7 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     const r = run([pub(V)], [T], { [T]: OTHER });
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain(OTHER);
+    expect(r.said).toBe('');
     expect(r.writes).toEqual([]);
   });
 
@@ -166,6 +224,15 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     const r = run([draft(V)], []);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('已经交过');
+    expect(r.said).toBe('handover=handed\n');
+    expect(r.writes).toEqual([]);
+  });
+
+  it('a higher development build came out meanwhile: green, nothing handed over, and it says so (GitHub#908)', () => {
+    const r = run([pub('0.5.3-dev.737')], []);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('已经有更新的开发版 0.5.3-dev.737');
+    expect(r.said).toBe('handover=skip\n');
     expect(r.writes).toEqual([]);
   });
 
@@ -174,6 +241,7 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     expect(r.code, r.out).toBe(0);
     expect(r.writes).toEqual(['create']);
     expect(r.out).toContain('交给 Mac：草稿');
+    expect(r.said).toBe('handover=create\n');
   });
 });
 
@@ -197,9 +265,11 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
     mkdirSync(out);
     for (const f of local) writeFileSync(join(out, f), bytes(f));
     writeFileSync(join(dir, 'notes.md'), '开发版\n');
+    const said = join(dir, 'github-output');
     const run = (args: string[]) => {
-      const r = spawnSync(process.execPath, [script, ...args, '--repo', 'o/r'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, CAVIL_UPLOAD_RETRY_MS: '0' }, encoding: 'utf8' });
-      return { code: r.status, out: r.stdout + r.stderr };
+      writeFileSync(said, '');
+      const r = spawnSync(process.execPath, [script, ...args, '--repo', 'o/r'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, CAVIL_UPLOAD_RETRY_MS: '0', GITHUB_OUTPUT: said }, encoding: 'utf8' });
+      return { code: r.status, out: r.stdout + r.stderr, said: readFileSync(said, 'utf8') };
     };
     const read = () => JSON.parse(readFileSync(state, 'utf8')) as { releases: { tag_name: string; draft: boolean; assets: { name: string; digest?: string }[] }[]; calls: string[][] };
     return { run, read, out, notes: join(dir, 'notes.md') };
@@ -271,11 +341,12 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
     expect(r.code, r.out).toBe(0);
     expect(uploads(w.read().calls)).toEqual([win[1]]);
     expect(r.out).toContain('交给 Mac：草稿');
+    expect(r.said).toBe('handover=fill\n');
   });
 
   it('stale: a draft that lost its Windows files is listed as one the Mac will not pick up; a fresh hand-over is not listed', () => {
-    const old = draft('0.5.4-dev.757', { created_at: '2026-01-01T00:00:00Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440 }] });
-    const fresh = draft('0.5.4-dev.763', { created_at: new Date().toISOString() });
+    const old = draft('0.5.4-dev.757', { assets: up(['Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig'], '2026-01-01T00:00:00Z') });
+    const fresh = draft('0.5.4-dev.763', { assets: up(windowsFiles('0.5.4-dev.763'), new Date().toISOString()) });
     const w = world([old, fresh], [], []);
     const r = w.run(['stale', '--hours', '12']);
     expect(r.code).toBe(1);
