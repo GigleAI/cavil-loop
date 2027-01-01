@@ -3107,6 +3107,8 @@ output, and push access to the project.
   merges after it. Closed-unmerged PRs are excluded. Automatic cleanup need not be enabled.
 - The collector reads the associated issues, conversation comments, reviews and inline comments with
   pagination. Claude (`RETROSPECTIVE_MODEL=sonnet`) receives the evidence without tools or MCP access.
+  This call does not write to the prompt cache: writing costs more than plain input, and a retrospective
+  almost never reads it back. Other Claude calls keep their cache.
 - A fixed publisher commits only the report (`docs/retrospectives/pr-N.md`, or the folder below) and
   `.agents/skills/cavil-loop/prompts/lessons.md` (plus, with directory lessons on, their files and the
   `AGENTS.md` / `CLAUDE.md` showing them, and whatever an optional project command changes, below) to the **source project's** `origin/$BASE_BRANCH` (`main` by default), using an isolated

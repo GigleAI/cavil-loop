@@ -35,8 +35,9 @@ class Unfit(NotReady):
     """Seen for certain, not merely unreadable: lessons must not be written with things as they are."""
 
 
-def command(args, cwd=None, stdin=None, timeout=120):
-    result = subprocess.run(args, cwd=cwd, input=stdin, text=True,
+def command(args, cwd=None, stdin=None, timeout=120, env=None):
+    """`env`: variables added for this one child only."""
+    result = subprocess.run(args, cwd=cwd, input=stdin, text=True, env={**os.environ, **(env or {})},
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if result.returncode:
         raise RuntimeError(f'{args[0]} failed: {result.stderr[-3000:]}')
@@ -737,7 +738,9 @@ def review(repo, job, queue, root, *, directories):
                               '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                               '--model', os.environ['RETROSPECTIVE_MODEL'], '--output-format', 'json',
                               '--json-schema', json.dumps(schema), '--system-prompt', instruction],
-                             cwd=folder, stdin=payload, timeout=1800)
+                             # Writing the prompt cache costs twice the input price, and with one call per PR it
+                             # is almost never read back. Only here, so a project command keeps its cache.
+                             cwd=folder, stdin=payload, timeout=1800, env={'DISABLE_PROMPT_CACHING': '1'})
             response = json.loads(answer)
             if response.get('is_error'):
                 raise ValueError('retrospective model returned an error')
