@@ -58,12 +58,12 @@
 | 提交并推送之后、交出去之前 | worker agent | PR 最终提交的完整清单。多出产品文件就先补常规测试再交 |
 | 复审时 | 复审 agent | 自己对所审的提交列清单，不采信 worker agent 的自述 |
 
-后两个时点用 `git fetch -q origin <目标分支> && git diff --no-renames --no-relative --ignore-submodules=dirty --name-only FETCH_HEAD...<提交>`；第一个时点用：
+后两个时点用 `git fetch -q origin refs/heads/<目标分支> && git diff --no-renames --no-relative --ignore-submodules=dirty --name-only FETCH_HEAD...<提交>`；第一个时点用：
 
 ```bash
 target=<目标分支>
 (
-  cd "$(git rev-parse --show-toplevel)" && git fetch -q origin "$target" && b=$(git merge-base FETCH_HEAD HEAD) &&
+  cd "$(git rev-parse --show-toplevel)" && git fetch -q origin "refs/heads/$target" && b=$(git merge-base FETCH_HEAD HEAD) &&
   a=$(git diff --no-renames --no-relative --ignore-submodules=dirty --name-only "$b") &&
   c=$(git diff --cached --no-renames --no-relative --ignore-submodules=dirty --name-only "$b") &&
   n=$(git ls-files --others --exclude-standard) &&
@@ -71,7 +71,7 @@ target=<目标分支>
 ) || echo '清单读取失败'
 ```
 
-几个参数都不能省：项目或本机的 git 设置可能把改名合成一行、只列当前目录、隐藏子项目（submodule）的版本变化，省了就会漏文件。
+几个参数都不能省：项目或本机的 git 设置可能把改名合成一行、只列当前目录、隐藏子项目（submodule）的版本变化，省了就会漏文件。`refs/heads/` 也不能省：远端有同名标签时，不写全拉到的是标签。
 
 逐个文件看用途，不看扩展名或目录名：
 

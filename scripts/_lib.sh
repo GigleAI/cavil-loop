@@ -9862,7 +9862,8 @@ config_notice_tick() {
 
 # 主干在本机的引用，和把它拉到最新。凡是读主干的都用这两个，不写短名：`git fetch origin main` 只在项目跟踪着
 # 主干时才顺手更新 origin/main（只跟踪开发分支的项目会一直读旧主干），而短名 origin/main 会先认本机同名的分支或
-# 标签。一处写全名、一处写短名，同一次派工就新旧混用。tests/checkout-stale-alert.test.sh 扫全部脚本和提示词
+# 标签，拉取、推送写 main 会撞上远端同名的标签。一处写全名、一处写短名，同一次派工就新旧混用。
+# tests/checkout-stale-alert.test.sh 扫全部脚本和提示词
 base_ref() { printf 'refs/remotes/origin/%s\n' "${BASE_BRANCH:-main}"; }
 base_fetch() { git -C "$PROJECT_ROOT" fetch -q origin "+refs/heads/${BASE_BRANCH:-main}:$(base_ref)"; }
 
@@ -9882,7 +9883,8 @@ sync_project_checkout() {
         return 0
     fi
     local cur
-    cur=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+    cur=$(git -C "$PROJECT_ROOT" symbolic-ref -q HEAD 2>/dev/null || echo HEAD)   # 不用 --abbrev-ref：有同名标签时它写成 heads/main
+    cur="${cur#refs/heads/}"
     if [ "$cur" != "$base" ]; then
         log "sync_project_checkout: 主 checkout 在 '$cur' ≠ '$base'，不动工作区"
         check_checkout_staleness "$base" "主 checkout 停在分支 \`$cur\`，不在 \`$base\` 上"

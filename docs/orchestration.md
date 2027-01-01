@@ -85,7 +85,7 @@ The placeholders a template can use (`${ISSUE}`, `${WORKTREE}`, `${PREVIEW_URL_H
 
 ### Where the template and the addition are found
 
-The tool's template and the project's addition are looked up independently, both read from `origin/<base branch>` (so a stale main checkout still yields the newest version), both under the project's `.agents/skills/cavil-loop/prompts/`. Prefer an addition over replacing a whole template.
+The tool's template and the project's addition are looked up independently. Each dispatch first fetches the base branch, then reads both from `origin/<base branch>` (so a stale main checkout still yields the newest version); both live under the project's `.agents/skills/cavil-loop/prompts/`. Prefer an addition over replacing a whole template.
 
 <details><summary>Details: lookup, both files at once, and why an addition beats a replacement</summary>
 
@@ -104,6 +104,19 @@ The tool's template and the project's addition are looked up independently, both
   ```
 
 - A replaced template silently stops receiving template updates: nothing the tool's template gains later (new rules, changed wording) ever reaches the project's copy, and nothing warns about it.
+
+</details>
+
+<details><summary>Details: what is read when the fetch fails, and which branch a new working directory starts from</summary>
+
+The two are taken from a branch of their own. Both fetch first and fall back to what this machine still has:
+
+| | Branch | This fetch fails | Never fetched on this machine |
+|---|---|---|---|
+| **The dispatch prompt** (template, addition, lessons, `REVIEW.md`) | the project's configured base branch, `main` by default | the copy fetched last time; dispatch goes on | with a remote: dispatch stops; without one: the template, addition and lessons are read from the main checkout's files |
+| **A new issue's working directory** | always `main`, whatever base branch the project configures | the copy fetched last time | this machine's own `main` branch |
+
+In a project whose base branch is not `main`, the prompt and the new working directory therefore come from two branches and can differ.
 
 </details>
 

@@ -40,7 +40,7 @@ LABEL_PENDING_AGENT="pending/agent"
 LABEL_PENDING_HUMAN="pending/human"
 BASE_BRANCH="main"
 CONF
-mkdir -p "$TMP/state" "$TMP/wt"
+mkdir -p "$TMP/state" "$TMP/wt" || fixture_die "沙盘目录"
 
 export CODING_AGENT_CONFIG="$TMP_CONF"
 exec 8>&2
@@ -48,6 +48,7 @@ exec 8>&2
 source "$REPO_DIR/scripts/_lib.sh"
 exec 2>&8 8>&-
 set +e
+[ -z "${FIXTURE_SELFTEST:-}" ] || PATH="$FIXTURE_SELFTEST:$PATH"   # 自检的假 git；要在 _lib.sh 改完 PATH 之后放到最前面
 
 pass=0; fail=0
 chk() {
@@ -68,40 +69,41 @@ gh() {
     return 0
 }
 
-git_q() { git -C "$1" "${@:2}" >/dev/null 2>&1; }
+# 准备现场的每一步都走这三个：失败就整套报错，不带着半个现场往下跑（只在主 shell 里调，见 fixture_die）
+prep() { "$@" >/dev/null 2>&1 || fixture_die "$*"; }
+git_q() { prep git -C "$@"; }
+put() { printf '%s\n' "$2" > "$1" || fixture_die "写 $1"; }   # <文件> <内容>
 
 # ── 造场景：origin 裸库 + 主 checkout，n 个 commit 的落后 ──
 # 每个用例都重建，避免用例之间互相污染状态（标记文件也一起清）。
 setup_repo() {  # <落后 commit 数>
     local behind="$1" i
-    rm -rf "$TMP/project" "$TMP/origin" "$TMP/seed"
-    rm -f "$TMP/state/checkout-stale-alert"
+    prep rm -rf "$TMP/project" "$TMP/origin" "$TMP/seed" "$TMP/state/checkout-stale-alert"
     : > "$GH_CALLS"
 
     # -b main: don't depend on the machine's init.defaultBranch (CI runners default to master,
     # and a bare repo whose HEAD names a missing branch clones with nothing checked out)
-    git init -q --bare -b main "$TMP/origin"
-    git init -q -b main "$TMP/seed"
+    prep git init -q --bare -b main "$TMP/origin"
+    prep git init -q -b main "$TMP/seed"
     git_q "$TMP/seed" config user.email t@t.t
     git_q "$TMP/seed" config user.name t
-    echo base > "$TMP/seed/f"
+    put "$TMP/seed/f" base
     git_q "$TMP/seed" add -A
     git_q "$TMP/seed" commit -m base
     git_q "$TMP/seed" branch -M main
     git_q "$TMP/seed" remote add origin "$TMP/origin"
     git_q "$TMP/seed" push -u origin main
 
-    git clone -q "$TMP/origin" "$TMP/project"
+    prep git clone -q "$TMP/origin" "$TMP/project"
     git_q "$TMP/project" config user.email t@t.t
     git_q "$TMP/project" config user.name t
 
     for ((i = 1; i <= behind; i++)); do
-        echo "c$i" >> "$TMP/seed/f"
+        put "$TMP/seed/f" "c$i"
         git_q "$TMP/seed" commit -am "c$i"
     done
-    [ "$behind" -gt 0 ] && git_q "$TMP/seed" push origin main
+    [ "$behind" -eq 0 ] || git_q "$TMP/seed" push origin main
     git_q "$TMP/project" fetch origin main
-    return 0
 }
 
 echo "▶ 阈值"
@@ -176,7 +178,7 @@ export CHECKOUT_STALE_ALERT_COMMITS=20
 
 # (1) 工作区有未提交改动
 setup_repo 25
-echo dirty > "$TMP/project/wip"
+put "$TMP/project/wip" dirty
 sync_project_checkout >/dev/null 2>&1
 chk "脏工作区 → 告警" "$(grep -c -- '-X POST' "$GH_CALLS")" "1"
 # 告警 issue 是 daemon 写给人看的（GitHub#237）：正文和插进正文的原因都写明「人」，不用「你」「我」
@@ -195,7 +197,7 @@ chk "停在别的分支 → 没被切回去" "$(git -C "$TMP/project" rev-parse 
 
 # (3) 本地 base 与 origin 分叉
 setup_repo 25
-echo local > "$TMP/project/mine"
+put "$TMP/project/mine" local
 git_q "$TMP/project" add -A
 git_q "$TMP/project" commit -m "本地独有"
 sync_project_checkout >/dev/null 2>&1
@@ -213,59 +215,81 @@ echo "▶ 离线：fetch 失败时不判断（落后数不可信）"
 export CHECKOUT_STALE_ALERT_COMMITS=20
 
 setup_repo 25
-echo dirty > "$TMP/project/wip"
+put "$TMP/project/wip" dirty
 git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
 sync_project_checkout >/dev/null 2>&1
 chk "fetch 失败 → 不开 issue" "$(grep -c -- '-X POST' "$GH_CALLS")" "0"
 
 echo "▶ 读主干的每个入口都读刚拉到的那份（GitHub#938）"
 
-# 现场：项目只跟踪开发分支（普通的 git fetch 不更新本机的主干引用），还有个本地分支正好叫 origin/main。
-# 两个都停在旧主干上；新主干上每份文件都换了内容。哪个入口写了短名、或没把主干拉下来，读到的就是 OLD
+# 现场：项目只跟踪开发分支（普通的 git fetch 不更新本机的主干引用），还有个本地分支正好叫 origin/main，远端
+# 另有个标签正好叫 main。三个都停在旧主干上；新主干上每份文件都换了内容。哪个入口写了短名、或没把主干拉下来，读到的就是 OLD
 export CHECKOUT_STALE_ALERT_COMMITS=1
 SKP=.agents/skills/cavil-loop/prompts
 main_files() {   # <OLD|NEW>：主干上的这几份都写成这一版
-    (cd "$TMP/seed" && mkdir -p "$SKP" docs/retrospectives \
-        && echo "MARK-template-$1" > "$SKP/new-issue.template.md" && echo "MARK-extra-$1" > "$SKP/new-issue.extra.md" \
-        && echo "MARK-extra-$1" > "$SKP/review.extra.md" && echo "MARK-standard-$1" > REVIEW.md && echo "$1" > f \
-        && printf '# 项目复盘经验\n\n<!-- next-id: 2 -->\n\n## 硬规则\n\n### L1\n- 规则：MARK-lesson-%s\n- Seen 3×: #1 · #2 · #3\n\n## 待确认\n\n## 观察中\n' "$1" > "$SKP/lessons.md" \
-        && git add -A && git commit -q -m "$1" && git push -q origin main) >/dev/null 2>&1
+    prep mkdir -p "$TMP/seed/$SKP"
+    put "$TMP/seed/$SKP/new-issue.template.md" "MARK-template-$1"
+    put "$TMP/seed/$SKP/new-issue.extra.md" "MARK-extra-$1"
+    put "$TMP/seed/$SKP/review.extra.md" "MARK-extra-$1"
+    put "$TMP/seed/REVIEW.md" "MARK-standard-$1"
+    put "$TMP/seed/f" "$1"
+    put "$TMP/seed/$SKP/lessons.md" "# 项目复盘经验
+
+<!-- next-id: 2 -->
+
+## 硬规则
+
+### L1
+- 规则：MARK-lesson-$1
+- Seen 3×: #1 · #2 · #3
+
+## 待确认
+
+## 观察中"
+    git_q "$TMP/seed" add -A
+    git_q "$TMP/seed" commit -m "$1"
+    git_q "$TMP/seed" push origin main
 }
-fixture() { "$@" || { chk "夹具没准备好：$*" failed ok; echo "通过 $pass，失败 $fail"; report_counts "$pass" "$fail"; exit 1; }; }
+head_of() { git -C "$TMP/seed" rev-parse "$@" HEAD; }
 setup_repo 0
-fixture main_files OLD
-fixture git_q "$TMP/seed" push origin main:dev
-fixture git_q "$TMP/project" pull --ff-only origin main
-OLD=$(git -C "$TMP/seed" rev-parse HEAD)
-fixture prompt_dir_ensure
+main_files OLD
+git_q "$TMP/seed" push origin main:dev main:refs/tags/main
+git_q "$TMP/project" pull --ff-only origin refs/heads/main
+OLD=$(head_of) || fixture_die "旧主干的提交号"
+prep prompt_dir_ensure
 # PR 改了 f 的同一行：和新主干冲突，和旧主干不冲突
-fixture git_q "$TMP/seed" checkout -b pr
-echo PR > "$TMP/seed/f"
-fixture git_q "$TMP/seed" commit -am pr
-fixture git_q "$TMP/seed" push origin HEAD:refs/pull/7/head
-PR_HEAD=$(git -C "$TMP/seed" rev-parse HEAD)
-fixture git_q "$TMP/seed" checkout main
-echo report > "$TMP/seed/docs/retrospectives/pr-9.md"   # 复盘报告只在新主干上有
-fixture main_files NEW
-NEW=$(git -C "$TMP/seed" rev-parse HEAD)
-fixture git_q "$TMP/project" config remote.origin.fetch '+refs/heads/dev:refs/remotes/origin/dev'
-fixture git_q "$TMP/project" update-ref refs/heads/origin/main "$OLD"
-stale() { fixture git_q "$TMP/project" update-ref refs/remotes/origin/main "$OLD"; }   # 每个入口都从「还没拉」开始
+git_q "$TMP/seed" checkout -b pr
+put "$TMP/seed/f" PR
+git_q "$TMP/seed" commit -am pr
+git_q "$TMP/seed" push origin HEAD:refs/pull/7/head
+PR_HEAD=$(head_of) || fixture_die "PR 的提交号"
+git_q "$TMP/seed" checkout main
+prep mkdir -p "$TMP/seed/docs/retrospectives"
+put "$TMP/seed/docs/retrospectives/pr-9.md" report   # 复盘报告只在新主干上有
+main_files NEW
+NEW=$(head_of) || fixture_die "新主干的提交号"
+NEW_SHORT=$(head_of --short) || fixture_die "新主干的短提交号"
+git_q "$TMP/project" config remote.origin.fetch '+refs/heads/dev:refs/remotes/origin/dev'
+git_q "$TMP/project" update-ref refs/heads/origin/main "$OLD"
+git_q "$TMP/project" fetch origin refs/tags/main:refs/tags/main
+stale() { git_q "$TMP/project" update-ref refs/remotes/origin/main "$OLD"; }   # 每个入口都从「还没拉」开始
 marks() { grep -ohE 'MARK-[a-z]+-(OLD|NEW)' "$1" | sort -u | paste -sd' '; }
 
-stale; echo wip > "$TMP/project/wip"; : > "$GH_CALLS"; rm -f "$TMP/state/checkout-stale-alert"
+stale; put "$TMP/project/wip" wip; prep rm -f "$TMP/state/checkout-stale-alert"; : > "$GH_CALLS"
 sync_project_checkout >/dev/null 2>&1
 chk "落后告警：数出落后 1 个提交，远端那一行是新主干" \
-    "$(grep -c '落后 1 commit' "$GH_CALLS") $(grep -c "^| \`origin/main\` | \`$(git -C "$TMP/seed" rev-parse --short HEAD) NEW" "$GH_CALLS")" "1 1"
-rm "$TMP/project/wip"
+    "$(grep -c '落后 1 commit' "$GH_CALLS") $(grep -c "^| \`origin/main\` | \`$NEW_SHORT NEW" "$GH_CALLS")" "1 1"
+prep rm "$TMP/project/wip"
 stale; sync_project_checkout >/dev/null 2>&1
 chk "同步：干净的主 checkout 前进到新主干" "$(git -C "$TMP/project" rev-parse HEAD)" "$NEW"
 chk "新任务的派工说明：模板、补充说明、经验都是新的" "$(marks "$(compose_prompt_template new-issue 3 2>/dev/null)")" "MARK-extra-NEW MARK-lesson-NEW MARK-template-NEW"
 chk "复审的派工说明：补充说明、经验、审查标准都是新的" "$(marks "$(compose_prompt_template review 5 2>/dev/null)")" "MARK-extra-NEW MARK-lesson-NEW MARK-standard-NEW"
 
 # 下面三个是单独的程序，各自拉主干
-mkdir -p "$TMP/bin"
-printf '#!/usr/bin/env bash\ncase "$*" in *pulls/7*) echo "main %s" ;; *) echo "{}" ;; esac\n' "$PR_HEAD" > "$TMP/bin/gh" && chmod +x "$TMP/bin/gh"
+prep mkdir -p "$TMP/bin"
+put "$TMP/bin/gh" "#!/usr/bin/env bash
+case \"\$*\" in *pulls/7*) echo 'main $PR_HEAD' ;; *) echo '{}' ;; esac"
+prep chmod +x "$TMP/bin/gh"
 new_worktree() { (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" "$1" main) >/dev/null 2>&1; git -C "$TMP/wt/issue-$1" rev-parse HEAD 2>&1; }
 stale
 chk "新工作树从新主干切出来" "$(new_worktree 3)" "$NEW"
@@ -282,14 +306,28 @@ PY
 )" "True"
 
 # 拉不到：派工说明和新工作树都用上次拉到的那份，不是一个用旧的、一个用本地 main（这时已是新的）
-stale; fixture git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
+stale; git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
 sync_project_checkout >/dev/null 2>&1
 chk "拉不到主干：派工说明和新工作树同是上次拉到的那份" "$(marks "$(compose_prompt_template new-issue 4 2>/dev/null)") $(new_worktree 4)" "MARK-extra-OLD MARK-lesson-OLD MARK-template-OLD $OLD"
 
-# 上面逐个跑的是现有入口；新加的靠这一条：给 git 的主干引用都写全名。release.sh 不在派工里（发版检出是专用的）
-short='(git [^`]*[^/]|["'"'"'])origin/(main|\$\{?(base|BASE)|\{base|<)'
+# 上面逐个跑的是现有入口；新加的靠这一条：读、拉、推主干都写全名。release.sh 不在派工里（发版检出是专用的）
+name='(main|\$\{?(base|BASE)|\{base|<)'
+short="(git [^\`]*[^/]|[\"'])origin/$name|fetch [^\`]*origin \"?($name|\\$\{?(BRANCH|target))|HEAD:$name"
 short_refs() { (cd "$1" && grep -nE "$short" scripts/*.sh scripts/*.py prompts/*.md .agents/skills/cavil-loop/prompts/*.extra.md | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|^scripts/release\.sh:'); }
-chk "脚本和提示词里没有给 git 写短名 origin/<主干> 的" "$(short_refs "$REPO_DIR" | cut -d: -f1,2 | paste -sd' ')" ""
+chk "脚本和提示词里没有给 git 写主干短名的" "$(short_refs "$REPO_DIR" | cut -d: -f1,2 | paste -sd' ')" ""
+
+if [ -z "${FIXTURE_SELFTEST:-}" ]; then
+    echo "▶ 自检：准备步骤失败，整套要红"
+    # 假 git 只让最后一组准备项目时的那次拉取失败（前面各组的阈值不是 1），其余照常
+    d="$TMP/selftest"; prep mkdir -p "$d"
+    put "$d/git" "#!/usr/bin/env bash
+case \"\$CHECKOUT_STALE_ALERT_COMMITS \$*\" in '1 '*' fetch origin main') : > '$d/hit'; exit 23 ;; esac
+exec '$(command -v git)' \"\$@\""
+    prep chmod +x "$d/git"
+    FIXTURE_SELFTEST="$d" timeout 120 env -u CHECKOUT_STALE_ALERT_COMMITS bash "$TEST_DIR/checkout-stale-alert.test.sh" > "$d/out" 2>&1; rc=$?
+    chk "拉取失败 → 退出码 1，停在那一步、说出是哪一步" \
+        "$rc $([ -e "$d/hit" ] && echo hit) $(grep -c '夹具没准备好：git -C .*/project fetch origin main$' "$d/out") $(tail -1 "$d/out" | grep -c '^CAVIL_TEST_COUNTS .* regress_fail=1 ')" "1 hit 1 1"
+fi
 
 echo
 echo "通过 $pass，失败 $fail"

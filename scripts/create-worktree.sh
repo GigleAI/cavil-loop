@@ -25,12 +25,12 @@ if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
     log "  branch $BRANCH 已存在，复用"
 elif git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
     log "  origin/$BRANCH 已存在，签出"
-    git fetch origin "$BRANCH"
+    git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
 else
     # 新分支从【最新的 upstream base】切，而不是可能过时的本地 ${BASE_BRANCH}：
     # 先 fetch，基于 origin/$BASE_BRANCH 建分支。不碰主项目工作区（主 checkout
     # 常有未提交 WIP，绝不能 pull/reset/改 HEAD）——只更新 remote-tracking ref。
-    # 拉不到时用本机上次拉到的那份：派工说明读的也是它；从没拉到过才看本地分支。
+    # 拉不到时用本机上次拉到的那份，和派工说明的取法一样；从没拉到过才看本地分支。
     fetched="已 fetch 取最新"
     base_fetch 2>/dev/null || fetched="⚠️ 这次没拉到，用本机上次拉到的"
     if git show-ref --verify --quiet "$(base_ref)"; then
@@ -38,7 +38,7 @@ else
         git branch "$BRANCH" "$(base_ref)"
     else
         log "  ⚠️ 取不到 origin/${BASE_BRANCH}，回退本地 $BASE_BRANCH"
-        git branch "$BRANCH" "$BASE_BRANCH"
+        git branch "$BRANCH" "refs/heads/$BASE_BRANCH"
     fi
 fi
 

@@ -651,6 +651,12 @@ check "子项目换了版本、已暂存：排队前的清单列出它" "$(list_
 check "提交以后：最终提交的清单也列出它（在子目录里跑）" "$(final_files)" "docs/a.md site"
 check "对照：不带那几个参数，在同一处确实会漏" "$(cd "$OG/wt/docs" && git diff --name-only origin/main...HEAD | paste -sd' ')" "a.md"
 
+# 远端有个标签也叫 main，正指向这次提交：拉到标签的话，和自己比，清单是空的
+(oneoff_repo && mkdir docs && echo hi > docs/guide.md && echo changed > src/a.js && git add -A && git commit -qm change \
+    && git push -q origin HEAD:refs/tags/main) || fixture_die "带同名标签的仓库没建好"
+check "远端有同名标签：排队前的清单照样列全" "$(list_files main)" "docs/guide.md src/a.js"
+check "远端有同名标签：最终提交的清单照样列全" "$(final_files)" "docs/guide.md src/a.js"
+
 # ════════ 【3】修复范围脚本 ════════
 echo "── 【3】修复范围脚本 ──"
 G="$TMP/gh-data"; mkdir -p "$G" "$TMP/bin3"

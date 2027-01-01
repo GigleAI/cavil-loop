@@ -792,7 +792,7 @@ def review(repo, job, queue, root, *, directories):
             command(['git', 'update-index', '--remove', '--', *gone], checkout)
             command(['git', 'commit', '-m', f'docs: learn from {repo}#{number}'], checkout)
             # Push is fast-forward only. Concurrent changes/conflicts remain pending.
-            command(['git', 'push', 'origin', f'HEAD:{base}'], checkout)
+            command(['git', 'push', 'origin', f'HEAD:refs/heads/{base}'], checkout)
             # Project lessons are read from origin/<base> by prompt composition.
             # Never publish project-derived model output into the public skill repo.
         finally:
