@@ -5940,15 +5940,16 @@ To follow it: `grep '暂停 #' "$STATE_DIR/poll.log" | tail`.
 
 </details>
 
-<details><summary>When the local pause record cannot be written or is broken</summary>
+<details><summary>When the local state file cannot be read, or this item's record is broken</summary>
 
-Before asking the remote, the daemon writes a record to `$STATE_DIR/dispatch-hold/<N>.json`, and removes it once the answer is clear.
+Which items are paused is kept in `$STATE_DIR/state.json` under `dispatch_hold`: written before the remote is asked, removed once the answer is clear.
 
-- **It cannot be written** (`poll.log` and the hand-over comment say `本机写不了暂停记录`): the remote is not asked and the work does
-  not start; after the usual number of failures the item goes to `pending/human`. Check that `$STATE_DIR/dispatch-hold` is a
-  directory, is writable and has disk space, then add the dispatch label again.
-- **It is broken** (`poll.log` says `读不出或不成形`): the item stays paused, with nothing new on GitHub. Check the remote as in step 1
-  above, then delete the file the log names. If the item still carries its dispatch label, the next round starts it.
+| `poll.log` says | Effect | What to do |
+|---|---|---|
+| `不知道哪些条目停着` (cannot tell which items are paused) | The state file cannot be read or is broken. The daemon cannot tell which items are paused, so it starts no issue at all and does no self-heal; nothing is shown on GitHub | Fix the file's permissions, or put a backup back. The next round goes on by itself |
+| `暂停记录读不出或不成形` (this pause record is broken) | Only this item stays paused; the daemon writes nothing more to it, and nothing new is shown on GitHub | Check the remote as in step 1 above; on GitHub remove the dispatch label and add `pending/human`; wait a minute or two, then put the dispatch label back |
+
+Do not delete `state.json` to get going again: the pause records go with it, and an item that still carries its dispatch label would be started next round without anyone confirming.
 
 </details>
 

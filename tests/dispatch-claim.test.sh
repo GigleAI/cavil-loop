@@ -3,7 +3,7 @@
 # parts: 2
 # 派工先认领、再交任务（GitHub#700）。
 #
-# 跑法：bash tests/dispatch-claim.test.sh     （两份各约 1.5 分钟；第 1 份是 ①–⑦，第 2 份是 ⑧⑨）
+# 跑法：bash tests/dispatch-claim.test.sh     （第 1 份是 ①–⑦，约 1.5 分钟；第 2 份是 ⑧⑨，约 2 分钟）
 # 依赖：bash、jq、python3、git。不碰网络：常驻假 GitHub（tests/lib/fake_github.py，按状态回答、记下每次调用）
 # + 假 tmux（记下送任务 / 起程序，和假 GitHub 的调用写进同一条时间线），HOME 指向临时目录；
 # 派工脚本、轮询主程序都是真脚本。
@@ -444,8 +444,8 @@ if part_on 2; then
 echo "── ⑧ 真实轮询主程序：查不清远端有没有任务分支（GitHub#938）──"
 # 远端已有一份做了一半的任务分支，本机没见过；只让「问远端有没有它」这一条命令失败
 mkdir -p "$SANDBOX/gitbin" || fixture_die "假 git 的目录"
-{ printf '#!/usr/bin/env bash\nif [ -e "%s/remote_down" ] && [[ " $* " == *" ls-remote "*" refs/heads/feature/issue-"* ]]; then\n    [ ! -e "%s/on_ask" ] || bash "%s/on_ask"; echo "git $*" >> "%s"; echo "fatal: injected" >&2; exit 128\nfi\nexec "%s" "$@"\n' \
-    "$GD" "$GD" "$GD" "$CALLS" "$(command -v git)" > "$SANDBOX/gitbin/git" && chmod +x "$SANDBOX/gitbin/git"; } || fixture_die "假 git"
+{ printf '#!/usr/bin/env bash\nif [[ " $* " == *" ls-remote "*" refs/heads/feature/issue-"* ]]; then\n    [ ! -e "%s/on_ask" ] || bash "%s/on_ask"; echo "git $*" >> "%s"\n    if [ -e "%s/remote_down" ]; then echo "fatal: injected" >&2; exit 128; fi\nfi\nexec "%s" "$@"\n' \
+    "$GD" "$GD" "$CALLS" "$GD" "$(command -v git)" > "$SANDBOX/gitbin/git" && chmod +x "$SANDBOX/gitbin/git"; } || fixture_die "假 git"
 fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue 71 "pending/agent"; : > "$GD/remote_down"   # 先克隆，再推任务分支：本机没见过它
 (cd "$SANDBOX/seed" && git -c user.email=t@x -c user.name=t commit -q --allow-empty -m "half done" && git push -q origin HEAD:refs/heads/feature/issue-71) >/dev/null 2>&1 \
     || fixture_die "远端的任务分支"
@@ -473,10 +473,11 @@ half() {   # <编号> [标签] [配置行]
     fresh "PATH=\"$SANDBOX/gitbin:\$PATH\"
 ${3:-}"; mkissue "$1" "${2-pending/agent}"; : > "$GD/remote_down"
     git -C "$SANDBOX/origin.git" branch -f "feature/issue-$1" "$task_tip" || fixture_die "远端的任务分支 $1"
-    N="$1"; REC="$W/state/dispatch-hold/$1.json"
+    N="$1"; SF="$W/state/state.json"
 }
+sf_edit() { jq "$@" "$SF" > "$SF.t" && cat "$SF.t" > "$SF" && rm -f "$SF.t" || fixture_die "改状态文件 $*"; }
 heal() { rm -rf "$GD/remote_down" "$GD"/F_* "$GD"/jq_*; }           # 网络和 GitHub 全好了
-rec() { if [ -e "$REC" ]; then jq -r '"\(.posted)\(.tries)"' "$REC"; else echo 无记录; fi; }
+rec() { jq -r --arg n "$N" '(.dispatch_hold // {})[$n] | if . == null then "无记录" else "\(.posted)\(.tries)" end' "$SF" 2>/dev/null || echo 读不出; }
 state_of() { echo "$(labels_of "$N") 留言$(comments_on "$N") 起$(grep -c '^tmux new-session' "$CALLS") $([ -e "$W/wt/issue-$N" ] && echo 有目录 || echo 没目录) $(rec)"; }
 writes() { grep -cE "^gh api -X (POST|DELETE) $R/issues/$N/" "$CALLS"; }
 as_maint() {   # 人在网页上做的标签操作：<DELETE|POST> <标签>
@@ -513,6 +514,8 @@ half 84; touch "$GD/F_issues_84"; poll
 chk "整个网络都断了（条目也读不到）：什么都没写，记录在" "$(state_of)" "$nothing no0"
 as_maint DELETE pending/agent; as_maint POST pending/agent; heal; poll
 chk "断网期间人重新挂过：网络恢复后照样先交人，不直接派" "$(state_of)" "$done_"
+chk "隔了一轮才发的留言是完整的：原因、命令和三步都在" \
+    "$(jq -r '.["84"][0].body' "$GD/comments.json" | grep -cE '^\*\*原因\*\*：.*没问清|^1\. .*git ls-remote origin refs/heads/feature/issue-84`|^2\. 等 daemon .*`pending/human`|^3\. 摘掉 `pending/human`，挂上 `pending/agent`')" 4
 
 half 85; touch "$GD/F_post_comment_lost"; poll
 chk "留言回执丢了：留言其实在，标签没换，没派" "$(state_of)" "$midway unknown1"
@@ -548,7 +551,7 @@ for k in 1 2 3; do
     [ "$k" = 3 ] && c=1 || c=0
     half 87; printf 'jq ".[\\"87\\"].state = \\"closed\\"" "%s/items.json" > "%s/i.tmp" && mv "%s/i.tmp" "%s/items.json"; : > "%s/hooked"\n' \
         "$GD" "$GD" "$GD" "$GD" "$W" > "$GD/hook_issues_87_$k"; poll
-    chk "第 $k 次读取之前人关了条目：之后不再写，记录留着" "$([ -e "$W/hooked" ] && echo 到了) $(state_of | sed 's/ [a-z]*[0-9]$//') $([ -e "$REC" ] && echo 记录在)" \
+    chk "第 $k 次读取之前人关了条目：之后不再写，记录留着" "$([ -e "$W/hooked" ] && echo 到了) $(state_of | sed 's/ [a-z]*[0-9]$/ 记录在/')" \
         "到了 pending/agent 留言$c 起0 没目录 记录在"
     if [ "$k" = 2 ]; then
         poll; w0=$(writes); jq '.["87"].state = "open"' "$GD/items.json" > "$GD/i.tmp" && mv "$GD/i.tmp" "$GD/items.json" || fixture_die "重新打开"
@@ -561,46 +564,67 @@ done
 heal; as_maint POST pending/agent; poll
 chk "对照 · 撤回之后人再挂：当作新的一次，照常派" "$(state_of)" "$started"
 
-# 本机存不下记录：不问远端、不派；照常计失败，满次转人工
-half 89; : > "$W/state/dispatch-hold"; poll
-chk "写不了记录：没有问远端，没派，计一次失败" "$(state_of) 问$(asked_of 89) 失败$(fails_of issue-89)" "$nothing 无记录 问0 失败1"
-heal; poll
-chk "远端好了、记录仍写不了：还是不派" "$(state_of) 问$(asked_of 89) 失败$(fails_of issue-89)" "$nothing 无记录 问0 失败2"
-poll
-chk "第三次转人工，留言写明原因" "$(state_of) $(jq -r '.["89"][0].body' "$GD/comments.json" | grep -c '本机写不了暂停记录')" "$done_ 1"
-rm -f "$W/state/dispatch-hold"; confirm; poll
-chk "对照 · 修好目录、人重新挂：派" "$(state_of)" "$started"
-half 90; refuse_human_label; poll; heal; chmod 300 "$W/state/dispatch-hold"; poll; chmod 700 "$W/state/dispatch-hold"
-chk "记录在、目录却列不出来：不覆盖它，也不派" "$(state_of) 问$(asked_of 90)" "$midway yes1 问1"
+# 状态文件写不进：不问远端、不派。问清之后删不掉记录：不开工，下一轮交人
+half 89; heal; mkdir -p "$W/state/prompts"; : > "$W/state/poll.log"; : > "$W/state/poll.lock"; chmod 500 "$W/state"
+DISPATCH_CLAIM_SOURCE=label run_dispatch dispatch-new-issue 89; chmod 700 "$W/state"
+chk "写不了记录：没有问远端，没派，算一次失败" "$RC $(state_of) 问$(asked_of 89) 说明$(plog '暂停记录记不下来')" "1 $nothing 无记录 问0 说明1"
+printf 'chmod 500 "%s/state"\n' "$W" > "$GD/on_ask"
+DISPATCH_CLAIM_SOURCE=label run_dispatch dispatch-new-issue 89; chmod 700 "$W/state"; rm -f "$GD/on_ask"
+chk "问清了、记录却删不掉：不开工，记录在" "$RC $(state_of) 问$(asked_of 89)" "77 pending/agent 留言0 起0 有目录 no0 问1"
+poll; chk "下一轮照有记录处理：交人" "$(state_of)" "pending/human 留言1 起0 有目录 无记录"
 
-# 记录坏了：每条坏一处，一轮全看。都不派、不写、记录原样留着
-half 91; refuse_human_label; poll; heal; good=$(cat "$REC")
-bad=('del(.posted)' 'del(.tries)' 'del(.at)' '.tries = -1' '.tries = 1.5' '.tries = 0' '.at = -1' '.posted = null' '.posted = "no"' '.token = "x"' '.num = "1"' '.extra = 1')
-for i in "${!bad[@]}"; do
-    n=$((200 + i)); mkissue "$n" "pending/agent"
-    printf '%s' "$good" | jq -c --arg n "$n" "(.num = \$n) | ${bad[$i]}" > "$W/state/dispatch-hold/$n.json" || fixture_die "坏记录 ${bad[$i]}"
+# 状态文件读不出 = 不知道谁停着。已有空闲会话和工作目录的条目也不许派、不许再留言、不计失败
+half 90; refuse_human_label; poll; heal; live 90; mkdir -p "$W/wt/issue-90"; mkissue 91 "pending/agent"; cp "$SF" "$W/good.json"
+given() { grep -cE '^tmux (paste-buffer|new-session)' "$CALLS"; }
+for how in 读不了 空的 半截 不是对象 两份 这一项不是对象; do
+    case "$how" in
+        读不了) chmod 000 "$SF" ;;
+        空的) : > "$SF" ;;
+        半截) printf '{"dispatch_hold":{"90":' > "$SF" ;;
+        不是对象) echo '[]' > "$SF" ;;
+        两份) cat "$W/good.json" "$W/good.json" > "$SF" ;;
+        这一项不是对象) jq '.dispatch_hold = "x"' "$W/good.json" > "$SF" ;;
+    esac
+    : > "$W/state/poll.log"; poll; chmod 600 "$SF"
+    # 同一轮里别的环节也写这个文件：不许把它写成一份「没有暂停记录」的好文件，那样下一轮就放行了
+    chk "状态文件${how}：停着的、没停的 issue 都不派，不留言、不计失败" \
+        "$(labels_of 90) $(labels_of 91) 留言$(comments_on 90)$(comments_on 91) 送$(given) 失败$(fails_of issue-90)$(fails_of issue-91) 说明$(plog '不知道哪些条目停着') $(jq -se 'length == 1 and (.[0] | type == "object" and (has("dispatch_hold") | not))' "$SF" >/dev/null 2>&1 && echo 记录丢了 || echo 没丢)" \
+        "pending/agent pending/agent 留言10 送0 失败00 说明1 没丢"
+    cat "$W/good.json" > "$SF"
 done
-mkissue 212 "pending/agent"; printf '{' > "$W/state/dispatch-hold/212.json"; mkissue 213 "pending/agent"; : > "$W/state/dispatch-hold/213.json"
-before=$(cd "$W/state/dispatch-hold" && md5sum 2??.json); poll
+poll; chk "读得出了：停着的那条接着交人，没往旧会话里送" "$(state_of)" "pending/human 留言1 起1 有目录 无记录"
+chk "对照 · 没停的那条同一轮就派了" "$(labels_of 91) 送$(given)" "doing/agent 送1"
+confirm; poll; chk "对照 · 交完之后人再挂：送进原来的会话" "$(labels_of 90) 送$(given)" "doing/agent 送2"
+
+# 某一条的记录坏了：每条坏一处，一轮全看。都不派、不写、记录原样留着
+half 99; refuse_human_label; poll; heal
+bad=('del(.posted)' 'del(.tries)' 'del(.at)' 'del(.token)' '.tries = -1' '.tries = 1.5' '.tries = 0' '.at = -1' '.posted = null' '.posted = "no"' '.token = ""' '.extra = 1' 'null' '"x"')
+for i in "${!bad[@]}"; do
+    n=$((200 + i)); mkissue "$n" "pending/agent"; sf_edit --arg n "$n" ".dispatch_hold[\$n] = (.dispatch_hold[\"99\"] | ${bad[$i]})"
+done
+before=$(jq -c '.dispatch_hold | del(.["99"])' "$SF"); poll
 chk "坏记录 · 14 条都没动：标签、留言、会话、记录本身" \
-    "$(for n in $(seq 200 213); do printf '%s%s ' "$(labels_of "$n")" "$(comments_on "$n")"; done | tr ' ' '\n' | sort -u | tr -d '\n') 起$(grep -c '^tmux new-session' "$CALLS") $([ "$before" = "$(cd "$W/state/dispatch-hold" && md5sum 2??.json)" ] && echo 原样) 说明$(plog '读不出或不成形')" \
+    "$(for n in $(seq 200 213); do printf '%s%s\n' "$(labels_of "$n")" "$(comments_on "$n")"; done | sort -u) 起$(grep -c '^tmux new-session' "$CALLS") $([ "$before" = "$(jq -c .dispatch_hold "$SF")" ] && echo 原样) 说明$(plog '暂停记录读不出或不成形')" \
     "pending/agent0 起0 原样 说明14"
 chk "对照 · 同一轮里没坏的那条接着交完了" "$(state_of)" "$done_"
-rm -f "$W/state/dispatch-hold/200.json"; poll
-chk "照日志删掉坏记录：下一轮就开工，别的坏记录照旧停着" "$(labels_of 200) $(labels_of 201)" "doing/agent pending/agent"
+N=200; as_maint POST pending/human; as_maint DELETE pending/agent; poll
+chk "照日志在 GitHub 上把标签换成等人：坏记录清掉" "$(labels_of 200) $(rec)" "pending/human 无记录"
+confirm; poll; chk "再换回派工标签：开工；别的坏记录照旧停着" "$(labels_of 200) $(labels_of 201)" "doing/agent pending/agent"
 
 half 92; refuse_human_label; poll; poll
 chk "一直写不成：每次占一次，仍然只有一条留言" "$(state_of)" "$midway yes2"
-jq -c '.tries = 10' "$REC" > "$REC.t" && mv "$REC.t" "$REC" || fixture_die "把次数改到上限"
+sf_edit '.dispatch_hold["92"].tries = 10'
 w0=$(writes); heal; poll
 chk "试满 10 次：这一轮不写，也不派" "$(state_of) $(( $(writes) - w0 ))" "$midway yes10 0"
-export POLL_FAKE_NOW=$(( $(jq -r .at "$REC") + 3600 )); poll; unset POLL_FAKE_NOW
+export POLL_FAKE_NOW=$(( $(jq -r '.dispatch_hold["92"].at' "$SF") + 3600 )); poll; unset POLL_FAKE_NOW
 chk "过一小时再试，交完" "$(state_of)" "$done_"
 
 # 往旧会话里送失败、目录也没了，转到新 issue 脚本：这时已经认领，条目挂着 doing/agent
 half 93; live 93; : > "$TD/no_paste"; refuse_human_label; poll
 chk "认领之后才问不清、标签没换成：停在 doing/agent" "$(state_of)" "doing/agent 留言1 起0 没目录 yes1"
-heal; poll
+heal; chmod 000 "$SF"; poll; chmod 600 "$SF"
+chk "会话没了、状态文件这一轮读不出：自愈不翻标签" "$(state_of)" "doing/agent 留言1 起0 没目录 yes1"
+poll
 chk "自愈不把它翻回派工标签，接着做完" "$(state_of)" "$done_"
 
 # 「条目还排不排得进派工队列」逐行核对：真实的 _lib.sh，两种派工方式

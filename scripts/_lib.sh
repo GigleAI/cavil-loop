@@ -729,47 +729,70 @@ dispatch_to_human() {   # <编号> <原因> <怎么继续> <日志描述> [stric
 # ── 人确认之后才能继续的暂停（GitHub#938：查不清远端有没有任务分支）；改之前先读 ──
 # 不能直接用上面的 dispatch_to_human：它半途失败时不留记录，下一轮照触发标签再派一次。别的转人工这样没问题
 # （再派一次会再判一次），这里再派一次就是替人确认了。做法只有三条：
-#   1. 先记录、再问远端。记录写不进 → 不问、不派（派工失败，照常计数，满次转人工）。问清了才删记录；问不清、
-#      问到一半被杀，记录都还在。所以「有记录」= 还没有人确认过
+#   1. 先记录、再问远端。记录写不进 → 不问、不派。问清了才删记录，删不掉就不开工；问不清、问到一半被杀，记录都
+#      还在。所以「有记录」= 还没有人确认过
 #   2. 轮询开头有记录的条目，这一轮派工和自愈都不动它（dispatch_held），只由 dispatch_hold_tick 接着交人：留言、
 #      加 pending/human、摘派工标签，全部读回确认才删记录
 #   3. 没交完之前不认任何授权：人这时挂的派工标签（不管哪一枚）照样换掉。交完之后条目排不进派工队列，人再挂
-#      派工标签就是一次普通派工。因此这里不看标签事件、不看是谁挂的——PR #966 第一版靠比对事件认授权，旧事件、
-#      别的标签的事件、读不到起点都能误放行
+#      派工标签就是一次普通派工。因此这里不看标签事件、不看是谁挂的
 # 每一步之前现读条目（dispatch_hold_look）：关了 → 不写，记录留着；已排不进派工队列（人撤回了，或已经换成
 # pending/human）→ 不用再交，删记录。留言带记号，发之前先记「结果不明」，下一次先按记号找，读不全就不重发。
 # 次数在写 GitHub 之前先占；试满 DISPATCH_HOLD_FAST_TRIES 次后放慢，不放弃（放弃了条目就没人知道它停着）。
-# 记录不成形 = 不知道 → 不派、不写、不删。单独一个文件、不进 state.json：写它的是派工脚本，不和轮询主程序
-# 抢着改写同一个文件（同 dispatch-fail/）。恢复派工（STUCK_REL_CTX）里不记：那边问不清由卡住检测再次停住。
+#
+# 记录是 state.json 的 .dispatch_hold["<编号>"] = {token, posted, tries, at}，不另开文件、不存留言文字（PR #966 的
+# 两版教训：单独的目录列不出来时当成了没有记录；存下的文字被截断后发出了空白留言）。留言由 dispatch_hold_body
+# 现生成。写它的派工脚本是轮询主程序的子进程，主程序这时在等它，不会抢着改写。
+# 状态文件读不出 = 不知道谁停着 → 这一轮哪条 issue 都不派、自愈都不动；这一条的记录不成形 → 只有它停着，不写
+# GitHub、不删，人在 GitHub 上把派工标签换成 pending/human 就恢复（dispatch_hold_look 先于核对记录）。
+# 恢复派工（STUCK_REL_CTX）里不记：那边问不清由卡住检测再次停住。
 DISPATCH_HOLD_FAST_TRIES=10
 DISPATCH_HOLD_SLOW_SECS=3600
-dispatch_hold_file() { printf '%s/dispatch-hold/%s.json' "$STATE_DIR" "$1"; }
-dispatch_hold_put() {   # <编号> <记录 JSON>
-    local f; f="$(dispatch_hold_file "$1")"
-    mkdir -p "${f%/*}" 2>/dev/null && { printf '%s\n' "$2" > "$f.tmp"; } 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null
+# 全部记录，一行 JSON（一条都没有 = {}）。状态文件不是恰好一个对象、这一项不是对象 → 返回 1 = 不知道
+dispatch_hold_all() {
+    jq -sce 'if length == 1 and (.[0] | type) == "object" then .[0] else error("bad state") end
+        | if has("dispatch_hold") then .dispatch_hold else {} end
+        | if type == "object" then . else error("bad state") end' "${STATE_FILE:-$STATE_DIR/state.json}" 2>/dev/null
 }
-dispatch_hold_drop() { rm -f "$(dispatch_hold_file "$1")" 2>/dev/null || true; }
-# 记录必须恰好是这几个字段、取值互相对得上，缺一个、多一个、对不上都算读不出 → 返回 1
+# 这一条的记录。必须恰好是这几个字段、取值互相对得上，缺一个、多一个、对不上都返回 1
 dispatch_hold_read() {   # <编号> → 一行 JSON
-    jq -sce --arg n "$1" 'def count: type == "number" and . >= 0 and . == floor;
-        if length == 1 and (.[0] | type == "object"
-            and (keys == ["at", "body", "num", "posted", "token", "tries"]) and .num == $n
-            and (.token | type == "string" and test("^[0-9A-Za-z-]+$"))
-            and (.token as $t | .body | type == "string" and startswith("<!-- dispatch-hold:" + $t + " -->\n"))
-            and (.tries | count) and (.at | count)
+    local all; all=$(dispatch_hold_all) || return 1
+    printf '%s' "$all" | jq -ce --arg n "$1" 'def count: type == "number" and . >= 0 and . == floor;
+        .[$n] | if type == "object" and keys == ["at", "posted", "token", "tries"]
+            and (.token | type == "string" and test("^[0-9A-Za-z-]+$")) and (.tries | count) and (.at | count)
             and (if .tries == 0 then .posted == "no" and .at == 0
-                 else (.posted == "unknown" or .posted == "yes") and .at > 0 end))
-        then .[0] else error("bad record") end' "$(dispatch_hold_file "$1")" 2>/dev/null
+                 else (.posted == "unknown" or .posted == "yes") and .at > 0 end)
+        then . else error("bad record") end' 2>/dev/null
 }
-# 问远端之前先记下。返回非 0 = 记不下来（调用方不许再往下问）。轮询派工时已经有一份 = 这一轮开头没看到它（目录
-# 读不了）：不覆盖。人在终端直接派（没有来源）就是确认，旧的作废
-dispatch_hold_open() {   # <编号> <原因> <怎么继续>
-    local token
-    if [ -n "${DISPATCH_CLAIM_SOURCE:-}" ] && [ -e "$(dispatch_hold_file "$1")" ]; then return 1; fi
-    token=$(stuck_new_token)
-    dispatch_hold_put "$1" "$(jq -cn --arg n "$1" --arg t "$token" \
-        --arg b "$(printf '<!-- dispatch-hold:%s -->\n%s' "$token" "$(bounced_to_human_body "$2" "$3")")" \
-        '{num: $n, token: $t, body: $b, posted: "no", tries: 0, at: 0}')"
+# 写这一条的记录；不给记录 = 删掉。返回非 0 = 没写成，状态文件还是原样
+dispatch_hold_put() {   # <编号> [记录 JSON]
+    local sf="${STATE_FILE:-$STATE_DIR/state.json}" tmp
+    tmp=$(mktemp "$sf.XXXXXX" 2>/dev/null) || return 1
+    if jq -e --arg n "$1" --argjson r "${2:-null}" 'if $r != null then .dispatch_hold[$n] = $r
+            else del(.dispatch_hold[$n]) | if .dispatch_hold == {} then del(.dispatch_hold) else . end end' \
+            "$sf" > "$tmp" 2>/dev/null && [ -s "$tmp" ] && mv "$tmp" "$sf" 2>/dev/null; then return 0; fi
+    rm -f "$tmp"; return 1
+}
+# 问远端之前先记下。0 = 记下了；77 = 状态文件读不出，或轮询派工时已经有一份（不该走到这里）；1 = 写不进。
+# 非 0 都不许再往下问。人在终端直接派（没有来源）就是确认，旧的作废
+dispatch_hold_open() {   # <编号>
+    local all sf="${STATE_FILE:-$STATE_DIR/state.json}"
+    [ -e "$sf" ] || echo '{}' > "$sf" || return 1   # 轮询开头也这样补；缺的字段它会补齐
+    all=$(dispatch_hold_all) || return "$DISPATCH_RC_UNKNOWN"
+    if [ -n "${DISPATCH_CLAIM_SOURCE:-}" ] && printf '%s' "$all" | jq -e --arg n "$1" 'has($n)' >/dev/null; then
+        return "$DISPATCH_RC_UNKNOWN"
+    fi
+    dispatch_hold_put "$1" "$(jq -cn --arg t "$(stuck_new_token)" '{token: $t, posted: "no", tries: 0, at: 0}')"
+}
+dispatch_hold_body() {   # <编号> <记号>
+    local br label; br=$(branch_name "$1")
+    # 这一条当初是被哪枚派工标签排进来的（多机 / 指定模型的标签各有名字）；没记就写默认的
+    label=$(jq -r --arg n "$1" '.worker_trigger_labels[$n] // ""' "${STATE_FILE:-$STATE_DIR/state.json}" 2>/dev/null) || label=""
+    printf '<!-- dispatch-hold:%s -->\n%s' "$2" "$(bounced_to_human_body \
+        "开工前要先问远端有没有这个 issue 的任务分支 \`$br\`，这次没问清（git 报错，或问到一半进程停了；原文在 daemon 机器的 poll.log 里）。远端可能已有做了一半的工作，所以没有从 \`main\` 另起一份，也没有起会话。这种情况第一次就暂停，不自动重试。" \
+        "
+1. 在 daemon 所在机器的项目目录里执行 \`git ls-remote origin refs/heads/$br\`。还报错就先修好网络、凭据或远端地址；不报错就是能查清了：有一行正好是 \`refs/heads/$br\` 说明远端已有这个分支，没有这一行说明没有。
+2. 等 daemon 把派工标签换成 \`$LABEL_PENDING_HUMAN\`（一般一两分钟）。没换好之前重新挂的派工标签不算，会被换掉。
+3. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`${label:-$LABEL_PENDING_AGENT_DEFAULT}\`。daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。")"
 }
 # 条目（按它现在的标签）还排得进派工队列吗：挂着任何一枚派工标签或 doing/agent；或没有挡工标签、又靠托管标签 /
 # greedy 兜底排得进来。0 = 排得进
@@ -784,7 +807,7 @@ dispatch_hold_queued() {   # <labels_csv>
     [ -n "${LABEL_AUTOPILOT:-}" ] && [[ ",$1," == *",$LABEL_AUTOPILOT,"* ]]
 }
 # 现读条目：0 = 仍该暂停（条目在 DISPATCH_NOW_DOC）；77 = 读不到，或已经关了（记录留着，重新打开后接着交）；
-# 78 = 不用再暂停（记录已删）
+# 78 = 不用再暂停（记录已删；没删成的下一轮再删）
 dispatch_hold_look() {   # <编号>
     if ! DISPATCH_NOW_DOC=$(dispatch_item_doc "$1") || [ -z "$DISPATCH_NOW_DOC" ]; then
         log "暂停 #${1}：读不到条目，不写，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"
@@ -794,13 +817,15 @@ dispatch_hold_look() {   # <编号>
     fi
     dispatch_hold_queued "$(printf '%s' "$DISPATCH_NOW_DOC" | jq -r '.labels | join(",")')" && return 0
     log "暂停 #${1}：条目已排不进派工队列（人撤回了，或标签已经换好）→ 不用再交人"
-    dispatch_hold_drop "$1"; return "$DISPATCH_RC_WITHDRAWN"
+    dispatch_hold_put "$1" || log "暂停 #${1}：记录没删成，下一轮再删"
+    return "$DISPATCH_RC_WITHDRAWN"
 }
-# 从记录里停下的那一步往下做。0 = 已交人（记录已删）；77 = 没做完，记录留着；78 = 不用再暂停（记录已删）
+# 从记录里停下的那一步往下做。0 = 已交人（记录已删）；77 = 没做完，记录留着；78 = 不用再暂停
 dispatch_hold_step() {   # <编号>
     local num="$1" rec now token posted id me
+    dispatch_hold_look "$num" || return $?
     if ! rec=$(dispatch_hold_read "$num"); then
-        log "⚠️ 暂停 #${num}：记录 $(dispatch_hold_file "$num") 读不出或不成形 → 不派工、不写 GitHub。修好它，或核对过远端分支后删掉它"
+        log "⚠️ 暂停 #${num}：状态文件里这一条的暂停记录读不出或不成形 → 不派工、不写 GitHub。核对过远端分支后，在 GitHub 上把派工标签换成 ${LABEL_PENDING_HUMAN}，过一轮再换回来"
         return "$DISPATCH_RC_UNKNOWN"
     fi
     now=$(pace_now)
@@ -808,7 +833,6 @@ dispatch_hold_step() {   # <编号>
             '.tries >= $m and .at <= $now and $now - .at < $s' >/dev/null; then
         log_debug "暂停 #${num}：已试 $DISPATCH_HOLD_FAST_TRIES 次以上，隔 $((DISPATCH_HOLD_SLOW_SECS / 60)) 分钟再试"; return "$DISPATCH_RC_UNKNOWN"
     fi
-    dispatch_hold_look "$num" || return $?
     token=$(printf '%s' "$rec" | jq -r '.token'); posted=$(printf '%s' "$rec" | jq -r '.posted')
     if [ "$posted" = unknown ]; then
         me=$(write_identity_login)
@@ -825,31 +849,36 @@ dispatch_hold_step() {   # <编号>
     if [ "$posted" != yes ]; then
         dispatch_hold_look "$num" || return $?   # 找留言、写记录之后，发送前的最后一次读取
         run_gh "暂停说明评论 (#$num)" gh_write api -X POST "repos/$REPO/issues/$num/comments" \
-            -f "body=$(printf '%s' "$rec" | jq -r '.body')" || { log "暂停 #${num}：留言失败或结果不明，不换标签，下一轮先找它"; return "$DISPATCH_RC_UNKNOWN"; }
+            -f "body=$(dispatch_hold_body "$num" "$token")" || { log "暂停 #${num}：留言失败或结果不明，不换标签，下一轮先找它"; return "$DISPATCH_RC_UNKNOWN"; }
         dispatch_hold_put "$num" "$(printf '%s' "$rec" | jq -c '.posted = "yes"')" || true   # 没写成也只是下一次再找一遍
     fi
     dispatch_hold_look "$num" || return $?
     dispatch_human_labels "$num" "$DISPATCH_NOW_DOC" || { log "暂停 #${num}：标签没换完，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"; }
-    dispatch_hold_drop "$num"
+    dispatch_hold_put "$num" || log "暂停 #${num}：记录没删成，下一轮再删"
     log "暂停 #${num}：说明已留、标签已换成 ${LABEL_PENDING_HUMAN}，等人确认"
 }
-# 每轮开头调一次，在自愈和派工之前：记下这一轮有哪些暂停，再把还开着的往下做。没有记录时不发请求。
-# 卡住检测停住的条目整条归它管，这里不算
+# 每轮开头调一次，在自愈和派工之前：记下这一轮哪些条目停着，再把还开着的往下做。没有记录时不发请求。
+# DISPATCH_HOLD_ROUND：空 = 一条都没有；all = 读不出，全按停着算；否则是编号。卡住检测停住的条目整条归它管，不算
 DISPATCH_HOLD_ROUND=""
 dispatch_hold_tick() {
-    local f n open
-    for f in "$STATE_DIR"/dispatch-hold/*.json; do
-        n="${f##*/}"; n="${n%.json}"
+    local all n open
+    if ! all=$(dispatch_hold_all); then
+        DISPATCH_HOLD_ROUND=all
+        log "⚠️ 暂停：${STATE_FILE:-$STATE_DIR/state.json} 读不出或不成形，不知道哪些条目停着 → 这一轮不派 issue、不做自愈"
+        return 0
+    fi
+    while IFS= read -r n; do
         [[ "$n" =~ ^[0-9]+$ ]] && ! stuck_frozen "$n" && DISPATCH_HOLD_ROUND+=" $n"
-    done
+    done < <(printf '%s' "$all" | jq -r 'keys[]')
     [ -n "$DISPATCH_HOLD_ROUND" ] || return 0
     open=" $(snapshot_rows issue 2>/dev/null | cut -f1 | tr '\n' ' ')" || return 0
     for n in $DISPATCH_HOLD_ROUND; do
         case "$open" in *" $n "*) dispatch_hold_step "$n" || true ;; esac
     done
 }
-# 派工和自愈动一条 issue 之前问：这一轮开头它有没有记录。这一轮里刚交完的也算，手里的快照还是交人之前的
+# 派工和自愈动一个条目之前问：这一轮开头它停着吗。这一轮里刚交完的也算，手里的快照还是交人之前的
 dispatch_held() {   # <编号>
+    [ "$DISPATCH_HOLD_ROUND" != all ] || return 0
     case "$DISPATCH_HOLD_ROUND " in *" $1 "*) return 0 ;; esac
     return 1
 }

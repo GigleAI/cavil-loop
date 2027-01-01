@@ -43,15 +43,13 @@ heavy_launch_prepare "$ISSUE" || exit 1
 
 # 1. 建 worktree。开工前要先问远端有没有任务分支，问不清就暂停、等人确认后再继续（GitHub#938，维护者选的），不计
 # 失败、不自动重试。暂停的记录要在问之前写好，规矩见 _lib.sh 的 DISPATCH_HOLD_FAST_TRIES 上方
-if [ -z "${STUCK_REL_CTX:-}" ] && ! dispatch_hold_open "$ISSUE" \
-    "开工前要先问远端有没有这个 issue 的任务分支 \`$BRANCH\`，这次没问清（git 报错，或问到一半进程停了；原文在 daemon 机器的 poll.log 里）。远端可能已有做了一半的工作，所以没有从 \`main\` 另起一份，也没有起会话。这种情况第一次就暂停，不自动重试。" \
-    "1. 在 daemon 所在机器的项目目录里执行 \`git ls-remote origin refs/heads/$BRANCH\`。还报错就先修好网络、凭据或远端地址；不报错就是能查清了：有一行正好是 \`refs/heads/$BRANCH\` 说明远端已有这个分支，没有这一行说明没有。
-2. 等 daemon 把派工标签换成 \`$LABEL_PENDING_HUMAN\`（一般一两分钟）。没换好之前重新挂的派工标签不算，会被换掉。
-3. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`$LABEL_PENDING_AGENT\`。daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。"
-then
-    log "派工 #${ISSUE}：写不进 $(dispatch_hold_file "$ISSUE")，没有问远端、没有建目录"
-    echo "拒绝派工：本机写不了暂停记录（状态目录下的 dispatch-hold），没有问远端，也没有建工作目录"
-    exit 1
+if [ -z "${STUCK_REL_CTX:-}" ]; then
+    _r=0; dispatch_hold_open "$ISSUE" || _r=$?
+    if [ "$_r" != 0 ]; then
+        log "派工 #${ISSUE}：暂停记录记不下来（${_r}），没有问远端、没有建目录"
+        echo "拒绝派工：本机的状态文件写不进，没有问远端，也没有建工作目录"
+        exit "$_r"
+    fi
 fi
 _wt=0; bash "$SCRIPT_DIR/create-worktree.sh" "$ISSUE" main || _wt=$?
 # 大于 128 = 被信号杀掉：不知道问没问清，按问不清算
@@ -60,7 +58,11 @@ if [ "$_wt" = "$WORKTREE_RC_BRANCH_UNKNOWN" ] || [ "$_wt" -gt 128 ]; then
     if [ -z "${STUCK_REL_CTX:-}" ]; then _r=0; dispatch_hold_step "$ISSUE" || _r=$?; fi
     DISPATCH_PHASE=done; exit "$_r"
 fi
-dispatch_hold_drop "$ISSUE"
+if [ -z "${STUCK_REL_CTX:-}" ] && ! dispatch_hold_put "$ISSUE"; then
+    # 留着记录开工，下一轮会把正在干活的条目交给人
+    log "派工 #${ISSUE}：远端问清了，暂停记录却删不掉 → 不开工，下一轮照有记录处理"
+    DISPATCH_PHASE=done; exit "$DISPATCH_RC_UNKNOWN"
+fi
 [ "$_wt" = 0 ] || exit "$_wt"
 
 # 2. 拉 issue 信息
