@@ -282,7 +282,7 @@ setup small
 run_pr; rc=$?
 chk "派工成功" "$rc" 0
 yes_ "会话命令整份读这次启动用的提示词" grep -qF "\$(cat $W/state/prompts/$N-pr-$PR.md.launch.md)" "$W/log/tmux.log"
-chk "提示词目录只有原提示词和这次启动用的副本（没有转交文件）" "$(ls "$W/state/prompts" | tr '\n' ' ')" "$N-pr-$PR.md $N-pr-$PR.md.launch.md "
+chk "提示词目录只有原提示词、这次启动用的副本和硬规则名单（没有转交文件）" "$(ls "$W/state/prompts" | tr '\n' ' ')" "$N-lessons.md $N-pr-$PR.md $N-pr-$PR.md.launch.md "
 
 echo "── 4c. 派工脚本：转交文件写不出 → 不起会话，评论说明，转 pending/human ──"
 setup refuse
