@@ -244,13 +244,15 @@ new_project absent none; dispatch_all "$P" "$TMP/out-absent"; expect_set "主干
 # 只在本地工作区有：不捡本地文件
 printf '# REVIEW\n\n%s\n' "$MD_BODY" > "$P/project/REVIEW.md" || fixture_die "本地 REVIEW.md"
 dispatch_all "$P" "$TMP/out-local"; expect_set "只在本地工作区有" "$TMP/out-local" absent
-# 远端引用不在：远端连不上（派工前的同步拉取失败），本地的远端分支引用也删了。这时连项目有哪些硬规则都读不到，
-# 六种派工都停下（GitHub#938）；REVIEW.md 自己读不到、别的都读得到的情形是下面的「是目录」
+# 远端引用不在：远端连不上（派工前的同步拉取失败），本地的远端分支引用也删了。六种派工都停下（GitHub#938），停在各自
+# 先碰到的那一步：新 issue、拆出来的子 issue 要先建工作目录，问不清远端有没有任务分支就暂停；其余四种先拼说明，
+# 读不到项目有哪些硬规则就不派。REVIEW.md 自己读不到、别的都读得到的情形是下面的「是目录」
 new_project noref remote
 { git -C "$P/project" remote set-url origin "$TMP/nonexistent.git" && git -C "$P/project" update-ref -d refs/remotes/origin/main; } || fixture_die "远端引用没删掉"
 dispatch_all "$P" "$TMP/out-noref"
-check "远端引用不在：六种派工都没写出提示词，每次都写明读不到项目经验" \
-    "$(cat "$TMP"/out-noref/*.md | wc -c | tr -d ' ')/$(grep -c '❌ 拒绝派工：读取主干上的项目经验文件失败' "$P/state/poll.log")" "0/6"
+check "远端引用不在：六种派工都没写出提示词；两种停在问不清任务分支，四种停在读不到项目经验" \
+    "$(cat "$TMP"/out-noref/*.md | wc -c | tr -d ' ')/$(grep -oE '查不清远端有没有 feature/issue-[0-9]+' "$P/state/poll.log" | grep -oE '[0-9]+$' | paste -sd,)/$(grep -c '❌ 拒绝派工：读取主干上的项目经验文件失败' "$P/state/poll.log")" \
+    "0/$N_NEW,$N_SUB/4"
 new_project dir dir; dispatch_all "$P" "$TMP/out-dir"; expect_set "主干上 REVIEW.md 是目录" "$TMP/out-dir" unreadable
 new_project replace remote replace; dispatch_all "$P" "$TMP/out-replace"
 expect_set "整份替换了模板的项目" "$TMP/out-replace" present
