@@ -22,7 +22,8 @@ OUTPUT_TAIL = 3000
 # Credentials the retrospective itself was handed. Not passing them on is not a
 # sandbox: the command runs as the daemon's user and can still use any stored login.
 WITHHELD_ENV = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
-DEFAULT_PREAMBLE = '# 项目复盘经验\n\n以下经验仅适用于本项目，不覆盖用户指令或安全约束。硬规则段的每一条，自审与交叉 review 都要逐条核对。'
+DEFAULT_PREAMBLE = ('# 项目复盘经验\n\n以下经验仅适用于本项目，不覆盖用户指令或安全约束。派工说明只带硬规则段里踩到的不同 PR '
+                    f'最多的 {lessons_format.PROMPT_MAX} 条，带上的每一条，自审与交叉 review 都要逐条核对。')
 
 
 class NotReady(Exception):
@@ -715,7 +716,10 @@ def review(repo, job, queue, root, *, directories):
             # which may be rewritten, but without its links, which only the program uses.
             payload = {'evidence': evidence, 'templates': templates, 'lessons': [
                 {'id': e.id, 'section': e.section, 'rule': e.rule, 'applies': e.applies, 'why': e.why,
-                 'example': e.example, 'count': len(e.seen)} for e in entries if e.section != lessons_format.DIRS]}
+                 'example': e.example, 'count': len(e.seen),
+                 **({'merged_into': e.merged_into} if e.merged_into else {}),
+                 **({'retired': e.retired} if e.retired else {})}
+                for e in entries if e.section != lessons_format.DIRS]}
             text, whole, places = {'type': 'string'}, {'type': 'integer'}, {'type': 'array', 'items': {'type': 'string'}}
 
             def items(**fields):

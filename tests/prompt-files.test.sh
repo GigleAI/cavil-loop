@@ -13,6 +13,8 @@
 #   3. 提示词目录建不出来时不派工：不起 worker、不翻标签
 #   4. 测试跑改动前的旧脚本对拍时用的 tests/lib/prompt-files.sh：真跑一份改动前（固定提交）的旧派工
 #      脚本，提示词落在本次运行自己的目录、/tmp 下没有；认不出写法的旧脚本一律报错，不悄悄退回 /tmp
+#   5. 同一个目录里还有每个编号的硬规则名单 <工作编号>-lessons.md（GitHub#938）：派 worker 时存，复审照用，
+#      名单坏了复审不派，清理条目时一起删（选哪几条、各种坏法在 tests/retrospective-directory-lessons.test.sh）
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -133,7 +135,7 @@ yes_ "新 issue：提示词写在 <状态目录>/prompts/$N-new.md" test -s "$W/
 yes_ "issue 评论：写在 $N-cmt-0.md" test -s "$W/state/prompts/$N-cmt-0.md"
 yes_ "PR 评论：按工作编号开头，写在 $N-pr-$P.md" test -s "$W/state/prompts/$N-pr-$P.md"
 # 外加起会话那一次用的副本 <提示词>.launch.md（claude 带启动标记的那份，GitHub#744）
-chk "提示词目录只有这三份（及起会话用的副本）" "$(ls "$W/state/prompts" | grep -v '\.launch\.md$' | sort | tr '\n' ' ')" "$N-cmt-0.md $N-new.md $N-pr-$P.md "
+chk "提示词目录只有这三份和这个编号的硬规则名单（及起会话用的副本）" "$(ls "$W/state/prompts" | grep -v '\.launch\.md$' | sort | tr '\n' ' ')" "$N-cmt-0.md $N-lessons.md $N-new.md $N-pr-$P.md "
 chk "…副本都是这三份之一的 <提示词>.launch.md" "$(ls "$W/state/prompts" | grep '\.launch\.md$' | sed 's/\.launch\.md$//' | grep -cvxE "$N-cmt-0.md|$N-new.md|$N-pr-$P.md")" 0
 chk "提示词目录权限是 700" "$(stat -c %a "$W/state/prompts")" 700
 chk "/tmp 下没有改动前那三个文件名（按本次编号）" "$(tmp_hits "$N" "$P")" 0
@@ -159,12 +161,12 @@ run_in "$REPO_DIR" dispatch-pr-comment.sh "$P" "feature/issue-$N" 0
 run_in "$REPO_DIR" dispatch-new-issue.sh "$M"
 run_in "$REPO_DIR" dispatch-issue-comment.sh "$M" 0
 # 起了会话的那几次旁边还有一份 <提示词>.launch.md：claude 这次启动用的、带启动标记的副本（GitHub#744）
-chk "清理前：两个条目各有提示词" "$(ls "$W/state/prompts" | grep -vc '\.launch\.md$')" 5
+chk "清理前：两个条目各有提示词和名单" "$(ls "$W/state/prompts" | grep -vc '\.launch\.md$')" 7
 has_copy="$(ls "$W/state/prompts" | grep -c "^$N-.*\.launch\.md$")"
 chk "清理前：$N 起会话时用的副本也在（下面删掉它才有意义）" "$([ "$has_copy" -gt 0 ] && echo yes)" yes
 run_in "$REPO_DIR" cleanup-issue.sh "$N" --force; rc=$?
 chk "清理成功" "$rc" 0
-chk "清理后只剩 $M 的两份（及它的副本）" "$(ls "$W/state/prompts" | grep -v '\.launch\.md$' | sort | tr '\n' ' ')" "$M-cmt-0.md $M-new.md "
+chk "清理后只剩 $M 的两份和名单（及它的副本）" "$(ls "$W/state/prompts" | grep -v '\.launch\.md$' | sort | tr '\n' ' ')" "$M-cmt-0.md $M-lessons.md $M-new.md "
 chk "清理后 $N 的副本也没了" "$(ls "$W/state/prompts" | grep -c "^$N-")" 0
 no_ "worktree 也删了（清理确实走完）" test -d "$W/wt/issue-$N"
 run_in "$REPO_DIR" cleanup-issue.sh "$M" --force; rc=$?
@@ -184,6 +186,38 @@ setup okdir
 run_in "$REPO_DIR" dispatch-new-issue.sh "$N"
 chk "对照：目录能建时同一次派工起了 worker、翻了 doing/agent" \
     "$(grep -c '^new-session' "$W/log/tmux.log")/$([ "$(grep -c 'doing/agent' "$W/log/gh.log")" -ge 1 ] && echo yes)" "1/yes"
+
+echo "── 4b. 硬规则名单：复审和 worker 带同一份，坏了复审不派 ──"
+setup lst
+git clone -q --bare "$SANDBOX/up.git" "$W/up.git" && git -C "$W/project" remote set-url origin "$W/up.git"
+git clone -q "$W/up.git" "$W/seed" 2>/dev/null
+push_lessons() {   # <条目…>：把这份经验文件推上主干
+    mkdir -p "$W/seed/.agents/skills/cavil-loop/prompts"
+    python3 "$TEST_DIR/lib/lessons_gen.py" "$@" > "$W/seed/.agents/skills/cavil-loop/prompts/lessons.md"
+    (cd "$W/seed" && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -qm lessons && git push -q origin HEAD:main) >/dev/null 2>&1
+}
+part() { awk '/^# 项目复盘经验$/{on = 1} on && /^---$/{exit} on' < "$1"; }   # 提示词里的项目经验段
+last() { grep '^### L' "$1" | tail -1; }
+TOP=$(for i in $(seq 1 14); do echo "$i:1-9"; done)
+push_lessons $TOP 15:1-5 16:1-4
+run_in "$REPO_DIR" dispatch-new-issue.sh "$N"; rc=$?
+part "$W/state/prompts/$N-new.md" > "$W/worker"
+chk "派 worker：16 条里带 15 条" "$rc $(grep -c '^### L' "$W/worker") $(last "$W/worker")" "0 15 ### L15"
+push_lessons $TOP 15:1-5 16:1-8
+rm -f "$W/log/tmux.log.live"   # worker 的会话已经收掉：假 tmux 演不了在活会话里换成复审程序
+DISPATCH_PROMPT_KIND=review run_in "$REPO_DIR" dispatch-pr-comment.sh "$P" "feature/issue-$N" 0; rc=$?
+part "$W/state/prompts/$N-pr-$P.md" > "$W/review"
+chk "主干上次数变了再派复审：项目经验段和 worker 的逐字节相同" "$rc $(cmp -s "$W/worker" "$W/review" && echo same) $(grep -c '复审收敛规则' "$W/state/prompts/$N-pr-$P.md" | sed 's/^[1-9].*/review/')" "0 same review"
+run_in "$REPO_DIR" dispatch-issue-comment.sh "$N" 0; rc=$?
+chk "再派 worker：名单更新" "$rc $(last <(part "$W/state/prompts/$N-cmt-0.md")) $(last "$W/state/prompts/$N-lessons.md")" "0 ### L16 ### L16"
+: > "$W/state/prompts/$N-lessons.md"; : > "$W/log/gh.log"; rm -f "$W/log/tmux.log"
+DISPATCH_PROMPT_KIND=review run_in "$REPO_DIR" dispatch-pr-comment.sh "$P" "feature/issue-$N" 0; rc=$?
+chk "名单坏了（空的）：PR 复审不派，原因在 stdout，没动标签、没起会话" \
+    "$rc $(grep -c '^拒绝派工：存好的硬规则名单' "$W/log/dispatch-pr-comment.sh.out") $(grep -cE -- '-X (POST|DELETE)' "$W/log/gh.log") $(grep -c '^new-session' "$W/log/tmux.log" 2>/dev/null)" "1 1 0 "
+DISPATCH_PROMPT_KIND=review run_in "$REPO_DIR" dispatch-issue-comment.sh "$N" 0; rc=$?
+chk "issue 上的复审同样不派" "$rc $(grep -c '^拒绝派工：存好的硬规则名单' "$W/log/dispatch-issue-comment.sh.out")" "1 1"
+run_in "$REPO_DIR" cleanup-issue.sh "$N" --force; rc=$?
+chk "清理条目后名单不在" "$rc $(ls "$W/state/prompts" | grep -c "^$N-")" "0 0"
 
 echo "── 5. 测试跑旧脚本：真跑一份改动前的派工脚本，提示词落在本次运行的目录 ──"
 # 固定提交，不随主干变：GitHub#396 之前的最后一个主干提交，三个派工脚本还写 /tmp

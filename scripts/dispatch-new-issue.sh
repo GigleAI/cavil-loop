@@ -50,7 +50,7 @@ issue_title="$(github_issue_title "$ISSUE")"
 # 3. 写 prompt（用模板 + 占位）
 # DISPATCH_PROMPT_KIND 由 agent-poll 按触发 label 指定（如 review 关卡用 "review"）；
 # 不设就是本路径的默认模板。
-TEMPLATE="$(compose_prompt_template "${DISPATCH_PROMPT_KIND:-new-issue}")"
+TEMPLATE="$(compose_prompt_template "${DISPATCH_PROMPT_KIND:-new-issue}" "$ISSUE")" || { printf '%s\n' "$TEMPLATE"; exit 1; }
 
 # 3a. 本工具拆出来的 sub-issue（#43）：方案已在父 issue 上确认过，跳过设计轮直接开发。
 # 用 issue-comment 模板（开发阶段 § A，连同项目自己的 issue-comment.extra.md）打底，
@@ -69,7 +69,7 @@ if [ -z "${DISPATCH_PROMPT_KIND:-}" ]; then
     fi
 fi
 if [ -n "$PARENT_ISSUE" ]; then
-    sub_base="$(compose_prompt_template issue-comment)"
+    sub_base="$(compose_prompt_template issue-comment "$ISSUE")" || { printf '%s\n' "$sub_base"; exit 1; }
     sub_overlay="$(find_prompt_template sub-issue)"
     if [ -n "$sub_base" ] && [ -n "$sub_overlay" ]; then
         TEMPLATE="$STATE_DIR/prompt-composed-sub-issue.md"

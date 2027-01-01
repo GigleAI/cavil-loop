@@ -69,7 +69,7 @@ The daemon builds the worker's prompt fresh for every dispatch: the tool's templ
 | `review` | the review gate: another agent reviews a design or code | `review.extra.md` |
 
 - Additions go under `.agents/skills/cavil-loop/prompts/` in the project's repository. The daemon reads the copy on `origin/<base branch>`: merge a change to an addition file and the next dispatch uses it, nothing to restart.
-- Order: template → the tool's public lessons → the project's lessons (`lessons.md`, only the hard rules and the rules awaiting confirmation) → the project's addition → sections appended by switch (heavy-test queue, other work in progress, waiting on another item, autopilot, external requester bot …; each is left out while its switch is off).
+- Order: template → the tool's public lessons → the project's lessons (`lessons.md`, at most 15 hard rules and 15 rules awaiting confirmation) → the project's addition → sections appended by switch (heavy-test queue, other work in progress, waiting on another item, autopilot, external requester bot …; each is left out while its switch is off).
 - The addition is appended after the template with a line saying it wins on conflict: to overturn one rule of the template, write "this project does X instead" in the addition.
 - Every dispatch logs how it composed, e.g. `prompt: base=new-issue.template.md + 增量=new-issue.extra.md（合成 214 行）`.
 

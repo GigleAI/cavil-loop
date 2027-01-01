@@ -1,30 +1,24 @@
 #!/usr/bin/env bash
 # kind: guard
-# 经验文件拼进派工说明时裁掉哪些（GitHub#152 目录经验段；GitHub#208 观察中段、举例、出现记录）。
+# 派工说明里带哪些项目经验（GitHub#152 目录经验；GitHub#208 裁掉证据；GitHub#938 硬规则上限、并入 / 停用、名单）。
 #
-# 跑法：bash tests/retrospective-directory-lessons.test.sh
-# 依赖：python3、git。自造 SKILL_DIR / PROJECT_ROOT 沙盘，不碰网络、不碰真实项目。
+# 跑法：bash tests/retrospective-directory-lessons.test.sh   （约 5 秒）
+# 依赖：python3、git。自造 SKILL_DIR / PROJECT_ROOT 沙盘，不碰网络、不碰真实项目。全部走派工真正用的
+# compose_prompt_template。
 #
-# 为什么要有这个文件：目录经验是「只在某块代码会踩的坑」，复盘程序把它写进各层目录说明，
-# 让改到那块代码的 agent 才看到。它要是漏进派工说明，说明会随项目越记越长，而且什么都不报错；
-# 反过来切多了，就把硬规则从派工说明里切掉了，同样无声。
+# 为什么要有这个文件：这里错了什么都不报错。带多了，说明越来越长、复审拿没用的条目打回；带少了或带错了，
+# 自审和复审的逐条核对悄悄少几行；worker 和复审带的不一样，worker 就会被没见过的规则打回。
 #
-# GitHub#208：计次格式的项目经验（有 next-id 行）每次派工整份贴进去，十几天涨到 2.4 万字，大半是
-# 给人和复盘程序看的证据。现在只带硬规则 / 待确认的编号、规则、适用、为什么；裁多了同样无声——
-# 硬规则一缺，自审和复审的逐条核对就少一行。
-#
-# 四组：
-#   1. 拼派工说明：通用经验、项目经验两个入口都跳过目录经验段；计次格式的项目经验另裁掉观察中段、
-#      举例与出现记录，要照做的部分都在，末尾一句指路；
-#   2. 两份裁法对拍：shell 的 lessons_for_prompt 与 python 的 prompt_text 对同一批输入逐字节相同；
-#   3. 非计次格式、也没有目录经验标题的文件：拼出来的说明与改动前（merge-base）逐字节相同；
-#   4. 本仓库真实的经验文件 + 真实四份模板：每条硬规则的规则 / 适用 / 为什么各恰好一次（预期从
-#      复盘程序的解析器取，不从裁剪结果抄），举例、出现记录、观察中一条都不在。
+# 五组：
+#   1. 内容：硬规则 / 待确认只带编号、规则、适用、为什么；观察中、目录经验、举例、出现记录都不带；CRLF 文件结果相同
+#   2. 选哪几条：按踩到的不同 PR 数、再按最近的 PR 取前 15 条；并入的次数按并集算；停用的不带；不带的照常计次
+#   3. 名单：复审用派 worker 时存好的那份；没有才现算并存下；坏的名单停下、不现算顶替
+#   4. 没有文件 / 手写文件照常拼；写坏、丢了 next-id、读不到、程序没跑成都停下，原因各不相同，已有名单不动
+#   5. 本仓库真实的经验文件 + 真实四份模板：每份都是同样的 15 条，字段各恰好一次
+# 真实派工脚本、真实轮询里的那一半在 tests/prompt-files.test.sh 和 tests/dispatch-backoff.test.sh。
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
-# shellcheck source=lib/review-converge.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/review-converge.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
@@ -106,214 +100,148 @@ project_lessons() {
 MD
 }
 
-# 每组断言：给一次拼装结果打分，返回失败条数
-judge_compose() {   # <合成文件>
-    local out="$1" n=0
-    grep -q '^HARD-RULE\|规则：HARD-RULE' "$out" || n=$((n+1))
-    grep -q 'HARD-APPLIES' "$out" || n=$((n+1))
-    grep -q 'HARD-WHY' "$out" || n=$((n+1))
-    grep -q 'CONFIRM-待确认' "$out" || n=$((n+1))
-    grep -q 'CONFIRM-WHY' "$out" || n=$((n+1))
-    [ "$(grep -cxF -- "$LESSONS_PROMPT_NOTE" "$out")" = 1 ] || n=$((n+1))
-    grep -q 'WATCH-观察中' "$out" && n=$((n+1))
-    grep -qx '## 观察中' "$out" && n=$((n+1))
-    grep -q 'EXAMPLE-举例' "$out" && n=$((n+1))
-    grep -q '^- Seen' "$out" && n=$((n+1))
-    grep -q 'GENERAL-通用经验' "$out" || n=$((n+1))
-    grep -q 'GENERAL-DIR-通用目录段' "$out" && n=$((n+1))
-    grep -q 'DIR-SECRET' "$out" && n=$((n+1))
-    grep -qx '## 目录经验' "$out" && n=$((n+1))
-    echo "$n"
-}
+LESSONS="$PROMPTS/lessons.md"
+gen() { python3 "$TEST_DIR/lib/lessons_gen.py" "$@"; }
+# 派工说明里某一段（默认硬规则）的编号，按出现的先后
+ids() { awk -v want="## ${2:-硬规则}" '/^## /{on = ($0 == want)} on && /^### L[0-9]+$/{printf "%s ", substr($0, 6)}' < "$1"; }
+list() { printf '%s/prompts/%s-lessons.md' "$STATE_DIR" "$1"; }
+mkdir -p "$STATE_DIR/prompts"
+printf '# 通用公开经验\n\n- GENERAL-通用经验\n' > "$SKILL_DIR/prompts/lessons.md"
+cp "$SKILL_DIR/prompts/new-issue.template.md" "$SKILL_DIR/prompts/review.template.md"
 
-setup_both() {
-    project_lessons > "$PROMPTS/lessons.md"
-    printf '# 通用公开经验\n\n- GENERAL-通用经验\n\n## 目录经验\n\n- GENERAL-DIR-通用目录段\n' > "$SKILL_DIR/prompts/lessons.md"
-}
-
-echo "── 1. 拼派工说明：两个入口都跳过目录经验段；项目经验只带要照做的部分 ──"
-setup_both
-out=$(compose_prompt_template new-issue)
-chk "合成了文件" "$([ -s "$out" ] && echo yes)" "yes"
-chk "base 两行都在" "$(grep -c '^BASE-通用工作流$\|^多行模板第二行$' "$out")" "2"
-chk "硬规则在" "$(grep -c 'HARD-RULE-一条硬规则' "$out")" "1"
-chk "硬规则的适用、为什么在" "$(grep -c 'HARD-APPLIES\|HARD-WHY' "$out")" "2"
-chk "待确认的规则、为什么在" "$(grep -c 'CONFIRM-待确认\|CONFIRM-WHY' "$out")" "2"
-chk "观察中整段不在（标题也不在）" "$(grep -c 'WATCH-观察中\|^## 观察中$' "$out")" "0"
-chk "举例、出现记录不在" "$(grep -c 'EXAMPLE-举例\|^- Seen' "$out")" "0"
-chk "指路一句恰好一次" "$(grep -cxF -- "$LESSONS_PROMPT_NOTE" "$out")" "1"
-chk "通用经验在" "$(grep -c 'GENERAL-通用经验' "$out")" "1"
-chk "项目目录经验不在" "$(grep -c 'DIR-SECRET' "$out")" "0"
-chk "通用经验的目录段不在" "$(grep -c 'GENERAL-DIR' "$out")" "0"
-chk "标题行不在" "$(grep -cx '## 目录经验' "$out")" "0"
-chk "打分 0 失败" "$(judge_compose "$out")" "0"
-printf 'EXTRA-项目要求\n' > "$PROMPTS/new-issue.extra.md"
-out=$(compose_prompt_template new-issue)
-chk "有项目增量时同样跳过、增量仍在最后" \
-    "$(grep -c 'DIR-SECRET' "$out") $(strip_review_converge < "$out" | tail -1)" "0 EXTRA-项目要求"
-rm -f "$PROMPTS/new-issue.extra.md"
-
-echo "── 1b. Windows 换行（CRLF）的经验文件：两个入口同样跳过目录经验段 ──"
-crlf_judge() {   # 给 CRLF 版本打分：两份经验都换成 CRLF 后拼装，返回失败条数
-    setup_both
-    sed -i 's/$/\r/' "$PROMPTS/lessons.md" "$SKILL_DIR/prompts/lessons.md"
-    judge_compose "$(compose_prompt_template new-issue)"
-}
-setup_both; sed -i 's/$/\r/' "$PROMPTS/lessons.md" "$SKILL_DIR/prompts/lessons.md"
-chk "夹具确实是 CRLF" "$(grep -c $'\r$' "$PROMPTS/lessons.md" | awk '{print ($1 > 10) ? "yes" : "no"}')" "yes"
-out=$(compose_prompt_template new-issue)
-chk "CRLF：硬规则在" "$(grep -c 'HARD-RULE-一条硬规则' "$out")" "1"
-chk "CRLF：通用经验在" "$(grep -c 'GENERAL-通用经验' "$out")" "1"
-chk "CRLF：项目目录经验不在" "$(grep -c 'DIR-SECRET' "$out")" "0"
-chk "CRLF：通用经验的目录段不在" "$(grep -c 'GENERAL-DIR' "$out")" "0"
-chk "CRLF：打分 0 失败" "$(crlf_judge)" "0"
-# 大文件：标题靠前、后面很长，管道里 grep -q 提前退出也不能判反（pipefail 下 SIGPIPE）
-{ project_lessons; for i in $(seq 1 20000); do echo "- 填充行 $i"; done; } > "$PROMPTS/lessons.md"
-sed -i '0,/^## 目录经验$/!{/^## 目录经验$/d}' "$PROMPTS/lessons.md"
-( set -o pipefail; lessons_for_prompt "$PROMPTS/lessons.md" ) > "$TMP/big.out"
-chk "pipefail 下大文件仍切掉目录段" "$(grep -c 'DIR-SECRET\|填充行' "$TMP/big.out")" "0"
-chk "pipefail 下大文件仍按计次格式裁掉观察中" "$(grep -c 'WATCH-观察中' "$TMP/big.out")" "0"
-{ project_lessons | sed '/^<!-- next-id/d'; for i in $(seq 1 20000); do echo "- 填充行 $i"; done; } > "$TMP/big-plain.md"
-sed -i '0,/^## 目录经验$/!{/^## 目录经验$/d}' "$TMP/big-plain.md"
-( set -o pipefail; lessons_for_prompt "$TMP/big-plain.md" ) > "$TMP/big-plain.out"
-chk "pipefail 下非计次大文件仍切掉目录段" "$(grep -c 'DIR-SECRET\|填充行' "$TMP/big-plain.out")" "0"
-
-echo "── 2. shell 与 python 两份切法对拍（同一批输入：无 \r 的逐字节相同，有 \r 的按 python 读文本的换行规矩读回后相同）──"
-F="$TMP/fixtures"; mkdir -p "$F"
-project_lessons > "$F/real.md"
-printf '%s' "$(project_lessons)" > "$F/no-trailing-newline.md"
-printf 'a\n\n## 目录经验\nx\n\n## 后面还有一段\nb\n\n\n' > "$F/middle.md"
-printf '## 目录经验\n' > "$F/heading-only.md"
-printf 'a\n## 目录经验 \nb\n' > "$F/heading-with-space.md"
-printf '一行没有换行' > "$F/plain-no-newline.md"
-project_lessons | sed 's/$/\r/' > "$F/crlf-real.md"
-printf 'a\r## 目录经验\rSECRET\r## 下一段\rb\r' > "$F/lone-cr.md"
-printf 'a\r\n\r\n## 目录经验\r\nx\r\n' > "$F/crlf-heading-last.md"
-printf 'a\r\nb\r\n' > "$F/crlf-plain.md"
-printf 'a\n\n\n' > "$F/plain-trailing-blanks.md"
-project_lessons | sed '/^## 目录经验$/,$d' > "$F/counted-no-dir.md"
-printf '%s' "$(project_lessons | sed '/^## 目录经验$/,$d')" > "$F/counted-no-trailing-newline.md"
-project_lessons | sed '/^## 目录经验$/,$d' | sed 's/$/\r/' > "$F/counted-crlf.md"
-project_lessons | sed '/^## 目录经验$/,$d' | tr '\n' '\r' > "$F/counted-lone-cr.md"
-# 观察中在最前、在最后、出现两次；前言里以「- Seen」开头的行不在条目里，留着；条目里的未知行留着
-printf '前言\n- Seen 9×: 前言里的\n\n<!-- next-id: 3 -->\n\n## 观察中\n\n### L1\n- 规则：W\n\n## 硬规则\n\n### L2\n- 规则：H\n- 其他行\n- Seen 3×: #1\n\n## 附注\n- Seen 1×: 段首的\n\n## 观察中\n- 第二次\n' > "$F/counted-odd.md"
-printf '<!-- next-id: 1 -->\n' > "$F/counted-empty.md"
-# 复盘程序的「超长待升」行（GitHub#600）：两边都去掉；CRLF 下同样
-printf '前言\n\n<!-- next-id: 3 -->\n<!-- held-over-limit: L1 L2 -->\n\n## 硬规则\n\n### L2\n- 规则：H\n\n## 观察中\n\n### L1\n- 规则：W\n' > "$F/counted-held.md"
-printf '前言\r\n<!-- next-id: 3 -->\r\n<!-- held-over-limit: L1 -->\r\n## 硬规则\r\n' > "$F/counted-held-crlf.md"
-# 同一套「是不是那一行」的认法（GitHub#600 复审第 3 轮）：普通注释留着；写坏的、挪错位置的、编号过长的也是那一行，去掉
-printf '前言\n<!-- 维护说明：held-over-limit 的例子写在文档里 -->\n\n<!-- next-id: 3 -->\n<!--held-over-limit: L1-->\n\n## 硬规则\n\n### L2\n- 规则：H\n' > "$F/counted-held-variants.md"
-printf '前言\n<!--\theld-over-limit: L1 -->\n<!-- next-id: 3 -->\n<!-- held-over-limit: L%s -->\n## 硬规则\n' "$(printf '9%.0s' $(seq 1 60))" > "$F/counted-held-misplaced.md"
-# 非计次格式（没有 next-id）：「- Seen」「这样做是对的」「## 观察中」都是普通文本，原样
-printf '# 手写经验\n\n### L1\n- Seen 3×: 普通文本\n- 这样做是对的：也是普通文本\n\n## 观察中\n- 留着\n' > "$F/freeform.md"
-printf '<!-- next-id: x -->\n## 观察中\n- 留着\n' > "$F/bad-next-id.md"
-for f in "$F"/*.md; do
-    lessons_for_prompt "$f" > "$f.sh"
-    python3 - "$f" "$f.py" "$REPO_DIR/scripts" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[3])
-import retrospective_lessons as rl
-text = open(sys.argv[1], encoding='utf-8').read()          # 复盘程序的读法（换行归一）
-open(sys.argv[2], 'w', encoding='utf-8', newline='').write(rl.prompt_text(text))
-PY
-    if ! grep -q $'\r' "$f"; then
-        if cmp -s "$f.sh" "$f.py"; then ok "$(basename "$f")：两边逐字节相同"; else bad "$(basename "$f")：两边不同"; diff "$f.sh" "$f.py" | head -5; fi
-    elif python3 -c 'import sys; a=open(sys.argv[1],encoding="utf-8").read(); b=open(sys.argv[2],encoding="utf-8",newline="").read(); sys.exit(a != b)' "$f.sh" "$f.py"; then
-        ok "$(basename "$f")：两边相同（按换行归一读回）"
-    else
-        bad "$(basename "$f")：两边不同"; od -c "$f.sh" | head -3
-    fi
+echo "── 1. 内容：只带要照做的部分 ──"
+for eol in LF CRLF; do
+    project_lessons > "$LESSONS"
+    [ "$eol" = LF ] || sed -i 's/$/\r/' "$LESSONS"
+    out=$(compose_prompt_template new-issue)
+    chk "$eol：要带的各恰好一次" \
+        "$(for w in HARD-RULE HARD-APPLIES HARD-WHY CONFIRM-待确认 CONFIRM-WHY GENERAL-通用经验 '硬规则共 1 条，本次带 1 条'; do grep -c "$w" "$out"; done | tr '\n' ' ')" "1 1 1 1 1 1 1 "
+    chk "$eol：观察中、目录经验、举例、出现记录都不在" "$(grep -cE 'WATCH-|^## 观察中|DIR-SECRET|^## 目录经验|EXAMPLE-|^- Seen' "$out")" "0"
 done
-chk "没有标题的文件原样输出（不补换行）" "$(cmp -s "$F/plain-no-newline.md" "$F/plain-no-newline.md.sh" && echo same)" "same"
-chk "没有标题的文件末尾空行不动" "$(cmp -s "$F/plain-trailing-blanks.md" "$F/plain-trailing-blanks.md.sh" && echo same)" "same"
-chk "CRLF 文件确实切掉了目录段" "$(grep -c 'DIR-SECRET' "$F/crlf-real.md.sh")" "0"
-chk "单独 \r 换行的文件也切掉了" "$(grep -c SECRET "$F/lone-cr.md.sh")" "0"
-chk "没有标题的 CRLF 文件原样输出" "$(cmp -s "$F/crlf-plain.md" "$F/crlf-plain.md.sh" && echo same)" "same"
-chk "中间一段切掉后下一段保留" "$(cat "$F/middle.md.sh")" "$(printf 'a\n\n## 后面还有一段\nb')"
-chk "非计次格式的手写经验原样输出" "$(cmp -s "$F/freeform.md" "$F/freeform.md.sh" && echo same)" "same"
-chk "next-id 不是数字的不算计次格式" "$(cmp -s "$F/bad-next-id.md" "$F/bad-next-id.md.sh" && echo same)" "same"
-chk "超长待升那一行不进派工说明" "$(cat "$F/counted-held.md.sh" "$F/counted-held-crlf.md.sh" | grep -c 'held-over-limit')" "0"
-chk "普通注释留着、写法不对的那一行去掉" "$(cat "$F/counted-held-variants.md.sh")" "$(printf '前言\n<!-- 维护说明：held-over-limit 的例子写在文档里 -->\n\n<!-- next-id: 3 -->\n\n## 硬规则\n\n### L2\n- 规则：H\n\n%s' "$LESSONS_PROMPT_NOTE")"
-chk "挪到声明行上面的、编号过长的也去掉" "$(grep -c 'held-over-limit' "$F/counted-held-misplaced.md.sh")" "0"
-chk "去掉那一行后与没有它的文件相同" "$(cat "$F/counted-held.md.sh")" "$(printf '前言\n\n<!-- next-id: 3 -->\n\n## 硬规则\n\n### L2\n- 规则：H\n\n%s' "$LESSONS_PROMPT_NOTE")"
-chk "CRLF 计次文件也裁掉了观察中和出现记录" "$(grep -c 'WATCH\|^- Seen' "$F/counted-crlf.md.sh")" "0"
-chk "单独 \r 换行的计次文件也裁掉了" "$(grep -c 'WATCH\|^- Seen' "$F/counted-lone-cr.md.sh")" "0"
-chk "怪形状：前言行、条目外的段首行、未知行留着，两段观察中都切掉，条目里的出现记录切掉" \
-    "$(cat "$F/counted-odd.md.sh")" \
-    "$(printf '前言\n- Seen 9×: 前言里的\n\n<!-- next-id: 3 -->\n\n## 硬规则\n\n### L2\n- 规则：H\n- 其他行\n\n## 附注\n- Seen 1×: 段首的\n\n%s' "$LESSONS_PROMPT_NOTE")"
 
-echo "── 3. 非计次格式、没有目录经验标题：与改动前的拼装逐字节相同 ──"
-BASE_REV=$(git -C "$REPO_DIR" merge-base HEAD origin/main 2>/dev/null || git -C "$REPO_DIR" rev-parse HEAD~1)
-old_fn=$(git -C "$REPO_DIR" show "$BASE_REV:scripts/_lib.sh" \
-    | awk '/^compose_prompt_template\(\) \{/{on=1} on{print} on && /^\}/{exit}')
-if [ -z "$old_fn" ]; then
-    bad "merge-base $BASE_REV 上取不到 compose_prompt_template"
-else
-    eval "${old_fn/compose_prompt_template()/old_compose_prompt_template()}"
-    project_lessons | sed '/^## 目录经验$/,$d; /^<!-- next-id/d' > "$PROMPTS/lessons.md"
-    printf '# 通用公开经验\n\n- GENERAL-通用经验' > "$SKILL_DIR/prompts/lessons.md"   # 故意不带末尾换行
-    for overlay in no yes; do
-        [ "$overlay" = yes ] && printf 'EXTRA-项目要求\n' > "$PROMPTS/new-issue.extra.md"
-        # GitHub#621 的两段不归这里管：两边都拿掉（合并基点含 #621 之后，旧版拼装也会追加这两段）
-        new_out=$(compose_prompt_template new-issue); strip_review_converge < "$new_out" > "$TMP/new.md"
-        old_out=$(old_compose_prompt_template new-issue); strip_review_converge < "$old_out" > "$TMP/old.md"
-        if cmp -s "$TMP/new.md" "$TMP/old.md" && [ -s "$TMP/new.md" ]; then
-            ok "项目增量=$overlay：与 $BASE_REV 逐字节相同（$(wc -l < "$TMP/new.md") 行）"
-        else
-            bad "项目增量=$overlay：与 $BASE_REV 不同"; diff "$TMP/old.md" "$TMP/new.md" | head -5
-        fi
-    done
-    rm -f "$PROMPTS/new-issue.extra.md"
-    unset -f old_compose_prompt_template
-fi
-
-echo "── 4. 真实经验文件 + 真实模板：硬规则逐条都在，证据和观察中都不在 ──"
-real_check() {   # <合成文件>：最后一行是失败条数，前面是逐条原因
-    python3 - "$1" "$REPO_DIR/.agents/skills/cavil-loop/prompts/lessons.md" "$REPO_DIR/scripts" <<'CHECK'
+echo "── 2. 选哪几条 ──"
+# 20 条，编号越大次数越多（3–22 次）：前 15 条是 L20–L6。待确认同样 20 条
+gen $(for i in $(seq 1 20); do echo "$i:1-$((i + 2)) c$((i + 20)):1-$((i + 2))"; done) > "$LESSONS"
+out=$(compose_prompt_template new-issue)
+chk "20 条硬规则：正好带次数最多的 15 条，多的在前" "$(ids "$out")" "$(seq 20 -1 6 | tr '\n' ' ')"
+chk "待确认同样最多 15 条" "$(ids "$out" 待确认)" "$(seq 40 -1 26 | tr '\n' ' ')"
+chk "写明共几条、带了几条" "$(grep -c '硬规则共 20 条，本次带 15 条.*没带上的不用核对，也不据此打回.*待确认共 20 条，本次带 15 条' "$out")" "1"
+# 14 条占住前面，剩一个名额
+TOP=$(for i in $(seq 1 14); do echo "$i:1-9"; done)
+# 次数相同：编号小的 L15 最近一次是 PR 50，L16 是 PR 60 → 取 L16
+gen $TOP 15:1,2,50 16:1,2,60 > "$LESSONS"
+chk "次数相同：取最近踩到的 PR 号大的" "$(ids "$(compose_prompt_template new-issue)" | awk '{print NF, $NF}')" "15 16"
+# L15（PR 1–3）并入 L16（PR 3–5）：并集 5 个。压过 4 次的 L17；压不过同是 5 次、最近 PR 更大的 L18（按相加 6 次算就会压过）
+gen $TOP 15:1-3:并入：L16 16:3-5 17:60-63 > "$LESSONS"
+chk "并入的次数算到目标上，说明里只有目标" "$(ids "$(compose_prompt_template new-issue)" | awk '{print NF, $NF}')" "15 16"
+gen $TOP 15:1-3:并入：L16 16:3-5 18:60-64 > "$LESSONS"
+chk "两条共同的 PR 只算一次" "$(ids "$(compose_prompt_template new-issue)" | awk '{print NF, $NF}')" "15 18"
+# L15 次数最多但停用了；L17 还差一次。三种没带上的条目各踩一次：都加 1，L17 够了就带上，文件里其他内容不动
+gen $TOP 15:1-20:停用：说明里已有 16:3-5 17:2-4 18:1-3:并入：L1 > "$LESSONS"
+chk "停用的不带" "$(ids "$(compose_prompt_template new-issue)" | tr ' ' '\n' | grep -cx 15)" "0"
+before=$(ids "$(compose_prompt_template new-issue)" | awk '{print NF, $NF}')
+python3 -B - "$REPO_DIR/scripts" "$LESSONS" <<'PY' > "$TMP/hits"
 import sys
+sys.path.insert(0, sys.argv[1])
+import retrospective_lessons as rl
+old = open(sys.argv[2], encoding='utf-8').read()
+url = 'https://github.com/acme/widget/pull/99'
+new, _, counted = rl.merge_output(old, {'lesson_hits': [{'id': i, 'url': url} for i in (15, 17, 18)], 'new_lessons': [],
+                                        'lesson_rewrites': []}, pr=99, evidence_urls={url})
+changed = [b for a, b in zip(old.split('\n'), new.split('\n')) if a != b]
+print(*(f'{i}:{n}' for i, n, *_ in counted), len(changed), all(line.startswith('- Seen ') for line in changed),
+      rl.validate(old, new, pr=99, evidence_urls={url}, mode='auto'))
+open(sys.argv[2], 'w', encoding='utf-8').write(new)
+PY
+chk "停用、没带上、并入的条目照常各加一次，别的行不变" "$(cat "$TMP/hits")" "15:21 17:4 18:4 3 True []"
+chk "没带上的次数够了，下次就带上" "$before → $(ids "$(compose_prompt_template new-issue)" | awk '{print NF, $(NF - 1), $NF}')" "15 16 → 15 14 17"
+
+echo "── 3. 名单：worker 和复审同一份 ──"
+part() { awk '/^# 项目复盘经验$/{on = 1} on && /^---$/{exit} on' < "$1"; }   # 派工说明里的项目经验段
+gen $TOP 15:1-5 16:1-4 > "$LESSONS"
+part "$(compose_prompt_template new-issue 7)" > "$TMP/worker"
+gen $TOP 15:1-5 16:1-8 > "$LESSONS"   # 派完 worker 后主干上次数变了
+part "$(compose_prompt_template review 7)" > "$TMP/review"
+chk "复审用存好的名单，和 worker 的逐字节相同" "$(cmp -s "$TMP/worker" "$TMP/review" && ids "$TMP/review" | awk '{print NF, $NF}')" "15 15"
+part "$(compose_prompt_template review 8)" > "$TMP/direct"
+chk "没派过 worker 的复审：按当前主干现算，也最多 15 条，并存下" "$(ids "$TMP/direct" | awk '{print NF, $NF}') $([ -s "$(list 8)" ] && echo saved)" "15 16 saved"
+part "$(compose_prompt_template new-issue 7)" > "$TMP/worker"
+chk "再派 worker：名单更新" "$(ids "$TMP/worker" | awk '{print NF, $NF}')" "15 16"
+echo '- 写坏的一行' >> "$LESSONS"
+chk "主干写坏了但名单已存好：复审照常拼，用那份名单" "$(part "$(compose_prompt_template review 7)" | cmp -s - "$TMP/worker" && echo same)" "same"
+gen 1:1-3 > "$LESSONS"
+bad_list() {   # <说明>：名单坏了 → 停下，写明原因，名单原样
+    local why rc was; was=$(ls -ld "$(list 7)"; cat "$(list 7)" 2>/dev/null)
+    why=$(compose_prompt_template review 7); rc=$?
+    chk "$1：复审停下，不现算顶替" \
+        "$rc ${why%%（*} $([ "$was" = "$(ls -ld "$(list 7)"; cat "$(list 7)" 2>/dev/null)" ] && echo untouched)" \
+        "1 拒绝派工：存好的硬规则名单读不了、是空的或缺开头标记 untouched"
+}
+: > "$(list 7)"; bad_list "名单是空的"
+cat "$TMP/worker" > "$(list 7)"; bad_list "名单缺开头标记"
+rm -f "$(list 7)"; mkdir "$(list 7)"; bad_list "名单读不了"
+why=$(compose_prompt_template new-issue 7); rc=$?
+chk "名单存不下：worker 也不派" "$rc $why" "1 拒绝派工：硬规则名单存不下（写不进状态目录）"
+rmdir "$(list 7)"
+
+echo "── 4. 主干上的经验文件各种情形 ──"
+rm -f "$LESSONS"
+part "$(compose_prompt_template new-issue 9)" > "$TMP/worker"
+chk "没有文件：照常拼，写「本项目暂无硬规则」" "$(grep -c '^本项目暂无硬规则：' "$TMP/worker")/$(ids "$TMP/worker")" "1/"
+{ printf '# 项目复盘经验\n\n'; for i in $(seq 1 100); do echo "- 手写第 $i 条"; done; } > "$LESSONS"
+chk "派完 worker 才加上文件：复审仍和 worker 一致" "$(part "$(compose_prompt_template review 9)" | cmp -s - "$TMP/worker" && echo same)" "same"
+part "$(compose_prompt_template new-issue 9)" > "$TMP/worker"
+chk "手写文件 100 条：原样带上，写明不进核对表" "$(grep -c '^- 手写第' "$TMP/worker")/$(grep -c '本项目暂无硬规则：上面这份经验是手写的，没有计次.*不进硬规则核对表' "$TMP/worker")" "100/1"
+refused() {   # <说明> <原因的开头>：停下、原因对得上、已有名单一个字节不变
+    local why rc was; was=$(cksum < "$(list 9)")
+    why=$(compose_prompt_template new-issue 9 2>/dev/null); rc=$?
+    case "$why" in "$2"*) ;; *) bad "$1 (原因是 '$why')"; return ;; esac
+    chk "$1：停下，名单没动，没留半成品" "$rc $(wc -l <<<"$why" | tr -d ' ') $([ "$was" = "$(cksum < "$(list 9)")" ] && echo same) $(ls "$STATE_DIR/prompts" | grep -c tmp)" "1 1 same 0"
+}
+HUNDRED=$(for i in $(seq 1 100); do echo "$i:1-$((i % 9 + 3))"; done)
+gen $HUNDRED > "$TMP/good.md"
+sed 's/^- Seen 8×: #1 · /- Seen 8×: /' "$TMP/good.md" > "$LESSONS"
+refused "100 条里有写坏的" "拒绝派工：整理不出硬规则名单，经验文件写坏了：[count] L5: says Seen 8× but lists 7"
+sed '/next-id/d' "$TMP/good.md" > "$LESSONS"
+refused "丢了 next-id 行" "拒绝派工：整理不出硬规则名单，经验文件写坏了：L1 has a Seen line but the file has no <!-- next-id"
+cp "$TMP/good.md" "$LESSONS"
+mkdir -p "$TMP/nopy"; printf '#!/usr/bin/env bash\nexit 127\n' > "$TMP/nopy/python3"; chmod +x "$TMP/nopy/python3"
+PATH="$TMP/nopy:$PATH" refused "python3 跑不起来" "拒绝派工：整理硬规则名单的程序没跑成（python3 退出码 127）"
+git -C "$TMP/project" init -q -b main; git -C "$TMP/project" remote add origin "$TMP/gone.git"
+refused "有远端却读不到主干" "拒绝派工：读取主干上的项目经验文件失败"
+rm -rf "$TMP/project/.git"
+chk "改好之后：照常拼，带 15 条" "$(ids "$(compose_prompt_template new-issue 9)" | wc -w | tr -d ' ')" "15"
+# 运维文档「整理不出硬规则名单」给的检查命令：两种语言同一条，照字面跑，写坏 / 写对各一次
+ops() { sed -n '/lessons-check-ops:begin/,/lessons-check-ops:end/p' "$REPO_DIR/docs/$1" | sed '/^```/d; /^<!--/d'; }
+mkdir -p "$TMP/home/.agents/skills"; ln -s "$REPO_DIR" "$TMP/home/.agents/skills/cavil-loop"
+run_ops() { (cd "$TMP/project" && env -i HOME="$TMP/home" PATH="$PATH" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 bash -c "$(ops operations.zh.md)") > "$TMP/ops" 2>&1; }
+chk "中英文文档是同一条命令" "$(ops operations.md)" "$(ops operations.zh.md)"
+sed 's/^- Seen 8×: #1 · /- Seen 8×: /' "$TMP/good.md" > "$LESSONS"; run_ops
+chk "写坏时打印是哪一条和 exit=3" "$(grep -c '^经验文件写坏了：\[count\] L5: ' "$TMP/ops") $(tail -1 "$TMP/ops")" "1 exit=3"
+cp "$TMP/good.md" "$LESSONS"; run_ops
+chk "写对时打印会带的 15 条和 exit=0" "$(ids "$TMP/ops" | wc -w | tr -d ' ') $(tail -1 "$TMP/ops")" "15 exit=0"
+
+echo "── 5. 真实经验文件 + 真实模板 ──"
+SKILL_DIR="$REPO_DIR"
+cp "$REPO_DIR/.agents/skills/cavil-loop/prompts/lessons.md" "$LESSONS"
+for kind in new-issue issue-comment pr-comment review; do
+    out=$(compose_prompt_template "$kind" 11)
+    chk "$kind：15 条硬规则，规则 / 适用 / 为什么各恰好一次，证据不在" "$(python3 -B - "$out" "$LESSONS" "$REPO_DIR/scripts" <<'PY'
+import re, sys
 sys.path.insert(0, sys.argv[3])
 import retrospective_lessons as rl
 lines = open(sys.argv[1], encoding='utf-8').read().split('\n')
-lessons = rl.parse(open(sys.argv[2], encoding='utf-8').read())
-bad = 0
-must = [e for e in lessons.entries if e.section in ('硬规则', '待确认')]
-if not any(e.section == '硬规则' for e in must):
-    print('真实经验文件里没有硬规则，本组测不到东西'); bad += 1
-for e in must:
-    for field, value in (('规则', e.rule), ('适用', e.applies), ('为什么', e.why)):
-        if value is None:
-            continue
-        n = lines.count(f'- {field}：{value}')
-        if n != 1:
-            print(f'L{e.id} {field} 出现 {n} 次'); bad += 1
-    if lines.count(f'### L{e.id}') != 1:
-        print(f'L{e.id} 编号行不是恰好一次'); bad += 1
-for e in lessons.entries:
-    if e.section == '观察中' and f'### L{e.id}' in lines:
-        print(f'观察中的 L{e.id} 进了派工说明'); bad += 1
-    if e.example and f'- 这样做是对的：{e.example}' in lines:
-        print(f'L{e.id} 的举例进了派工说明'); bad += 1
-if any(l.startswith('- Seen ') for l in lines):
-    print('有出现记录行'); bad += 1
-if lines.count(rl.PROMPT_NOTE) != 1:
-    print('指路一句不是恰好一次'); bad += 1
-print(bad)
-CHECK
-}
-SKILL_DIR="$REPO_DIR"
-cp "$REPO_DIR/.agents/skills/cavil-loop/prompts/lessons.md" "$PROMPTS/lessons.md"
-for kind in new-issue issue-comment pr-comment review; do
-    out=$(compose_prompt_template "$kind")
-    res=$(real_check "$out")
-    chk "$kind：硬规则 / 待确认逐条在，证据与观察中不在" "$(tail -1 <<<"$res")" "0"
-    [ "$(tail -1 <<<"$res")" = 0 ] || head -n -1 <<<"$res" | sed 's/^/      /'
+by = rl.parse(open(sys.argv[2], encoding='utf-8').read()).by_id()
+got = [int(m[1]) for line in lines if (m := re.fullmatch(r'### L(\d+)', line))]
+bad = [i for i in got if by[i].section != '硬规则' or by[i].mark != (None, None)]
+for i in got:
+    for name, value in (('规则', by[i].rule), ('适用', by[i].applies), ('为什么', by[i].why)):
+        if value and lines.count(f'- {name}：{value}') != 1:
+            bad.append((i, name))
+print(len(got), len(set(got)), bad, sum(line.startswith(('- Seen ', '- 这样做是对的', '- 并入', '- 停用')) for line in lines))
+PY
+)" "15 15 [] 0"
 done
-full=$(python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read()))' "$PROMPTS/lessons.md")
-trim=$(lessons_for_prompt "$PROMPTS/lessons.md" | python3 -c 'import sys; print(len(sys.stdin.read()))')
-echo "    （实测：本仓库项目经验整份 $full 字 → 进派工说明 $trim 字）"
-chk "进派工说明的比整份短" "$([ "$trim" -lt "$full" ] && echo yes)" "yes"
-SKILL_DIR="$TMP/skill"
-rm -f "$PROMPTS/lessons.md"
 
 echo "结果：$pass 通过 / $fail 失败"
 report_counts "$pass" "$fail"

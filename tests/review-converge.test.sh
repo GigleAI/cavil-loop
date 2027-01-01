@@ -245,10 +245,13 @@ new_project absent none; dispatch_all "$P" "$TMP/out-absent"; expect_set "主干
 # 只在本地工作区有：不捡本地文件
 printf '# REVIEW\n\n%s\n' "$MD_BODY" > "$P/project/REVIEW.md" || fixture_die "本地 REVIEW.md"
 dispatch_all "$P" "$TMP/out-local"; expect_set "只在本地工作区有" "$TMP/out-local" absent
-# 远端引用不在：远端连不上（派工前的同步拉取失败），本地的远端分支引用也删了
+# 远端引用不在：远端连不上（派工前的同步拉取失败），本地的远端分支引用也删了。这时连项目有哪些硬规则都读不到，
+# 六种派工都停下（GitHub#938）；REVIEW.md 自己读不到、别的都读得到的情形是下面的「是目录」
 new_project noref remote
 { git -C "$P/project" remote set-url origin "$TMP/nonexistent.git" && git -C "$P/project" update-ref -d refs/remotes/origin/main; } || fixture_die "远端引用没删掉"
-dispatch_all "$P" "$TMP/out-noref"; expect_set "远端引用不在" "$TMP/out-noref" unreadable
+dispatch_all "$P" "$TMP/out-noref"
+check "远端引用不在：六种派工都没写出提示词，每次都写明读不到项目经验" \
+    "$(cat "$TMP"/out-noref/*.md | wc -c | tr -d ' ')/$(grep -c '❌ 拒绝派工：读取主干上的项目经验文件失败' "$P/state/poll.log")" "0/6"
 new_project dir dir; dispatch_all "$P" "$TMP/out-dir"; expect_set "主干上 REVIEW.md 是目录" "$TMP/out-dir" unreadable
 new_project replace remote replace; dispatch_all "$P" "$TMP/out-replace"
 expect_set "整份替换了模板的项目" "$TMP/out-replace" present
