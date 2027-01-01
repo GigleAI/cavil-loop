@@ -34,8 +34,12 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
 OLD_COMMIT=4375de0f6addd2f35fb36292e15352ae91cf61f3   # main after #791: the iOS part without IOS_TESTFLIGHT
 
-SANDBOX=$(mktemp -d)
+# Resolve macOS /var before comparing Node's file URLs with argv in the copied scripts.
+SANDBOX=$(cd "$(mktemp -d)" && pwd -P)
 trap '[ -n "${KEEP_SANDBOX:-}" ] && echo "SANDBOX=$SANDBOX" || rm -rf "$SANDBOX"' EXIT
+
+# Portable in-place edit for the sandbox settings (BSD and GNU sed).
+edit_config() { sed "$1" "$2" > "$2.new" && cat "$2.new" > "$2" && rm "$2.new"; }
 
 pass=0
 fail=0
@@ -164,10 +168,10 @@ echo "== 旧脚本（#791 时装在 Mac 上的那份）+ 主干上的新 app-sto
 for case in old-half old-internal; do
   if [ "$case" = old-half ]; then mac "$case" "$TEAM" "$APP"; else mac "$case" "$TEAM" "$APP" 'IOS_TESTFLIGHT="internal"'; fi
   rc="$(round "$case" "$OLD_SCRIPT")"
-  chk "$case：iPhone / iPad 那一段失败退出" "$([ "$rc" != 0 ] && echo yes || echo no)" yes
-  chk "$case：确实起了 app-store.mjs，且旧脚本没传方式" "$(calls "$case" node | head -1)" "ASC_TESTFLIGHT=<unset> plan"
-  chk "$case：app-store.mjs 说缺 ASC_TESTFLIGHT" "$(logged "$case" 'ASC_TESTFLIGHT 没设')" 1
-  chk "$case：没读发版列表（什么都没上传、没提交）" "$(calls "$case" gh)" ""
+  chk "${case}：iPhone / iPad 那一段失败退出" "$([ "$rc" != 0 ] && echo yes || echo no)" yes
+  chk "${case}：确实起了 app-store.mjs，且旧脚本没传方式" "$(calls "$case" node | head -1)" "ASC_TESTFLIGHT=<unset> plan"
+  chk "${case}：app-store.mjs 说缺 ASC_TESTFLIGHT" "$(logged "$case" 'ASC_TESTFLIGHT 没设')" 1
+  chk "${case}：没读发版列表（什么都没上传、没提交）" "$(calls "$case" gh)" ""
 done
 
 echo "== 同一台 Mac：按 README 第 8 步的字面从旧安装切到内部方式，再退回"
@@ -218,7 +222,7 @@ lenv bash "$INSTALLED" status > "$L/status.log" 2>&1
 chk "status：看到内部方式那一轮" "$(grep -c '内部验证模式' "$L/status.log")" 1
 
 # 写错值：install 和那一轮都拒绝，已装的脚本、设置原样
-sed -i 's/^IOS_TESTFLIGHT=.*/IOS_TESTFLIGHT="Internal"/' "$L/config"
+edit_config 's/^IOS_TESTFLIGHT=.*/IOS_TESTFLIGHT="Internal"/' "$L/config"
 cp "$L/config" "$L/config.bad"
 bad_rc=0; ( cd "$L/mac-repo/client" && lenv bash scripts/mac-release.sh install ) >/dev/null 2>&1 || bad_rc=$?
 chk "写错值：install 拒绝" "$([ "$bad_rc" != 0 ] && echo yes || echo no)" yes
@@ -227,16 +231,16 @@ chk "写错值：已装的仍是新脚本" "$(cmp -s "$INSTALLED" "$REPO_DIR/cli
 chk "写错值：那一轮拒绝" "$(lround)" 1
 chk "写错值：没起 app-store.mjs" "$(cat "$L/calls.node" 2>/dev/null)" ""
 chk "写错值：设置文件没被改" "$(cmp -s "$L/config" "$L/config.bad" && echo same || echo diff)" same
-sed -i 's/^IOS_TESTFLIGHT=.*/IOS_TESTFLIGHT="internal"/' "$L/config"
+edit_config 's/^IOS_TESTFLIGHT=.*/IOS_TESTFLIGHT="internal"/' "$L/config"
 chk "改回 internal：下一轮又带着 internal 跑" "$(lround)/$(head -1 "$L/calls.node")" "0/ASC_TESTFLIGHT=internal plan"
 
 # 退回：只删方式那行 → 跳过；三行全删 → 没设置
-sed -i '/^IOS_TESTFLIGHT=/d' "$L/config"
+edit_config '/^IOS_TESTFLIGHT=/d' "$L/config"
 chk "删掉方式那行：这一轮跑完" "$(lround)" 0
 chk "删掉方式那行：跳过并说缺 IOS_TESTFLIGHT" "$(lhas 'IOS_TESTFLIGHT not set')" 1
 chk "删掉方式那行：没起 app-store.mjs" "$(cat "$L/calls.node" 2>/dev/null)" ""
 chk "删掉方式那行：桌面那一段照跑" "$(lhas 'nothing waits for the Macs')" 1
-sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$L/config"
+edit_config '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$L/config"
 chk "三行全删：回到没设置" "$(lround)/$(lhas 'iPhone / iPad not set up')" "0/1"
 
 echo "== 合并前已写了 IOS_*：不停进程，等那一轮（连同它起的子进程）都结束再看"
@@ -265,7 +269,7 @@ for case in hold-delete hold-advance hold-orphan; do mac "$case" "$TEAM" "$APP";
 # 只删设置行：已经开始的那一轮照样走到 iPhone 那一段
 pid="$(hold_round hold-delete desktop)"
 chk "只删设置：这一轮确实停在了桌面那一段" "$([ -e "$SANDBOX/hold-delete/calls.held" ] && echo yes || echo no)" yes
-sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$SANDBOX/hold-delete/config"
+edit_config '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$SANDBOX/hold-delete/config"
 : > "$SANDBOX/hold-delete/calls.release"; gone "$pid"
 chk "只删设置：这一轮仍起了 app-store.mjs 的 plan 和 advance（拦不住）" "$(tr '\n' '|' < "$SANDBOX/hold-delete/calls.node" 2>/dev/null)" "ASC_TESTFLIGHT=<unset> plan|ASC_TESTFLIGHT=<unset> advance|"
 
@@ -274,7 +278,7 @@ H="$SANDBOX/hold-advance"
 pid="$(hold_round hold-advance advance)"
 chk "推进那一步已开始：确实停在了 advance" "$(tail -1 "$H/calls.node" 2>/dev/null)" "ASC_TESTFLIGHT=<unset> advance"
 chk "推进那一步已开始：检查命令列出那一轮和推进那一步（2 个）" "$(busy hold-advance)" 2
-sed -i '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$H/config"
+edit_config '/^IOS_TEAM_ID=/d; /^IOS_APP_ID=/d' "$H/config"
 chk "推进那一步已开始：删了设置，检查命令仍列出 2 个（没停）" "$(busy hold-advance)" 2
 : > "$H/calls.release"
 chk "放行后：等到检查命令什么都不列" "$(settle hold-advance && echo empty || echo busy)" empty
