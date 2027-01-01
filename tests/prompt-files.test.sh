@@ -30,7 +30,7 @@ mkdir -p "$SANDBOX/bin" "$SANDBOX/home"
 export HOME="$SANDBOX/home"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TZ=UTC
 unset CODING_AGENT_RELEASE_ROOT LABEL_AUTOPILOT LABEL_PENDING_BLOCKED GH_TOKEN WRITE_GH_TOKEN GITHUB_TOKEN
-unset DISPATCH_AUTOPILOT DISPATCH_AUTOPILOT_ISSUE DISPATCH_AUTOPILOT_PR DISPATCH_PROMPT_KIND
+unset CLAUDE_PLUGIN_ROOT ${!DISPATCH_@}
 
 pass=0; fail=0
 chk() {   # <名字> <实得> <期望>
@@ -189,12 +189,13 @@ chk "对照：目录能建时同一次派工起了 worker、翻了 doing/agent" 
 
 echo "── 4b. 硬规则名单：复审和 worker 带同一份，坏了复审不派 ──"
 setup lst
-git clone -q --bare "$SANDBOX/up.git" "$W/up.git" && git -C "$W/project" remote set-url origin "$W/up.git"
-git clone -q "$W/up.git" "$W/seed" 2>/dev/null
+{ git clone -q --bare "$SANDBOX/up.git" "$W/up.git" && git -C "$W/project" remote set-url origin "$W/up.git" \
+    && git clone -q "$W/up.git" "$W/seed" 2>/dev/null; } || fixture_die "项目的远端仓库"
 push_lessons() {   # <条目…>：把这份经验文件推上主干
-    mkdir -p "$W/seed/.agents/skills/cavil-loop/prompts"
-    python3 "$TEST_DIR/lib/lessons_gen.py" "$@" > "$W/seed/.agents/skills/cavil-loop/prompts/lessons.md"
-    (cd "$W/seed" && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -qm lessons && git push -q origin HEAD:main) >/dev/null 2>&1
+    { mkdir -p "$W/seed/.agents/skills/cavil-loop/prompts" \
+        && python3 "$TEST_DIR/lib/lessons_gen.py" "$@" > "$W/seed/.agents/skills/cavil-loop/prompts/lessons.md" \
+        && (cd "$W/seed" && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -qm lessons && git push -q origin HEAD:main) >/dev/null 2>&1
+    } || fixture_die "经验文件没推上主干"
 }
 part() { awk '/^# 项目复盘经验$/{on = 1} on && /^---$/{exit} on' < "$1"; }   # 提示词里的项目经验段
 last() { grep '^### L' "$1" | tail -1; }

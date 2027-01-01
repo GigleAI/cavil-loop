@@ -46,8 +46,7 @@ ok()  { echo "  ✅ $1"; pass=$((pass + 1)); }
 bad() { echo "  ❌ $1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; fail=$((fail + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "期望「$3」，实得「$2」"; fi; }
 
-# 准备步骤失败就整套停下、退出码非零：后面的步骤可能把失败盖过去（下一次推送会把没推上的提交一起带上），GitHub#956
-fixture_die() { bad "夹具没准备好：$1"; report_counts "$pass" "$fail"; exit 1; }
+# 准备步骤失败就 fixture_die（tests/lib/report.sh），整套停下、退出码非零：后面的步骤可能把失败盖过去（下一次推送会把没推上的提交一起带上），GitHub#956
 
 CONVERGE_HEAD='# 复审收敛规则：首轮一次报全，之后只复核修复'
 MD_HEAD='# 本项目的审查标准（仓库根目录 REVIEW.md）'

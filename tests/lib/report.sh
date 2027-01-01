@@ -30,3 +30,12 @@ report_counts() {   # <regress pass> <regress fail>
     fi
     echo "CAVIL_TEST_COUNTS v=2 regress_pass=$1 regress_fail=$2 compat_ran=${COMPAT_RAN:-0} compat_skipped=${COMPAT_SKIPPED:-0}"
 }
+
+# A step that prepares a test's own fixture failed: stop the whole file, red. Without it the assertions after it
+# run on an empty file and can still pass. Call it in the main shell with stdout not redirected (inside `$( )`,
+# `( )` or `f > file` the exit or the message is lost). Uses the file's own $pass / $fail.
+fixture_die() {   # <what>
+    echo "  ❌ 夹具没准备好：$1"
+    report_counts "${pass:-0}" "$((${fail:-0} + 1))"
+    exit 1
+}

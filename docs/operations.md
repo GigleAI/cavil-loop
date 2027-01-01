@@ -5826,26 +5826,53 @@ hand-over comment give the reason:
 
 | The reason says | What to do |
 |---|---|
-| `经验文件写坏了：L5: …` (the file is broken) | Check it with the command below, fix that entry, merge it to the base branch |
-| `经验文件写坏了：… no <!-- next-id: N --> line` | Take that line back from the file's git history and put it above `## 硬规则` |
-| `读取主干上的项目经验文件失败` (reading it from the base branch failed) | Run `git fetch origin` in the project folder on the daemon machine and fix what it reports |
+| `经验文件写坏了：[…] L5: …（文件：…）` (the file is broken) | Fix that entry in the file named at the end, then merge it with the steps below |
+| `经验文件写坏了：… no <!-- next-id: N --> line` | Take that line back from that file's git history, put it above `## 硬规则`, then merge it with the steps below |
+| `读取主干上的项目经验文件失败` (reading it from the base branch failed) | It cannot tell whether the project has a remote, or cannot read the file on the base branch. Run step 1 below and fix the git error it prints |
 | `整理硬规则名单的程序没跑成` (the program did not run) | Make sure `python3 --version` runs; the last line of its error is in `poll.log` |
 | `硬规则名单存不下` (the list cannot be saved) | Check disk space and permissions of the state directory |
 | `存好的硬规则名单读不了、是空的或缺开头标记` (the kept list is unreadable, empty or has lost its first line) | Delete the file the reason names; the next review dispatch chooses again from the base branch |
 | `工具自带的通用经验 … 里出现了硬规则` (hard rules in the tool's own lessons) | Move them from cavil-loop's `prompts/lessons.md` to the project's own lessons file |
 
-To check a lessons file, run this in the project repository. A good file prints what a dispatch would carry and
-`exit=0`; a broken one prints the reason and `exit=3`:
+From the refusal back to dispatching:
+
+1. On the machine that runs this project, check the file a dispatch would read. Change only the first line; any folder
+   will do. It fetches the base branch first, then finds the file and chooses the list with the same code a dispatch
+   runs — so for a project with a remote it looks at the base branch, not at the files in the local checkout.
 
 <!-- lessons-check-ops:begin -->
 ```bash
-python3 ~/.agents/skills/cavil-loop/scripts/retrospective_lessons.py prompt .agents/skills/cavil-loop/prompts/lessons.md; echo "exit=$?"
+KEY=myproject    # the instance name / 实例名: systemctl --user list-timers 'cavil-loop-poll@*'
+ENV_FILE="$HOME/.config/cavil-loop/$KEY.conf"
+[ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.config/coding-agent-work-loop/$KEY.conf"   # installed before the rename / 改名前装的
+CONF=$(sed -n 's/^CODING_AGENT_CONFIG=//p' "$ENV_FILE" | tr -d '"')
+CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
 ```
 <!-- lessons-check-ops:end -->
 
-Once the fix is on the base branch, an item still below the retry limit is dispatched again by the next poll; for one
-already on `pending/human`, set the label back to `pending/agent` (`pending/review` if it was waiting for a review).
-Success: `poll.log` shows `prompt: base=…（合成 N 行）` and the item turns `doing/agent`.
+   First see that the project it prints is the right one. `exit=0`: the list can be made; above it are the file a
+   dispatch reads and what it would carry. `exit=1`: it cannot, or the base branch could not be fetched or read; the
+   reason is above it. When it could not be fetched or read there is no verdict: fix the network or the repository and run it again.
+   `exit=2`: no project config found; check the instance name on the first line.
+
+2. Fix the file, and check the fixed copy in the project repository before merging. `FILE` is the path step 1 printed
+   (the part after `origin/main:`). A good file ends with `exit=0`; one that is still broken prints the reason and
+   `exit=3`:
+
+<!-- lessons-check-file-ops:begin -->
+```bash
+FILE=.agents/skills/cavil-loop/prompts/lessons.md    # the path step 1 printed / 第 1 步打印的路径
+python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
+```
+<!-- lessons-check-file-ops:end -->
+
+3. Merge it to the base branch and run step 1 again: it must end with `exit=0`.
+4. An item still below the retry limit is dispatched again by the next poll. For one already on `pending/human`, set the
+   label back to `pending/agent` (`pending/review` if it was waiting for a review). Success: `poll.log` shows
+   `prompt: base=…（合成 N 行）` and the item turns `doing/agent`.
+
+To undo a wrong fix, `git revert` it on the base branch and run step 1 again to see where things stand. A refused dispatch
+leaves the labels, the list already kept and the lessons file untouched, so there is nothing else to undo.
 
 </details>
 

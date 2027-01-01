@@ -9954,7 +9954,7 @@ find_project_prompt_file() {
 }
 
 # 读 origin/<base> 上的一份文件，候选路径按先后取第一份不空的。结果分三种，不把「读不到」当成「没有」（硬规则 L36）：
-#   present    主干上有、能读出来（写到 $1）
+#   present <ref>:<路径>    主干上有、能读出来（写到 $1）
 #   absent     主干能读、上面确实没有（或都是空文件）
 #   unreadable 远端引用不在、读目录出错、不是普通文件、读内容失败
 base_file_read() {   # <输出文件> <相对仓库根的路径>...
@@ -9969,23 +9969,47 @@ base_file_read() {   # <输出文件> <相对仓库根的路径>...
             *) echo unreadable; return 0 ;;
         esac
         git -C "$PROJECT_ROOT" show "${ref}:${rel}" > "$out" 2>/dev/null || { rm -f "$out"; echo unreadable; return 0; }
-        [ ! -s "$out" ] || { echo present; return 0; }
+        [ ! -s "$out" ] || { echo "present ${ref}:${rel}"; return 0; }
     done
     rm -f "$out"; echo absent
 }
 
-# 项目经验文件，同样三种结果。项目没有 origin（不是 git 仓库 / 没配远端）时和其他项目 prompt 文件一样看本地工作区
-project_lessons_read() {   # <输出文件>
-    local rels=() rel
-    while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels lessons.md)
-    if git -C "$PROJECT_ROOT" rev-parse --verify -q "origin/${BASE_BRANCH:-main}" >/dev/null 2>&1 \
-       || git -C "$PROJECT_ROOT" remote get-url origin >/dev/null 2>&1; then
-        base_file_read "$1" "${rels[@]}"; return
-    fi
-    for rel in "${rels[@]}"; do
-        [ -s "$PROJECT_ROOT/$rel" ] || continue
-        if cat "$PROJECT_ROOT/$rel" > "$1" 2>/dev/null; then echo present; else echo unreadable; fi
+# 项目经验文件该去哪读：remote = 主干；local = 确定没有 origin（不是 git 仓库 / 没配远端），看本地工作区；
+# unknown = 查不出来。只有 git 明确回答「没有」才算 local——当成没有会去读本地那份，主干上的规则就悄悄没了
+project_lessons_origin() {
+    local d="$PROJECT_ROOT" names rc=0
+    git -C "$d" rev-parse --verify -q "origin/${BASE_BRANCH:-main}" >/dev/null 2>&1 || rc=$?
+    [ "$rc" != 0 ] || { echo remote; return 0; }
+    if names=$(git -C "$d" remote 2>/dev/null); then
+        if grep -qx origin <<<"$names"; then echo remote
+        elif [ "$rc" = 1 ]; then echo local   # 1 = 没有这个引用；别的退出码是查询本身出错
+        else echo unknown; fi
         return 0
+    fi
+    # git 出错和「不是 git 仓库」的退出码都是 128：往上各层都没有 .git 才是后者
+    d=$(cd "$d" 2>/dev/null && pwd -P) || { echo unknown; return 0; }
+    while [ ! -e "$d/.git" ] && [ ! -L "$d/.git" ]; do
+        [ -n "$d" ] || { echo local; return 0; }
+        d="${d%/*}"
+    done
+    echo unknown
+}
+
+# 项目经验文件，同样三种结果（本地那份写成 present <相对项目根的路径>）
+project_lessons_read() {   # <输出文件>
+    local rels=() rel err
+    while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels lessons.md)
+    case "$(project_lessons_origin)" in
+        remote) base_file_read "$1" "${rels[@]}"; return ;;
+        local) ;;
+        *) rm -f "$1"; echo unreadable; return 0 ;;
+    esac
+    for rel in "${rels[@]}"; do
+        if err=$( { LC_ALL=C cat -- "$PROJECT_ROOT/$rel" > "$1"; } 2>&1 ); then
+            [ ! -s "$1" ] || { echo "present $rel"; return 0; }
+        else
+            case "$err" in *": No such file or directory"|*": Not a directory") ;; *) rm -f "$1"; echo unreadable; return 0 ;; esac
+        fi
     done
     rm -f "$1"; echo absent
 }
@@ -10229,24 +10253,46 @@ LESSONS_LIST_MARK='<!-- cavil-loop lessons list v1 -->'
 TOOL_LESSONS_HARD_RE='^(##[[:space:]]*硬规则|###[[:space:]]*L[0-9]|<!--[[:space:]]*next-id:)'
 
 lessons_list_make() {   # <名单文件>；失败 = 非 0，stdout 是一行原因，已有的名单不动
-    local list="$1" raw="$STATE_DIR/prompt-remote-lessons.md" tmp="$1.tmp" state args=() rc=0 err
+    local list="$1" raw="$1.src" tmp="$1.tmp" state args=() rc=0 err
+    { printf '%s\n' "$LESSONS_LIST_MARK" > "$tmp"; } 2>/dev/null || { echo "拒绝派工：硬规则名单存不下（写不进状态目录）"; return 1; }
     state=$(project_lessons_read "$raw")
     case "$state" in
-        present) args=("$raw") ;;
+        present\ *) args=("$raw") ;;
         absent) ;;
-        *) echo "拒绝派工：读取主干上的项目经验文件失败，不知道有哪些硬规则"; return 1 ;;
+        *) rm -f -- "$tmp"; echo "拒绝派工：读取主干上的项目经验文件失败，不知道有哪些硬规则"; return 1 ;;
     esac
-    { printf '%s\n' "$LESSONS_LIST_MARK" > "$tmp"; } 2>/dev/null || { echo "拒绝派工：硬规则名单存不下（写不进状态目录）"; return 1; }
     err=$( { python3 -B "$_LIB_DIR/retrospective_lessons.py" prompt ${args[@]+"${args[@]}"} >> "$tmp"; } 2>&1 ) || rc=$?
     if [ "$rc" = 3 ]; then
-        echo "拒绝派工：整理不出硬规则名单，$(sed -n 2p "$tmp")"
+        echo "拒绝派工：整理不出硬规则名单，$(sed -n 2p "$tmp")（文件：${state#present }）"
     elif [ "$rc" != 0 ]; then
         log "整理硬规则名单的程序报错：$(tail -n 1 <<<"$err")"
         echo "拒绝派工：整理硬规则名单的程序没跑成（python3 退出码 ${rc}）"
     elif [ -d "$list" ] || ! mv -f -- "$tmp" "$list" 2>/dev/null; then   # 是目录时 mv 会挪到它里面去
         rc=1; echo "拒绝派工：硬规则名单存不下（写不进状态目录）"
     fi
-    [ "$rc" = 0 ] || { rm -f -- "$tmp"; return 1; }
+    rm -f -- "$raw" "$tmp"
+    [ "$rc" = 0 ]
+}
+
+# 人手核对（docs/operations「整理不出硬规则名单」）：派工会读哪份文件、选出哪些。退出码 0 = 名单选得出来；1 = 选不出来，
+# 说明原因。不让文档写一条 git 命令：分支、候选路径的先后、「读不到」的判断要和派工是同一份。不碰任何编号的名单
+lessons_check() {
+    local d state err rc=0
+    d=$(mktemp -d) || return 1
+    if [ "$(project_lessons_origin)" != local ] \
+       && ! err=$(git -C "$PROJECT_ROOT" fetch -q origin "${BASE_BRANCH:-main}" 2>&1); then
+        printf '%s\n' "$err" | redact_pipe
+        echo "拉不到最新的主干，没有检查：先照上面的报错修好"; rc=1
+    else
+        state=$(project_lessons_read "$d/raw")
+        case "$state" in
+            present\ *) echo "项目 ${REPO}，派工读的文件：${state#present }" ;;
+            absent) echo "项目 ${REPO}，派工读的文件：没有（几个候选位置上都没有经验文件）" ;;
+        esac
+        if lessons_list_make "$d/list"; then tail -n +2 -- "$d/list"; else rc=1; fi
+    fi
+    rm -rf -- "$d"
+    return "$rc"
 }
 
 # 项目经验段的正文；失败 = 非 0，stdout 是一行原因。没给工作编号（不是派工）= 现算，不算谁的名单
@@ -11138,7 +11184,7 @@ heavy_prompt_section() {
 # REVIEW.md 在项目仓库根目录，写本项目复审「重点看什么、什么算必须改、什么只算建议」。只认远端主干，
 # 结果分三种（base_file_read），不回落去读本地工作区的旧文件。
 review_md_read() {   # <输出文件>
-    base_file_read "$1" REVIEW.md
+    base_file_read "$1" REVIEW.md | cut -d' ' -f1   # 只要状态词，不要后面的文件位置
 }
 
 # 复审 prompt 里的 REVIEW.md 段：有 → 全文；未能读取 → 一句「按全量复审」；没有 → 什么都不输出

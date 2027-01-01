@@ -19,6 +19,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/review-converge.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
+# 派工会话带进来的这些会让测试跑到已安装的版本上
+unset CODING_AGENT_RELEASE_ROOT CLAUDE_PLUGIN_ROOT ${!DISPATCH_@}
 
 TMP=$(mktemp -d)
 cat > "$TMP/coding-agent.config" <<CONF

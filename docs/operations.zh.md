@@ -5087,24 +5087,48 @@ grep -E '派工失败|连续 .* 次派工失败' "$STATE_DIR/poll.log" | tail
 
 | 原因里写着 | 怎么办 |
 |---|---|
-| `经验文件写坏了：L5: …` | 用下面的命令检查，改好这一条，合进主干 |
-| `经验文件写坏了：… no <!-- next-id: N --> line` | 从这个文件的 git 历史里找回那一行，放回 `## 硬规则` 上面 |
-| `读取主干上的项目经验文件失败` | 在 daemon 机器的项目目录里跑 `git fetch origin`，按报错修 |
+| `经验文件写坏了：[…] L5: …（文件：…）` | 改好末尾那个文件里的这一条，照下面的步骤合进主干 |
+| `经验文件写坏了：… no <!-- next-id: N --> line` | 从那个文件的 git 历史里找回这一行，放回 `## 硬规则` 上面，照下面的步骤合进主干 |
+| `读取主干上的项目经验文件失败` | 查不出项目有没有远端，或者主干上的文件读不出来。跑下面第 1 步，照它打印的 git 报错修 |
 | `整理硬规则名单的程序没跑成` | 确认 `python3 --version` 能跑；报错的最后一行在 `poll.log` 里 |
 | `硬规则名单存不下` | 检查状态目录的磁盘空间和权限 |
 | `存好的硬规则名单读不了、是空的或缺开头标记` | 删掉原因里写的那个文件，下次派复审按当时的主干重新选 |
 | `工具自带的通用经验 … 里出现了硬规则` | 把它们从 cavil-loop 的 `prompts/lessons.md` 挪到项目自己的经验文件 |
 
-检查经验文件，在项目仓库里跑。写对了打印派工会带的内容和 `exit=0`；写坏了打印原因和 `exit=3`：
+从报错到恢复派工：
+
+1. 在装着这个项目的机器上，检查派工会读的那一份。只改第一行，在哪个目录跑都行：它先拉一次主干，再用派工同一段程序找文件、
+   选名单，所以有远端的项目看的是主干上那份，不是本机工作区里的。
 
 <!-- lessons-check-ops:begin -->
 ```bash
-python3 ~/.agents/skills/cavil-loop/scripts/retrospective_lessons.py prompt .agents/skills/cavil-loop/prompts/lessons.md; echo "exit=$?"
+KEY=myproject    # the instance name / 实例名: systemctl --user list-timers 'cavil-loop-poll@*'
+ENV_FILE="$HOME/.config/cavil-loop/$KEY.conf"
+[ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.config/coding-agent-work-loop/$KEY.conf"   # installed before the rename / 改名前装的
+CONF=$(sed -n 's/^CODING_AGENT_CONFIG=//p' "$ENV_FILE" | tr -d '"')
+CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
 ```
 <!-- lessons-check-ops:end -->
 
-改好合进主干后，还没到重试上限的条目下一轮自动重派；已经转 `pending/human` 的，把标签改回 `pending/agent`（等复审的改回
-`pending/review`）。成功的标志：`poll.log` 出现 `prompt: base=…（合成 N 行）`，条目变成 `doing/agent`。
+   先看打印的项目对不对。`exit=0`：选得出来，前面是派工会读的文件和会带的内容。`exit=1`：选不出来，或者拉不到、读不到主干，
+   前面是原因；拉不到、读不到时不下结论，修好网络或仓库再跑。`exit=2`：找不到项目配置，检查第一行的实例名。
+
+2. 改好文件，合进主干之前在项目仓库里检查改过的这一份。`FILE` 写第 1 步打印的路径（`origin/main:` 后面那段）。写对了是
+   `exit=0`，还有写坏的地方就打印原因和 `exit=3`：
+
+<!-- lessons-check-file-ops:begin -->
+```bash
+FILE=.agents/skills/cavil-loop/prompts/lessons.md    # the path step 1 printed / 第 1 步打印的路径
+python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
+```
+<!-- lessons-check-file-ops:end -->
+
+3. 合进主干，再跑一次第 1 步，要看到 `exit=0`。
+4. 还没到重试上限的条目，下一轮自动重派。已经转 `pending/human` 的，把标签改回 `pending/agent`（等复审的改回
+   `pending/review`）。成功的标志：`poll.log` 出现 `prompt: base=…（合成 N 行）`，条目变成 `doing/agent`。
+
+改错了要退回：在主干上 `git revert` 那次修改，再跑第 1 步确认现在是什么状态。停止派工时标签、已有的名单和经验文件都没动，
+没有别的要退。
 
 </details>
 
