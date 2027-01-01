@@ -5913,6 +5913,45 @@ escalated, so re-labelling by hand always gives it a fresh set of attempts. To c
 
 </details>
 
+### A new issue is paused: the remote could not say whether it has the task branch
+
+Before it starts, the daemon asks the remote whether the issue's task branch is there already. When it gets no clear answer
+(network, credentials or remote address at fault, or the process stopped while asking) it does not start: it comments on
+the issue, replaces the dispatch label with `pending/human` and waits for a person. To continue:
+
+1. Check the remote with the command in the comment.
+2. Wait until the dispatch label has been replaced by `pending/human`, usually a minute or two.
+3. Remove `pending/human` and add the dispatch label. The daemon asks the remote again.
+
+A dispatch label added before step 2 does not count as a confirmation; the daemon replaces it.
+
+<details><summary>When the comment or the label change did not get through</summary>
+
+The daemon goes on with it every round and does not start the work until it is finished; it posts one comment only.
+
+| Situation | What the daemon does |
+|---|---|
+| GitHub cannot be written | tries again every round, and once an hour after 10 tries |
+| The comments cannot be read whole, so it cannot tell whether its own got through | does not post again, waits until they can be read |
+| Someone closed the issue | writes nothing more; goes on when it is reopened |
+| Someone removed the dispatch label and nothing else queues the item | writes nothing more and drops the pause; a dispatch label added later counts as a new dispatch |
+
+To follow it: `grep '暂停 #' "$STATE_DIR/poll.log" | tail`.
+
+</details>
+
+<details><summary>When the local pause record cannot be written or is broken</summary>
+
+Before asking the remote, the daemon writes a record to `$STATE_DIR/dispatch-hold/<N>.json`, and removes it once the answer is clear.
+
+- **It cannot be written** (`poll.log` and the hand-over comment say `本机写不了暂停记录`): the remote is not asked and the work does
+  not start; after the usual number of failures the item goes to `pending/human`. Check that `$STATE_DIR/dispatch-hold` is a
+  directory, is writable and has disk space, then add the dispatch label again.
+- **It is broken** (`poll.log` says `读不出或不成形`): the item stays paused, with nothing new on GitHub. Check the remote as in step 1
+  above, then delete the file the log names. If the item still carries its dispatch label, the next round starts it.
+
+</details>
+
 ### An item's event record is too long
 
 GitHub gives only the **first 310 events** of an issue or PR through its event API — the rest is silently cut off.

@@ -3,7 +3,7 @@
 # parts: 2
 # 派工先认领、再交任务（GitHub#700）。
 #
-# 跑法：bash tests/dispatch-claim.test.sh     （约 1.5 分钟；第 1 份是 ①–⑦，第 2 份是 ⑧⑨）
+# 跑法：bash tests/dispatch-claim.test.sh     （两份各约 1.5 分钟；第 1 份是 ①–⑦，第 2 份是 ⑧⑨）
 # 依赖：bash、jq、python3、git。不碰网络：常驻假 GitHub（tests/lib/fake_github.py，按状态回答、记下每次调用）
 # + 假 tmux（记下送任务 / 起程序，和假 GitHub 的调用写进同一条时间线），HOME 指向临时目录；
 # 派工脚本、轮询主程序都是真脚本。
@@ -20,8 +20,8 @@
 #   ⑥ 交任务开始后起程序报错 → 77，doing/agent 留着
 #   ⑦ 真实轮询主程序：失败次数到上限减一时，77 / 78 不留言、不写标签、计数不动；确定失败（1）照旧转人工
 #   ⑧ 真实轮询主程序：查不清远端有没有任务分支 → 第一次就转人工，什么都不建、不再自动试；人恢复后接着远端那份做
-#   ⑨ 同上，但暂停只做成一半（加标签被拒、留言回执丢了、两次写之间被杀、读不到）→ 下一轮就算网络好了也不派，
-#     只把暂停做完、不重复留言；人重新打了派工标签才派
+#   ⑨ 同上，但暂停只做成一半（加标签被拒、留言回执丢了、被杀、读不到、条目被人改了、本机存不下记录、记录坏了）
+#     → 下一轮就算网络好了也不派，只把暂停做完、不重复留言；交到人手上之后人重新挂派工标签才派
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -468,93 +468,160 @@ chk "恢复后派出去了，从远端任务分支的提交接着做" \
     "$(labels_of 71) $(git -C "$W/wt/issue-71" rev-parse HEAD) $(git -C "$W/wt/issue-71" symbolic-ref HEAD)" "doing/agent $task_tip refs/heads/feature/issue-71"
 
 echo "── ⑨ 真实轮询主程序：暂停只做成一半（GitHub#938）──"
-# 一条 pending/agent 的新 issue，远端有它的任务分支、本机没见过，第一轮问不清
-half() {   # <编号>
-    fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue "$1" "pending/agent"; : > "$GD/remote_down"
+# 一条 pending/agent 的新 issue，远端有它的任务分支、本机没见过，第一轮问不清。$2 = 标签，$3 = 追加的配置
+half() {   # <编号> [标签] [配置行]
+    fresh "PATH=\"$SANDBOX/gitbin:\$PATH\"
+${3:-}"; mkissue "$1" "${2-pending/agent}"; : > "$GD/remote_down"
     git -C "$SANDBOX/origin.git" branch -f "feature/issue-$1" "$task_tip" || fixture_die "远端的任务分支 $1"
-    N="$1"
+    N="$1"; REC="$W/state/dispatch-hold/$1.json"
 }
-heal() { rm -rf "$GD/remote_down" "$GD"/F_*; }                     # 网络全好了
-hold_rec() { jq -r "$1" "$W/state/dispatch-hold/$N.json" 2>/dev/null || echo none; }
-state_of() { echo "$(labels_of "$N") 留言$(comments_on "$N") 起$(grep -c '^tmux new-session' "$CALLS") $([ -e "$W/wt/issue-$N" ] && echo 有目录 || echo 没目录)"; }
-as_maint() {   # 人在网页上做的标签操作：<DELETE|POST> <标签> [账号，默认 maint]
-    echo "${3:-maint}" > "$GD/me"
+heal() { rm -rf "$GD/remote_down" "$GD"/F_* "$GD"/jq_*; }           # 网络和 GitHub 全好了
+rec() { if [ -e "$REC" ]; then jq -r '"\(.posted)\(.tries)"' "$REC"; else echo 无记录; fi; }
+state_of() { echo "$(labels_of "$N") 留言$(comments_on "$N") 起$(grep -c '^tmux new-session' "$CALLS") $([ -e "$W/wt/issue-$N" ] && echo 有目录 || echo 没目录) $(rec)"; }
+writes() { grep -cE "^gh api -X (POST|DELETE) $R/issues/$N/" "$CALLS"; }
+as_maint() {   # 人在网页上做的标签操作：<DELETE|POST> <标签>
+    echo maint > "$GD/me"
     if [ "$1" = POST ]; then "$SANDBOX/bin/gh" api -X POST "$R/issues/$N/labels" -f "labels[]=$2"
     else "$SANDBOX/bin/gh" api -X DELETE "$R/issues/$N/labels/$(printf %s "$2" | jq -sRr @uri)"; fi >/dev/null 2>&1 || fixture_die "人的标签操作 $*"
     echo loop-bot > "$GD/me"
 }
+confirm() { as_maint DELETE pending/human; as_maint POST pending/agent; }   # 留言第 3 步
 plog() { grep -c -- "$1" "$W/state/poll.log"; }
 refuse_human_label() { mkdir -p "$GD/F_post_label_pending" && touch "$GD/F_post_label_pending/human"; }
+done_="pending/human 留言1 起0 没目录 无记录"        # 交到人手上了
+nothing="pending/agent 留言0 起0 没目录"             # 什么都没写、没派
+midway="pending/agent 留言1 起0 没目录"              # 停在留言之后
+started="doing/agent 留言1 起1 有目录 无记录"
 
 half 81; refuse_human_label; poll
-chk "加 pending/human 被拒：留言发了，标签没换，没派" "$(state_of)" "pending/agent 留言1 起0 没目录"
+chk "加 pending/human 被拒：留言发了，标签没换，没派" "$(state_of)" "$midway yes1"
 heal; poll
-chk "下一轮网络和 GitHub 都好了：不派，接着把标签换完，不重复留言" "$(state_of)" "pending/human 留言1 起0 没目录"
-poll; chk "之后停着不动，记录已删" "$(state_of) $(hold_rec .tries)" "pending/human 留言1 起0 没目录 none"
-as_maint DELETE pending/human; as_maint POST pending/agent; poll
-chk "对照 · 暂停做完后人重新打派工标签：派出去，接着远端那份做" \
-    "$(state_of) $(git -C "$W/wt/issue-81" rev-parse HEAD 2>/dev/null)" "doing/agent 留言1 起1 有目录 $task_tip"
+chk "下一轮网络和 GitHub 都好了：不派，接着把标签换完，不重复留言" "$(state_of)" "$done_"
+poll; chk "之后停着不动" "$(state_of)" "$done_"
+confirm; poll
+chk "对照 · 人照留言恢复：派出去，接着远端那份做" "$(state_of) $(git -C "$W/wt/issue-81" rev-parse HEAD 2>/dev/null)" "$started $task_tip"
 
+# 没交完之前挂的派工标签不算确认，不管是哪一枚
 half 82; refuse_human_label; poll
-as_maint DELETE pending/agent loop-bot; as_maint POST pending/agent loop-bot; heal; poll   # 人和 daemon 共用一个账号也认得出
-chk "对照 · 标签还没换成，人照留言摘掉再挂一次：下一轮就派" "$(state_of) $(hold_rec .tries)" "doing/agent 留言1 起1 有目录 none"
+as_maint DELETE pending/agent; as_maint POST pending/agent; heal; poll
+chk "没交完时人摘了又挂同一枚：不派，照样交人" "$(state_of)" "$done_"
+confirm; poll; chk "对照 · 交完之后再挂：派" "$(state_of)" "$started"
+half 83; refuse_human_label; poll; heal
+as_maint POST pending/review; as_maint POST pending/human; poll
+chk "没交完时人加了复审和等人标签、原来的派工标签还在：不派，只留等人标签" "$(state_of)" "$done_"
+half 84; touch "$GD/F_issues_84"; poll
+chk "整个网络都断了（条目也读不到）：什么都没写，记录在" "$(state_of)" "$nothing no0"
+as_maint DELETE pending/agent; as_maint POST pending/agent; heal; poll
+chk "断网期间人重新挂过：网络恢复后照样先交人，不直接派" "$(state_of)" "$done_"
 
-half 90; printf 'echo maint > "%s/me"; for m in "DELETE %s/issues/90/labels/pending%%2Fagent" "POST %s/issues/90/labels -f labels[]=pending/agent"; do "%s" api -X $m >/dev/null; done; echo loop-bot > "%s/me"\n' \
-    "$GD" "$R" "$R" "$SANDBOX/bin/gh" "$GD" > "$GD/hook_after_POST_issues_90_comments_1"; poll
-chk "留言刚发出，人就摘掉又挂了一次（标签看着没变）：不盖掉人的这一次" "$(state_of)" "pending/agent 留言1 起0 没目录"
-heal; poll
-chk "对照 · 下一轮照人的意思派" "$(state_of)" "doing/agent 留言1 起1 有目录"
+half 85; touch "$GD/F_post_comment_lost"; poll
+chk "留言回执丢了：留言其实在，标签没换，没派" "$(state_of)" "$midway unknown1"
+rm -f "$GD/F_post_comment_lost"; : > "$GD/F_issues_85_comments"; poll
+chk "评论读不到：不重发，继续停着" "$(state_of)" "$midway unknown1"
+rm -f "$GD/F_issues_85_comments"; cp "$GD/comments.json" "$GD/comments.ok"
+for miss in user body id; do
+    jq --arg k "$miss" '.["85"][0] |= del(.[$k])' "$GD/comments.ok" > "$GD/comments.json" || fixture_die "去掉评论的 $miss"
+    poll; chk "那条留言缺 ${miss}：不知道是不是它，不重发" "$(state_of)" "$midway unknown1"
+done
+cp "$GD/comments.ok" "$GD/comments.json"; heal; poll
+chk "读全了：认出那条留言，只换标签，不发第二条" "$(state_of)" "$done_"
 
-half 83; touch "$GD/F_post_comment_lost"; poll
-chk "留言回执丢了：留言其实在，标签没换，没派" "$(state_of) $(hold_rec .posted)" "pending/agent 留言1 起0 没目录 unknown"
-rm -f "$GD/F_post_comment_lost"; : > "$GD/F_issues_83_comments"; poll
-chk "评论读不到：不重发，继续停着" "$(state_of) $(hold_rec .posted)" "pending/agent 留言1 起0 没目录 unknown"
-heal; poll
-chk "读得到了：认出那条留言，只换标签，不发第二条" "$(state_of)" "pending/human 留言1 起0 没目录"
-
-# 轮询进程整组被杀：留言生效之后 / 加上 pending/human 之后
+# 轮询进程整组被杀：正在问远端 / 留言生效之后 / 加上 pending/human 之后
 poll_killed() {
-    (cd "$W/project" && env CODING_AGENT_CONFIG="$CONF" setsid bash -c 'echo $$ > "$1"; exec bash "$2"' _ "$W/poll.pid" "$REPO_DIR/scripts/agent-poll.sh" >/dev/null 2>&1) || true
+    (cd "$W/project" && env CODING_AGENT_CONFIG="$CONF" setsid bash -c 'echo $$ > "$1"; exec bash "$2"' _ "$W/poll.pid" "$REPO_DIR/scripts/agent-poll.sh" >/dev/null 2>&1) 2>/dev/null || true
 }
-for at_step in comments labels; do
-    half 84; printf 'kill -9 -- "-$(cat "%s/poll.pid")"; : > "%s/killed"\n' "$W" "$W" > "$GD/hook_after_POST_issues_84_${at_step}_1"; poll_killed
-    [ "$at_step" = comments ] && want="pending/agent" || want="pending/agent,pending/human"
-    chk "写完 ${at_step} 就被杀：停在半途，记录在" "$([ -e "$W/killed" ] && echo killed) $(state_of) $(hold_rec .tries)" "killed $want 留言1 起0 没目录 1"
-    heal; poll
-    chk "写完 ${at_step} 就被杀：重启后不派，接着做完，不重复留言" "$(state_of) $(hold_rec .tries)" "pending/human 留言1 起0 没目录 none"
+for at_step in ask comments labels; do
+    half 86
+    case "$at_step" in
+        ask)      hook="$GD/on_ask"; want="$nothing no0" ;;
+        comments) hook="$GD/hook_after_POST_issues_86_comments_1"; want="$midway unknown1" ;;
+        labels)   hook="$GD/hook_after_POST_issues_86_labels_1"; want="pending/agent,pending/human 留言1 起0 没目录 yes1" ;;
+    esac
+    printf ': > "%s/killed"; kill -9 -- "-$(cat "%s/poll.pid")"\n' "$W" "$W" > "$hook"; poll_killed
+    chk "做到 ${at_step} 时被杀：停在半途，记录在" "$([ -e "$W/killed" ] && echo killed) $(state_of)" "killed $want"
+    rm -f "$hook"; heal; poll
+    chk "做到 ${at_step} 时被杀：重启后不派，接着做完，不重复留言" "$(state_of)" "$done_"
 done
 
-half 85; touch "$GD/F_issues_85"; poll
-chk "整个网络都断了（条目也读不到）：什么都没写，记录在" "$(state_of) $(hold_rec .posted)" "pending/agent 留言0 起0 没目录 no"
-heal; poll
-chk "网络恢复：不当成没事直接派，照样交人确认" "$(state_of)" "pending/human 留言1 起0 没目录"
-
-half 86; refuse_human_label; poll; heal; touch "$GD/F_issues_86_events"; poll
-chk "标签事件读不到：不知道人有没有重新授权 → 不派、不写" "$(state_of) $(hold_rec .tries) $(plog '标签事件读不到')" "pending/agent 留言1 起0 没目录 1 1"
-heal; echo '{' > "$W/state/dispatch-hold/86.json"; poll
-chk "记录坏了：不派、不写" "$(state_of) $(plog '86.json 读不出')" "pending/agent 留言1 起0 没目录 1"
-
-half 87; refuse_human_label; poll; poll
-chk "一直写不成：每次占一次，仍然只有一条留言" "$(state_of) $(hold_rec .tries)" "pending/agent 留言1 起0 没目录 2"
-f="$W/state/dispatch-hold/87.json"; jq -c '.tries = 10' "$f" > "$f.t" && mv "$f.t" "$f" || fixture_die "把次数改到上限"
-w0=$(grep -cE "^gh api -X (POST|DELETE) $R/issues/87" "$CALLS"); heal; poll
-chk "次数用完：不再写 GitHub，也不派" "$(state_of) $(( $(grep -cE "^gh api -X (POST|DELETE) $R/issues/87" "$CALLS") - w0 ))" "pending/agent 留言1 起0 没目录 0"
-as_maint DELETE pending/agent; as_maint POST pending/agent; poll
-chk "对照 · 次数用完后人重新打派工标签：照常派" "$(state_of)" "doing/agent 留言1 起1 有目录"
-
-# 往旧会话里送失败、目录也没了，转到新 issue 脚本：这时已经认领，条目挂着 doing/agent。问远端时人又加了个分类标签
-half 88; live 88; : > "$TD/no_paste"; printf 'echo maint > "%s/me"; "%s" api -X POST "%s/issues/88/labels" -f "labels[]=bug" >/dev/null; echo loop-bot > "%s/me"\n' \
-    "$GD" "$SANDBOX/bin/gh" "$R" "$GD" > "$GD/on_ask"; poll
-chk "认领之后才问不清、条目又被人改过：什么都没写，记录在" "$(state_of) $(hold_rec .posted)" "bug,doing/agent 留言0 起0 没目录 no"
-heal; poll
-chk "自愈不把它翻回派工标签，接着做完暂停" "$(state_of)" "bug,pending/human 留言1 起0 没目录"
-
-half 89; printf 'echo maint > "%s/me"; "%s" api -X DELETE "%s/issues/89/labels/pending%%2Fagent" >/dev/null; echo loop-bot > "%s/me"\n' \
-    "$GD" "$SANDBOX/bin/gh" "$R" "$GD" > "$GD/on_ask"; poll
-chk "还没写任何东西，人就摘了派工标签：不留言、不打标签，记录作废" "$(state_of) $(hold_rec .tries) $(asked_of 89)" " 留言0 起0 没目录 none 1"
+# 条目在两次读取之间变了。这一轮读它三次：动手前、留言前、换标签前
+for k in 1 2 3; do
+    [ "$k" = 3 ] && c=1 || c=0
+    half 87; printf 'jq ".[\\"87\\"].state = \\"closed\\"" "%s/items.json" > "%s/i.tmp" && mv "%s/i.tmp" "%s/items.json"; : > "%s/hooked"\n' \
+        "$GD" "$GD" "$GD" "$GD" "$W" > "$GD/hook_issues_87_$k"; poll
+    chk "第 $k 次读取之前人关了条目：之后不再写，记录留着" "$([ -e "$W/hooked" ] && echo 到了) $(state_of | sed 's/ [a-z]*[0-9]$//') $([ -e "$REC" ] && echo 记录在)" \
+        "到了 pending/agent 留言$c 起0 没目录 记录在"
+    if [ "$k" = 2 ]; then
+        poll; w0=$(writes); jq '.["87"].state = "open"' "$GD/items.json" > "$GD/i.tmp" && mv "$GD/i.tmp" "$GD/items.json" || fixture_die "重新打开"
+        heal; poll; chk "关着的时候不写；重新打开后接着交人，不直接派" "$w0 $(state_of)" "0 $done_"
+    fi
+    half 88; printf 'echo maint > "%s/me"; "%s" api -X DELETE "%s/issues/88/labels/pending%%2Fagent" >/dev/null; echo loop-bot > "%s/me"; : > "%s/hooked"\n' \
+        "$GD" "$SANDBOX/bin/gh" "$R" "$GD" "$W" > "$GD/hook_issues_88_$k"; poll
+    chk "第 $k 次读取之前人摘了派工标签：之后不再写，不用再交" "$([ -e "$W/hooked" ] && echo 到了) $(state_of)" "到了  留言$c 起0 没目录 无记录"
+done
 heal; as_maint POST pending/agent; poll
-chk "对照 · 人再挂回去：当作新的一次，照常派" "$(state_of)" "doing/agent 留言0 起1 有目录"
+chk "对照 · 撤回之后人再挂：当作新的一次，照常派" "$(state_of)" "$started"
 
+# 本机存不下记录：不问远端、不派；照常计失败，满次转人工
+half 89; : > "$W/state/dispatch-hold"; poll
+chk "写不了记录：没有问远端，没派，计一次失败" "$(state_of) 问$(asked_of 89) 失败$(fails_of issue-89)" "$nothing 无记录 问0 失败1"
+heal; poll
+chk "远端好了、记录仍写不了：还是不派" "$(state_of) 问$(asked_of 89) 失败$(fails_of issue-89)" "$nothing 无记录 问0 失败2"
+poll
+chk "第三次转人工，留言写明原因" "$(state_of) $(jq -r '.["89"][0].body' "$GD/comments.json" | grep -c '本机写不了暂停记录')" "$done_ 1"
+rm -f "$W/state/dispatch-hold"; confirm; poll
+chk "对照 · 修好目录、人重新挂：派" "$(state_of)" "$started"
+half 90; refuse_human_label; poll; heal; chmod 300 "$W/state/dispatch-hold"; poll; chmod 700 "$W/state/dispatch-hold"
+chk "记录在、目录却列不出来：不覆盖它，也不派" "$(state_of) 问$(asked_of 90)" "$midway yes1 问1"
+
+# 记录坏了：每条坏一处，一轮全看。都不派、不写、记录原样留着
+half 91; refuse_human_label; poll; heal; good=$(cat "$REC")
+bad=('del(.posted)' 'del(.tries)' 'del(.at)' '.tries = -1' '.tries = 1.5' '.tries = 0' '.at = -1' '.posted = null' '.posted = "no"' '.token = "x"' '.num = "1"' '.extra = 1')
+for i in "${!bad[@]}"; do
+    n=$((200 + i)); mkissue "$n" "pending/agent"
+    printf '%s' "$good" | jq -c --arg n "$n" "(.num = \$n) | ${bad[$i]}" > "$W/state/dispatch-hold/$n.json" || fixture_die "坏记录 ${bad[$i]}"
+done
+mkissue 212 "pending/agent"; printf '{' > "$W/state/dispatch-hold/212.json"; mkissue 213 "pending/agent"; : > "$W/state/dispatch-hold/213.json"
+before=$(cd "$W/state/dispatch-hold" && md5sum 2??.json); poll
+chk "坏记录 · 14 条都没动：标签、留言、会话、记录本身" \
+    "$(for n in $(seq 200 213); do printf '%s%s ' "$(labels_of "$n")" "$(comments_on "$n")"; done | tr ' ' '\n' | sort -u | tr -d '\n') 起$(grep -c '^tmux new-session' "$CALLS") $([ "$before" = "$(cd "$W/state/dispatch-hold" && md5sum 2??.json)" ] && echo 原样) 说明$(plog '读不出或不成形')" \
+    "pending/agent0 起0 原样 说明14"
+chk "对照 · 同一轮里没坏的那条接着交完了" "$(state_of)" "$done_"
+rm -f "$W/state/dispatch-hold/200.json"; poll
+chk "照日志删掉坏记录：下一轮就开工，别的坏记录照旧停着" "$(labels_of 200) $(labels_of 201)" "doing/agent pending/agent"
+
+half 92; refuse_human_label; poll; poll
+chk "一直写不成：每次占一次，仍然只有一条留言" "$(state_of)" "$midway yes2"
+jq -c '.tries = 10' "$REC" > "$REC.t" && mv "$REC.t" "$REC" || fixture_die "把次数改到上限"
+w0=$(writes); heal; poll
+chk "试满 10 次：这一轮不写，也不派" "$(state_of) $(( $(writes) - w0 ))" "$midway yes10 0"
+export POLL_FAKE_NOW=$(( $(jq -r .at "$REC") + 3600 )); poll; unset POLL_FAKE_NOW
+chk "过一小时再试，交完" "$(state_of)" "$done_"
+
+# 往旧会话里送失败、目录也没了，转到新 issue 脚本：这时已经认领，条目挂着 doing/agent
+half 93; live 93; : > "$TD/no_paste"; refuse_human_label; poll
+chk "认领之后才问不清、标签没换成：停在 doing/agent" "$(state_of)" "doing/agent 留言1 起0 没目录 yes1"
+heal; poll
+chk "自愈不把它翻回派工标签，接着做完" "$(state_of)" "$done_"
+
+# 「条目还排不排得进派工队列」逐行核对：真实的 _lib.sh，两种派工方式
+queued() {   # <配置行> <标签逗号串>... → 每条一个字：在 / 不
+    fresh "$1"; shift
+    (cd "$W/project" && env CODING_AGENT_CONFIG="$CONF" bash -c 'source "$0" && for l in "$@"; do dispatch_hold_queued "$l" && printf 在 || printf 不; done' \
+        "$REPO_DIR/scripts/_lib.sh" "$@" 2>/dev/null)
+}
+chk "排得进队列 · 有派工标签或 doing/agent 就算，不管还挂着什么；托管标签要没有挡工标签" \
+    "$(queued 'LABEL_AUTOPILOT="autopilot"' pending/agent doing/agent pending/review,pending/human autopilot autopilot,pending/human pending/human bug "")" "在在在在不不不不"
+chk "排得进队列 · greedy：没有挡工标签就算" "$(queued 'DISPATCH_MODE="greedy"' "" bug pending/human pending/blocked pending/agent,pending/human)" "在在不不在"
+
+# 不靠派工标签排进来的：greedy 兜底
+half 94 "" 'DISPATCH_MODE="greedy"'; refuse_human_label; poll
+chk "greedy 条目停在留言之后" "$(state_of)" " 留言1 起0 没目录 yes1"
+heal; poll; chk "greedy 条目：不派，接着做完" "$(state_of)" "$done_"
+as_maint DELETE pending/human; poll; chk "对照 · 人摘掉等人标签：派" "$(state_of)" "$started"
+
+# 卡住检测的恢复派工（GitHub#339）里问不清：由它自己再次停住，这里不记、不写
+half 95; DISPATCH_STUCK_RELEASE='{"n":"95"}' DISPATCH_CLAIM_SOURCE=label run_dispatch dispatch-new-issue 95
+chk "恢复派工里问不清：77，不留记录、不写 GitHub" "$RC $(state_of) 问$(asked_of 95)" "77 $nothing 无记录 问1"
 fi
 
 echo

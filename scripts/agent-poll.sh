@@ -167,6 +167,11 @@ remember_trigger_label() {
     mv "$tmp" "$STATE_FILE"
 }
 
+runlog_step dispatch-hold
+# ── 0. 还没交到人手上的暂停（GitHub#938）：接着交；有记录的这一轮自愈和派工都不动 ──
+dispatch_hold_tick || true
+if [ -n "$DISPATCH_HOLD_ROUND" ]; then pace_mark_acted; fi
+
 runlog_step self-heal
 # ── 0. Zombie label self-heal ──
 # label=doing/agent 但对应 tmux session 不存在 = 假阳性 active：worker 进程死掉时
@@ -196,8 +201,8 @@ self_heal_one() {
         SELFHEAL_STUCK+=" ${kind}#${n}"
         return 0
     fi
-    # 交人确认的暂停还没做完（GitHub#938）：翻回触发标签就是替人确认了；接着做完它
-    if dispatch_hold_gate "$n" label "$LABEL_AGENT_DOING"; then pace_mark_acted; return 0; fi
+    # 还在交人确认的暂停（GitHub#938）：翻回触发标签就是替人确认了
+    if dispatch_held "$n"; then return 0; fi
     # 等外部需求机器人带回答复中（叫醒脚本摘 doing/agent 没摘成，或人手动挂上）：翻回触发标签会立刻
     # 按「有人又打了触发标签」重新派工并摘掉等待标签，等于 daemon 自己替人说了「接着干」。
     # 不动它：等机器人带回答复 / 人来处理。
@@ -612,8 +617,8 @@ dispatch_one_issue() {
         return 0
     fi
 
-    # 交人确认的暂停还没做完（GitHub#938）：先把它做完，人重新授权了才往下派
-    if dispatch_hold_gate "$num" "$src" "$trigger_label"; then return 0; fi
+    # 还在交人确认的暂停（GitHub#938）：这一轮开头已经接着交过了，不派
+    if dispatch_held "$num"; then return 0; fi
 
     # 已有 session → 用户确认方案后标 pending/agent，走 issue-comment 派工。
     # pending/agent 是用户明确意图信号（包括勾选 checkbox、编辑 comment 等不产生新 comment ID 的操作），
