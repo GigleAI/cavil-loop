@@ -19,12 +19,13 @@ const NOW = Date.parse('2026-12-05T08:00:00Z');
 const hoursAgo = (n: number) => new Date(NOW - n * 3600_000).toISOString();
 const up = (name: string) => ({ name, state: 'uploaded', size: 10 });
 let id = 100;
-const draft = (v: string, created: string, assets = windowsFiles(v).map(up)) => ({ id: id++, tag_name: `client/v${v}`, draft: true, prerelease: true, published_at: null, target_commitish: SHA, created_at: created, assets });
+/** a draft whose files went up at `handed`; created_at is its commit's time, always long ago (GitHub#908) */
+const draft = (v: string, handed: string, files = windowsFiles(v)) => ({ id: id++, tag_name: `client/v${v}`, draft: true, prerelease: true, published_at: null, target_commitish: SHA, created_at: hoursAgo(40), assets: files.map((n) => ({ ...up(n), updated_at: handed })) });
 const pub = (v: string, at: string) => ({ id: id++, tag_name: `client/v${v}`, draft: false, prerelease: true, published_at: at, target_commitish: SHA, created_at: at, assets: devFiles(v).map(up) });
 const statusDraft = (s: MacStatus | string, over: Record<string, unknown> = {}) => ({ id: id++, tag_name: STATUS_TAG, draft: true, prerelease: false, published_at: null, target_commitish: 'main', created_at: hoursAgo(100), assets: [], body: typeof s === 'string' ? s : formatStatus(s, 'log line'), ...over });
 
 // the release list on 2026-12-05 (the issue): 756 out, 757–761 lost their Windows files, 763 / 764 handed over and waiting
-const broken = (v: string) => draft(v, hoursAgo(33), [up(`Cavil-Loop-${v}-arm64.app.tar.gz.sig`)]);
+const broken = (v: string) => draft(v, hoursAgo(33), [`Cavil-Loop-${v}-arm64.app.tar.gz.sig`]);
 const real = () => [pub('0.5.4-dev.756', hoursAgo(32)), broken('0.5.4-dev.757'), broken('0.5.4-dev.761'), draft('0.5.4-dev.763', hoursAgo(20)), draft('0.5.4-dev.764', hoursAgo(8))];
 
 describe('the status format', () => {
@@ -91,6 +92,11 @@ describe('the nightly check as a whole (handover.mjs staleReport)', () => {
     expect(lines[0]).toMatch(/^::error::Mac 运行情况未知/);
     expect(lines).toHaveLength(2);
     expect(lines[1]).toContain('已有更高的版本发出，下次发布时会删掉它');
+  });
+  it('the line on the whole names the build handed over earliest, not the lowest version: a lower one may have been handed over again (GitHub#908)', () => {
+    const lines = staleReport([pub('0.5.4-dev.756', hoursAgo(32)), draft('0.5.4-dev.763', hoursAgo(1)), draft('0.5.4-dev.764', hoursAgo(15))], 12, NOW);
+    expect(lines[0]).toContain('最早的 0.5.4-dev.764 已经交给 Mac 15 小时；在等 Mac 的：0.5.4-dev.763、0.5.4-dev.764');
+    expect(staleReport([draft('0.5.4-dev.763', '')], 12, NOW)[0]).toContain('交出时间读不出');
   });
   it('nothing waits too long: no lines (the step stays green)', () => {
     expect(staleReport([pub('0.5.4-dev.756', hoursAgo(32)), draft('0.5.4-dev.763', hoursAgo(2)), statusDraft({ state: 'done', at: hoursAgo(9) })], 12, NOW)).toEqual([]);

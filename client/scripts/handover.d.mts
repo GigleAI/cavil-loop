@@ -4,8 +4,10 @@ export interface HandedOver {
   version: string;
   channel: 'dev' | 'stable';
   sha: string;
-  created: string | null;
+  at: string | null;
 }
+/** When draft `r` of `version` was handed to the Mac, by its files' upload times (GitHub#908); null = cannot be told. */
+export declare function handedAt(r: unknown, version: string): string | null;
 export declare function channelOf(version: string): 'dev' | 'stable' | null;
 export declare function handedOver(list: unknown[]): HandedOver[];
 export declare function waiting(list: unknown[]): HandedOver | null;
@@ -14,7 +16,7 @@ export interface StaleDraft {
   tag: string;
   version: string;
   sha: string;
-  created: string | null;
+  at: string | null;
   handed: boolean;
 }
 export declare function stale(list: unknown[], hours: number, now?: number): StaleDraft[];

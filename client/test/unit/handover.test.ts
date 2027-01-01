@@ -6,13 +6,15 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { channelOf, createPlan, handedOver, stale, waiting } from '../../scripts/handover.mjs';
+import { channelOf, createPlan, handedOver, stale, staleReport, waiting } from '../../scripts/handover.mjs';
 import { devFiles, macFiles, windowsFiles } from '../../scripts/dev-release.mjs';
 import { tempDir } from './helpers';
 import { FAKE_GH } from './fake-gh-releases';
 
 const SHA = 'a'.repeat(40);
-const asset = (name: string) => ({ name, state: 'uploaded', size: 10 });
+const asset = (name: string) => ({ name, state: 'uploaded', size: 10, updated_at: '2026-11-25T10:00:00Z' });
+/** these files, uploaded at `t` */
+const up = (names: string[], t: unknown) => names.map((n) => ({ ...asset(n), updated_at: t }));
 let id = 1;
 /** a draft handed to the Mac: never public, on a full commit, both Windows files uploaded */
 const draft = (v: string, over: Record<string, unknown> = {}) => ({
@@ -68,22 +70,52 @@ describe('the hand-over to the Mac', () => {
     expect(waiting([draft('0.6.0')])).toMatchObject({ channel: 'stable' });
   });
 
-  it('too long: older than the hours given, or a creation time that cannot be read', () => {
+  // GitHub#908: 0.5.6 was handed over at 20:43 on a commit of 02:22; the check at 23:44 said 21 hours
+  it('too long counts from the hand-over (the Windows files uploaded), never from the release\'s created_at, its commit\'s time', () => {
+    const now = Date.parse('2026-12-20T23:44:00Z');
+    const COMMIT = '2026-12-20T02:22:56Z';
+    const at = (v: string, t: string) => draft(v, { created_at: COMMIT, assets: up(windowsFiles(v), t) });
+    const list = [at('0.5.6', '2026-12-20T20:43:43Z'), at('0.5.7', '2026-12-20T10:43:43Z')];
+    expect(stale(list, 12, now).map((d) => [d.version, d.at])).toEqual([['0.5.7', '2026-12-20T10:43:43Z']]);
+    expect(stale(list, 14, now)).toEqual([]);
+    const lines = staleReport(list, 12, now);
+    expect(lines.filter((l) => l.includes('client/v'))).toEqual([expect.stringContaining('client/v0.5.7（aaaaaaa，交给 Mac 于 2026-12-20T10:43:43Z）交给 Mac 已经超过 12 小时')]);
+  });
+
+  it('the time of the hand-over, by what the draft holds; one that cannot be read counts as too long', () => {
     const now = Date.parse('2026-11-25T23:00:00Z');
-    const list = [draft('0.5.3-dev.1', { created_at: '2026-11-25T10:00:00Z' }), draft('0.5.3-dev.2', { created_at: '2026-11-25T22:00:00Z' }), draft('0.5.3-dev.3', { created_at: undefined })];
-    expect(stale(list, 12, now).map((d) => d.version)).toEqual(['0.5.3-dev.1', '0.5.3-dev.3']);
-    expect(stale(list, 14, now).map((d) => d.version)).toEqual(['0.5.3-dev.3']);
+    const [OLD, NEW] = ['2026-11-25T10:00:00Z', '2026-11-25T22:00:00Z'];
+    const v = '0.5.3-dev.1';
+    const [exe, sig] = windowsFiles(v);
+    const mac = macFiles(v);
+    const cases: [string, Record<string, unknown>, string | null][] = [
+      ['both Windows files: the later upload', { assets: [...up([exe], OLD), ...up([sig], NEW)] }, NEW],
+      ['files the Mac put in since do not restart the clock', { updated_at: NEW, assets: [...up([exe, sig], OLD), ...up(mac, NEW)] }, OLD],
+      ['handed over again (the Windows files replaced): from the new upload', { assets: [...up(mac.slice(0, 1), OLD), ...up([exe, sig], NEW)] }, NEW],
+      ['no Windows file: the first upload of any file', { updated_at: NEW, assets: [...up(mac.slice(0, 1), NEW), ...up(mac.slice(1, 2), OLD)] }, OLD],
+      ['no file: the draft\'s last change', { updated_at: NEW, assets: [] }, NEW],
+      ['no file, an old draft', { updated_at: OLD, assets: [] }, OLD],
+      ['one Windows time unreadable: not guessed from the other', { updated_at: NEW, assets: [...up([exe], NEW), ...up([sig], undefined)] }, null],
+      ['Windows times unreadable: not taken from the Mac\'s files', { updated_at: NEW, assets: [...up([exe, sig], 'soon'), ...up(mac, NEW)] }, null],
+      ['no file and no time of the draft', { updated_at: undefined, assets: [] }, null],
+      ['no list of files: not "no file"', { updated_at: NEW, assets: undefined }, null],
+    ];
+    for (const [why, over, at] of cases) {
+      const d = draft(v, { created_at: NEW, ...over });
+      expect(stale([d], 12, now).map((x) => x.at), why).toEqual(at === NEW ? [] : [at]);
+      expect(stale([d], 0.5, now).map((x) => x.at), why).toEqual([at]);
+    }
+    expect(staleReport([draft(v, { assets: up([exe, sig], undefined) })], 12, now).join('\n')).toContain('交给 Mac 于 读不出');
   });
 
   it('too long also covers a never-public draft that is no longer a complete hand-over (GitHub#826), and says which it is', () => {
     const now = Date.parse('2026-11-25T23:00:00Z');
-    const old = '2026-11-25T10:00:00Z';
     const list = [
-      draft('0.5.3-dev.1', { created_at: old }),
-      draft('0.5.3-dev.2', { created_at: old, assets: [asset('Cavil-Loop-0.5.3-dev.2-arm64.app.tar.gz.sig')] }),
-      draft('0.5.3-dev.3', { created_at: old, published_at: '2026-11-24T00:00:00Z' }),
+      draft('0.5.3-dev.1'),
+      draft('0.5.3-dev.2', { assets: [asset('Cavil-Loop-0.5.3-dev.2-arm64.app.tar.gz.sig')] }),
+      draft('0.5.3-dev.3', { published_at: '2026-11-24T00:00:00Z' }),
       pub('0.5.3-dev.4'),
-      draft('0.5.3-dev.5', { created_at: old, tag_name: 'release/v2026.11.01.1' }),
+      draft('0.5.3-dev.5', { tag_name: 'release/v2026.11.01.1' }),
     ];
     expect(stale(list, 12, now).map((d) => [d.version, d.handed])).toEqual([['0.5.3-dev.1', true], ['0.5.3-dev.2', false]]);
   });
@@ -274,8 +306,8 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
   });
 
   it('stale: a draft that lost its Windows files is listed as one the Mac will not pick up; a fresh hand-over is not listed', () => {
-    const old = draft('0.5.4-dev.757', { created_at: '2026-01-01T00:00:00Z', assets: [{ name: 'Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig', state: 'uploaded', size: 440 }] });
-    const fresh = draft('0.5.4-dev.763', { created_at: new Date().toISOString() });
+    const old = draft('0.5.4-dev.757', { assets: up(['Cavil-Loop-0.5.4-dev.757-arm64.app.tar.gz.sig'], '2026-01-01T00:00:00Z') });
+    const fresh = draft('0.5.4-dev.763', { assets: up(windowsFiles('0.5.4-dev.763'), new Date().toISOString()) });
     const w = world([old, fresh], [], []);
     const r = w.run(['stale', '--hours', '12']);
     expect(r.code).toBe(1);

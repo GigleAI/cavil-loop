@@ -891,13 +891,16 @@ jobs:
           SHA: ${{ needs.mode.outputs.sha }}
         run: node scripts/handover.mjs create --version "$V" --sha "$SHA" --dir dist-release --notes-file "$RUNNER_TEMP/notes.md" --repo "$GITHUB_REPOSITORY"
 
-  # A draft handed to the Mac that is still not published after 12 hours means the Mac is not doing its
-  # part (off, logged out, a failing build): the nightly run fails here, and the report below says so.
+  # A draft that is still not published 12 hours after it was handed to the Mac means the Mac is not doing
+  # its part (off, logged out, a failing build): the nightly run fails here, and the report below says so,
+  # quoting the lines handed on as this job's output (GitHub#908).
   # contents: write only because GitHub lists drafts to writing tokens alone; it writes nothing.
   mac-handover:
     name: the Mac published what it was handed
     if: github.event_name == 'schedule' && github.event.schedule == '30 20 * * *'
     needs: mode
+    outputs:
+      stale: ${{ steps.stale.outputs.stale }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -907,6 +910,7 @@ jobs:
         with:
           ref: ${{ needs.mode.outputs.sha }}
       - name: No draft waits longer than 12 hours
+        id: stale
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/handover.mjs stale --hours 12 --repo "$GITHUB_REPOSITORY"

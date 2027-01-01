@@ -160,6 +160,8 @@ for j in needs:
         out[j]["outputs"] = {"sha": sha, "tag": "", "publish": "true", "build": os.environ.get("RF_MODE_BUILD", "true")}
     if j == "e2e" and os.environ.get("RF_E2E_FAILED") is not None:  # the failed tests it handed on (GitHub#785)
         out[j]["outputs"] = {"failed": os.environ["RF_E2E_FAILED"]}
+    if j == "mac-handover" and os.environ.get("RF_MAC_OUTPUTS"):  # the job's real outputs, from run-job (GitHub#908)
+        out[j]["outputs"] = json.loads(os.environ["RF_MAC_OUTPUTS"])
 print(json.dumps(out))
 PY3
 }
@@ -708,7 +710,7 @@ import json, sys
 import os
 if os.environ.get("RF_KIND") == "client-nightly":
     names = ["client build mode", "client quick tests (Linux)", "client full tests (Linux)", "dmg (arm64)", "Windows installer (x64)",
-             "download size (every dmg and installer built)", "publish development build"]
+             "download size (every dmg and installer built)", "publish development build", "the Mac published what it was handed"]
 else:
     names = ["plan"] + [f"gate {k}/8" for k in range(1, 9)] + ["release gate", "release"]
 over = {}
@@ -1969,6 +1971,69 @@ rf_repo; rf_jobs "client quick tests (Linux)=failure:Both quick-test jobs passed
 run_report "test=failure package=skipped package-windows=skipped size=skipped dev-release=skipped"
 lacks "完整界面测试" "$(body_of 1)" "full tests green (or not run) → never mentioned"
 lacks "失败在发布那一步" "$(body_of 1)" "… not the publish-step sentence"
+echo "-- the check that the Mac published what it was handed is red: the report quotes it (GitHub#908)"
+# client.yml's mac-handover job, its steps as written, on a release list; its outputs are what the
+# report job gets in `needs`. The draft is 0.5.6 as it was: on a commit 21 hours old, handed over N hours ago.
+MAC_WS="$TMP/mac-ws"; mkdir -p "$MAC_WS/client" "$MAC_WS/bin" "$MAC_WS/rt"
+cp -r "$REPO_DIR/client/scripts" "$MAC_WS/client/"
+printf '#!/usr/bin/env bash\n[ -s "%s" ] || { echo "HTTP 502" >&2; exit 1; }\ncat "%s"\n' "$MAC_WS/list.json" "$MAC_WS/list.json" > "$MAC_WS/bin/gh"
+chmod +x "$MAC_WS/bin/gh"
+# mac_check <hours since the hand-over, or empty: the list cannot be read> → $MAC_RC (the job's check step), $RF_MAC_OUTPUTS, $MAC_AT
+mac_check() {
+    MAC_AT="$(date -u -d "${1:-0} hours ago" +%Y-%m-%dT%H:%M:%SZ)"
+    : > "$MAC_WS/list.json"
+    [ -z "$1" ] || jq -n --arg at "$MAC_AT" --arg commit "$(date -u -d '21 hours ago' +%Y-%m-%dT%H:%M:%SZ)" '[[{id:1, tag_name:"client/v0.5.6", draft:true, prerelease:false,
+        published_at:null, target_commitish:("a"*40), created_at:$commit, updated_at:$at, body:"",
+        assets:[("Cavil-Loop-0.5.6-windows-x64.exe","Cavil-Loop-0.5.6-windows-x64.exe.sig") | {name:., state:"uploaded", size:10, created_at:$at, updated_at:$at}]}]]' > "$MAC_WS/list.json"
+    jq -n --arg ws "$MAC_WS" '{github:{event_name:"schedule"}, secrets:{GITHUB_TOKEN:"x"}, needs:{mode:{result:"success",outputs:{sha:"0123"}}}, workspace:$ws, temp:($ws+"/rt"),
+        steps:{"actions/checkout@v4":{exit:0}}}' > "$TMP/mac-job.json"
+    PATH="$MAC_WS/bin:$PATH" GITHUB_REPOSITORY=o/r python3 "$GHA" run-job "$CLIENT_WORKFLOW" mac-handover "$TMP/mac-job.json" > "$TMP/mac-job.out"
+    MAC_RC="$(jq -r .steps.stale.outcome "$TMP/mac-job.out")"
+    export RF_MAC_OUTPUTS="$(jq -c .outputs "$TMP/mac-job.out")"
+}
+mac_check 3
+check "handed over 3 hours ago on a commit 21 hours old → the check is green, hands on nothing" "$MAC_RC:$RF_MAC_OUTPUTS" 'success:{"stale":""}'
+mac_check 13
+check "handed over 13 hours ago → red" "$MAC_RC" failure
+NO_BUILD="test=skipped package=skipped package-windows=skipped size=skipped dev-release=skipped"
+rf_repo; rf_jobs "the Mac published what it was handed=failure:No draft waits longer than 12 hours"
+RF_MODE_BUILD=false run_report "mac-handover=failure e2e=skipped $NO_BUILD"
+B="$(body_of 1)"
+check "only the Mac's check red, nothing built → one issue, with the dispatch label" "$RC:$(n_issues):$(labels_of 1)" "0:1:pending/agent"
+has "「Mac 发布了交给它的版本」这项检查红了：" "$B" "… says which check is red"
+has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）交给 Mac 已经超过 12 小时还没发布" "$B" "… which version, and handed over when — the real check's line, through the job's output"
+has "- Mac 运行情况未知：GitHub 上没有 Mac 状态记录" "$B" "… what the Mac last said"
+lacks "::error::" "$B" "… without the log's own markup"
+has "没有构建、也没有发布开发版。" "$B" "… that no development build was made that night"
+lacks "失败在发布之前" "$B" "… never 'failed before publishing'"
+lacks "这次要发的" "$B" "… nor a version this run never tried to publish"
+lacks "不受影响" "$B" "… nor that installed apps miss nothing"
+lacks "完整界面测试红了" "$B" "… nor a word of the full tests"
+rf_repo; RF_MODE_BUILD=false RF_E2E_FAILED="$FAILED_LIST" run_report "mac-handover=failure e2e=failure $NO_BUILD"
+B="$(body_of 1)"
+has "完整界面测试红了" "$B" "the full tests red as well → said"
+has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）" "$B" "… and the Mac's check too"
+lacks "失败在发布之前" "$B" "… still not 'failed before publishing'"
+rf_repo; run_report "mac-handover=failure"
+B="$(body_of 1)"
+has "这一晚构建的开发版 \`0.5.3-dev.640\` 已交给 Mac" "$B" "a built night, only the Mac's check red → this night's build was handed over"
+lacks "没有完整发出" "$B" "… never 'it did not go out'"
+rf_repo; run_report "mac-handover=failure package=cancelled size=skipped dev-release=skipped"
+B="$(body_of 1)"
+has "这一晚的开发版没有交给 Mac：构建或打包的任务被取消或没有运行" "$B" "the Mac build cancelled (no runner) → not handed over, and not called a failure"
+has "这次要发的 \`0.5.3-dev.640\` 没有完整发出" "$B" "… with where that version stands"
+lacks "失败在发布之前" "$B" "… never 'failed before publishing'"
+rf_repo; run_report "mac-handover=failure package=failure size=skipped dev-release=skipped"
+B="$(body_of 1)"
+has "失败在发布之前" "$B" "a build red too → the build's own sentence as before"
+lacks "「Mac 发布了交给它的版本」这项检查红了" "$B" "… that report unchanged (the check is in its table)"
+mac_check ""
+check "the release list cannot be read → red, nothing handed on" "$MAC_RC:$RF_MAC_OUTPUTS" 'failure:{"stale":""}'
+rf_repo; RF_MODE_BUILD=false run_report "mac-handover=failure e2e=skipped $NO_BUILD"
+B="$(body_of 1)"
+has "但没取到是哪一版、等了多久" "$B" "… the report says it did not get which, and points at the job"
+lacks "等了太久" "$B" "… never that something waits"
+unset RF_MAC_OUTPUTS
 rf_repo; rf_jobs "Windows installer (x64)=failure:A real update of the installed app"
 run_report "package-windows=failure size=skipped dev-release=skipped"
 run_report "package=failure size=skipped dev-release=skipped"

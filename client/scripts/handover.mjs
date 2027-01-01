@@ -22,9 +22,11 @@
 //   publish  (the Mac, releases only — development builds go through dev-release.mjs, which fills the
 //            draft) every file in, then public, then read back: public, not a pre-release, every file
 //            uploaded, the tag on the commit
-//   stale    (the nightly run) any client draft that never was public and has waited longer than
-//            --hours: listed, exit 1 — handed over and waiting for the Mac, or one that is no longer a
-//            complete hand-over (its Windows files gone), which the Mac will never pick up (GitHub#826).
+//   stale    (the nightly run) any client draft that never was public and was handed over longer ago
+//            than --hours (`handedAt`: by its files' upload times): listed, exit 1 — waiting for the
+//            Mac, or one that is no longer a complete hand-over (its Windows files gone), which the Mac
+//            will never pick up (GitHub#826). The same lines go to $GITHUB_OUTPUT (when set) as
+//            `stale<<…`, the job's output the failure report quotes (scripts/release_failure_report.py).
 //            First one line on the whole: how long development builds have waited for the Mac, then
 //            what the Mac last said of itself (scripts/mac-status.mjs statusReport: an old or missing
 //            status is "not known", never "stopped"; no log text — the run's log is public)
@@ -37,7 +39,7 @@
 //   node scripts/handover.mjs fetch --tag T --dir D --notes-out F [--repo R]
 //   node scripts/handover.mjs publish --tag T --sha S --dir D [--repo R]
 //   node scripts/handover.mjs stale --hours H [--repo R]
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildState, createDraft, decide, devFiles, devReleases, downloadAsset, gh, handedFiles, parseDev, putFiles, readReleases, TAG_PREFIX, tagOn, tagState, windowsFiles } from './dev-release.mjs';
@@ -53,9 +55,32 @@ export function channelOf(version) {
 }
 
 /**
+ * When draft `r` of `version` was handed to the Mac (GitHub#908) → GitHub's time, or null when it
+ * cannot be told. Never the release's `created_at`: GitHub puts the time of its commit there, so a
+ * weekly release on yesterday's commit looked a day old the moment it was handed over. Nor
+ * `updated_at` while there are files: every file the Mac uploads moves it, and a Mac that keeps
+ * breaking off would never be late.
+ *   Windows files there   the last of their uploads — Actions uploads them at the hand-over and the
+ *                         Mac only reads them; a new hand-over replaces them and starts anew
+ *   only other files      the first of their uploads (a broken-off upload took the Windows files away)
+ *   no file at all        the draft's last change
+ * One unreadable time among those files: null, never a guess from the others.
+ */
+export function handedAt(r, version) {
+  if (!Array.isArray(r?.assets)) return null;
+  const win = windowsFiles(version);
+  const handed = r.assets.filter((a) => win.includes(a?.name));
+  const files = handed.length ? handed : r.assets;
+  const times = files.length ? files.map((a) => a?.updated_at) : [r.updated_at];
+  if (!times.every((t) => typeof t === 'string' && Number.isFinite(Date.parse(t)))) return null;
+  times.sort((a, b) => Date.parse(a) - Date.parse(b));
+  return handed.length ? times[times.length - 1] : times[0];
+}
+
+/**
  * Every draft handed to the Mac: a client draft that never was public (no publish time, the tag
  * not created by publishing), on a full commit, carrying both Windows files uploaded.
- * → [{ id, tag, version, channel, sha, created }]
+ * → [{ id, tag, version, channel, sha, at }] — at = `handedAt`
  */
 export function handedOver(list) {
   const out = [];
@@ -65,7 +90,7 @@ export function handedOver(list) {
     const channel = channelOf(version);
     if (!channel || !FULL_SHA.test(String(r.target_commitish ?? ''))) continue;
     if (buildState(r, windowsFiles(version)).state !== 'complete') continue;
-    out.push({ id: r.id, tag: r.tag_name, version, channel, sha: r.target_commitish, created: r.created_at ?? null });
+    out.push({ id: r.id, tag: r.tag_name, version, channel, sha: r.target_commitish, at: handedAt(r, version) });
   }
   return out;
 }
@@ -89,10 +114,10 @@ export function waiting(list) {
 }
 
 /**
- * Every client draft that never was public and is older than `hours` at `now` (a creation time that
- * cannot be read counts as old), whether or not it is still a complete hand-over: one whose Windows
- * files an upload broke off with is never picked up by the Mac again, and was never reported either
- * (GitHub#826: 0.5.4-dev.757–761). → [{ tag, version, sha, created, handed }]
+ * Every client draft that never was public and was handed over more than `hours` before `now`
+ * (`handedAt`; a time that cannot be read counts as old), whether or not it is still a complete
+ * hand-over: one whose Windows files an upload broke off with is never picked up by the Mac again,
+ * and was never reported either (GitHub#826: 0.5.4-dev.757–761). → [{ tag, version, sha, at, handed }]
  */
 export function stale(list, hours, now = Date.now()) {
   const handed = new Set(handedOver(list).map((d) => d.id));
@@ -101,9 +126,9 @@ export function stale(list, hours, now = Date.now()) {
     if (r?.draft !== true || r?.published_at !== null || typeof r?.tag_name !== 'string' || !r.tag_name.startsWith(TAG_PREFIX)) continue;
     const version = r.tag_name.slice(TAG_PREFIX.length);
     if (!channelOf(version)) continue;
-    const t = Date.parse(r.created_at ?? '');
-    if (Number.isFinite(t) && now - t <= hours * 3600_000) continue;
-    out.push({ tag: r.tag_name, version, sha: String(r.target_commitish ?? ''), created: r.created_at ?? null, handed: handed.has(r.id) });
+    const at = handedAt(r, version);
+    if (at !== null && now - Date.parse(at) <= hours * 3600_000) continue;
+    out.push({ tag: r.tag_name, version, sha: String(r.target_commitish ?? ''), at, handed: handed.has(r.id) });
   }
   return out;
 }
@@ -123,14 +148,15 @@ export function staleReport(list, hours, now = Date.now()) {
   const queued = handedOver(list)
     .filter((d) => d.channel === 'dev' && (!topVersion || devCmp(parseDev(d.version), parseDev(topVersion)) > 0))
     .sort((a, b) => devCmp(parseDev(a.version), parseDev(b.version)));
-  const first = queued.map((d) => Date.parse(d.created ?? '')).filter(Number.isFinite).sort((a, b) => a - b)[0];
-  if (queued.length && (first === undefined || now - first > hours * 3600_000)) {
-    const since = first === undefined ? '交出时间读不出' : `最早的 ${queued[0].version} 已经交给 Mac ${Math.floor((now - first) / 3600_000)} 小时`;
+  // the earliest hand-over, not the lowest version: a lower one handed over again is later than a higher one
+  const first = queued.filter((d) => d.at !== null).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+  if (queued.length && (!first || now - Date.parse(first.at) > hours * 3600_000)) {
+    const since = first ? `最早的 ${first.version} 已经交给 Mac ${Math.floor((now - Date.parse(first.at)) / 3600_000)} 小时` : '交出时间读不出';
     out.push(`::error::Mac 一直没发出开发版：最新公开的是 ${top ? `${topVersion}（${top.published_at ?? '发布时间读不出'}）` : '（没有）'}，${since}；在等 Mac 的：${queued.map((d) => d.version).join('、')}`);
   }
   out.push(`::error::${statusReport(list, now)}`);
   for (const d of old) {
-    const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，建于 ${d.created ?? '读不出'}）`;
+    const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，交给 Mac 于 ${d.at ?? '读不出'}）`;
     const higherOut = topVersion && channelOf(d.version) === 'dev' && devCmp(parseDev(topVersion), parseDev(d.version)) > 0;
     out.push(
       d.handed
@@ -269,6 +295,9 @@ function main() {
     const lines = staleReport(readReleases(repo), hours);
     if (!lines.length) return console.log(`没有等了超过 ${hours} 小时的草稿`);
     for (const l of lines) console.log(l);
+    // one line each: a line break in a status note must not end the output early
+    const plain = lines.map((l) => l.replace(/^::error::/, '').replace(/\s*[\r\n]+\s*/g, ' '));
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `stale<<CAVIL_STALE_EOF\n${plain.join('\n')}\nCAVIL_STALE_EOF\n`);
     process.exit(1);
   }
   if (cmd === 'create') return create({ repo, version: opt('version'), sha: opt('sha'), dir: opt('dir') ?? 'dist-release', notes: opt('notes-file') });

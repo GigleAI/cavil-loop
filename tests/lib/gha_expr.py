@@ -32,7 +32,7 @@ tested by running that job's steps as the yml writes them):
   → {"steps": {<id, else name>: {"outcome": "success" | "failure" | "skipped", "outputs": {...},
                                   "log": <the step's output, run steps only>}},
      "order": [<the same keys, in order>], "outputs": {<the job's outputs>}}
-  scenario: {"github": …, "inputs": …, "vars": …, "needs": {job: {"result": …, "outputs": {...}}},
+  scenario: {"github": …, "inputs": …, "vars": …, "secrets": …, "needs": {job: {"result": …, "outputs": {...}}},
              "workspace": <dir, the checkout>, "temp": <dir, runner.temp / $RUNNER_TEMP>,
              "steps": {<id, name or uses>: {"run": <command instead of the yml's>}
                                     | {"exit": <n>, "outputs": {...}}}}   # instead of running it
@@ -40,7 +40,8 @@ tested by running that job's steps as the yml writes them):
   Step-level status functions are not the job-level ones: success() / failure() look at this job's
   steps so far (a step that failed makes the job failed; a skipped step changes nothing), not at
   `needs`. A step `if` with no status function is `success() && (if)`; no `if` is `success()`.
-  Contexts added: steps.<id>.outcome / .conclusion / .outputs.<name>, runner.temp. A `run` step runs
+  Contexts added: steps.<id>.outcome / .conclusion / .outputs.<name>, runner.temp, secrets.<name> (what
+  the scenario gives; one it does not give is empty, as on GitHub). A `run` step runs
   its yml text as written — unless the scenario replaces its command (env, if and working directory
   still as written) or gives its exit code — in `bash -e` (`shell: bash`: `bash --noprofile --norc
   -eo pipefail`, GitHub's two default bash invocations), in defaults.run.working-directory / its own
@@ -225,7 +226,7 @@ class Parser:
 
     def lookup(self, path):
         parts = path.split(".")
-        known = ("github", "inputs", "needs", "vars", "env") + (("steps", "runner") if "job_status" in self.ctx else ())
+        known = ("github", "inputs", "needs", "vars", "env") + (("steps", "runner", "secrets") if "job_status" in self.ctx else ())
         if parts[0] not in known:
             raise ExprError(f"unknown context {parts[0]}")
         cur = [self.ctx.get(parts[0], {})]
@@ -357,7 +358,7 @@ def run_job(wf, job_name, sc):
     over = dict(sc.get("steps", {}))
     ctx = {"github": sc.get("github", {}), "inputs": sc.get("inputs", {}), "vars": sc.get("vars", {}),
            "needs": sc.get("needs", {}), "env": {}, "cancelled": False, "job_status": "success",
-           "steps": {}, "runner": {"temp": temp}}
+           "steps": {}, "runner": {"temp": temp}, "secrets": sc.get("secrets", {})}
     ctx["env"] = env_of(wf.get("env"), ctx)
     ctx["env"].update(env_of(job.get("env"), ctx))
     wdef = ((wf.get("defaults") or {}).get("run") or {})
