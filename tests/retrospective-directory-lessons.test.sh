@@ -16,7 +16,8 @@
 #   2. 选哪几条：按踩到的不同 PR 数、再按最近的 PR 取前 15 条；并入的次数按并集算；停用的不带；不带的照常计次
 #   3. 名单：复审用派 worker 时存好的那份；没有才现算并存下；坏的名单停下、不现算顶替
 #   4. 没有文件 / 手写文件照常拼；写坏、丢了 next-id、读不到、程序没跑成都停下，原因各不相同，已有名单不动
-#   5. 主干在远端：只认主干上那份，查询失败不当成「没有远端」；运维文档的检查命令照字面跑，查的就是派工读的那份
+#   5. 主干在远端：只认刚拉到的主干上那份，查询失败不当成「没有远端」；运维文档的检查命令照字面跑，查的就是派工读的
+#      那份——在别的项目目录里跑、实例名写错、项目只跟踪别的分支时也一样
 #   6. 本仓库真实的经验文件 + 真实四份模板：每份都是同样的 15 条，字段各恰好一次
 # 真实派工脚本、真实轮询里的那一半在 tests/prompt-files.test.sh 和 tests/dispatch-backoff.test.sh。
 set -uo pipefail
@@ -260,7 +261,7 @@ trunk() {   # <经验文件> <放在哪>：主干上只有这一份，项目已�
 trunk "$TMP/good.md" "$LREL"; rm "$LESSONS" || fixture_die "本地那份没删掉"
 part "$(compose_prompt_template new-issue 9)" > "$TMP/worker"
 chk "只在主干上有：带主干上的 15 条" "$(ids "$TMP/worker" | wc -w | tr -d ' ')" "15"
-git_fails '*"rev-parse --verify -q origin/"*|*" remote"*'
+git_fails '*"rev-parse --verify -q refs/remotes/origin/"*|*" remote"*'
 PATH="$TMP/badgit:$PATH" refused "主干和远端两个查询都失败" "$CANT_READ"
 git_fails '*'
 PATH="$TMP/badgit:$PATH" refused "git 整个用不了" "$CANT_READ"
@@ -271,8 +272,13 @@ ops() { awk -v b="<!-- $2:begin -->" -v e="<!-- $2:end -->" 'index($0, b) {on=1;
 for block in lessons-check-ops lessons-check-file-ops; do
     chk "中英文文档是同一段命令：$block" "$([ -n "$(ops operations.md $block)" ] && [ "$(ops operations.md $block)" = "$(ops operations.zh.md $block)" ] && echo same)" "same"
 done
-{ mkdir -p "$TMP/home/.agents/skills" "$TMP/home/.config/cavil-loop" && ln -s "$REPO_DIR" "$TMP/home/.agents/skills/cavil-loop" \
-    && printf 'CODING_AGENT_CONFIG=%s\n' "$TMP/cavil-loop.config" > "$TMP/home/.config/cavil-loop/myproject.conf"; } || fixture_die "装好项目的 HOME"
+REG="$TMP/home/.config/cavil-loop/myproject.conf"
+register() { printf 'CODING_AGENT_CONFIG=%s\n' "$1" > "$REG" || fixture_die "项目登记"; }   # <登记里写的配置路径>
+{ mkdir -p "$TMP/home/.agents/skills" "$(dirname "$REG")" && ln -s "$REPO_DIR" "$TMP/home/.agents/skills/cavil-loop"; } || fixture_die "装好项目的 HOME"
+register "$TMP/cavil-loop.config"
+# 另一个接好的项目，自己的经验文件是好的。检查命令都在它的目录里跑：报的只能是第一行写的那个项目
+{ mkdir -p "$TMP/other/$(dirname "$LREL")" && cp "$TMP/good.md" "$TMP/other/$LREL" \
+    && sed -e 's|acme/widget|acme/other|' -e "s|$TMP/project|$TMP/other|" "$TMP/cavil-loop.config" > "$TMP/other/cavil-loop.config"; } || fixture_die "另一个项目"
 run_ops() {   # <标记名> <在哪个目录里跑> → 输出在 $TMP/ops，末行是 exit=…
     (cd "$2" && env -i HOME="$TMP/home" PATH="$PATH" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 bash -c "$(ops operations.zh.md "$1")") > "$TMP/ops" 2>&1
 }
@@ -280,21 +286,41 @@ run_ops() {   # <标记名> <在哪个目录里跑> → 输出在 $TMP/ops，末
 was=$(cksum < "$(list 9)")
 trunk "$TMP/broken.md" "$LREL"; cp "$TMP/good.md" "$LESSONS" || fixture_die "本地写对的那份"
 refused "主干上写坏、本地写对" "拒绝派工：整理不出硬规则名单，经验文件写坏了：[count] L5: "
-run_ops lessons-check-ops "$TMP"
+run_ops lessons-check-ops "$TMP/other"
 chk "检查命令同样报主干上那份写坏了" "$(grep -c "^项目 acme/widget，派工读的文件：origin/trunk:$LREL\$" "$TMP/ops") $(grep -c "^拒绝派工：.*\[count\] L5: .*（文件：origin/trunk:$LREL）\$" "$TMP/ops") $(tail -1 "$TMP/ops")" "1 1 exit=1"
 run_ops lessons-check-file-ops "$P"
-chk "合进主干前检查改好的文件：15 条和 exit=0" "$(ids "$TMP/ops" | wc -w | tr -d ' ') $(tail -1 "$TMP/ops")" "15 exit=0"
+chk "合进主干前检查改好的文件：写明是哪个文件，15 条和 exit=0" "$(head -1 "$TMP/ops") $(ids "$TMP/ops" | wc -w | tr -d ' ') $(tail -1 "$TMP/ops")" "$P/$LREL 15 exit=0"
 cp "$TMP/broken.md" "$LESSONS" || fixture_die "本地写坏的那份"; run_ops lessons-check-file-ops "$P"
 chk "检查还没改好的文件：写明哪一条和 exit=3" "$(grep -c '^经验文件写坏了：\[count\] L5: ' "$TMP/ops") $(tail -1 "$TMP/ops")" "1 exit=3"
 # 合进去了（这次放在最旧的目录，本地那份还是坏的，项目也还没拉）：检查命令自己拉，和派工都读主干上那份
 trunk "$TMP/good.md" "$OLDEST"
 git -C "$P" update-ref refs/remotes/origin/trunk "$(git -C "$TMP/seed" rev-parse HEAD~1)" || fixture_die "退回还没拉的状态"
-run_ops lessons-check-ops "$TMP"
+run_ops lessons-check-ops "$TMP/other"
 chk "只用旧目录的项目：检查命令拉到最新主干，15 条和 exit=0，不碰已有名单" \
     "$(grep -c "派工读的文件：origin/trunk:$OLDEST\$" "$TMP/ops") $(ids "$TMP/ops" | wc -w | tr -d ' ') $(tail -1 "$TMP/ops") $([ "$was" = "$(cksum < "$(list 9)")" ] && echo same)" "1 15 exit=0 same"
 chk "派工同样带 15 条" "$(ids "$(compose_prompt_template new-issue 9)" | wc -w | tr -d ' ')" "15"
+# 找不到第一行写的那个实例：不许顺着当前目录去查另一个项目
+for reg in "没有登记|" "登记的路径已经不在|$TMP/gone/cavil-loop.config" "登记的是相对路径|cavil-loop.config"; do
+    if [ -n "${reg#*|}" ]; then register "${reg#*|}"; else rm "$REG" || fixture_die "去掉登记"; fi
+    run_ops lessons-check-ops "$TMP/other"
+    chk "在另一个项目的目录里，${reg%%|*}：什么都不查，exit=2" "$(grep -c '^项目\|^### L' "$TMP/ops") $(grep -c '找不到 myproject 的配置，没有检查$' "$TMP/ops") $(tail -1 "$TMP/ops")" "0 1 exit=2"
+done
+register "$TMP/cavil-loop.config"
+# 项目只跟踪开发分支，本机留着一份旧主干（好的），还有个本地分支正好叫 origin/trunk；主干上新的那份写坏了
+trunk "$TMP/broken.md" "$LREL"
+old_trunk=$(git -C "$TMP/seed" rev-parse HEAD~1) && git -C "$P" config remote.origin.fetch '+refs/heads/dev:refs/remotes/origin/dev' \
+    && git -C "$P" update-ref refs/heads/origin/trunk "$old_trunk" || fixture_die "只跟踪开发分支的项目"
+stale() { git -C "$P" update-ref refs/remotes/origin/trunk "$old_trunk" || fixture_die "旧主干"; }
+stale; run_ops lessons-check-ops "$TMP/other"
+chk "只跟踪开发分支：检查命令查的是新主干，报写坏了和 exit=1" "$(grep -c "^项目 acme/widget，派工读的文件：origin/trunk:$LREL\$" "$TMP/ops") $(grep -c '^拒绝派工：.*\[count\] L5: ' "$TMP/ops") $(tail -1 "$TMP/ops")" "1 1 exit=1"
+stale; sync_project_checkout 2>/dev/null   # 三个派工脚本拼提示词之前都先跑它
+refused "只跟踪开发分支：派工读的也是新主干" "拒绝派工：整理不出硬规则名单，经验文件写坏了：[count] L5: "
+trunk "$TMP/good.md" "$LREL"
+{ git -C "$P" update-ref -d refs/remotes/origin/trunk && git -C "$P" update-ref -d refs/heads/origin/trunk; } || fixture_die "本机没有主干"
+sync_project_checkout 2>/dev/null
+chk "本机从没拉过主干：派工自己拉来，带 15 条" "$(ids "$(compose_prompt_template new-issue 9)" | wc -w | tr -d ' ')" "15"
 git -C "$P" remote set-url origin "$TMP/gone.git" || fixture_die "连不上的远端"
-run_ops lessons-check-ops "$TMP"
+run_ops lessons-check-ops "$TMP/other"
 chk "拉不到主干：不下结论，带出 git 的报错和 exit=1" "$(grep -c "gone.git" "$TMP/ops") $(grep -c '^拉不到最新的主干，没有检查' "$TMP/ops") $(grep -c '^### L' "$TMP/ops") $(tail -1 "$TMP/ops")" "1 1 0 exit=1"
 rm -rf "$P/.git" || fixture_die "项目退回非 git 目录"
 

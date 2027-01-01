@@ -5097,8 +5097,8 @@ grep -E '派工失败|连续 .* 次派工失败' "$STATE_DIR/poll.log" | tail
 
 从报错到恢复派工：
 
-1. 在装着这个项目的机器上，检查派工会读的那一份。只改第一行，在哪个目录跑都行：它先拉一次主干，再用派工同一段程序找文件、
-   选名单，所以有远端的项目看的是主干上那份，不是本机工作区里的。
+1. 在装着这个项目的机器上，检查派工会读的那一份。只改第一行，在哪个目录跑都行：它用派工同一段程序拉主干、找文件、选名单，
+   所以有远端的项目看的是刚拉到的主干上那份，不是本机工作区里的。项目平时只跟踪别的分支也一样。
 
 <!-- lessons-check-ops:begin -->
 ```bash
@@ -5106,20 +5106,25 @@ KEY=myproject    # the instance name / 实例名: systemctl --user list-timers '
 ENV_FILE="$HOME/.config/cavil-loop/$KEY.conf"
 [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.config/coding-agent-work-loop/$KEY.conf"   # installed before the rename / 改名前装的
 CONF=$(sed -n 's/^CODING_AGENT_CONFIG=//p' "$ENV_FILE" | tr -d '"')
-CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
+if [[ "$CONF" == /* && -f "$CONF" ]]; then
+    CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
+else
+    echo "no config for $KEY, nothing checked / 找不到 $KEY 的配置，没有检查"; echo "exit=2"
+fi
 ```
 <!-- lessons-check-ops:end -->
 
    先看打印的项目对不对。`exit=0`：选得出来，前面是派工会读的文件和会带的内容。`exit=1`：选不出来，或者拉不到、读不到主干，
-   前面是原因；拉不到、读不到时不下结论，修好网络或仓库再跑。`exit=2`：找不到项目配置，检查第一行的实例名。
+   前面是原因；拉不到、读不到时不下结论，修好网络或仓库再跑。`exit=2`：找不到这个实例的配置，什么都没检查；看第一行的实例名，
+   再看 `~/.config/cavil-loop/<实例名>.conf` 里 `CODING_AGENT_CONFIG=` 写的路径还在不在。
 
-2. 改好文件，合进主干之前在项目仓库里检查改过的这一份。`FILE` 写第 1 步打印的路径（`origin/main:` 后面那段）。写对了是
-   `exit=0`，还有写坏的地方就打印原因和 `exit=3`：
+2. 改好文件，合进主干之前在项目仓库里检查改过的这一份。`FILE` 写第 1 步打印的路径（`origin/main:` 后面那段）。第一行打印
+   查的是哪个文件。写对了是 `exit=0`，还有写坏的地方就打印原因和 `exit=3`：
 
 <!-- lessons-check-file-ops:begin -->
 ```bash
 FILE=.agents/skills/cavil-loop/prompts/lessons.md    # the path step 1 printed / 第 1 步打印的路径
-python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
+echo "$PWD/$FILE"; python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
 ```
 <!-- lessons-check-file-ops:end -->
 

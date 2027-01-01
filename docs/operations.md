@@ -5837,8 +5837,9 @@ hand-over comment give the reason:
 From the refusal back to dispatching:
 
 1. On the machine that runs this project, check the file a dispatch would read. Change only the first line; any folder
-   will do. It fetches the base branch first, then finds the file and chooses the list with the same code a dispatch
-   runs — so for a project with a remote it looks at the base branch, not at the files in the local checkout.
+   will do. It fetches the base branch, finds the file and chooses the list with the same code a dispatch runs — so for a
+   project with a remote it looks at the base branch it has just fetched, not at the files in the local checkout. This also
+   holds for a project that normally tracks other branches only.
 
 <!-- lessons-check-ops:begin -->
 ```bash
@@ -5846,23 +5847,28 @@ KEY=myproject    # the instance name / 实例名: systemctl --user list-timers '
 ENV_FILE="$HOME/.config/cavil-loop/$KEY.conf"
 [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.config/coding-agent-work-loop/$KEY.conf"   # installed before the rename / 改名前装的
 CONF=$(sed -n 's/^CODING_AGENT_CONFIG=//p' "$ENV_FILE" | tr -d '"')
-CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
+if [[ "$CONF" == /* && -f "$CONF" ]]; then
+    CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
+else
+    echo "no config for $KEY, nothing checked / 找不到 $KEY 的配置，没有检查"; echo "exit=2"
+fi
 ```
 <!-- lessons-check-ops:end -->
 
    First see that the project it prints is the right one. `exit=0`: the list can be made; above it are the file a
    dispatch reads and what it would carry. `exit=1`: it cannot, or the base branch could not be fetched or read; the
    reason is above it. When it could not be fetched or read there is no verdict: fix the network or the repository and run it again.
-   `exit=2`: no project config found; check the instance name on the first line.
+   `exit=2`: no config found for this instance, and nothing was checked; look at the instance name on the first line, then
+   whether the path after `CODING_AGENT_CONFIG=` in `~/.config/cavil-loop/<instance name>.conf` still exists.
 
 2. Fix the file, and check the fixed copy in the project repository before merging. `FILE` is the path step 1 printed
-   (the part after `origin/main:`). A good file ends with `exit=0`; one that is still broken prints the reason and
-   `exit=3`:
+   (the part after `origin/main:`). The first line of the output is the file it checks. A good file ends with `exit=0`; one
+   that is still broken prints the reason and `exit=3`:
 
 <!-- lessons-check-file-ops:begin -->
 ```bash
 FILE=.agents/skills/cavil-loop/prompts/lessons.md    # the path step 1 printed / 第 1 步打印的路径
-python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
+echo "$PWD/$FILE"; python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
 ```
 <!-- lessons-check-file-ops:end -->
 

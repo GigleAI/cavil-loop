@@ -9860,6 +9860,11 @@ config_notice_tick() {
     return 0
 }
 
+# 主干在本机的引用，和把它拉到最新。两边都写全名：`git fetch origin main` 只在项目跟踪着主干时才顺手更新
+# origin/main（只跟踪开发分支的项目会一直读旧主干），而短名 origin/main 会先认本机同名的分支或标签
+base_ref() { printf 'refs/remotes/origin/%s\n' "${BASE_BRANCH:-main}"; }
+base_fetch() { git -C "$PROJECT_ROOT" fetch -q origin "+refs/heads/${BASE_BRANCH:-main}:$(base_ref)"; }
+
 # ── 派工前同步主 checkout（GigleTutor-Web#516）──
 # 主 checkout 是 prompt 模板 / 项目脚本的读取源；它落后 origin 时 daemon 会拿旧模板
 # 渲染派工 prompt（#516 根因：主 checkout 落后 74 commit，#506 的 stale-e2e 分流段
@@ -9870,7 +9875,7 @@ config_notice_tick() {
 # 得让人知道。
 sync_project_checkout() {
     local base="${BASE_BRANCH:-main}"
-    if ! git -C "$PROJECT_ROOT" fetch origin "$base" --quiet 2>/dev/null; then
+    if ! base_fetch 2>/dev/null; then
         # 离线时 origin/<base> 是旧的，落后数不可信，这轮不判断 staleness。
         log "sync_project_checkout: fetch origin/$base 失败（离线?），跳过"
         return 0
@@ -9954,11 +9959,12 @@ find_project_prompt_file() {
 }
 
 # 读 origin/<base> 上的一份文件，候选路径按先后取第一份不空的。结果分三种，不把「读不到」当成「没有」（硬规则 L36）：
-#   present <ref>:<路径>    主干上有、能读出来（写到 $1）
+#   present origin/<base>:<路径>    主干上有、能读出来（写到 $1）
 #   absent     主干能读、上面确实没有（或都是空文件）
 #   unreadable 远端引用不在、读目录出错、不是普通文件、读内容失败
 base_file_read() {   # <输出文件> <相对仓库根的路径>...
-    local out="$1" ref="origin/${BASE_BRANCH:-main}" rel ent; shift
+    local out="$1" ref rel ent; shift
+    ref=$(base_ref)
     rm -f "$out"
     git -C "$PROJECT_ROOT" rev-parse --verify -q "${ref}^{commit}" >/dev/null 2>&1 || { echo unreadable; return 0; }
     for rel in "$@"; do
@@ -9969,7 +9975,7 @@ base_file_read() {   # <输出文件> <相对仓库根的路径>...
             *) echo unreadable; return 0 ;;
         esac
         git -C "$PROJECT_ROOT" show "${ref}:${rel}" > "$out" 2>/dev/null || { rm -f "$out"; echo unreadable; return 0; }
-        [ ! -s "$out" ] || { echo "present ${ref}:${rel}"; return 0; }
+        [ ! -s "$out" ] || { echo "present ${ref#refs/remotes/}:${rel}"; return 0; }
     done
     rm -f "$out"; echo absent
 }
@@ -9978,7 +9984,7 @@ base_file_read() {   # <输出文件> <相对仓库根的路径>...
 # unknown = 查不出来。只有 git 明确回答「没有」才算 local——当成没有会去读本地那份，主干上的规则就悄悄没了
 project_lessons_origin() {
     local d="$PROJECT_ROOT" names rc=0
-    git -C "$d" rev-parse --verify -q "origin/${BASE_BRANCH:-main}" >/dev/null 2>&1 || rc=$?
+    git -C "$d" rev-parse --verify -q "$(base_ref)" >/dev/null 2>&1 || rc=$?
     [ "$rc" != 0 ] || { echo remote; return 0; }
     if names=$(LC_ALL=C git -C "$d" remote 2>&1); then
         if grep -qx origin <<<"$names"; then echo remote
@@ -10253,18 +10259,19 @@ LESSONS_LIST_MARK='<!-- cavil-loop lessons list v1 -->'
 # 派工时查；tests/prompt-compose.test.sh 用同一条查仓库里的那份。
 TOOL_LESSONS_HARD_RE='^(##[[:space:]]*硬规则|###[[:space:]]*L[0-9]|<!--[[:space:]]*next-id:)'
 
-lessons_list_make() {   # <名单文件>；失败 = 非 0，stdout 是一行原因，已有的名单不动
-    local list="$1" raw="$1.src" tmp="$1.tmp" state args=() rc=0 err
+lessons_list_make() {   # <名单文件>；失败 = 非 0，stdout 是一行原因，已有的名单不动。LESSONS_READ = 读的结果
+    local list="$1" raw="$1.src" tmp="$1.tmp" args=() rc=0 err
+    LESSONS_READ=""
     { printf '%s\n' "$LESSONS_LIST_MARK" > "$tmp"; } 2>/dev/null || { echo "拒绝派工：硬规则名单存不下（写不进状态目录）"; return 1; }
-    state=$(project_lessons_read "$raw")
-    case "$state" in
+    LESSONS_READ=$(project_lessons_read "$raw")
+    case "$LESSONS_READ" in
         present\ *) args=("$raw") ;;
         absent) ;;
         *) rm -f -- "$tmp"; echo "拒绝派工：读取主干上的项目经验文件失败，不知道有哪些硬规则"; return 1 ;;
     esac
     err=$( { python3 -B "$_LIB_DIR/retrospective_lessons.py" prompt ${args[@]+"${args[@]}"} >> "$tmp"; } 2>&1 ) || rc=$?
     if [ "$rc" = 3 ]; then
-        echo "拒绝派工：整理不出硬规则名单，$(sed -n 2p "$tmp")（文件：${state#present }）"
+        echo "拒绝派工：整理不出硬规则名单，$(sed -n 2p "$tmp")（文件：${LESSONS_READ#present }）"
     elif [ "$rc" != 0 ]; then
         log "整理硬规则名单的程序报错：$(tail -n 1 <<<"$err")"
         echo "拒绝派工：整理硬规则名单的程序没跑成（python3 退出码 ${rc}）"
@@ -10276,21 +10283,21 @@ lessons_list_make() {   # <名单文件>；失败 = 非 0，stdout 是一行原�
 }
 
 # 人手核对（docs/operations「整理不出硬规则名单」）：派工会读哪份文件、选出哪些。退出码 0 = 名单选得出来；1 = 选不出来，
-# 说明原因。不让文档写一条 git 命令：分支、候选路径的先后、「读不到」的判断要和派工是同一份。不碰任何编号的名单
+# 说明原因。不让文档写一条 git 命令：拉哪里、读哪个引用、候选路径的先后、「读不到」的判断都要和派工是同一份，
+# 而且只读一次，打印的位置就是选名单用的那份。和派工只差一处：拉不到时派工用本机上次拉到的，这里停下。不碰任何编号的名单
 lessons_check() {
-    local d state err rc=0
+    local d err rc=0
     d=$(mktemp -d) || return 1
-    if [ "$(project_lessons_origin)" != local ] \
-       && ! err=$(git -C "$PROJECT_ROOT" fetch -q origin "${BASE_BRANCH:-main}" 2>&1); then
+    if [ "$(project_lessons_origin)" != local ] && ! err=$(base_fetch 2>&1); then
         printf '%s\n' "$err" | redact_pipe
         echo "拉不到最新的主干，没有检查：先照上面的报错修好"; rc=1
     else
-        state=$(project_lessons_read "$d/raw")
-        case "$state" in
-            present\ *) echo "项目 ${REPO}，派工读的文件：${state#present }" ;;
+        lessons_list_make "$d/list" > "$d/why" || rc=1
+        case "$LESSONS_READ" in
+            present\ *) echo "项目 ${REPO}，派工读的文件：${LESSONS_READ#present }" ;;
             absent) echo "项目 ${REPO}，派工读的文件：没有（几个候选位置上都没有经验文件）" ;;
         esac
-        if lessons_list_make "$d/list"; then tail -n +2 -- "$d/list"; else rc=1; fi
+        if [ "$rc" = 0 ]; then tail -n +2 -- "$d/list"; else cat -- "$d/why"; fi
     fi
     rm -rf -- "$d"
     return "$rc"
