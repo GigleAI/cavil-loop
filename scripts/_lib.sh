@@ -9980,9 +9980,10 @@ project_lessons_origin() {
     local d="$PROJECT_ROOT" names rc=0
     git -C "$d" rev-parse --verify -q "origin/${BASE_BRANCH:-main}" >/dev/null 2>&1 || rc=$?
     [ "$rc" != 0 ] || { echo remote; return 0; }
-    if names=$(git -C "$d" remote 2>/dev/null); then
+    if names=$(LC_ALL=C git -C "$d" remote 2>&1); then
         if grep -qx origin <<<"$names"; then echo remote
-        elif [ "$rc" = 1 ]; then echo local   # 1 = 没有这个引用；别的退出码是查询本身出错
+        # 1 = 没有这个引用，别的退出码是查询本身出错；git 遇到某些坏配置行只打印 error:，退出码仍是 0
+        elif [ "$rc" = 1 ] && ! grep -qE '^(error|fatal):' <<<"$names"; then echo local
         else echo unknown; fi
         return 0
     fi

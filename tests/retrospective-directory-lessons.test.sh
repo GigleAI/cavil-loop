@@ -241,6 +241,9 @@ git_fails() {   # <匹配哪几条命令的 case 模式>
 }
 git -C "$P" init -q -b trunk || fixture_die "项目仓库"
 chk "确定没配远端：看本地那份" "$(ids "$(compose_prompt_template new-issue 9)" | wc -w | tr -d ' ')" "15"
+{ cp "$P/.git/config" "$TMP/gitconfig.ok" && echo garbage > "$P/.git/config"; } || fixture_die "写坏的仓库配置"
+refused "仓库配置写坏了（git 只打印 error，退出码 0）" "$CANT_READ"
+cp "$TMP/gitconfig.ok" "$P/.git/config" || fixture_die "写回仓库配置"
 git_fails '*" remote"'
 PATH="$TMP/badgit:$PATH" refused "查不出有没有配远端" "$CANT_READ"
 git -C "$P" remote add origin "$TMP/up.git" || fixture_die "远端"
