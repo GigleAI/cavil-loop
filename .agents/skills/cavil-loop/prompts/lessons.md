@@ -87,8 +87,8 @@
 - 规则：为绕开技术问题而删减原需求支持的范围，属于范围变更：不得靠改测试预期或自行定案了事，须按使用后果交人确认，未确认前保留原要求。
 - 适用：返工中发现实现难以兼容某类输入、想以「不支持」收口时。
 - 为什么：PR #96 某轮把「仅正文关联的 PR」直接改为拒绝并把测试预期改成拒绝，复审指出人工并未授权缩小范围。
-- 这样做是对的：#173 复审指出后，把旧系统失去后台提醒的使用后果交人选择；人选定最低 macOS 14 后，才同步改安装包配置、发版说明和打包检查。#238 方案打回后删掉自加的「缺浏览器就改用文字」豁免，保留原要求，出不了图就交人。
-- Seen 10×: #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539338765 · #930 https://github.com/GigleAI/cavil-loop/issues/929#issuecomment-8055496397 · #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678081637 · #242 https://github.com/GigleAI/cavil-loop/issues/238#issuecomment-6704612221 · #246 https://github.com/GigleAI/cavil-loop/issues/233#issuecomment-6704471968 · #385 https://github.com/GigleAI/cavil-loop/pull/385#issuecomment-6811218205 · #392 https://github.com/GigleAI/cavil-loop/issues/341#issuecomment-6783114302 · #393 https://github.com/GigleAI/cavil-loop/issues/345#issuecomment-6782833710 · #409 https://github.com/GigleAI/cavil-loop/issues/391#issuecomment-6812587429 · #948 https://github.com/GigleAI/cavil-loop/issues/947#issuecomment-8113046425
+- 这样做是对的：#173 复审指出后，把旧系统失去后台提醒的使用后果交人选择；人选定最低 macOS 14 后，才同步改安装包配置、发版说明和打包检查。#238 方案打回后删掉自加的「缺浏览器就改用文字」豁免，保留原要求，出不了图就交人。#965 对应方案打回后删掉「登录不可用就上线后补验」，恢复实现前真实调用的硬前置，失败即停下交人，上线后核对只作第二道。
+- Seen 11×: #96 https://github.com/GigleAI/cavil-loop/pull/96#issuecomment-6539338765 · #930 https://github.com/GigleAI/cavil-loop/issues/929#issuecomment-8055496397 · #173 https://github.com/GigleAI/cavil-loop/pull/173#issuecomment-6678081637 · #242 https://github.com/GigleAI/cavil-loop/issues/238#issuecomment-6704612221 · #246 https://github.com/GigleAI/cavil-loop/issues/233#issuecomment-6704471968 · #385 https://github.com/GigleAI/cavil-loop/pull/385#issuecomment-6811218205 · #392 https://github.com/GigleAI/cavil-loop/issues/341#issuecomment-6783114302 · #393 https://github.com/GigleAI/cavil-loop/issues/345#issuecomment-6782833710 · #409 https://github.com/GigleAI/cavil-loop/issues/391#issuecomment-6812587429 · #948 https://github.com/GigleAI/cavil-loop/issues/947#issuecomment-8113046425 · #965 https://github.com/GigleAI/cavil-loop/issues/939#issuecomment-8090679403
 
 ### L54
 - 规则：读取带嵌套列表的分页接口（如评审下的逐行评论）时，外层和每个内层列表都要翻页读完再合并排序；任何一页失败整次报错，不显示成完整内容；测试用超过单页上限的数据和后续页失败各补一条。
@@ -108,8 +108,8 @@
 - 规则：测试自身的准备或夹具步骤失败（例如夹具找不到要改的原文）必须传到父进程并让整套测试非零退出，不能被子 shell 或命令替换吞掉；加一个故意准备失败的自检证明整套会红。
 - 适用：含动态夹具的测试脚本。
 - 为什么：PR #110、#98 的负对照在子 shell 或命令替换里准备失败，整套仍报绿。
-- 这样做是对的：PR #104 保留 `REQUESTER_BOT_TEST_BAD_MUT=1` 自检。PR #94 交付前自查出管道吞掉失败计数并改掉。PR #98 返工后准备失败写入父进程可读记录。#944 返工后正文里的对拍脚本任一准备步骤失败即退出 1、清掉指向调用者仓库的 Git 环境变量、只在确认独立的临时副本里换旧版本，复审独立注入失败核对原目录不变并配正常对照。#948 返工后分别弄坏替身、旧版脚本、登记三种准备步骤，断言整份非零退出、指出失败步骤且不报成功计数。#958 首次返工只挡住推送失败、设权限失败仍报绿，第 2 次返工不再逐行补，创建项目整段失败即停，两条自检各只让一步失败并核对退出码与项目名。#961 返工后取端口、建目录、启动、确认能响应、发信号任一步失败都记红，并长期保留准备失败的自检；复审让取端口先打印再报错，整份测试退出 1。
-- Seen 7×: #110 https://github.com/GigleAI/cavil-loop/pull/110#issuecomment-6568519638 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699852529 · #944 https://github.com/GigleAI/cavil-loop/pull/944#issuecomment-8110944813 · #948 https://github.com/GigleAI/cavil-loop/pull/948#issuecomment-8114973264 · #958 https://github.com/GigleAI/cavil-loop/pull/958#issuecomment-8206784344 · #961 https://github.com/GigleAI/cavil-loop/pull/961#issuecomment-8225265512
+- 这样做是对的：PR #104 保留 `REQUESTER_BOT_TEST_BAD_MUT=1` 自检。PR #94 交付前自查出管道吞掉失败计数并改掉。PR #98 返工后准备失败写入父进程可读记录。#944 返工后正文里的对拍脚本任一准备步骤失败即退出 1、清掉指向调用者仓库的 Git 环境变量、只在确认独立的临时副本里换旧版本，复审独立注入失败核对原目录不变并配正常对照。#948 返工后分别弄坏替身、旧版脚本、登记三种准备步骤，断言整份非零退出、指出失败步骤且不报成功计数。#958 首次返工只挡住推送失败、设权限失败仍报绿，第 2 次返工不再逐行补，创建项目整段失败即停，两条自检各只让一步失败并核对退出码与项目名。#961 返工后取端口、建目录、启动、确认能响应、发信号任一步失败都记红，并长期保留准备失败的自检；复审让取端口先打印再报错，整份测试退出 1。#965 返工后长期自检从外部只让一次替身改名失败，断言外层退出 1 并指出失败步骤，正常准备作对照，被测代码与用例里不加测试开关。
+- Seen 8×: #110 https://github.com/GigleAI/cavil-loop/pull/110#issuecomment-6568519638 · #98 https://github.com/GigleAI/cavil-loop/pull/98#issuecomment-6541045282 · #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6699852529 · #944 https://github.com/GigleAI/cavil-loop/pull/944#issuecomment-8110944813 · #948 https://github.com/GigleAI/cavil-loop/pull/948#issuecomment-8114973264 · #958 https://github.com/GigleAI/cavil-loop/pull/958#issuecomment-8206784344 · #961 https://github.com/GigleAI/cavil-loop/pull/961#issuecomment-8225265512 · #965 https://github.com/GigleAI/cavil-loop/pull/965#issuecomment-8275705283
 
 ### L126
 - 规则：返工改变行为或执行时点后，交付前重读 PR 正文全文，改掉仍描述旧安排的风险、范围和验证说明。
@@ -590,7 +590,7 @@
 - 规则：安装工具链、新增下载来源等扩大执行环境权限的事项，必须等人明确选择，不设「不勾即执行」的默认项，托管条目同样适用。
 - 适用：方案需要在运行 agent 的机器上安装软件或访问平常不连的地址时。
 - 为什么：方案默认不勾就安装编译工具并从 GitHub 以外下载，被托管复审打回。
-- 这样做是对的：#169 改为不勾不装、不开工，人勾选批准后才安装。
+- 这样做是对的：#169 改为不勾不装、不开工，人勾选批准后才安装。#939 借用派工服务的登录跑两次小测试做成无默认项的勾选题，写明只限这两次、不查看不打印不另存凭据内容，人勾选后才使用。
 - Seen 1×: #173 https://github.com/GigleAI/cavil-loop/issues/169#issuecomment-6675842420
 
 ### L111
