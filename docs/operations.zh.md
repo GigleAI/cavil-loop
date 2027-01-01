@@ -2592,6 +2592,7 @@ PR 合并后，一条后台队列让模型通读这个 PR 的全部讨论，在�
 - 首次运行记录启用时间，后续分页扫描更新过的 closed PR，只处理之后合并的；不补跑历史、不处理未合并关闭项，
   也不依赖自动 cleanup。
 - 分页采集关联 issue、普通评论、review、行内评论。Claude（`RETROSPECTIVE_MODEL=sonnet`）没有工具或 MCP 权限。
+  这次调用不写提示词缓存：写入比普通输入贵，复盘又几乎不会再读它。其他 Claude 调用照常用缓存。
 - 固定发布程序只提交报告（`docs/retrospectives/pr-N.md`，或下面配置的目录）和 `.agents/skills/cavil-loop/prompts/lessons.md`（开着目录经验时还有
   它们的文件和显示它们的 `AGENTS.md` / `CLAUDE.md`；配了项目命令时再加上它的改动，见下）到**来源项目自己的仓库** `origin/$BASE_BRANCH`（默认 main），使用隔离 worktree、
   仅 fast-forward 推送。项目经验从该项目远端读取，只加载进该项目的 prompt，位于项目增量要求之前。

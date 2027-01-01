@@ -639,7 +639,7 @@ class ReviewFlowTest(unittest.TestCase):
                 os.environ[k] = v
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def command(self, args, cwd=None, stdin=None, timeout=120):
+    def command(self, args, cwd=None, stdin=None, timeout=120, env=None):
         if args[:3] == ['git', 'remote', 'get-url']:
             return f'https://github.com/{self.REPO}\n'
         if args[0] == 'claude':
@@ -651,7 +651,7 @@ class ReviewFlowTest(unittest.TestCase):
                 self.assertIn(name, self.model_instruction)
             none = {name: [] for name in fields if name != 'report_markdown'}
             return json.dumps({'is_error': False, 'structured_output': {**none, **self.model_output}})
-        return self.real_command(args, cwd=cwd, stdin=stdin, timeout=timeout)
+        return self.real_command(args, cwd=cwd, stdin=stdin, timeout=timeout, env=env)
 
     def evidence(self, number):
         return {'pr': {'html_url': f'{U}/pull/{number}'}, 'issues': [],

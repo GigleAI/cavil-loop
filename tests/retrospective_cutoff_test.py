@@ -428,6 +428,25 @@ class Cutoff(Sandbox):
         self.assertEqual(self.snapshot(), before)
 
 
+class ModelCall(Sandbox):
+    def test_只有调模型那一次关掉提示词缓存_其他子进程都不带(self):
+        # Without it every retrospective pays twice the input price for a cache nobody reads
+        # (GitHub#939); set any wider, a project command that runs Claude would lose its cache.
+        log = f'echo "%s ${{DISABLE_PROMPT_CACHING-unset}}" >> {self.fake}/env.log'
+        for name in ('gh', 'claude', 'git'):
+            (self.bin / name).rename(self.bin / f'{name}-real')
+            (self.bin / name).write_text(f'#!/usr/bin/env bash\n{log % name}\nexec "$0-real" "$@"\n')
+            (self.bin / name).chmod(0o755)
+        self.extra_cfg = [f"POST_RETROSPECTIVE_PROJECT_CMD='{log % 'project-command'}'"]
+        self.prs = {'57': NEW}
+        self.job(57, NEW)
+        self.assertEqual(self.run_round(), 0, self.out)
+        self.assertIsNotNone(self.on_origin('docs/retrospectives/pr-57.md'), self.out)
+        seen = (self.fake / 'env.log').read_text().splitlines()
+        self.assertEqual(seen.count('claude 1'), 1, seen)
+        self.assertEqual(set(seen), {'claude 1', 'gh unset', 'git unset', 'project-command unset'})
+
+
 class OffEvidence(Sandbox):
     """Turning the switch off must leave evidence, or a later "on" must not reuse the old start."""
     def start_on_old(self):
