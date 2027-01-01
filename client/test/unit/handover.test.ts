@@ -105,7 +105,28 @@ describe('the hand-over to the Mac', () => {
       expect(stale([d], 12, now).map((x) => x.at), why).toEqual(at === NEW ? [] : [at]);
       expect(stale([d], 0.5, now).map((x) => x.at), why).toEqual([at]);
     }
-    expect(staleReport([draft(v, { assets: up([exe, sig], undefined) })], 12, now).join('\n')).toContain('交给 Mac 于 读不出');
+  });
+
+  it('a time that cannot be read is red too, and the report says so instead of "too long"; next to a known one, each line says its own (GitHub#908)', () => {
+    const now = Date.parse('2026-11-25T23:00:00Z');
+    const unread = (v: string) => draft(v, { assets: up(windowsFiles(v), undefined) });
+    const known = draft('0.5.3-dev.1'); // handed over 13 hours ago
+    const NOT_KNOWN = 'client/v0.5.3-dev.2（aaaaaaa，交给 Mac 的时间读不出）还没发布，等了多久不知道';
+    const KNOWN = 'client/v0.5.3-dev.1（aaaaaaa，交给 Mac 于 2026-11-25T10:00:00Z）交给 Mac 已经超过 12 小时还没发布';
+
+    const only = staleReport([unread('0.5.3-dev.2')], 12, now);
+    expect(only[0]).toContain('有开发版还没发出，等了多久不知道（交给 Mac 的时间读不出）');
+    expect(only.at(-1)).toContain(NOT_KNOWN);
+    expect(only.join('\n')).not.toMatch(/超过|小时|一直/);
+
+    const both = staleReport([known, unread('0.5.3-dev.2')], 12, now);
+    expect(both[0]).toContain('最早的 0.5.3-dev.1 已经交给 Mac 13 小时（不算 0.5.3-dev.2：交给 Mac 的时间读不出）');
+    expect(both.filter((l) => l.includes('client/v'))).toEqual([expect.stringContaining(KNOWN), expect.stringContaining(NOT_KNOWN)]);
+
+    // its Windows files gone and no time left to read: still not "too long"
+    const broken = staleReport([draft('0.5.3-dev.2', { updated_at: undefined, assets: [] })], 12, now).at(-1);
+    expect(broken).toContain(`${NOT_KNOWN}，而且交接文件不全`);
+    expect(broken).not.toContain('超过');
   });
 
   it('too long also covers a never-public draft that is no longer a complete hand-over (GitHub#826), and says which it is', () => {
@@ -162,12 +183,15 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     mkdirSync(out);
     for (const f of windowsFiles(V)) writeFileSync(join(out, f), `${f} bytes`);
     writeFileSync(join(dir, 'notes.md'), '开发版\n');
+    const said = join(dir, 'github-output');
+    writeFileSync(said, '');
     const r = spawnSync(process.execPath, [script, 'create', '--version', V, '--sha', SHA, '--dir', out, '--notes-file', join(dir, 'notes.md'), '--repo', 'o/r'], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, GITHUB_OUTPUT: said },
       encoding: 'utf8',
     });
     const calls = (JSON.parse(readFileSync(state, 'utf8')).calls as string[][]);
-    return { code: r.status, out: r.stdout + r.stderr, calls, writes: calls.filter((c) => c[0] === 'release').map((c) => c[1]) };
+    // said: what it hands the failure report — every green ending has a word of its own (GitHub#908)
+    return { code: r.status, out: r.stdout + r.stderr, calls, writes: calls.filter((c) => c[0] === 'release').map((c) => c[1]), said: readFileSync(said, 'utf8') };
   }
   const T = `client/v${V}`;
 
@@ -175,6 +199,7 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     const r = run([pub(V)], [T]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('已经完整发出');
+    expect(r.said).toBe('handover=published\n');
     expect(r.writes).toEqual([]);
     // the tag was really read
     expect(r.calls.some((c) => c[0] === 'api' && c[1].includes('/git/ref/tags/'))).toBe(true);
@@ -191,6 +216,7 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     const r = run([pub(V)], [T], { [T]: OTHER });
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain(OTHER);
+    expect(r.said).toBe('');
     expect(r.writes).toEqual([]);
   });
 
@@ -198,6 +224,15 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     const r = run([draft(V)], []);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('已经交过');
+    expect(r.said).toBe('handover=handed\n');
+    expect(r.writes).toEqual([]);
+  });
+
+  it('a higher development build came out meanwhile: green, nothing handed over, and it says so (GitHub#908)', () => {
+    const r = run([pub('0.5.3-dev.737')], []);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('已经有更新的开发版 0.5.3-dev.737');
+    expect(r.said).toBe('handover=skip\n');
     expect(r.writes).toEqual([]);
   });
 
@@ -206,6 +241,7 @@ describe('the real create command against a fake gh (GitHub#776)', () => {
     expect(r.code, r.out).toBe(0);
     expect(r.writes).toEqual(['create']);
     expect(r.out).toContain('交给 Mac：草稿');
+    expect(r.said).toBe('handover=create\n');
   });
 });
 
@@ -229,9 +265,11 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
     mkdirSync(out);
     for (const f of local) writeFileSync(join(out, f), bytes(f));
     writeFileSync(join(dir, 'notes.md'), '开发版\n');
+    const said = join(dir, 'github-output');
     const run = (args: string[]) => {
-      const r = spawnSync(process.execPath, [script, ...args, '--repo', 'o/r'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, CAVIL_UPLOAD_RETRY_MS: '0' }, encoding: 'utf8' });
-      return { code: r.status, out: r.stdout + r.stderr };
+      writeFileSync(said, '');
+      const r = spawnSync(process.execPath, [script, ...args, '--repo', 'o/r'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, CAVIL_UPLOAD_RETRY_MS: '0', GITHUB_OUTPUT: said }, encoding: 'utf8' });
+      return { code: r.status, out: r.stdout + r.stderr, said: readFileSync(said, 'utf8') };
     };
     const read = () => JSON.parse(readFileSync(state, 'utf8')) as { releases: { tag_name: string; draft: boolean; assets: { name: string; digest?: string }[] }[]; calls: string[][] };
     return { run, read, out, notes: join(dir, 'notes.md') };
@@ -303,6 +341,7 @@ describe('publish, create and stale against a fake gh (GitHub#826)', () => {
     expect(r.code, r.out).toBe(0);
     expect(uploads(w.read().calls)).toEqual([win[1]]);
     expect(r.out).toContain('交给 Mac：草稿');
+    expect(r.said).toBe('handover=fill\n');
   });
 
   it('stale: a draft that lost its Windows files is listed as one the Mac will not pick up; a fresh hand-over is not listed', () => {

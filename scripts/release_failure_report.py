@@ -236,9 +236,10 @@ def nightly_full_tests(needs):
 def nightly_mac_check(needs):
     """The client-nightly kind only (GitHub#908): the check that the Mac published what it was handed
     (client.yml's mac-handover job) failed → (the sentence, with the lines the check handed on: which
-    version, handed over when, what the Mac last said), else None. The lines are the check's own words;
-    nothing is worked out from the job log. None handed on (the release list could not be read, the job
-    broke off) is said as such: nobody knows then whether anything waits."""
+    version, handed over when, what the Mac last said), else None. The lines are the check's own words,
+    and only they say how long each version has waited, or that it cannot be told; nothing is worked out
+    from the job log or from there being lines. None handed on (the release list could not be read, the
+    job broke off) is said as such: nobody knows then whether anything waits."""
     job = needs.get("mac-handover") if isinstance(needs.get("mac-handover"), dict) else None
     if KIND_NAME != "client-nightly" or not job or job.get("result") != "failure":
         return None
@@ -247,7 +248,35 @@ def nightly_mac_check(needs):
     if not lines:
         return (head + "，但没取到是哪一版、等了多久（可能是发版列表没读到，或检查没跑完），"
                 "见下表 `the Mac published what it was handed` 那一行的日志。")
-    return head + "：有版本交出后等了太久还没公开（这一项和测试、打包无关）。检查给出的情况：\n\n" + "\n".join(f"- {l}" for l in lines)
+    return head + "（和测试、打包无关）。检查给出的情况：\n\n" + "\n".join(f"- {l}" for l in lines)
+
+
+# What the hand-over step did with this night's build, by the word `handover.mjs create` hands on as the
+# dev-release job's output `handover`: the job also succeeds when it had nothing to hand over.
+HANDED_OVER = "这一晚构建的开发版{v}已交给 Mac；等它公开后，装着开发版的 App 才能收到。"
+HANDOVER = {
+    "create": HANDED_OVER,
+    "fill": HANDED_OVER,
+    "handed": "开发版{v}在这次运行之前就已交给 Mac，这一晚没有再交一次；等它公开后，装着开发版的 App 才能收到。",
+    "published": "开发版{v}已经公开，是别的运行交的那一份，这一晚没有再交一次。",
+    "skip": "已经有更高的开发版公开，这一晚构建的开发版{v}没有交给 Mac。",
+}
+
+
+def nightly_build_line(needs):
+    """What became of this night's development build when the check of the Mac is red and nothing on the
+    build's way failed (GitHub#908)."""
+    mode = needs.get("mode") if isinstance(needs.get("mode"), dict) else {}
+    dev = needs.get("dev-release") if isinstance(needs.get("dev-release"), dict) else {}
+    if (mode.get("outputs") or {}).get("build") == "false":
+        return "这一晚客户端比上一个开发版没有新改动，没有构建、也没有发布开发版。"
+    if dev.get("result") == "success":
+        v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
+        line = HANDOVER.get((dev.get("outputs") or {}).get("handover"),
+                            "没取到交接那一步的结果，这一晚构建的开发版{v}有没有交给 Mac 不知道，见下表那一行的日志。")
+        return line.format(v=f" `{v}` " if v else "")
+    return client_nightly_body(needs, "这一晚的开发版没有交给 Mac：它前面有任务被取消或没有运行（见下表）。" if dev.get("result") == "skipped"
+                               else "交给 Mac 那一步没有跑完（见下表），这一晚的开发版有没有交出不知道。")
 
 
 def client_nightly_hint(needs):
@@ -259,30 +288,23 @@ def client_nightly_hint(needs):
     if KIND_NAME != "client-nightly":
         return KIND["hint"]
     full, mac = nightly_full_tests(needs), nightly_mac_check(needs)
-    others = [k for k, v in needs.items()
-              if k not in ("e2e", "mac-handover") and isinstance(v, dict) and v.get("result") == "failure"]
-    if others or not (full or mac):
-        rest = client_nightly_body(needs)
-        return f"{full}\n\n{rest}" if full else rest
-    # only the full tests (GitHub#785) and / or the check of the Mac (GitHub#908) are red: neither holds
-    # the development build, which went its own way
-    return "\n\n".join(x for x in (full, mac, nightly_build_line(needs, mac)) if x)
-
-
-def nightly_build_line(needs, mac):
-    """What became of this night's development build when nothing that makes it failed. With the check of
-    the Mac red, nothing is promised about when a build reaches the installed apps."""
-    mode = needs.get("mode") if isinstance(needs.get("mode"), dict) else {}
-    dev = (needs.get("dev-release") or {}).get("result") if isinstance(needs.get("dev-release"), dict) else None
-    v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
-    name = f" `{v}`" if v else ""
-    if (mode.get("outputs") or {}).get("build") == "false":
-        return ("这一晚客户端比上一个开发版没有新改动，没有构建、也没有发布开发版"
-                + ("。" if mac else "；装着开发版的 App 不受影响。"))
-    if dev == "success":
-        return (f"这一晚构建的开发版{name + ' ' if name else ''}已交给 Mac；等它公开后，装着开发版的 App 才能收到。" if mac
-                else f"开发版{name}这一晚照常交给 Mac 发布（完整界面测试不挡开发版）。")
-    return client_nightly_body(needs, "这一晚的开发版没有交给 Mac：构建或打包的任务被取消或没有运行（见下表），不是失败。")
+    if mac and not any(isinstance(v, dict) and v.get("result") == "failure"
+                       for k, v in needs.items() if k not in ("e2e", "mac-handover")):
+        # nothing on the build's way failed (GitHub#908); every other case below is as it was
+        return "\n\n".join(x for x in (full, mac, nightly_build_line(needs)) if x)
+    others = [k for k, v in needs.items() if k != "e2e" and isinstance(v, dict) and v.get("result") == "failure"]
+    if full and not others:
+        # only the full tests are red (GitHub#785): the development build went its own way
+        mode = needs.get("mode") if isinstance(needs.get("mode"), dict) else {}
+        build = (mode.get("outputs") or {}).get("build")
+        dev = (needs.get("dev-release") or {}).get("result") if isinstance(needs.get("dev-release"), dict) else None
+        if build == "false":
+            return full + "\n\n这一晚客户端比上一个开发版没有新改动，没有构建、也没有发布开发版；装着开发版的 App 不受影响。"
+        if dev == "success":
+            v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
+            return full + f"\n\n开发版{f' `{v}`' if v else ''}这一晚照常交给 Mac 发布（完整界面测试不挡开发版）。"
+    rest = client_nightly_body(needs)
+    return f"{full}\n\n{rest}" if full else rest
 
 
 def client_nightly_body(needs, where=None):

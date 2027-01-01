@@ -96,7 +96,7 @@ describe('the nightly check as a whole (handover.mjs staleReport)', () => {
   it('the line on the whole names the build handed over earliest, not the lowest version: a lower one may have been handed over again (GitHub#908)', () => {
     const lines = staleReport([pub('0.5.4-dev.756', hoursAgo(32)), draft('0.5.4-dev.763', hoursAgo(1)), draft('0.5.4-dev.764', hoursAgo(15))], 12, NOW);
     expect(lines[0]).toContain('最早的 0.5.4-dev.764 已经交给 Mac 15 小时；在等 Mac 的：0.5.4-dev.763、0.5.4-dev.764');
-    expect(staleReport([draft('0.5.4-dev.763', '')], 12, NOW)[0]).toContain('交出时间读不出');
+    expect(staleReport([draft('0.5.4-dev.763', '')], 12, NOW)[0]).toContain('等了多久不知道（交给 Mac 的时间读不出）');
   });
   it('nothing waits too long: no lines (the step stays green)', () => {
     expect(staleReport([pub('0.5.4-dev.756', hoursAgo(32)), draft('0.5.4-dev.763', hoursAgo(2)), statusDraft({ state: 'done', at: hoursAgo(9) })], 12, NOW)).toEqual([]);

@@ -848,6 +848,9 @@ jobs:
     name: hand the development build to the Mac
     if: needs.mode.outputs.publish == 'true' && needs.mode.outputs.build == 'true' && needs.mode.outputs.tag == ''
     needs: [mode, test, package, package-windows, size]
+    # what the hand-over step did: the job also succeeds when there was nothing to hand over (GitHub#908)
+    outputs:
+      handover: ${{ steps.handover.outputs.handover }}
     concurrency:
       group: client-dev-release-publish
       cancel-in-progress: false
@@ -885,6 +888,7 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
       - name: Hand over to the Mac (a draft with the Windows files)
+        id: handover
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           V: ${{ steps.v.outputs.version }}

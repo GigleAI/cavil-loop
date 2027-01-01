@@ -23,10 +23,11 @@
 //            draft) every file in, then public, then read back: public, not a pre-release, every file
 //            uploaded, the tag on the commit
 //   stale    (the nightly run) any client draft that never was public and was handed over longer ago
-//            than --hours (`handedAt`: by its files' upload times): listed, exit 1 — waiting for the
-//            Mac, or one that is no longer a complete hand-over (its Windows files gone), which the Mac
-//            will never pick up (GitHub#826). The same lines go to $GITHUB_OUTPUT (when set) as
-//            `stale<<…`, the job's output the failure report quotes (scripts/release_failure_report.py).
+//            than --hours (`handedAt`: by its files' upload times), or at a time that cannot be read —
+//            then the line says just that, never "too long": listed, exit 1 — waiting for the Mac, or
+//            one that is no longer a complete hand-over (its Windows files gone), which the Mac will
+//            never pick up (GitHub#826). The same lines go to $GITHUB_OUTPUT (when set) as `stale<<…`,
+//            the job's output the failure report quotes (scripts/release_failure_report.py).
 //            First one line on the whole: how long development builds have waited for the Mac, then
 //            what the Mac last said of itself (scripts/mac-status.mjs statusReport: an old or missing
 //            status is "not known", never "stopped"; no log text — the run's log is public)
@@ -151,17 +152,20 @@ export function staleReport(list, hours, now = Date.now()) {
   // the earliest hand-over, not the lowest version: a lower one handed over again is later than a higher one
   const first = queued.filter((d) => d.at !== null).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
   if (queued.length && (!first || now - Date.parse(first.at) > hours * 3600_000)) {
-    const since = first ? `最早的 ${first.version} 已经交给 Mac ${Math.floor((now - Date.parse(first.at)) / 3600_000)} 小时` : '交出时间读不出';
-    out.push(`::error::Mac 一直没发出开发版：最新公开的是 ${top ? `${topVersion}（${top.published_at ?? '发布时间读不出'}）` : '（没有）'}，${since}；在等 Mac 的：${queued.map((d) => d.version).join('、')}`);
+    const unread = queued.filter((d) => d.at === null).map((d) => d.version);
+    const head = first ? 'Mac 一直没发出开发版' : '有开发版还没发出，等了多久不知道（交给 Mac 的时间读不出）';
+    const since = first ? `，最早的 ${first.version} 已经交给 Mac ${Math.floor((now - Date.parse(first.at)) / 3600_000)} 小时${unread.length ? `（不算 ${unread.join('、')}：交给 Mac 的时间读不出）` : ''}` : '';
+    out.push(`::error::${head}：最新公开的是 ${top ? `${topVersion}（${top.published_at ?? '发布时间读不出'}）` : '（没有）'}${since}；在等 Mac 的：${queued.map((d) => d.version).join('、')}`);
   }
   out.push(`::error::${statusReport(list, now)}`);
   for (const d of old) {
-    const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，交给 Mac 于 ${d.at ?? '读不出'}）`;
+    const at = `${d.tag}（${d.sha.slice(0, 7) || '没有提交号'}，${d.at ? `交给 Mac 于 ${d.at}` : '交给 Mac 的时间读不出'}）`;
+    const waited = d.at ? `交给 Mac 已经超过 ${hours} 小时还没发布` : '还没发布，等了多久不知道';
     const higherOut = topVersion && channelOf(d.version) === 'dev' && devCmp(parseDev(topVersion), parseDev(d.version)) > 0;
     out.push(
       d.handed
-        ? `::error::${at}交给 Mac 已经超过 ${hours} 小时还没发布：看一下 Mac 上的 mac-release.sh status`
-        : `::error::${at}已经超过 ${hours} 小时还没发布，而且交接文件不全（Windows 安装包或签名不在了，多半是上次发布中途失败），Mac 不会再接它：${higherOut ? '已有更高的版本发出，下次发布时会删掉它' : '等更高的版本发出后会被删掉——前提是 Mac 能发出更高的版本（看上面一行）'}`,
+        ? `::error::${at}${waited}：看一下 Mac 上的 mac-release.sh status`
+        : `::error::${at}${waited}，而且交接文件不全（Windows 安装包或签名不在了，多半是上次发布中途失败），Mac 不会再接它：${higherOut ? '已有更高的版本发出，下次发布时会删掉它' : '等更高的版本发出后会被删掉——前提是 Mac 能发出更高的版本（看上面一行）'}`,
     );
   }
   return out;
@@ -209,6 +213,11 @@ export function createPlan(list, version, sha) {
   return { action: 'fill' };
 }
 
+/** What `create` ended with, for the failure report (GitHub#908): the job succeeds in all five cases. */
+function outcome(action) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `handover=${action}\n`);
+}
+
 function create(a) {
   const { repo, version, sha, dir, notes } = a;
   if (channelOf(version) !== 'dev') throw new Error(`--version ${version} 不是开发版的版本号（正式版的草稿由工作流自己建）`);
@@ -219,13 +228,20 @@ function create(a) {
   const paths = filesOf(dir, files);
   const list = readReleases(repo);
   const d = createPlan(list, version, sha);
-  if (d.action === 'skip') return console.log(`⏭ 不交给 Mac：${d.why}`);
+  if (d.action === 'skip') {
+    outcome(d.action);
+    return console.log(`⏭ 不交给 Mac：${d.why}`);
+  }
   if (d.action === 'unknown') throw new Error(`${tag}：${d.why}：什么都不写`);
   if (d.action === 'refuse') throw new Error(`${tag} ${d.why}：什么都不写`);
-  if (d.action === 'handed') return console.log(`⏭ 不交给 Mac：${tag} 已经交过（${sha.slice(0, 7)} 上的草稿带齐了 Windows 文件），不覆盖`);
+  if (d.action === 'handed') {
+    outcome(d.action);
+    return console.log(`⏭ 不交给 Mac：${tag} 已经交过（${sha.slice(0, 7)} 上的草稿带齐了 Windows 文件），不覆盖`);
+  }
   if (d.action === 'published') {
     const t = tagOn(repo, tag, sha);
     if (!t.ok) throw new Error(`${tag} 已经公开、${devFiles(version).length} 个文件齐全，但${t.why}：什么都不写`);
+    outcome(d.action);
     return console.log(`⏭ 不交给 Mac：${tag} 已经完整发出（${devFiles(version).length} 个文件都已上传完成，标签在 ${sha.slice(0, 7)} 上），是别的运行交的那一份`);
   }
   const t = tagState(repo, tag);
@@ -235,6 +251,7 @@ function create(a) {
   else putFiles(repo, tag, paths, [], { id: list.find((x) => x?.tag_name === tag).id, sha });
   const back = handedOver(readReleases(repo)).find((x) => x.tag === tag && x.sha === sha);
   if (!back) throw new Error(`交完再读，${tag} 不是「从没公开过、在 ${sha.slice(0, 7)} 上、带齐 Windows 文件」的草稿`);
+  outcome(d.action);
   console.log(`✅ ${tag} 交给 Mac：草稿，带着 ${files.join(', ')}`);
 }
 

@@ -27,6 +27,31 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want [$3], got [$2])"; fi; }
 
+# mac_list [<hours since the hand-over> | unread]… → $TMP/mac-ws/list.json, the release list for the check
+# of the Mac's hand-overs (GitHub#908, used far below): one never-public draft each (0.5.6, 0.5.7, …), as
+# 0.5.6 was: on a commit 21 hours old, both Windows files uploaded that long ago (unread: with no upload
+# time). $MAC_AT = the first one's time. No argument: an empty file, the list cannot be read. A step that
+# fails ends the whole file. Up here so that the file can be run for this alone (FIXTURE_ONLY, its self-check).
+fixture_broken() { echo "FIXTURE NOT READY: $1"; exit 1; }
+mac_list() {
+    local commit at h one drafts="" n=6
+    mkdir -p "$TMP/mac-ws"; MAC_AT=""
+    commit="$(date -u -d '21 hours ago' +%Y-%m-%dT%H:%M:%SZ)" || fixture_broken "the commit's time"
+    for h in "$@"; do
+        at=""
+        [ "$h" = unread ] || at="$(date -u -d "$h hours ago" +%Y-%m-%dT%H:%M:%SZ)" || fixture_broken "the time $h hours ago"
+        [ -n "$MAC_AT" ] || MAC_AT="$at"
+        one="$(jq -cn --arg v "0.5.$n" --arg at "$at" --arg commit "$commit" '{id:1, tag_name:("client/v"+$v), draft:true, prerelease:false,
+            published_at:null, target_commitish:("a"*40), created_at:$commit, updated_at:$commit, body:"",
+            assets:[("Cavil-Loop-"+$v+"-windows-x64.exe") | (., .+".sig") | {name:., state:"uploaded", size:10} + (if $at == "" then {} else {updated_at:$at} end)]}')" \
+            || fixture_broken "the draft 0.5.$n"
+        drafts+="$one"; n=$((n + 1))
+    done
+    : > "$TMP/mac-ws/list.json"
+    [ $# -eq 0 ] || jq -cs '[.]' <<<"$drafts" > "$TMP/mac-ws/list.json" || fixture_broken "the list"
+}
+if [ "${FIXTURE_ONLY:-}" = mac_list ]; then mac_list 3; exit 0; fi
+
 REMOTE="$TMP/remote.git"
 WORK="$TMP/work"
 git init -q --bare "$REMOTE"
@@ -162,6 +187,8 @@ for j in needs:
         out[j]["outputs"] = {"failed": os.environ["RF_E2E_FAILED"]}
     if j == "mac-handover" and os.environ.get("RF_MAC_OUTPUTS"):  # the job's real outputs, from run-job (GitHub#908)
         out[j]["outputs"] = json.loads(os.environ["RF_MAC_OUTPUTS"])
+    if j == "dev-release" and os.environ.get("RF_HANDOVER"):  # what its hand-over step did (GitHub#908)
+        out[j]["outputs"] = {"handover": os.environ["RF_HANDOVER"]}
 print(json.dumps(out))
 PY3
 }
@@ -1972,24 +1999,32 @@ run_report "test=failure package=skipped package-windows=skipped size=skipped de
 lacks "完整界面测试" "$(body_of 1)" "full tests green (or not run) → never mentioned"
 lacks "失败在发布那一步" "$(body_of 1)" "… not the publish-step sentence"
 echo "-- the check that the Mac published what it was handed is red: the report quotes it (GitHub#908)"
-# client.yml's mac-handover job, its steps as written, on a release list; its outputs are what the
-# report job gets in `needs`. The draft is 0.5.6 as it was: on a commit 21 hours old, handed over N hours ago.
+# a step of the list's preparation fails → this whole file is red, run as it is with a `date` that cannot
+# give the commit's time (review round 1 on PR #964: it went on with an empty time, and passed)
+mkdir -p "$TMP/bad-date"
+printf '#!/usr/bin/env bash\ncase "$*" in *"21 hours ago"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v date)" > "$TMP/bad-date/date"
+chmod +x "$TMP/bad-date/date"
+only_list() { local rc=0; env FIXTURE_ONLY=mac_list PATH="$1$PATH" bash "${BASH_SOURCE[0]}" > "$TMP/only-list" 2>&1 || rc=$?; echo "$rc $(grep -c '^FIXTURE NOT READY: ' "$TMP/only-list") $(grep -c '^CAVIL_TEST_COUNTS' "$TMP/only-list")"; }
+check "the list's preparation fails → this file exits non-zero, says so, reports no counts" "$(only_list "$TMP/bad-date:")" "1 1 0"
+check "… and goes through with a working date" "$(only_list "")" "0 0 0"
+# client.yml's mac-handover job, its steps as written, on that list; its outputs are what the report
+# job gets in `needs`.
 MAC_WS="$TMP/mac-ws"; mkdir -p "$MAC_WS/client" "$MAC_WS/bin" "$MAC_WS/rt"
 cp -r "$REPO_DIR/client/scripts" "$MAC_WS/client/"
 printf '#!/usr/bin/env bash\n[ -s "%s" ] || { echo "HTTP 502" >&2; exit 1; }\ncat "%s"\n' "$MAC_WS/list.json" "$MAC_WS/list.json" > "$MAC_WS/bin/gh"
 chmod +x "$MAC_WS/bin/gh"
-# mac_check <hours since the hand-over, or empty: the list cannot be read> → $MAC_RC (the job's check step), $RF_MAC_OUTPUTS, $MAC_AT
+# mac_job <job> <scenario, jq> → that job's run in $TMP/mac-job.out
+mac_job() {
+    jq -n --arg ws "$MAC_WS" --arg v "$RF_DEV_V" '{github:{event_name:"schedule"}, secrets:{GITHUB_TOKEN:"x"}, workspace:$ws, temp:($ws+"/rt"),
+        needs:{mode:{result:"success",outputs:{sha:("a"*40),dev_version:$v}}}, steps:{"actions/checkout@v4":{exit:0}}} * '"$2" > "$TMP/mac-job.json"
+    PATH="$MAC_WS/bin:$PATH" GITHUB_REPOSITORY=o/r python3 "$GHA" run-job "$CLIENT_WORKFLOW" "$1" "$TMP/mac-job.json" > "$TMP/mac-job.out"
+}
+# mac_check <as mac_list> → $MAC_RC (the job's check step), $RF_MAC_OUTPUTS, $MAC_AT
 mac_check() {
-    MAC_AT="$(date -u -d "${1:-0} hours ago" +%Y-%m-%dT%H:%M:%SZ)"
-    : > "$MAC_WS/list.json"
-    [ -z "$1" ] || jq -n --arg at "$MAC_AT" --arg commit "$(date -u -d '21 hours ago' +%Y-%m-%dT%H:%M:%SZ)" '[[{id:1, tag_name:"client/v0.5.6", draft:true, prerelease:false,
-        published_at:null, target_commitish:("a"*40), created_at:$commit, updated_at:$at, body:"",
-        assets:[("Cavil-Loop-0.5.6-windows-x64.exe","Cavil-Loop-0.5.6-windows-x64.exe.sig") | {name:., state:"uploaded", size:10, created_at:$at, updated_at:$at}]}]]' > "$MAC_WS/list.json"
-    jq -n --arg ws "$MAC_WS" '{github:{event_name:"schedule"}, secrets:{GITHUB_TOKEN:"x"}, needs:{mode:{result:"success",outputs:{sha:"0123"}}}, workspace:$ws, temp:($ws+"/rt"),
-        steps:{"actions/checkout@v4":{exit:0}}}' > "$TMP/mac-job.json"
-    PATH="$MAC_WS/bin:$PATH" GITHUB_REPOSITORY=o/r python3 "$GHA" run-job "$CLIENT_WORKFLOW" mac-handover "$TMP/mac-job.json" > "$TMP/mac-job.out"
+    mac_list "$@"
+    mac_job mac-handover '{}'
     MAC_RC="$(jq -r .steps.stale.outcome "$TMP/mac-job.out")"
-    export RF_MAC_OUTPUTS="$(jq -c .outputs "$TMP/mac-job.out")"
+    RF_MAC_OUTPUTS="$(jq -c .outputs "$TMP/mac-job.out")"; export RF_MAC_OUTPUTS
 }
 mac_check 3
 check "handed over 3 hours ago on a commit 21 hours old → the check is green, hands on nothing" "$MAC_RC:$RF_MAC_OUTPUTS" 'success:{"stale":""}'
@@ -2000,7 +2035,7 @@ rf_repo; rf_jobs "the Mac published what it was handed=failure:No draft waits lo
 RF_MODE_BUILD=false run_report "mac-handover=failure e2e=skipped $NO_BUILD"
 B="$(body_of 1)"
 check "only the Mac's check red, nothing built → one issue, with the dispatch label" "$RC:$(n_issues):$(labels_of 1)" "0:1:pending/agent"
-has "「Mac 发布了交给它的版本」这项检查红了：" "$B" "… says which check is red"
+has "「Mac 发布了交给它的版本」这项检查红了（和测试、打包无关）。检查给出的情况：" "$B" "… says which check is red"
 has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）交给 Mac 已经超过 12 小时还没发布" "$B" "… which version, and handed over when — the real check's line, through the job's output"
 has "- Mac 运行情况未知：GitHub 上没有 Mac 状态记录" "$B" "… what the Mac last said"
 lacks "::error::" "$B" "… without the log's own markup"
@@ -2014,20 +2049,54 @@ B="$(body_of 1)"
 has "完整界面测试红了" "$B" "the full tests red as well → said"
 has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）" "$B" "… and the Mac's check too"
 lacks "失败在发布之前" "$B" "… still not 'failed before publishing'"
-rf_repo; run_report "mac-handover=failure"
-B="$(body_of 1)"
-has "这一晚构建的开发版 \`0.5.3-dev.640\` 已交给 Mac" "$B" "a built night, only the Mac's check red → this night's build was handed over"
-lacks "没有完整发出" "$B" "… never 'it did not go out'"
+# a built night, only the Mac's check red: the hand-over job is green whether or not it handed this
+# build over, so the report goes by what its step did — here the job itself, with a higher build out
+mkdir -p "$MAC_WS/client/dist-release"; : > "$MAC_WS/rt/notes.md"
+for f in exe exe.sig; do echo x > "$MAC_WS/client/dist-release/Cavil-Loop-$RF_DEV_V-windows-x64.$f"; done
+jq -n '[[{id:2, tag_name:"client/v0.5.3-dev.641", draft:false, prerelease:true, published_at:"2026-11-24T00:00:00Z", target_commitish:("b"*40), assets:[]}]]' > "$MAC_WS/list.json"
+mac_job dev-release '{steps:{"actions/download-artifact@v8.0.2":{exit:0}, "Release notes":{exit:0}}}'
+check "a higher development build is out → the hand-over job is green and says it skipped" "$(jq -r '.steps.handover.outcome + ":" + .outputs.handover' "$TMP/mac-job.out")" "success:skip"
+while IFS='|' read -r did want why; do
+    rf_repo; RF_HANDOVER="$did" run_report "mac-handover=failure"
+    B="$(body_of 1)"
+    has "$want" "$B" "$why"
+    if [ "$did" != create ] && [ "$did" != fill ]; then lacks "这一晚构建的开发版 \`0.5.3-dev.640\` 已交给 Mac" "$B" "… never 'handed over this night'"; fi
+    lacks "没有完整发出" "$B" "… nor 'it did not go out'"
+done <<'EOF'
+skip|已经有更高的开发版公开，这一晚构建的开发版 `0.5.3-dev.640` 没有交给 Mac。|skipped for a higher build → the report says it was not handed over
+create|这一晚构建的开发版 `0.5.3-dev.640` 已交给 Mac；等它公开后|handed over → said
+fill|这一晚构建的开发版 `0.5.3-dev.640` 已交给 Mac；等它公开后|handed over, into a draft already there → said
+handed|开发版 `0.5.3-dev.640` 在这次运行之前就已交给 Mac，这一晚没有再交一次|another run had handed it over → said
+published|开发版 `0.5.3-dev.640` 已经公开，是别的运行交的那一份|another run's is out already → said
+|这一晚构建的开发版 `0.5.3-dev.640` 有没有交给 Mac 不知道|nothing read from the step → not known
+EOF
 rf_repo; run_report "mac-handover=failure package=cancelled size=skipped dev-release=skipped"
 B="$(body_of 1)"
-has "这一晚的开发版没有交给 Mac：构建或打包的任务被取消或没有运行" "$B" "the Mac build cancelled (no runner) → not handed over, and not called a failure"
+has "这一晚的开发版没有交给 Mac：它前面有任务被取消或没有运行" "$B" "the Mac build cancelled (no runner) → not handed over, and not called a failure"
 has "这次要发的 \`0.5.3-dev.640\` 没有完整发出" "$B" "… with where that version stands"
 lacks "失败在发布之前" "$B" "… never 'failed before publishing'"
 rf_repo; run_report "mac-handover=failure package=failure size=skipped dev-release=skipped"
 B="$(body_of 1)"
 has "失败在发布之前" "$B" "a build red too → the build's own sentence as before"
 lacks "「Mac 发布了交给它的版本」这项检查红了" "$B" "… that report unchanged (the check is in its table)"
-mac_check ""
+# the full tests red and the Mac build cancelled, the Mac's check green: word for word as before GitHub#908
+rf_repo; RF_E2E_FAILED="$FAILED_LIST" run_report "e2e=failure package=cancelled size=skipped dev-release=skipped"
+B="$(body_of 1)"
+has "完整界面测试红了" "$B" "full tests red, the Mac build cancelled, the Mac's check green → the full tests said"
+has "失败在发布之前（测试、打包或体积检查），发布那一步没有运行。这次要发的 \`0.5.3-dev.640\` 没有完整发出（核对结果：$RF_DEV_CHECK）：" "$B" "… and the build's own sentence as before"
+lacks "没有交给 Mac" "$B" "… none of the Mac check's wording"
+mac_check unread
+check "the upload times cannot be read → red too" "$MAC_RC" failure
+rf_repo; RF_MODE_BUILD=false run_report "mac-handover=failure e2e=skipped $NO_BUILD"
+B="$(body_of 1)"
+has "- client/v0.5.6（aaaaaaa，交给 Mac 的时间读不出）还没发布，等了多久不知道" "$B" "… the report says how long it waited is not known"
+for w in "超过 12 小时" "太久"; do lacks "$w" "$B" "… never '$w'"; done
+mac_check 13 unread
+rf_repo; RF_MODE_BUILD=false run_report "mac-handover=failure e2e=skipped $NO_BUILD"
+B="$(body_of 1)"
+has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）交给 Mac 已经超过 12 小时还没发布" "$B" "one too long, one unreadable → the first said too long"
+has "- client/v0.5.7（aaaaaaa，交给 Mac 的时间读不出）还没发布，等了多久不知道" "$B" "… the second not known"
+mac_check
 check "the release list cannot be read → red, nothing handed on" "$MAC_RC:$RF_MAC_OUTPUTS" 'failure:{"stale":""}'
 rf_repo; RF_MODE_BUILD=false run_report "mac-handover=failure e2e=skipped $NO_BUILD"
 B="$(body_of 1)"
