@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kind: unit
 # 派工前同步主 checkout（`sync_project_checkout`）、长期落后的告警（`check_checkout_staleness`），
-# 以及读主干的每个入口读的都是刚拉到的那份（最后一组）。
+# 以及读主干、接着做任务分支的每个入口用的都是刚拉到的那份（最后一组）。
 #
 # 跑法：bash tests/checkout-stale-alert.test.sh
 # 依赖：git。**不碰网络**——`gh` 被换成记录调用并吐固定 JSON 的 shell 函数，
@@ -220,7 +220,7 @@ git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
 sync_project_checkout >/dev/null 2>&1
 chk "fetch 失败 → 不开 issue" "$(grep -c -- '-X POST' "$GH_CALLS")" "0"
 
-echo "▶ 读主干的每个入口都读刚拉到的那份（GitHub#938）"
+echo "▶ 读主干、接着做任务分支的每个入口，用的都是刚拉到的那份（GitHub#938）"
 
 # 现场：项目只跟踪开发分支（普通的 git fetch 不更新本机的主干引用），还有个本地分支正好叫 origin/main，远端
 # 另有个标签正好叫 main。三个都停在旧主干上；新主干上每份文件都换了内容。哪个入口写了短名、或没把主干拉下来，读到的就是 OLD
@@ -290,9 +290,36 @@ prep mkdir -p "$TMP/bin"
 put "$TMP/bin/gh" "#!/usr/bin/env bash
 case \"\$*\" in *pulls/7*) echo 'main $PR_HEAD' ;; *) echo '{}' ;; esac"
 prep chmod +x "$TMP/bin/gh"
-new_worktree() { (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" "$1" main) >/dev/null 2>&1; git -C "$TMP/wt/issue-$1" rev-parse HEAD 2>&1; }
+# 建工作树，报出它停在哪个提交、挂在哪个分支上
+new_worktree() {   # <编号>
+    (cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/create-worktree.sh" "$1" main) >/dev/null 2>&1
+    echo "$(git -C "$TMP/wt/issue-$1" rev-parse HEAD 2>&1) $(git -C "$TMP/wt/issue-$1" symbolic-ref -q HEAD 2>&1)"
+}
 stale
-chk "新工作树从新主干切出来" "$(new_worktree 3)" "$NEW"
+chk "新工作树从新主干切出来" "$(new_worktree 3)" "$NEW refs/heads/feature/issue-3"
+
+# 远端已有任务分支（停在 PR 那个提交上）：接着它做，不从主干重来，也不认成同名的旧标签
+task="feature/issue"
+git_q "$TMP/seed" push origin "$PR_HEAD:refs/heads/$task-5" "$PR_HEAD:refs/heads/$task-6" "$PR_HEAD:refs/heads/$task-7" "$PR_HEAD:refs/heads/$task-8"
+chk "只跟踪开发分支，本机从没见过它：从远端那份接着做" "$(new_worktree 5)" "$PR_HEAD refs/heads/$task-5"
+git_q "$TMP/project" update-ref "refs/remotes/origin/$task-6" "$OLD"
+git_q "$TMP/project" tag "$task-6" "$OLD"
+chk "本机留着旧引用和同名旧标签：从刚拉到的那份接着做，挂在分支上" "$(new_worktree 6)" "$PR_HEAD refs/heads/$task-6"
+git_q "$TMP/project" branch "$task-8" "$NEW"
+git_q "$TMP/project" tag "$task-8" "$OLD"
+chk "本地已有任务分支（带没推的提交）和同名标签：沿用本地的" "$(new_worktree 8)" "$NEW refs/heads/$task-8"
+git_q "$TMP/project" update-ref "refs/remotes/origin/$task-9" "$OLD"
+stale
+chk "远端确定没有了，本机还留着旧引用：从新主干开始" "$(new_worktree 9)" "$NEW refs/heads/$task-9"
+git_q "$TMP/project" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git_q "$TMP/project" fetch origin "refs/heads/$task-7"
+chk "跟踪全部分支、没有同名标签：同样从远端那份接着做" "$(new_worktree 7)" "$PR_HEAD refs/heads/$task-7"
+git_q "$TMP/project" config remote.origin.fetch '+refs/heads/dev:refs/remotes/origin/dev'
+# 开发完照派工说明里的命令推送：同名标签还在，推的得是任务分支
+push=$(grep -oE 'git push -u [^`]+' "$REPO_DIR/prompts/issue-comment.template.md") || fixture_die "派工说明里的推送命令"
+git_q "$TMP/wt/issue-6" commit --allow-empty -m done
+bash -c "cd '$TMP/wt/issue-6' && ${push//'${BRANCH}'/$task-6}" >/dev/null 2>&1
+chk "照派工说明推送：远端的任务分支前进到新提交" "$(git -C "$TMP/origin" rev-parse "refs/heads/$task-6")" "$(git -C "$TMP/wt/issue-6" rev-parse HEAD)"
 stale
 chk "交出 PR 前的冲突检查：和新主干比，有冲突" "$(cd "$TMP/project" && PATH="$TMP/bin:$PATH" bash "$REPO_DIR/scripts/conflict-check.sh" --result-fd 3 --repo acme/widget 7 3>&1 >/dev/null 2>&1 | sed 1d | jq -r '"\(.status) \(.files)"')" 'conflict ["f"]'
 stale
@@ -308,11 +335,15 @@ PY
 # 拉不到：派工说明和新工作树都用上次拉到的那份，不是一个用旧的、一个用本地 main（这时已是新的）
 stale; git_q "$TMP/project" remote set-url origin "$TMP/does-not-exist"
 sync_project_checkout >/dev/null 2>&1
-chk "拉不到主干：派工说明和新工作树同是上次拉到的那份" "$(marks "$(compose_prompt_template new-issue 4 2>/dev/null)") $(new_worktree 4)" "MARK-extra-OLD MARK-lesson-OLD MARK-template-OLD $OLD"
+chk "拉不到主干：派工说明和新工作树同是上次拉到的那份" "$(marks "$(compose_prompt_template new-issue 4 2>/dev/null)") $(new_worktree 4)" "MARK-extra-OLD MARK-lesson-OLD MARK-template-OLD $OLD refs/heads/$task-4"
+
+git_q "$TMP/project" update-ref "refs/remotes/origin/$task-10" "$OLD"
+new_worktree 10 >/dev/null
+chk "没问到远端，而本机以前见过任务分支：停下，不从主干重来" "$([ -e "$TMP/wt/issue-10" ] && echo built) $(git -C "$TMP/project" branch --list "$task-10")" " "
 
 # 上面逐个跑的是现有入口；新加的靠这一条：读、拉、推主干都写全名。release.sh 不在派工里（发版检出是专用的）
 name='(main|\$\{?(base|BASE)|\{base|<)'
-short="(git [^\`]*[^/]|[\"'])origin/$name|fetch [^\`]*origin \"?($name|\\$\{?(BRANCH|target))|HEAD:$name"
+short="(git [^\`]*[^/]|[\"'])origin/$name|(fetch|push) [^\`]*origin \"?($name|\\$\{?(BRANCH|target))|HEAD:$name"
 short_refs() { (cd "$1" && grep -nE "$short" scripts/*.sh scripts/*.py prompts/*.md .agents/skills/cavil-loop/prompts/*.extra.md | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|^scripts/release\.sh:'); }
 chk "脚本和提示词里没有给 git 写主干短名的" "$(short_refs "$REPO_DIR" | cut -d: -f1,2 | paste -sd' ')" ""
 

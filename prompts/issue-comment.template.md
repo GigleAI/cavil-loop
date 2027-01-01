@@ -126,7 +126,7 @@ flip_label() { cavil_step flip-label "$@"; }   # <编号> --add … --remove …
 **老规矩遗留的「部分实现」issue**：本 issue 已经有合并过的 `Refs #${ISSUE}` PR、还剩一部分没做（旧版流程的「B. 部分实现」）→ 剩下的部分**不再开第二个 `Refs` PR**，按 § A-split 把剩余工作拆成 sub-issue（拆分计划写在交人评论里，列清已完成的部分 + 剩下每块的范围）。
 
 1. 实现：改代码 → 写测试（留哪几条、写在哪一层，照末尾「测试写多少」；修 bug 先写会红的回归测试；一次性交付不写，见同一段的「一次性交付」一节）→ type-check / 相关测试 / lint 通过为止（范围照下方「测试跑多少」）
-2. commit + `git push -u origin ${BRANCH}`
+2. commit + `git push -u origin refs/heads/${BRANCH}`
 3. 照下方「PR 正文版式」写好正文文件并检查通过，`gh pr create --base main --title "..." --body-file <检查过的文件>`，正文里要有下方「有代码产出时：逐条核对硬规则」那张表（子 issue 同样适用），并**根据设计阶段确认的「issue 闭环关系」选关键词**：
    - **A. 完整闭环** → body 用 `Closes #${ISSUE}`（merge 自动关 issue）
    - 走到这里的一律是 A（B 走 § A-split，不在本 issue 开 PR）；**不再用 `Refs #${ISSUE}` 开「部分实现」PR**

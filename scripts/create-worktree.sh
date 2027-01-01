@@ -20,12 +20,25 @@ log "create-worktree: issue=$ISSUE branch=$BRANCH dir=$WORKTREE_DIR base=$BASE_B
 
 cd "$PROJECT_ROOT"
 
-# 1. 分支
+# 1. 分支。走完这一步本地一定有 refs/heads/${BRANCH}，下面的 worktree add 才会挂在它上面：只有同名标签时，
+# git 会签出标签指的旧提交、不挂分支，还返回成功
+REMOTE_REF="refs/remotes/origin/$BRANCH"
+# 远端有没有这个任务分支，要问远端：只跟踪别的分支的项目，本机不会有它的引用
+remote_has_branch() {
+    local rc=0
+    git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        2) return 1 ;;   # 确定没有
+        *) git show-ref --verify --quiet "$REMOTE_REF" ;;   # 没问到：本机以前拉到过就当有，下面拉不到会停下，不从主干重来
+    esac
+}
 if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
     log "  branch $BRANCH 已存在，复用"
-elif git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
-    log "  origin/$BRANCH 已存在，签出"
-    git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+elif remote_has_branch; then
+    log "  远端已有 ${BRANCH}，从它接着做"
+    run_git "拉取远端的 $BRANCH" git fetch origin "+refs/heads/$BRANCH:$REMOTE_REF" || exit 1
+    git branch "$BRANCH" "$REMOTE_REF"
 else
     # 新分支从【最新的 upstream base】切，而不是可能过时的本地 ${BASE_BRANCH}：
     # 先 fetch，基于 origin/$BASE_BRANCH 建分支。不碰主项目工作区（主 checkout

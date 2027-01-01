@@ -118,6 +118,8 @@ The two are taken from a branch of their own. Both fetch first and fall back to 
 
 In a project whose base branch is not `main`, the prompt and the new working directory therefore come from two branches and can differ.
 
+When the issue's task branch already exists, the working directory does not start from `main`: a local one is kept and reused; with none locally but one on the remote, work continues from the remote one, and when that fetch fails the dispatch stops and is tried again next round.
+
 </details>
 
 ### Placeholders
