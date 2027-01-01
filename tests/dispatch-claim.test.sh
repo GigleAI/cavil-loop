@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # kind: e2e
+# parts: 2
 # 派工先认领、再交任务（GitHub#700）。
 #
-# 跑法：bash tests/dispatch-claim.test.sh     （约 1.5 分钟）
+# 跑法：bash tests/dispatch-claim.test.sh     （约 1.5 分钟；第 1 份是 ①–⑦，第 2 份是 ⑧⑨）
 # 依赖：bash、jq、python3、git。不碰网络：常驻假 GitHub（tests/lib/fake_github.py，按状态回答、记下每次调用）
 # + 假 tmux（记下送任务 / 起程序，和假 GitHub 的调用写进同一条时间线），HOME 指向临时目录；
 # 派工脚本、轮询主程序都是真脚本。
@@ -24,6 +25,8 @@
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
+# shellcheck source=lib/parts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/parts.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
@@ -164,6 +167,19 @@ run_dispatch() {
     (cd "$W/project" && env CODING_AGENT_CONFIG="$CONF" timeout 120 bash "$REPO_DIR/scripts/$s.sh" "$@" >/dev/null 2>&1) || RC=$?
 }
 
+# 真实轮询主程序跑一轮，和读结果的几个小函数（⑦⑧⑨ 用）
+poll() { (cd "$W/project" && env CODING_AGENT_CONFIG="$CONF" timeout 180 bash "$REPO_DIR/scripts/agent-poll.sh" >/dev/null 2>&1) || true; }
+preset_fail() { mkdir -p "$W/state/dispatch-fail"; echo 2 > "$W/state/dispatch-fail/$1"; }
+fails_of() { cat "$W/state/dispatch-fail/$1" 2>/dev/null || echo 0; }
+comments_on() { jq -r --arg n "$1" '(.[$n] // []) | length' "$GD/comments.json"; }
+poll_case() {   # <说明> <键> <编号> <期望标签>
+    poll
+    chk "$1：没有留言" "$(comments_on "$3")" 0
+    chk "$1：失败次数不变" "$(fails_of "$2")" 2
+    chk "$1：标签" "$(labels_of "$3")" "$4"
+}
+
+if part_on 1; then
 echo "── ① 先认领、再送任务（issue 新评论，往活着的会话里送）──"
 fresh; mkissue 11 "pending/agent"; live 11
 DISPATCH_PENDING_AGENT_LABEL=pending/agent DISPATCH_CLAIM_SOURCE=label run_dispatch dispatch-issue-comment 11 0
@@ -375,16 +391,6 @@ chk "认领在起程序之前" "$([ "$(at "^gh api -X DELETE $R/issues/51/labels
 chk "起程序之后没有标签写入" "$(label_writes_after "$(at '^tmux new-session')")" 0
 
 echo "── ⑦ 真实轮询主程序：失败次数到上限减一 ──"
-poll() { (cd "$W/project" && env CODING_AGENT_CONFIG="$CONF" timeout 180 bash "$REPO_DIR/scripts/agent-poll.sh" >/dev/null 2>&1) || true; }
-preset_fail() { mkdir -p "$W/state/dispatch-fail"; echo 2 > "$W/state/dispatch-fail/$1"; }
-fails_of() { cat "$W/state/dispatch-fail/$1" 2>/dev/null || echo 0; }
-comments_on() { jq -r --arg n "$1" '(.[$n] // []) | length' "$GD/comments.json"; }
-poll_case() {   # <说明> <键> <编号> <期望标签>
-    poll
-    chk "$1：没有留言" "$(comments_on "$3")" 0
-    chk "$1：失败次数不变" "$(fails_of "$2")" 2
-    chk "$1：标签" "$(labels_of "$3")" "$4"
-}
 # 先确认预置的计数文件名和轮询主程序用的一致：确定失败（复原成功 → 1）照旧计数、满次转人工
 fresh; mkissue 61 "pending/agent"; preset_fail issue-61
 mkdir -p "$GD/F_post_label_doing"; touch "$GD/F_post_label_doing/agent"
@@ -432,6 +438,9 @@ poll
 chk "已送出：失败次数清零" "$(fails_of issue-66)" 0
 chk "已送出：标签是 doing/agent" "$(labels_of 66)" "doing/agent"
 
+fi
+
+if part_on 2; then
 echo "── ⑧ 真实轮询主程序：查不清远端有没有任务分支（GitHub#938）──"
 # 远端已有一份做了一半的任务分支，本机没见过；只让「问远端有没有它」这一条命令失败
 mkdir -p "$SANDBOX/gitbin" || fixture_die "假 git 的目录"
@@ -545,6 +554,8 @@ half 89; printf 'echo maint > "%s/me"; "%s" api -X DELETE "%s/issues/89/labels/p
 chk "还没写任何东西，人就摘了派工标签：不留言、不打标签，记录作废" "$(state_of) $(hold_rec .tries) $(asked_of 89)" " 留言0 起0 没目录 none 1"
 heal; as_maint POST pending/agent; poll
 chk "对照 · 人再挂回去：当作新的一次，照常派" "$(state_of)" "doing/agent 留言0 起1 有目录"
+
+fi
 
 echo
 echo "结果：$pass 通过 / $fail 失败"

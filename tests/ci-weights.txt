@@ -12,6 +12,7 @@
 # auto-assign-human (GitHub#839) likewise.
 # blocked-notice (GitHub#904) likewise.
 # project-patrol (GitHub#919) likewise.
+# dispatch-claim was split in two with GitHub#938: likewise.
 # heavy-test was split in three with GitHub#931, in six with GitHub#947: dev-box numbers, rounded up, likewise.
 agent-trust-paths 69
 auto-assign-human:1/2 65
@@ -64,6 +65,8 @@ config-notice 55
 conflict-check-prompts 1
 design-review-gate 38
 dispatch-backoff 5
+dispatch-claim:1/2 90
+dispatch-claim:2/2 90
 doc-diagrams 1
 doc-links 2
 fake-gh-server 8
