@@ -44,13 +44,12 @@ heavy_launch_prepare "$ISSUE" || exit 1
 # 1. 建 worktree。查不清远端有没有任务分支时什么都没建：第一次就转人工，不计失败、不自动重试（GitHub#938，维护者选的）
 _wt=0; bash "$SCRIPT_DIR/create-worktree.sh" "$ISSUE" main || _wt=$?
 if [ "$_wt" = "$WORKTREE_RC_BRANCH_UNKNOWN" ]; then
-    _r=0; dispatch_to_human "$ISSUE" \
+    _r=0; dispatch_hold_start "$ISSUE" \
         "开工前要先问远端有没有这个 issue 的任务分支 \`$BRANCH\`，这次没问清（git 报错，原文在 daemon 机器的 poll.log 里）。远端可能已有做了一半的工作，所以没有从 \`main\` 另起一份：没有建分支和工作目录，也没有起会话。这种情况第一次就暂停，不自动重试。" \
         "1. 在 daemon 所在机器的项目目录里执行 \`git ls-remote origin refs/heads/$BRANCH\`。还报错就先修好网络、凭据或远端地址；不报错就是能查清了：有一行正好是 \`refs/heads/$BRANCH\` 说明远端已有这个分支，没有这一行说明没有。
-2. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`$LABEL_PENDING_AGENT\`。
-3. daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。" \
-        "查不清远端有没有任务分支" strict || _r=$?
-    DISPATCH_PHASE=done; exit "$_r"
+2. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`$LABEL_PENDING_AGENT\`；它已经挂着的话，摘掉再挂一次。
+3. daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。" || _r=$?
+    exit "$_r"
 fi
 [ "$_wt" = 0 ] || exit "$_wt"
 
