@@ -262,29 +262,47 @@ HANDOVER = {
 }
 
 
+# The jobs a development build passes on Actions before the hand-over, in order. The Mac one is a trial:
+# the Mac packages that get published are built on the maintainers' Mac.
+BUILD_JOBS = (("test", "快速测试"), ("package", "Mac 版试打包"), ("package-windows", "Windows 版打包"), ("size", "体积检查"))
+JOB_STATE = {"success": "已完成", "cancelled": "被取消、没有做完", "skipped": "没有运行"}
+
+
 def nightly_build_line(needs):
     """What became of this night's development build when the check of the Mac is red and nothing on the
-    build's way failed (GitHub#908). Each sentence comes from the one source that proves it, and claims no
-    more than that (review rounds 1 and 2 on PR #964):
-      built or not         the mode job's output `build`; not why — the plan says no for several reasons
+    build's way failed (GitHub#908). Each fact comes from the one source that proves it, and none is worked
+    out from another (review rounds 1 to 3 on PR #964 each found one that was):
+      a build was planned  the mode job's output `build`; not why not — the plan says no for several
+                           reasons — and, when it says yes, not that anything was built
+      each step was done   that job's own result (BUILD_JOBS)
       handed over or not   the hand-over step's own word. Without it only a job that never ran (skipped)
                            proves "not": a green one may have skipped, one cut off may have handed over
-      public now or not    the release page (CLIENT_DEV_CHECK_RC); it does not tell which run's it is"""
-    mode = needs.get("mode") if isinstance(needs.get("mode"), dict) else {}
-    dev = needs.get("dev-release") if isinstance(needs.get("dev-release"), dict) else {}
-    if (mode.get("outputs") or {}).get("build") == "false":
-        return "这一晚没有构建、也没有发布开发版，原因见 `client build mode` 任务的日志。"
+      public now or not    the release page (CLIENT_DEV_CHECK_RC); it does not tell which run's it is
+    Only a plan that says no settles the rest: client.yml runs none of those jobs then."""
+    def job(name):
+        return needs.get(name) if isinstance(needs.get(name), dict) else {}
+
+    build = (job("mode").get("outputs") or {}).get("build")
+    if build == "false":
+        return "这次运行没有构建、也没有交出开发版，原因见 `client build mode` 任务的日志。"
     v = os.environ.get("CLIENT_DEV_VERSION", "").strip()
     line = os.environ.get("CLIENT_DEV_CHECK", "").strip() or "没有结果"
     rc = os.environ.get("CLIENT_DEV_CHECK_RC", "").strip()
+    states = {}
+    for name, label in BUILD_JOBS:
+        states.setdefault(JOB_STATE.get(job(name).get("result"), "没取到结果"), []).append(label)
+    steps = "；".join("、".join(labels) + state for state, labels in states.items()) + "。"
+    plan = ("开发版{v}这次安排了构建：" if build == "true"
+            else "没取到开发版{v}这次有没有安排构建（见 `client build mode` 任务的日志）。各步的结果：")
+    dev = job("dev-release")
     did = HANDOVER.get((dev.get("outputs") or {}).get("handover")) or (
         "交给 Mac 那一步没有运行（见下表），这次运行没有把开发版{v}交给 Mac。" if dev.get("result") == "skipped"
         else "没取到交给 Mac 那一步的结果（见下表），这次运行有没有把开发版{v}交给 Mac 不知道。")
     now = ("没取到这次的版本号，它现在有没有公开不知道。" if not v
            else f"`{v}` 现在已经完整公开（核对结果：{line}）。" if rc == "0"
-           else f"`{v}` 现在还没有完整公开（核对结果：{line}），完整公开后装着开发版的 App 才能收到。" if rc == "1"
+           else f"`{v}` 现在还没有完整公开（核对结果：{line}）。" if rc == "1"
            else f"`{v}` 现在有没有完整公开读不出（核对结果：{line}）。")
-    return did.format(v=f" `{v}` " if v else "") + now
+    return (plan + steps + did).format(v=f" `{v}` " if v else "") + now
 
 
 def client_nightly_hint(needs):

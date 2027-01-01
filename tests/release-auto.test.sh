@@ -2039,7 +2039,7 @@ has "「Mac 发布了交给它的版本」这项检查红了（和测试、打�
 has "- client/v0.5.6（aaaaaaa，交给 Mac 于 $MAC_AT）交给 Mac 已经超过 12 小时还没发布" "$B" "… which version, and handed over when — the real check's line, through the job's output"
 has "- Mac 运行情况未知：GitHub 上没有 Mac 状态记录" "$B" "… what the Mac last said"
 lacks "::error::" "$B" "… without the log's own markup"
-has "这一晚没有构建、也没有发布开发版，原因见" "$B" "… that no development build was made that night"
+has "这次运行没有构建、也没有交出开发版，原因见 \`client build mode\` 任务的日志。" "$B" "… that this run made no development build, and where the reason is"
 lacks "失败在发布之前" "$B" "… never 'failed before publishing'"
 lacks "这次要发的" "$B" "… nor a version this run never tried to publish"
 lacks "不受影响" "$B" "… nor that installed apps miss nothing"
@@ -2060,6 +2060,7 @@ while IFS='|' read -r did res want why; do
     rf_repo; RF_HANDOVER="$did" run_report "mac-handover=failure dev-release=$res"
     B="$(body_of 1)"
     has "$want" "$B" "$why"
+    has "开发版 \`0.5.3-dev.640\` 这次安排了构建：快速测试、Mac 版试打包、Windows 版打包、体积检查已完成。" "$B" "… after every step before it was done"
     has "\`0.5.3-dev.640\` 现在还没有完整公开（核对结果：$RF_DEV_CHECK）" "$B" "… with where that version stands now"
     if [ "$did" != create ] && [ "$did" != fill ]; then lacks "这次运行把开发版" "$B" "… never 'handed over by this run'"; fi
     lacks "失败在发布之前" "$B" "… nor 'failed before publishing'"
@@ -2071,8 +2072,24 @@ handed|success|开发版 `0.5.3-dev.640` 已经交给过 Mac，没有再交一�
 published|success|开发版 `0.5.3-dev.640` 已经完整公开，没有再交一次。|out already → said
 |success|这次运行有没有把开发版 `0.5.3-dev.640` 交给 Mac 不知道。|green without a word from the step → not known
 |cancelled|这次运行有没有把开发版 `0.5.3-dev.640` 交给 Mac 不知道。|the hand-over cut off → not known
-|skipped|交给 Mac 那一步没有运行（见下表），这次运行没有把开发版 `0.5.3-dev.640` 交给 Mac。|the hand-over never ran (the Mac build cancelled) → not handed over
 EOF
+# a build that was planned and not finished: the results client.yml's own conditions give when one job is
+# cut off. The hand-over never runs in either, so only the steps' own results tell the two apart.
+while IFS='|' read -r cut want why; do
+    csim "$NIGHT" '{}' "$CHANGED" "{\"results\":{\"mac-handover\":\"failure\",\"$cut\":\"cancelled\"}}"
+    check "$why: the hand-over does not run, the report does" "$(job_of dev-release):$(job_of report-failure)" "skipped:success"
+    rf_repo; run_report "$(jq -r '.jobs | del(.mode) | to_entries | map(.key + "=" + .value) | join(" ")' "$TMP/c-sim.out")"
+    B="$(body_of 1)"
+    has "开发版 \`0.5.3-dev.640\` 这次安排了构建：$want。交给 Mac 那一步没有运行（见下表），这次运行没有把开发版 \`0.5.3-dev.640\` 交给 Mac。" "$B" "… which steps were done, and that it was not handed over"
+done <<'EOF'
+package|快速测试、Windows 版打包已完成；Mac 版试打包被取消、没有做完；体积检查没有运行|the Mac build cut off
+size|快速测试、Mac 版试打包、Windows 版打包已完成；体积检查被取消、没有做完|both builds done, the size check cut off
+EOF
+rf_repo; RF_MODE_BUILD="" run_report "mac-handover=failure package= dev-release=skipped"
+B="$(body_of 1)"
+has "没取到开发版 \`0.5.3-dev.640\` 这次有没有安排构建" "$B" "no word from the plan → not known, neither planned nor not"
+has "快速测试、Windows 版打包、体积检查已完成；Mac 版试打包没取到结果。" "$B" "… the steps by their own results, one without a result said as such"
+lacks "这次运行没有构建" "$B" "… never 'not built'"
 # the hand-over cut off: the release page says whether the version is public now, never which run put it there
 while IFS='|' read -r rc line want why; do
     rf_repo; RF_DEV_RC="$rc" RF_DEV_CHECK="$line" run_report "mac-handover=failure dev-release=cancelled"
@@ -2090,7 +2107,7 @@ while IFS='|' read -r latest why; do
         - "$REPO_DIR/client/scripts/dev-plan.mjs" "$latest")"
     rf_repo; RF_MODE_BUILD="$BUILD" run_report "mac-handover=failure $NO_BUILD"
     B="$(body_of 1)"
-    has "这一晚没有构建、也没有发布开发版，原因见 \`client build mode\` 任务的日志。" "$B" "$why → not built, and where the reason is"
+    has "这次运行没有构建、也没有交出开发版，原因见 \`client build mode\` 任务的日志。" "$B" "$why → not built, and where the reason is"
     lacks "没有新改动" "$B" "… never 'nothing new'"
 done <<'EOF'
 {"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","complete":true,"state":"complete","hidden":null}|the plan: the client did not change
