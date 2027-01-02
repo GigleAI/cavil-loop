@@ -298,3 +298,9 @@
 - 为什么：整块提示包在有检查时间的条件里，首次同步卡住时看不到黄点和恢复办法。
 - 这样做是对的：返工后卡住状态单独决定是否显示，没有检查时间时只显示卡住文字，并用真实窗口用例断言黄点与悬停。
 - Seen 1×: #735 https://github.com/GigleAI/cavil-loop/pull/735#issuecomment-7196070083 [client/src/renderer/]
+
+### L573
+- 规则：按钮下拉面板里有随用户选择增长的内容时，给面板或已选区限高并内部滚动，并用达到数量上限的长名字在 1280×800 窗口核对面板与搜索框都在窗口内。
+- 适用：client/src/renderer/ 里新增或改动会随所选项增多而变高的多选面板时。
+- 为什么：选满 20 个较长账号后面板超出窗口，负责人搜索框初始落在窗口下方，要滚动整个窗口才能操作。
+- Seen 1×: #748 https://github.com/GigleAI/cavil-loop/pull/748#issuecomment-7230654977 [client/src/renderer/]
