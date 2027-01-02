@@ -263,3 +263,10 @@
 - 为什么：标签名不分大小写，只改大小写后按旧名仍命中自身，配置已改却一直无法收尾。
 - 这样做是对的：检查阶段直接拦下只改大小写的改名，收尾判断再按编号排除标签自身。
 - Seen 1×: #571 https://github.com/GigleAI/cavil-loop/pull/571#issuecomment-6932604020 [scripts/]
+
+### L450
+- 规则：用 gh 读 Actions 作业日志时带 `--allow-escape-sequences`，测试里的假 gh 对不带该开关的带转义日志请求同样报错。
+- 适用：scripts/ 下经 gh 读取 Actions 作业日志的代码。
+- 为什么：作业日志带终端转义字符，不带开关时 gh 报错退出，读不到日志内容。
+- 这样做是对的：读日志处加开关，假 gh 照真实命令拒绝不带开关的请求，使用例走到这一行为。
+- Seen 1×: #597 https://github.com/GigleAI/cavil-loop/pull/597 [scripts/]
