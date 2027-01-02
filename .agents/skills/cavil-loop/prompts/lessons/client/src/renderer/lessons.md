@@ -263,3 +263,10 @@
 - 为什么：WebKit 点按钮不给焦点，后台页面用 visibility 隐藏仍挂载，接连出现关不掉面板和吃掉详情页 Esc。
 - 这样做是对的：打开时焦点不在浮层内就移到触发按钮，焦点离开即收起；鼠标无焦点打开和后台切页各有真实窗口断言（WebKit 实机未验）。
 - Seen 1×: #640 https://github.com/GigleAI/cavil-loop/pull/640#issuecomment-7058876065 [client/src/renderer/]
+
+### L498
+- 规则：给依赖图节点加徽标或摘要行时，不在来源里、只凭关系画出的节点也要显示同样信息，并在真实窗口点开这种节点断言。
+- 适用：client/src/renderer/ 里依赖图的节点卡片与点开的摘要。
+- 为什么：整段摘要只在节点有来源条目时渲染，卡片标了受阻而点开看不到是哪个 PR。
+- 这样做是对的：摘要与徽标读同一份受阻 PR 列表，保留「不在当前来源中」提示，用跨仓库节点做单测和界面用例。
+- Seen 1×: #641 https://github.com/GigleAI/cavil-loop/pull/641#issuecomment-7058552797 [client/src/renderer/]
