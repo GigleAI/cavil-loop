@@ -103,6 +103,13 @@
 - 这样做是对的：本次采用查看后按编号认领，并测旧请求先得到回答、新旧请求同时等待、认领后换页面不重做。
 - Seen 1×: #955 https://github.com/GigleAI/cavil-loop/issues/954#issuecomment-8198291780 [client/src-tauri/src/ · client/src/backend/]
 
+### L346
+- 规则：改讨论区隔离子页面的按键或脚本时，影响面列出实际监听所在的 frameScript.ts，并同步脚本哈希声明与 tauri.conf.json 的 script-src，不放宽脚本执行权限。
+- 适用：client/src/renderer/ 的讨论区子页面脚本，以及 client/src-tauri/ 里对应的窗口安全策略。
+- 为什么：首版方案把监听写成在嵌入脚本的 detailHtml.ts，也漏了两处许可，照做按键传不到或脚本整段被拦。
+- 这样做是对的：修订版改列 frameScript.ts，同步哈希声明和窗口许可，复用现有哈希一致性单测核对实际脚本与两层许可。
+- Seen 2×: #436 https://github.com/GigleAI/cavil-loop/issues/433#issuecomment-6818736207 [client/src/renderer/] · #595 https://github.com/GigleAI/cavil-loop/issues/590#issuecomment-7034264147 [client/src/renderer/ · client/src-tauri/]
+
 ### L360
 - 规则：后台给窗口的报错，把客户端说明（按语言）和外部原话分开，从产生处（钥匙串、数据库等适配层）一直带到显示处，不把拼过固定前缀的字符串当外部原话。
 - 适用：client/src-tauri/crates/core/src/ 里生成、转换、组合会显示到窗口的错误时。
@@ -116,3 +123,10 @@
 - 为什么：Playwright 自带启动脚本会覆盖 LD_LIBRARY_PATH；默认 WebKit 起不来时代码复审不放行。
 - 这样做是对的：另建浏览器目录（其余用符号链接）、只改启动脚本副本，点名文件 4 项通过；临时环境与 CI 的布局仍可能不同，剩余超时用 CI 对拍。
 - Seen 2×: #540 https://github.com/GigleAI/cavil-loop/pull/540#issuecomment-6885198272 [client/] · #542 https://github.com/GigleAI/cavil-loop/pull/542#issuecomment-6886989044 [client/test/e2e/]
+
+### L446
+- 规则：改详情隔离框的沙箱或脚本许可时，搜出界面测试里依赖旧许可的全部断言一起改（含其他功能的用例），并跑全量界面测试。
+- 适用：client/src/renderer/ 里讨论区、回复预览隔离框的沙箱与内容安全策略改动。
+- 为什么：预览页改为允许一段脚本后，代码块界面用例仍要求不跑脚本，只跑部分用例时没发现。
+- 这样做是对的：把旧断言改成恰好一段预览链接脚本、沙箱等于预览沙箱且仍不同源。
+- Seen 1×: #595 https://github.com/GigleAI/cavil-loop/pull/595#issuecomment-7038047671 [client/src/renderer/ · client/test/e2e/]

@@ -19,6 +19,13 @@
 - 这样做是对的：在临时副本里只替换两个驱动端口后运行，断言与阈值不变，也不终止别的工作区的驱动。
 - Seen 2×: #196 https://github.com/GigleAI/cavil-loop/pull/196#issuecomment-6696625013 [client/test/tauri/] · #955 https://github.com/GigleAI/cavil-loop/pull/955#issuecomment-8203187732 [client/test/]
 
+### L166
+- 规则：窗口测试断言角标等桌面请求结果时，等待该结果本身达到期望值，不以先发出的通知已到达代替。
+- 适用：client/test/e2e/ 里同一次同步先后发出通知与角标请求、再做断言的用例。
+- 为什么：通知与角标分两次发出，通知出现后立即读角标会读到上一次的值，整套回归偶发变红。
+- 这样做是对的：改为轮询角标直到期望值，期望值不放宽、不加固定等待。
+- Seen 2×: #254 https://github.com/GigleAI/cavil-loop/pull/254#issuecomment-6709360962 [client/test/e2e/] · #595 https://github.com/GigleAI/cavil-loop/pull/595#issuecomment-7035421515 [client/test/tauri/]
+
 ### L194
 - 规则：客户端查询新增 GraphQL 字段时，回放录制数据的假 GitHub 测试要按请求实际选中的字段返回，或核对收到的查询。
 - 适用：client/test/ 里用录制数据回放看板查询的测试。
@@ -67,3 +74,10 @@
 - 为什么：只拆一道时另一道照样拦住，条目改坏后不变红，证明不了测试能发现限制失效。
 - 这样做是对的：#543 把确认框开着时的创建拦截改为一个条目里同时拆按键处理与创建函数两处（实际变红待每晚运行确认）。
 - Seen 2×: #544 https://github.com/GigleAI/cavil-loop/pull/544 [client/test/] · #553 https://github.com/GigleAI/cavil-loop/issues/552#issuecomment-6905223472 [client/test/]
+
+### L431
+- 规则：用录制数据的界面测试让条目时间按测试里的现在平移后提供；依赖迭代起止日等不平移配置的用例，把窗口时钟（页面加载前装）、假 GitHub 时钟和数据一起放到录制时刻。
+- 适用：client/test/ 下用固定日期录制数据、且结果受时间窗或迭代日期影响的界面测试。
+- 为什么：固定录制超出客户端 14 天窗口后条目被剔除，迭代结束后拖放目标消失，界面基线随日历变红。
+- 这样做是对的：假 GitHub 两份录制用同一整天偏移；依赖已结束迭代的详情排序用例改在录制时刻运行。
+- Seen 2×: #573 https://github.com/GigleAI/cavil-loop/pull/573 [client/test/e2e/] · #595 https://github.com/GigleAI/cavil-loop/pull/595#issuecomment-7039016128 [client/test/tauri/]

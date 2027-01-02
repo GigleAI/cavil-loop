@@ -52,7 +52,7 @@
 - 适用：client/test/tauri/ 里测试指令与真实窗口事件会写出同一种记录的用例。
 - 为什么：点通知后的真实焦点事件也写「切到 App」和「角标 0」，晚到时会冒充测试操作，让断言误通过。
 - 这样做是对的：把该步挪到点通知之前、窗口仍隐藏时，先断言角标为 1，再要求没有窗口显示、正好一条切到 App、之后第一条角标为 0。
-- Seen 1×: #579 https://github.com/GigleAI/cavil-loop/pull/579#issuecomment-6952097746 [client/test/tauri/]
+- Seen 2×: #579 https://github.com/GigleAI/cavil-loop/pull/579#issuecomment-6952097746 [client/test/tauri/] · #595 https://github.com/GigleAI/cavil-loop/issues/590#issuecomment-7034348144 [client/test/tauri/]
 
 ### L434
 - 规则：改真实 App 用例的步骤顺序或断言时，同一提交更新 client/README.md 测试表里对应那一行

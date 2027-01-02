@@ -159,13 +159,6 @@
 - 这样做是对的：在上方有展开折叠块、目标在折叠块内两种布局下，用真实页面读勾选框位置与开合状态；另用新评论到达覆盖必须重载的路径。
 - Seen 1×: #951 https://github.com/GigleAI/cavil-loop/issues/949#issuecomment-8172468295 [client/src/renderer/]
 
-### L346
-- 规则：改讨论区隔离子页面的按键或脚本时，影响面列出实际监听所在的 frameScript.ts，并同步脚本哈希声明与 tauri.conf.json 的 script-src，不放宽脚本执行权限。
-- 适用：client/src/renderer/ 的讨论区子页面脚本，以及 client/src-tauri/ 里对应的窗口安全策略。
-- 为什么：首版方案把监听写成在嵌入脚本的 detailHtml.ts，也漏了两处许可，照做按键传不到或脚本整段被拦。
-- 这样做是对的：修订版改列 frameScript.ts，同步哈希声明和窗口许可，复用现有哈希一致性单测核对实际脚本与两层许可。
-- Seen 1×: #436 https://github.com/GigleAI/cavil-loop/issues/433#issuecomment-6818736207 [client/src/renderer/]
-
 ### L349
 - 规则：讨论区把按键转给窗口时，`key` 与 `code` 原样转交（含命名键、非数字键位、空值），预筛和接收校验不得比窗口判定更严，并用同一组输入加真实 `keyboard.press`（含小键盘）对拍两处结果。
 - 适用：client/src/renderer/ 里讨论区子页面按键的预筛、转发与接收校验。
