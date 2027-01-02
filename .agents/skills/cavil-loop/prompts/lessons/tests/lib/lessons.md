@@ -24,7 +24,7 @@
 - 适用：tests/lib/ 下扫描 shell 源码、判断某种写法是否允许的检查器。
 - 为什么：区分是否展开的手写解析连续三轮漏判或误判，自动修复还会改坏原样文字。
 - 这样做是对的：改为只读的逐字匹配，并保留历轮反例，逐例用真 bash 核对「报错的输入必须被检查报出」。
-- Seen 2×: #417 https://github.com/GigleAI/cavil-loop/pull/417#issuecomment-6816153644 [tests/lib/] · #642 https://github.com/GigleAI/cavil-loop/pull/642#issuecomment-7060307267 [tests/lib/]
+- Seen 3×: #417 https://github.com/GigleAI/cavil-loop/pull/417#issuecomment-6816153644 [tests/lib/] · #642 https://github.com/GigleAI/cavil-loop/pull/642#issuecomment-7060307267 [tests/lib/] · #660 https://github.com/GigleAI/cavil-loop/pull/660#issuecomment-7071976459 [tests/lib/]
 
 ### L341
 - 规则：向会检查调用方标准输出等描述符的常驻服务发请求时，带重定向的 shell 内置写入放进子 shell，不让调用方进程的描述符在发送瞬间改变。
@@ -46,3 +46,24 @@
 - 为什么：未设区域变量时 Python 自补 LC_CTYPE，服务拿补过的值比调用方原始值，直接调用全部退回；只改判据又会让假脚本丢掉该变量。
 - 这样做是对的：用同一解释器加 -S 的参照运行量出自身改写，清空与设置区域变量下断言接手次数，并对拍假脚本与子进程看到的变量。
 - Seen 1×: #657 https://github.com/GigleAI/cavil-loop/issues/648#issuecomment-7070116123 [tests/lib/]
+
+### L520
+- 规则：包装外部命令做放行判断时，目标只解析一次，交给真命令的就是核过的唯一显式地址，去掉原参数里的同类选项，不让命令自行选址或回退。
+- 适用：tests/lib/ 下替测试转发 tmux 等命令并核对连接目标的包装。
+- 为什么：路径前缀、合并短选项、目录失效回退、重复地址选项先后让判断的地址与实际连接的地址不同。
+- 这样做是对的：检查通过后只传一个解析后的地址选项，用记录参数的替身命令核对实际收到的参数。
+- Seen 1×: #660 https://github.com/GigleAI/cavil-loop/pull/660#issuecomment-7073351571 [tests/lib/]
+
+### L521
+- 规则：辅助进程把待执行参数交回 shell 时，参数与诊断分两路，参数按 NUL 分项并带个数与结束标记，不用 eval，数据不完整就在调用真命令前退出。
+- 适用：tests/lib/ 下由辅助程序生成命令参数、再交 bash 执行的包装。
+- 为什么：合并标准错误后用 eval 重建参数，辅助进程成功时的一行警告就能破坏命令。
+- 这样做是对的：用替身辅助程序造出警告、截断、个数不对和非零退出，断言只有完整结果会调用真命令。
+- Seen 1×: #660 https://github.com/GigleAI/cavil-loop/pull/660#issuecomment-7073351571 [tests/lib/]
+
+### L522
+- 规则：批量停进程时整批发信号后一起等，所有等待受同一总时限约束，等进程描述符用 poll 而不用 select。
+- 适用：tests/lib/ 下回收多个子进程的收尾程序。
+- 为什么：逐个等待使总时限被叠加突破；描述符编号超过 1023 时 select 抛错，收尾中途退出且进程仍活着。
+- 这样做是对的：用多个忽略结束信号的真实子进程验总时限，并占满低编号描述符后再回收。
+- Seen 1×: #660 https://github.com/GigleAI/cavil-loop/pull/660#issuecomment-7071976459 [tests/lib/]

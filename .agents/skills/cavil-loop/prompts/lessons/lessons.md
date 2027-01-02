@@ -5,6 +5,13 @@
 
 ## 目录经验
 
+### L102
+- 规则：在 `||`、`&&`、`if` 条件里调用含多步写入或删除的 shell 函数时，不依赖 `set -e` 中止；函数内逐步检查返回值，并注入前一步失败验证后一步没有执行。
+- 适用：scripts/ 下复用带副作用的 shell 函数、并在调用处自行处理返回值时。
+- 为什么：这类调用上下文里函数内部的失败不会中止执行，退役名单写失败后仍删掉了当前对话登记。
+- 这样做是对的：返工后改用逐步检查返回值并读回确认的退役函数，名单写不进时返回失败、登记原样保留。
+- Seen 3×: #740 https://github.com/GigleAI/cavil-loop/pull/740#issuecomment-7215051943 [scripts/] · #607 https://github.com/GigleAI/cavil-loop/pull/607#issuecomment-7042838696 [scripts/] · #660 https://github.com/GigleAI/cavil-loop/pull/660#issuecomment-7071976459 [tests/lib/]
+
 ### L223
 - 规则：打标签或建发布页前读远端标签，核对它存在且仍指向受测提交，不认本地残留引用；`gh release create` 带 `--verify-tag`。
 - 适用：.github/workflows/ 与 scripts/ 里补建发布页、按既有标签发版的代码。
