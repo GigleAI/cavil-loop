@@ -80,3 +80,10 @@
 - 为什么：输出缺发表时间、最新答复和绑定记录全文，agent 判不了本轮反馈，也恢复不了原来的工作。
 - 这样做是对的：返工后同一次读取给出时间、顺序、角色、绑定记录全文和最新答复，并补历史要求加本轮提问等用例。
 - Seen 1×: #639 https://github.com/GigleAI/cavil-loop/pull/639#issuecomment-7058294085 [scripts/ · prompts/]
+
+### L510
+- 规则：Python 与 JavaScript 读同一种机器记录时，两端显式写定同一套空白、分隔和数值范围，不用默认的 strip、trim、split、\s、. 语义，并按字符与位置组合对拍。
+- 适用：scripts/ 写入、client/src/shared/ 读取的用量记录与往返记录标记。
+- 为什么：两种语言认的 Unicode 空白和整数范围不同，同一节在内层标题有时长、外层却算缺失，超长数字还会让写入端抛异常。
+- 这样做是对的：两端只认 6 个 ASCII 空白和 0 到 2^53−1 的整数，同一批输入对拍秒数、折叠标题与合计。
+- Seen 1×: #655 https://github.com/GigleAI/cavil-loop/pull/655#issuecomment-7071274252 [client/src/shared/ · scripts/]
