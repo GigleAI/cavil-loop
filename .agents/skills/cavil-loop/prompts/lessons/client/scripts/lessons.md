@@ -25,3 +25,31 @@
 - 为什么：Windows 路径或带空格的路径永远比不上，脚本什么都没做就退出 0，版本号没写、验签和体积没查，步骤却全绿。
 - 这样做是对的：#581 改为按 URL 比较，单测扫描旧写法，并把五个脚本拷到带空格的目录里运行。
 - Seen 1×: #581 https://github.com/GigleAI/cavil-loop/pull/581 [client/scripts/]
+
+### L478
+- 规则：判断 GitHub 发版附件是否就绪时不只看文件名：要求名字明确、state 为 uploaded 且 size 大于 0，缺字段按读不出处理、不写。
+- 适用：client/scripts/ 里读取发版附件列表决定跳过、补传或报完整的代码。
+- 为什么：上传失败会留下同名、大小为 0 的 starter 占位，只看名字会把坏版本当成已发布。
+- 这样做是对的：发布、读回、每晚判断和只读核对共用一个判断函数，夹具喂占位、缺状态和大小为 0 的附件。
+- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630#issuecomment-7057463376 [client/scripts/]
+
+### L479
+- 规则：覆盖草稿发版的附件前先确认它从未公开过：发布时间为空且同名标签确实不存在，任一读不出就不写。
+- 适用：client/scripts/ 里补传、续发 GitHub 草稿发版的代码。
+- 为什么：公开过的版本改回草稿后 draft 为真，只看草稿标志会覆盖曾公开的文件。
+- 这样做是对的：假服务按真实行为在改回草稿后保留发布时间，对拍新草稿、转回的草稿和历史读不出三种输入。
+- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630#issuecomment-7060158751 [client/scripts/]
+
+### L482
+- 规则：Windows 上由 Git Bash 调原生程序时，核对以斜杠开头的参数没有被改写成 Windows 路径，并让 Python 输入输出显式用 UTF-8。
+- 适用：client/scripts/ 里在 Windows 任务上运行的 shell 检查脚本。
+- 为什么：路径参数被改写、控制台编码打印不了中文，检查脚本自身失败，多跑了几轮远端运行。
+- 这样做是对的：传给假服务的路径不带开头斜杠，脚本内 Python 一律用 UTF-8。
+- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630 [client/scripts/]
+
+### L483
+- 规则：核对 Windows 静默安装结果时，等目标文件内容稳定后再比对，并以实际安装一次得到的主程序为基准，不以打包目录里那份为基准。
+- 适用：client/scripts/ 里验证安装或自动更新结果的 Windows 脚本。
+- 为什么：文件刚出现时安装程序还没写完，装进去的主程序也与打包目录里那份不同。
+- 这样做是对的：新旧版本各先装一次记下实装文件，更新后等内容稳定再逐字节比较。
+- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630 [client/scripts/]

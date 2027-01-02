@@ -18,3 +18,17 @@
 - 为什么：仓库里有文件名含 `\x2d` 的 systemd 单元文件，Windows 机器整仓检出失败。
 - 这样做是对的：#581 的 Windows 打包任务只稀疏检出客户端目录和后端测试要读的几个目录。
 - Seen 1×: #581 https://github.com/GigleAI/cavil-loop/pull/581 [.github/workflows/]
+
+### L480
+- 规则：手动触发的发布限定主干时，先校验所在 ref 是主干，再做按标签识别正式版等其他判断，并用分支和正式版标签各测一次拒绝。
+- 适用：.github/workflows/ 里带 workflow_dispatch 发布开关且会按 ref 决定签名或发布的流程。
+- 为什么：手动触发可以选标签，主干校验只在非正式版分支里做时，会在标签上进入正式签名。
+- 这样做是对的：构建模式第一步就拒绝非主干的手动发布且不输出任何决定，推送标签的正式版路径保持通过。
+- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630#issuecomment-7057257339 [.github/workflows/]
+
+### L481
+- 规则：汇总检查任务依赖前置判定任务时，只有前置成功且明确判定无需测试才跳过；前置失败时汇总任务必须运行并变红。
+- 适用：.github/workflows/ 里给必需检查的总判定新增 needs 或 if 条件时。
+- 为什么：前置任务在给出输出前失败，子任务缺失，总判定变成跳过而不是失败。
+- 这样做是对的：覆盖前置失败、明确无改动、子任务全过、任一子任务失败四种情况。
+- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630#issuecomment-7057257339 [.github/workflows/]
