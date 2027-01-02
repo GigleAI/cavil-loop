@@ -39,3 +39,10 @@
 - 为什么：带正则转义的 awk 在本机 mawk 下匹配、在 CI 的 gawk 下一行没匹配上，多项对拍在 CI 全红。
 - 这样做是对的：返工改为经环境变量传参、按字面查找，并以 CI 实跑全部分片通过为证据。
 - Seen 1×: #639 https://github.com/GigleAI/cavil-loop/pull/639#issuecomment-7059682155 [tests/lib/]
+
+### L513
+- 规则：常驻 Python 服务代跑前，两侧用同一时点的原始环境（/proc/<pid>/environ）判断启动设置，执行环境另补解释器启动时自己改的变量，不拿改写后的 os.environ 比原始值。
+- 适用：tests/lib/ 下以常驻 Python 进程代替每次新启动解释器的假命令服务。
+- 为什么：未设区域变量时 Python 自补 LC_CTYPE，服务拿补过的值比调用方原始值，直接调用全部退回；只改判据又会让假脚本丢掉该变量。
+- 这样做是对的：用同一解释器加 -S 的参照运行量出自身改写，清空与设置区域变量下断言接手次数，并对拍假脚本与子进程看到的变量。
+- Seen 1×: #657 https://github.com/GigleAI/cavil-loop/issues/648#issuecomment-7070116123 [tests/lib/]
