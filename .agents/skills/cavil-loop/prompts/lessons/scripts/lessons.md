@@ -66,7 +66,7 @@
 - 适用：scripts/ 下用分隔符在函数或进程间传多列记录、再用 read 读回的代码。
 - 为什么：连续的空白分隔符会被合并，空列丢失、后续列前移；标题清理为空时，已推送的改动被报成「还没有推送改动」。
 - 这样做是对的：清单行改用 US（0x1f）分隔，生产者与两处读回一致，行形状不对整段写「未能读取」，空标题输入放进多入口对拍夹具。
-- Seen 1×: #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6765818194 [scripts/]
+- Seen 2×: #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6765818194 [scripts/] · #626 https://github.com/GigleAI/cavil-loop/pull/626#issuecomment-7056369369 [scripts/]
 
 ### L241
 - 规则：派工时生成的可选附加内容放在子 shell 里写临时文件，成功才采用；用注入致命错误的用例断言派工照常完成。
@@ -129,7 +129,7 @@
 - 适用：scripts/ 下主轮询、子进程与人工命令新增外部命令调用时。
 - 为什么：依赖 timeout 和 stat -c，使 macOS 上检查不启动或正常报告被当成记录损坏。
 - 这样做是对的：改用 bash 内建和 Python 限时，并用完全没有 timeout 的命令目录跑真实主轮询。
-- Seen 1×: #393 https://github.com/GigleAI/cavil-loop/pull/393#issuecomment-6812623309 [scripts/]
+- Seen 2×: #393 https://github.com/GigleAI/cavil-loop/pull/393#issuecomment-6812623309 [scripts/] · #626 https://github.com/GigleAI/cavil-loop/pull/626#issuecomment-7056185784 [scripts/]
 
 ### L287
 - 规则：用本机状态文件做放行判断时，不按秒级修改时间、大小和 inode 缓存校验结论。

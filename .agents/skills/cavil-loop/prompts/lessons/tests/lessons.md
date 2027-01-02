@@ -87,7 +87,7 @@
 - 适用：scripts/ 拼装派工说明时新增追加段，且 tests/ 有新旧逐字对拍时。
 - 为什么：新增共用规则段后有 3 个对拍测试因没排除它而失败，同一提交的快速检查没有报出这三项。
 - 这样做是对的：在各对拍测试里只排除新增的那一段，其余内容仍逐字比较，修正后重跑这些测试通过。
-- Seen 1×: #944 https://github.com/GigleAI/cavil-loop/pull/944 [tests/]
+- Seen 2×: #944 https://github.com/GigleAI/cavil-loop/pull/944 [tests/] · #626 https://github.com/GigleAI/cavil-loop/pull/626 [tests/]
 
 ### L332
 - 规则：测试要区分进程自行以 128 加信号编号退出和被该信号杀死时，不用 Bash `wait` 的退出码，改读 Python `subprocess` 的返回值等能分开两者的结果。
@@ -137,3 +137,10 @@
 - 为什么：不设语言环境时中文被按字节截断，断言漏掉应核对的编号而变红。
 - 这样做是对的：改为只用固定文字和数字、十六进制字符类抽取，两种语言环境下都跑通。
 - Seen 1×: #625 https://github.com/GigleAI/cavil-loop/pull/625#issuecomment-7056798969 [tests/]
+
+### L473
+- 规则：递增 daemon 的判定规则版本号时，同一提交在与改动前版本比较本机状态内容的测试里把版本号归一，并本机实跑这些测试。
+- 适用：scripts/ 里递增判定规则版本号，且 tests/ 有新旧本机状态内容对拍时。
+- 为什么：状态记录开头带规则版本号，升版后新旧两边只差这一处，CI 变红。
+- 这样做是对的：比较前把两边的规则版本抹成同一占位，其余字段仍逐字比较。
+- Seen 1×: #626 https://github.com/GigleAI/cavil-loop/pull/626#issuecomment-7056099008 [tests/]
