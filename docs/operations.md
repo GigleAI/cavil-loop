@@ -5408,6 +5408,11 @@ retrying changes nothing. The daemon recognises these errors: on the next round 
 next dispatch starts a new one (the old conversation's context is not carried over; the dispatch prompt still has the item's
 full background). The self-heal line in `poll.log` says `认出的原因：…，已退役这条对话`. Nothing for a person to do.
 
+One codex error does not end the program: when the encrypted content in the old conversation can no longer be decrypted, codex
+prints the error and sits at its input box waiting for someone to type. The daemon recognises this too: on the next round it
+retires that conversation, ends the session and puts the dispatch label back, and the round after that starts a new
+conversation. `poll.log` says `续接的旧对话坏了（…）→ 已停用这条对话、会话已结束`.
+
 <details><summary>How it is recognised, and when it is not retired</summary>
 
 - Every time the worker's program exits, the shell in its pane saves the last ~60 lines before the window closes (tokens
@@ -5423,6 +5428,27 @@ full background). The self-heal line in `poll.log` says `认出的原因：…�
   removed, the registration stays as it is and the item is retried.
 - A resume that exits within 2 seconds is replaced with a new conversation by the dispatch script right away; that line in
   `poll.log` gives the recognised reason too.
+
+</details>
+
+<details><summary>When the program did not exit: how it is recognised, and when the daemon holds back</summary>
+
+- It reads the conversation record codex writes itself, not the screen: the record's last line is the end of a turn, its error
+  code is `invalid_encrypted_content`, and it is later than this launch. An agent quoting that error in a reply, or a new turn
+  after the error, does not count. Only sessions launched as a resume are covered; any other error that leaves the program at
+  its input box is still handled by the stuck-worker check (`STUCK_WORKER_QUIET_SECS`).
+- Before ending the session and again before each label change, the daemon re-reads the item and compares it with what it saw when
+  it recognised the error: open / merged state, target branch, latest commit, source, labels, comments, the linked issue / PR
+  and the local session. If anything changed or cannot be read, it does nothing this round, `poll.log` says
+  `⏸ self-heal: … 这一轮停手：<reason>`, and the next round judges again from the new state.
+- While the item or its linked item carries a label such as `pending/human` or `pending/blocked`, nothing is touched; once the
+  label is removed it continues on its own, also when the session had already ended and only the label change was left.
+- The dispatch label is added first and `doing/agent` removed second, with the same check in between; if the
+  check fails there, it stops at that point.
+- To pause it: while the conversation is being replaced, `pending/human` works on the item and on its linked item alike; remove it to
+  continue. This also holds when the labels are already swapped and nothing has been dispatched yet; `poll.log` then says
+  `正在换新对话、有人暂停着，本轮不派工`. Once the new conversation has been dispatched it is an ordinary task, and a label on the linked
+  item alone no longer holds it.
 
 </details>
 

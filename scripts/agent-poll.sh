@@ -188,6 +188,11 @@ self_heal_one() {
     local sess
     sess="$(tmux_session_name "$issue_n")"
     if session_alive "$sess"; then
+        # 续接的旧对话已经坏了、程序停在输入框没退出（GitHub#969）：停用那条、结束会话、送回派工标签
+        if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv"; then
+            [ "$BROKEN_RESUME_ACTED" = 0 ] || pace_mark_acted
+            return 0
+        fi
         selfheal_alive "$issue_n" "$sess"   # 活着、且本次启动确实开工了 → 清连续失败计数（GitHub#744）
         return 0                    # session 真活着，不是 zombie
     fi
@@ -221,6 +226,12 @@ self_heal_one() {
     # session 死了：优先自动重新派工（翻回 pending/agent，下面的派工路径会 resume/fresh），
     # 只有连续自愈 SELFHEAL_MAX_RETRIES 次仍立刻死（多半是损坏会话）才转人工，避免无限重启烧 API。
     local tries cap=${SELFHEAL_MAX_RETRIES:-3}
+    # 上面那种情况做到一半（会话已结束、标签没换）：由同一个函数核对完接着做。
+    # 不走下面的路：那条路不看关联条目，人在关联条目上的暂停会被绕过去
+    if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv"; then
+        [ "$BROKEN_RESUME_ACTED" = 0 ] || pace_mark_acted
+        return 0
+    fi
     local model pending_label
     model=$(jq -r --arg key "$issue_n" '.worker_models[$key] // ""' "$STATE_FILE")
     pending_label="$(worker_requeue_label "$issue_n")"
@@ -431,10 +442,11 @@ stage_rank() {
 
 # 结果直接追加到全局 QUEUE_ROWS（不走 $(...)——命令替换会开子 shell，queued_keys 去重表就丢了）
 STUCK_HELD=""
+RECOVER_HELD=""
 collect_queue_rows() {
     local kind="$1" trigger_label="$2" model="$3" worker_agent="$4" prompt_kind="$5"
     [ -n "$trigger_label" ] || return 0
-    local raw num branch updated labels_csv title prio stage key
+    local raw num branch updated labels_csv title prio stage key why
     raw=$(snapshot_rows "$kind" "$trigger_label" 2>/dev/null || true)
     [ -n "$raw" ] || return 0
     while IFS=$'\t' read -r num branch updated labels_csv title; do
@@ -464,6 +476,11 @@ collect_queue_rows() {
         # 函数第一行就返回，不读任何东西。
         if stuck_dispatch_hold "$kind" "$num" "$trigger_label"; then
             STUCK_HELD+=" ${kind}#${num}($trigger_label)"
+            continue
+        fi
+        # 正在换新对话的条目（GitHub#969）：条目或关联条目被人暂停着就先不派
+        if why="$(broken_resume_hold "$kind" "$num" "$labels_csv")"; then
+            RECOVER_HELD+=" ${kind}#${num}（${why}）"
             continue
         fi
         # 等外部需求机器人期间有人又打了触发标签（GitHub#95）：按这个标签原流程派，派工翻
@@ -919,6 +936,9 @@ fi
 
 if [ -n "$STUCK_HELD" ]; then
     log "卡住检测已停手、本轮不派工的条目（括号里是没被采用的触发来源；恢复办法见条目上的停住说明）:$STUCK_HELD"
+fi
+if [ -n "$RECOVER_HELD" ]; then
+    log "正在换新对话、有人暂停着，本轮不派工（摘掉括号里的标签就继续）:$RECOVER_HELD"
 fi
 ci_report_hold_flush
 
