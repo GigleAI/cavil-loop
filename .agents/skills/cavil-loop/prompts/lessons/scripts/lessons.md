@@ -395,7 +395,7 @@
 - 适用：scripts/ 下按 GitHub 返回的分页列表或记录决定合并、放行或交人的 jq 代码。
 - 为什么：坏分页被静默跳过后 jq 正常退出，只检查了部分资料就判成没有受控文件。
 - 这样做是对的：形状规则收成一份函数，每个判定步骤先过它；用一页正常加一页 null 的输入断言零写入，恢复后识别出受控文件。
-- Seen 1×: #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7506068730 [scripts/]
+- Seen 2×: #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7506068730 [scripts/] · #865 https://github.com/GigleAI/cavil-loop/pull/865#issuecomment-7543164535 [scripts/]
 
 ### L640
 - 规则：脚本要整份读全的输入文件先一次拷成快照，拷贝失败即退出，编码检查与解析都只读快照，不靠 `read` 返回码区分文件末尾和读错。
@@ -403,3 +403,10 @@
 - 为什么：读错与文件末尾返回同一退出码，检查后再次打开还可能读到另一版内容。
 - 这样做是对的：验算命令先拷贝清单再校验和解析；用读取出错、传目录、校验后替换原文件三种输入断言结果。
 - Seen 1×: #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7506068730 [scripts/]
+
+### L647
+- 规则：按 `gh api` 的结果区分写请求是明确被拒还是结果不明时，用 `-i` 读响应状态行，不在错误文字里搜 HTTP 状态字样；读不到状态行按可能已写处理。
+- 适用：scripts/ 下写 GitHub 后按失败种类决定能否重发的代码。
+- 为什么：服务器错误的正文里提到另一个 4xx 状态时，会被当成明确拒绝而放行重发。
+- 这样做是对的：返工后只认状态行，假 GitHub 造「504 正文提到 404」和「写上了却只拿到连接错误」两种回复，断言不重发。
+- Seen 1×: #865 https://github.com/GigleAI/cavil-loop/pull/865#issuecomment-7543164535 [scripts/]
