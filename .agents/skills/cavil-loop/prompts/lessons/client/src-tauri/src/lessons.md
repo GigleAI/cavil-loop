@@ -32,3 +32,10 @@
 - 为什么：所用框架版本在 iOS 上走到退出分支后会 panic，系统回收后台界面就让整个 App 崩溃。
 - 这样做是对的：模拟器用例向真实场景委托发断开与重连，断言原进程存活、页面重新读取；系统自行回收单列为未验证。
 - Seen 1×: #955 https://github.com/GigleAI/cavil-loop/pull/955 [client/src-tauri/src/]
+
+### L401
+- 规则：应用为冒烟测试或通知检查建的一次性资料目录，在退出前最后一次写入之后删除，并用独立的 TMPDIR 按每种启动方式核对退出后目录为空。
+- 适用：client/src-tauri/src/ 里新增或改动自检启动模式、临时资料目录与退出流程时。
+- 为什么：目录不删会在本机累积，并让 CI 后续步骤的临时目录检查变红。
+- 这样做是对的：删除放在窗口位置写完之后，冒烟测试与通知检查两种启动退出后临时目录均为空，普通资料目录不走清理。
+- Seen 1×: #542 https://github.com/GigleAI/cavil-loop/pull/542#issuecomment-6887963669 [client/src-tauri/src/]

@@ -235,3 +235,10 @@
 - 为什么：只等点击那一刻的在途读取而仍允许继续选，新选的项不在等待范围内，会漏进登记。
 - 这样做是对的：从点下到出结果冻结搜索框、候选项、移除按钮和勾选框，用例断言登记内容正好是点下时的项，读取失败后控件恢复。
 - Seen 1×: #531 https://github.com/GigleAI/cavil-loop/pull/531#issuecomment-6871225454 [client/src/renderer/]
+
+### L400
+- 规则：后台用 visibility: hidden 保留的页面回到前台并在同一次更新里重新挂载子面板时，在前台条件下给子面板写明 visibility: visible，并在默认 WebKit 里断言面板可见。
+- 适用：client/src/renderer/ 里标签页等靠 visibility 隐藏而不卸载的页面及其重新挂载的浮层、面板。
+- 为什么：WebKit 会让重新插入的面板沿用旧的隐藏值且不再重算，画面正常但读出来是隐藏，Chromium 上发现不了。
+- 这样做是对的：样式限定在首页 data-front 为 yes 时写明浮动面板可见，回到首页后先断言可见，再做点击。
+- Seen 1×: #542 https://github.com/GigleAI/cavil-loop/issues/541#issuecomment-6886283133 [client/src/renderer/]

@@ -115,4 +115,4 @@
 - 适用：client/ 下本机跑默认 WebKit 界面测试、缺系统库又不装进系统时。
 - 为什么：Playwright 自带启动脚本会覆盖 LD_LIBRARY_PATH；默认 WebKit 起不来时代码复审不放行。
 - 这样做是对的：另建浏览器目录（其余用符号链接）、只改启动脚本副本，点名文件 4 项通过；临时环境与 CI 的布局仍可能不同，剩余超时用 CI 对拍。
-- Seen 1×: #540 https://github.com/GigleAI/cavil-loop/pull/540#issuecomment-6885198272 [client/]
+- Seen 2×: #540 https://github.com/GigleAI/cavil-loop/pull/540#issuecomment-6885198272 [client/] · #542 https://github.com/GigleAI/cavil-loop/pull/542#issuecomment-6886989044 [client/test/e2e/]
