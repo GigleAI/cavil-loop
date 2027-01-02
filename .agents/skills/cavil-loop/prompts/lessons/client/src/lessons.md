@@ -81,3 +81,10 @@
 - 为什么：GitHub 报错和分页链接里的 {human}、{blocked} 被外层模板换成了标签名，连续两轮复审打回。
 - 这样做是对的：报错的带洞版与普通文字版在同一处生成，嵌套时把不属于自身的 {名字} 当原文保留，并经真实客户端逐种失败用中英文核对。
 - Seen 1×: #537 https://github.com/GigleAI/cavil-loop/pull/537#issuecomment-6878791240 [client/src/]
+
+### L549
+- 规则：点一下就写入的多选浮层，打开期间固定各行顺序，只更新勾选与禁用；测试按行位置（不按名字）连续点击与回车，断言实际请求且其他项不受影响。
+- 适用：client/src/renderer/ 与 client/src/shared/ 里行按当前选中状态排序、点选即发请求的选人框等浮层。
+- 为什么：去掉第一位负责人后第二位补到原位置，原地再点会改到别人；按账号名定位的界面测试仍全绿。
+- 这样做是对的：打开期间保存各行首次出现的顺序、关掉再开才重排；两位负责人时对第一行点两次、回车两次，请求依次为同一账号的去掉、加回、去掉、加回。
+- Seen 1×: #716 https://github.com/GigleAI/cavil-loop/pull/716#issuecomment-7178998023 [client/src/renderer/ · client/src/shared/]
