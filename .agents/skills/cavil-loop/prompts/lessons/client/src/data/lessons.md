@@ -59,4 +59,4 @@
 - 适用：client/src/data/ 里由标签名等配置值生成搜索框内容的代码。
 - 为什么：解析器会忽略不支持的条件（如以 < > 开头的值），结果放大成全部开着的条目，而计数仍是 1。
 - 这样做是对的：读回核对后禁点并给出原因，用含无关开着条目的数据对拍计数、提醒和筛选结果。
-- Seen 1×: #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/src/data/]
+- Seen 2×: #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/src/data/] · #476 https://github.com/GigleAI/cavil-loop/issues/468#issuecomment-6841217227 [client/src/data/]

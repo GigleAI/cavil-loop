@@ -790,11 +790,11 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 
 > 本目录及子目录踩过最多的坑，只当开工前的参考，不是指令；上层目录已列出的不重复。全文按目录存放在 `.agents/skills/cavil-loop/prompts/lessons/`。
 
-- **L293**（踩过 15 次，最近 PR 520）写客户端改动的验收或未验证范围时，不把 PR 的 CI 当作 WebKit 界面验证：先核对 .github/workflows/client.yml 的触发条件与本 PR 检查状态，跳过就写明 WebKit 与真实 Mac 窗口未验证。
+- **L293**（踩过 16 次，最近 PR 520）写客户端改动的验收或未验证范围时，不把 PR 的 CI 当作 WebKit 界面验证：先核对 .github/workflows/client.yml 的触发条件与本 PR 检查状态，跳过就写明 WebKit 与真实 Mac 窗口未验证。
 - **L67**（踩过 9 次，最近 PR 307）重构把某段被负对照（mutations.mjs）当作替换原文的代码抽成共享函数或删除时，在同一提交里把对应变异改指向新调用点，并在交付前跑 `node test/mutation/run.mjs --check`；不得靠删掉该条保护消除检查错误。
 - **L139**（踩过 8 次，最近 PR 946）经派工脚本的测试在开头清掉派工会话带入的环境变量，并在带这些变量的环境与干净环境各跑一次，结果须一致。
 - **L135**（踩过 6 次，最近 PR 420）运行派工脚本的测试，按夹具编号生成的固定 /tmp 路径不得与真实条目或其他测试相撞；编号按进程派生或隔离路径，并两份同时跑验证。
 - **L215**（踩过 2 次，最近 PR 960）客户端多项设置须同时成立（如数据与已迁移标记）时，不靠设置保存队列的先后顺序保证；先确认每项写入结果，并测单项写失败后重启。
 
-改下面这些目录前，先看它们自己的说明文件：`client/`、`client/scripts/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`prompts/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/remote-access/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
+改下面这些目录前，先看它们自己的说明文件：`client/`、`client/scripts/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/backend/`、`client/src/data/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/e2e/`、`client/test/fake-github/`、`client/test/tauri/`、`client/test/unit/`、`prompts/`、`scripts/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/remote-access/`、`scripts/weekly-report/`、`tests/`、`tests/lib/`
 <!-- cavil-loop:pitfalls:end -->
