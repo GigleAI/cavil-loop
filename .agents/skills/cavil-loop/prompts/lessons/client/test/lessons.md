@@ -52,4 +52,4 @@
 - 适用：client/test/unit/mutation-runner.test.ts 在本机高负载下运行或复审复跑时。
 - 为什么：该用例子进程有 120 秒上限，负载约 83 时输出为空、断言失败，负载约 35 时原样通过。
 - 这样做是对的：先确认用例用自带条目清单、不读本次改动的条目，再于低负载原样重跑两文件得 19/19，并保留历史失败记录。
-- Seen 2×: #479 https://github.com/GigleAI/cavil-loop/pull/479#issuecomment-6842875870 [client/test/] · #486 https://github.com/GigleAI/cavil-loop/pull/486#issuecomment-6844064238 [client/test/unit/]
+- Seen 3×: #479 https://github.com/GigleAI/cavil-loop/pull/479#issuecomment-6842875870 [client/test/] · #486 https://github.com/GigleAI/cavil-loop/pull/486#issuecomment-6844064238 [client/test/unit/] · #493 https://github.com/GigleAI/cavil-loop/pull/493#issuecomment-6844592421 [client/test/unit/]
