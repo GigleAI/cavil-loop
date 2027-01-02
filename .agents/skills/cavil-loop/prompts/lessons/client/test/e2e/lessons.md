@@ -23,7 +23,7 @@
 - 适用：client/test/e2e/ 里用假 GitHub 扣住部分读取、点击卡片按钮后限时断言的用例。
 - 为什么：PR #901 复审复跑 WebKit 得到 14 通过 1 失败，2 秒时限同时包含读取到达与界面判定；这组用例在该 PR 之前就有。排查还见到同步未完时按钮在屏幕外（只在高负载留下现场，未稳定复现）。
 - 这样做是对的：返工后抽共用等待、保留「成功读取一次」的正向断言；读取扣 3.5 秒的对照旧版 2 次失败、新版 2 次通过（worker 自报，复审未复做对照，只复跑该用例通过）。
-- Seen 1×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937885827 [client/test/e2e/]
+- Seen 2×: #901 https://github.com/GigleAI/cavil-loop/pull/901#issuecomment-7937885827 [client/test/e2e/] · #520 https://github.com/GigleAI/cavil-loop/pull/520#issuecomment-6857102790 [client/test/e2e/]
 
 ### L100
 - 规则：客户端界面测试靠重启客户端验证设置仍在时，重启前先读真实后端，等最后一次改动确实存下（来回切换的中间值也先等到）；不能以界面已切换为准。
