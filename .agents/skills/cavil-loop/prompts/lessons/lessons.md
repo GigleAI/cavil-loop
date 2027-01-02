@@ -51,7 +51,14 @@
 - 适用：scripts/ 下读 issue 事件记录决定是否写标签或收尾的 daemon 代码。
 - 为什么：只取最后一次关闭或加上的事件编号，矛盾响应与重开过的 issue 仍被收尾。
 - 这样做是对的：一个读取函数同时给出开关与提醒的最终状态，清扫和交接用同一批矛盾输入各验一次，并配一致输入能收敛的对照。
-- Seen 3×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844319744 [scripts/] · #652 https://github.com/GigleAI/cavil-loop/pull/652#issuecomment-7073139188 [docs/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7076964500 [scripts/]
+- Seen 4×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844319744 [scripts/] · #652 https://github.com/GigleAI/cavil-loop/pull/652#issuecomment-7073139188 [docs/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7076964500 [scripts/] · #845 https://github.com/GigleAI/cavil-loop/issues/839#issuecomment-7497531459 [scripts/]
+
+### L407
+- 规则：凭 GitHub 更新时间跳过重读前，确认该版本已被上次读取读稳；看板条目与 issue 的时间分别取证，同秒、缺时间按未知处理并留回退读取。
+- 适用：client/src/data/ 里判断条目有没有变化、决定是否重读的代码。
+- 为什么：更新时间只到秒，且看板条目时间不一定跟随 issue 改动，单看时间相等或单一路径会漏读。
+- 这样做是对的：看板与仓库两路一起找变化，刚改完就读到的条目下一轮再确认，缺时间的来源整个退回整份读取。
+- Seen 3×: #547 https://github.com/GigleAI/cavil-loop/issues/545#issuecomment-6888602349 [client/src/data/] · #561 https://github.com/GigleAI/cavil-loop/pull/561#issuecomment-6916852817 [client/src/data/] · #845 https://github.com/GigleAI/cavil-loop/pull/845#issuecomment-7499464155 [scripts/]
 
 ### L459
 - 规则：改步骤脚本的结果或模板里的读取规则时，验证旧版提示词调用新版脚本：合法结果认得出，缺旧流程依赖的数据时按结果未知处理。

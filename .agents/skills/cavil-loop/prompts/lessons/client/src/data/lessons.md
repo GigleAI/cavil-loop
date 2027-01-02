@@ -75,13 +75,6 @@
 - 这样做是对的：按快照记录的看板条目顺序原位替换、新条目排末尾，补首条改动仍排第一、归档后改动再恢复两条用例。
 - Seen 1×: #547 https://github.com/GigleAI/cavil-loop/pull/547#issuecomment-6889422914 [client/src/data/]
 
-### L407
-- 规则：凭 GitHub 更新时间跳过重读前，确认该版本已被上次读取读稳；看板条目与 issue 的时间分别取证，同秒、缺时间按未知处理并留回退读取。
-- 适用：client/src/data/ 里判断条目有没有变化、决定是否重读的代码。
-- 为什么：更新时间只到秒，且看板条目时间不一定跟随 issue 改动，单看时间相等或单一路径会漏读。
-- 这样做是对的：看板与仓库两路一起找变化，刚改完就读到的条目下一轮再确认，缺时间的来源整个退回整份读取。
-- Seen 2×: #547 https://github.com/GigleAI/cavil-loop/issues/545#issuecomment-6888602349 [client/src/data/] · #561 https://github.com/GigleAI/cavil-loop/pull/561#issuecomment-6916852817 [client/src/data/]
-
 ### L408
 - 规则：同步额度保护覆盖同步发出的全部请求（含身份、计数、检查）并防止并发穿透；超时请求不得凭重查余额或账号共享的已用数认定已结清。
 - 适用：client/src/data/ 里同步请求出口与额度判断代码。
