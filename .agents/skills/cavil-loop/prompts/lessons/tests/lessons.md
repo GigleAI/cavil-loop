@@ -179,3 +179,10 @@
 - 为什么：公共库把 `$HOME/.local/bin` 放到 PATH 最前，本机装了真 codex 时主干同样红 4 项，而 CI 机器没有该文件所以是绿的。
 - 这样做是对的：`tests/worker-selection.test.sh` 改用空 HOME、断言不变，在 worker 会话环境与真 HOME 下均 16 通过、0 失败。
 - Seen 1×: #754 https://github.com/GigleAI/cavil-loop/pull/754#issuecomment-7237118422 [tests/]
+
+### L580
+- 规则：经派工脚本测「托管开启」的提示词时，给被测的每个派工入口传托管派工标记与授权编号，不只配置托管标签名，并断言托管段实际出现在成品里。
+- 适用：tests/ 下经真实派工脚本核对提示词、且要覆盖托管配置时。
+- 为什么：只配置托管标签名不会让托管段生效，worker 入口仍按普通任务派工，新增断言全绿却没测到承诺的配置。
+- 这样做是对的：返工后给四个 worker 入口单独加托管开关并带授权编号，复审入口不受影响；全开组断言托管、往返记录、等前置三段都在，全关组断言都不在。
+- Seen 1×: #759 https://github.com/GigleAI/cavil-loop/pull/759#issuecomment-7239635302 [tests/]
