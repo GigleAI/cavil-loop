@@ -45,4 +45,4 @@
 - 适用：client/test/tauri/ 里按固定条目查找看板卡片的真实 App 用例。
 - 为什么：新安装默认带上排除已结案的搜索词后，查找已结案卡片的两条原有用例一直失败。
 - 这样做是对的：同步后先搜条目编号再找卡片，保留原有写入与隔离断言，不改产品筛选行为。
-- Seen 1×: #334 https://github.com/GigleAI/cavil-loop/pull/334#issuecomment-6757864202 [client/test/tauri/]
+- Seen 2×: #334 https://github.com/GigleAI/cavil-loop/pull/334#issuecomment-6757864202 [client/test/tauri/] · #500 https://github.com/GigleAI/cavil-loop/pull/500 [client/test/tauri/]

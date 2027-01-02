@@ -17,7 +17,7 @@
 - 适用：client/src/shared/ 里视图设置默认值与网页视图导入。
 - 为什么：网页视图没写筛选时导入结果为空，新装后第一次加来源就会清掉默认条件。
 - 这样做是对的：导入时仅当当前文字等于默认文字才保留，控制层用例走新装、导入空筛选、重启的完整路径。
-- Seen 1×: #306 https://github.com/GigleAI/cavil-loop/issues/298#issuecomment-6737233740 [client/src/shared/]
+- Seen 2×: #306 https://github.com/GigleAI/cavil-loop/issues/298#issuecomment-6737233740 [client/src/shared/] · #500 https://github.com/GigleAI/cavil-loop/issues/464#issuecomment-6841295767 [client/src/shared/]
 
 ### L306
 - 规则：按已授予权限推断读取失败原因时，带上本次读的资源种类（仓库、Project、组织名单），只对需要该权限的读取判缺权限。

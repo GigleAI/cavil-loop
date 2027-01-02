@@ -53,3 +53,10 @@
 - 为什么：一个组织已限流、另一个还在读时，收起再展开列表又发起了一次完整读取。
 - 这样做是对的：请求层设读取闸门；测试扣住一个组织的回应、让另一个返回 429，再次打开后请求数不增加。
 - Seen 1×: #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6815930001 [client/src/data/ · client/src/app/]
+
+### L377
+- 规则：改顶栏数的点击查询或高亮判断时，把两个数配成同一标签（查询文字相同），从真实点击走到高亮、开关与列表，不能只凭查询文字反查是哪个数。
+- 适用：client/src/data/ 与 client/src/renderer/ 里顶栏计数的点击查询、高亮和按数保存的设置。
+- 为什么：点击查询去掉状态条件后两行文字相同，点「等人处理」用了「运行中」的开关，已关闭条目被藏掉。
+- 这样做是对的：返工后窗口记住最后点的数，同查询时以它为准，没有记忆时取第一个并在开关文字写明；单元与真窗口用例都走点击到列表的整条链路。
+- Seen 1×: #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6844623185 [client/src/data/ · client/src/renderer/]

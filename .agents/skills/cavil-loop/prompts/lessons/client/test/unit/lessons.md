@@ -59,7 +59,7 @@
 - 适用：client/test/unit/ 里经真实安装脚本、服务进程或后台子进程的测试。
 - 为什么：新增远程测试与既有配置对拍并行占用机器，使接近上限的对拍用例在 CI 超时。
 - 这样做是对的：安装环境只搭一次、每例从快照恢复，保留全部用例与断言，并按实测耗时放宽那一项的时限。
-- Seen 1×: #400 https://github.com/GigleAI/cavil-loop/pull/400#issuecomment-6814674672 [client/test/unit/]
+- Seen 2×: #400 https://github.com/GigleAI/cavil-loop/pull/400#issuecomment-6814674672 [client/test/unit/] · #500 https://github.com/GigleAI/cavil-loop/pull/500 [client/test/unit/]
 
 ### L316
 - 规则：客户端控制层用例记录请求基线数前，先等加来源等操作自动触发的那轮同步结束，不以设置已写盘代替。
