@@ -10,7 +10,7 @@
 - 适用：client/src/renderer/ 与 client/src/app/ 里提交后可关掉面板的写操作。
 - 为什么：发回复途中收起面板，成功后旧草稿仍可再发，GitHub 上出现两条相同评论。
 - 这样做是对的：发回复时带上来源操作，由控制层记结果；窗口用例在发送途中收起面板再重开，断言不再提供放进回复框且评论只有一条。
-- Seen 1×: #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 [client/src/renderer/ · client/src/app/]
+- Seen 2×: #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 [client/src/renderer/ · client/src/app/] · #510 https://github.com/GigleAI/cavil-loop/pull/510#issuecomment-6847172738 [client/src/renderer/ · client/src/app/]
 
 ### L170
 - 规则：判断派工标签是否加上只认本次新增的标签事件，不按条目当前有没有该标签来判成功、失败或补加。
@@ -60,3 +60,17 @@
 - 为什么：点击查询去掉状态条件后两行文字相同，点「等人处理」用了「运行中」的开关，已关闭条目被藏掉。
 - 这样做是对的：返工后窗口记住最后点的数，同查询时以它为准，没有记忆时取第一个并在开关文字写明；单元与真窗口用例都走点击到列表的整条链路。
 - Seen 1×: #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6844623185 [client/src/data/ · client/src/renderer/]
+
+### L382
+- 规则：客户端凭同账号同文的新评论证明无应答请求已生效时，只要同条目另一请求也可能是来源就保持不确定；排除依据不随记录清理、重启或时间流逝失效。
+- 适用：client/src/shared/ 与 client/src/app/ 里回复、操作附带评论等一切按评论内容查证发送结果的代码。
+- 为什么：成功记录清理、另一查证入口漏看标记、标记到期，先后使未生效的评论被判成功并清掉原文。
+- 这样做是对的：所有查证入口共用一个同文判定与同一份持久数据，用一成一丢、清记录、重启、拨钟两天的用例核对记录状态和实际评论条数。
+- Seen 1×: #510 https://github.com/GigleAI/cavil-loop/pull/510#issuecomment-6848977736 [client/src/shared/ · client/src/app/]
+
+### L383
+- 规则：发送失败后交回编辑框的文字，持久保存框内最新内容，只在发出、清空或取消时释放，并验收部分修改后重启。
+- 适用：client/src/renderer/ 与 client/src/app/ 里回复、正文、标题编辑框取回未发出文字的代码。
+- 为什么：以完整原文是否还在框里决定保留记录，人删改一个字后重启就丢失草稿。
+- 这样做是对的：真实窗口里改过放回的回复后重启，恢复的是改后文字；清空后再重启不再出现。
+- Seen 1×: #510 https://github.com/GigleAI/cavil-loop/pull/510#issuecomment-6847572861 [client/src/renderer/ · client/src/app/]
