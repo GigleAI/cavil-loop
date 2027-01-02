@@ -44,7 +44,7 @@
 - 适用：prompts/ 的派工、复审说明，以及 scripts/ 里拼接项目附加要求的代码
 - 为什么：首版方案只在公共段写例外，后置的项目附加要求和修 bug 步骤仍给出相反指令，方案复审打回
 - 这样做是对的：优先级表只留一份，附加要求开头与开发、复审步骤引用它，并用带项目附加要求的各入口成品核对
-- Seen 2×: #958 https://github.com/GigleAI/cavil-loop/issues/956#issuecomment-8205344103 [prompts/ · scripts/] · #671 https://github.com/GigleAI/cavil-loop/issues/654#issuecomment-7071210679 [prompts/]
+- Seen 3×: #958 https://github.com/GigleAI/cavil-loop/issues/956#issuecomment-8205344103 [prompts/ · scripts/] · #671 https://github.com/GigleAI/cavil-loop/issues/654#issuecomment-7071210679 [prompts/] · #881 https://github.com/GigleAI/cavil-loop/issues/880#issuecomment-7729556654 [prompts/ · .agents/skills/cavil-loop/prompts/]
 
 ### L356
 - 规则：凭 issue 事件记录判断标签或开关状态时，按记录内顺序推出最终状态（加上或摘掉、关闭或重开），与当前读到的标签和开关逐项核对，对不上按未知处理、不写。
