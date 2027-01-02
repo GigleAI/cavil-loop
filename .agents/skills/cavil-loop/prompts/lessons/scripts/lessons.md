@@ -227,7 +227,7 @@
 - 适用：scripts/ 下的配置登记表、配置读写脚本，以及使用这些整数的派工代码
 - 为什么：范围先后比使用端窄、又超过 macOS head 的上限，旧值变只读或在 Mac 上一条都不派
 - 这样做是对的：按十进制数字比较、上限可留空；扫描条数到 10 亿直接全看，用仿 macOS head 的替身和本机命令各跑真实轮询
-- Seen 1×: #568 https://github.com/GigleAI/cavil-loop/pull/568#issuecomment-6920169006 [scripts/]
+- Seen 2×: #568 https://github.com/GigleAI/cavil-loop/pull/568#issuecomment-6920169006 [scripts/] · #570 https://github.com/GigleAI/cavil-loop/pull/570#issuecomment-6932619365 [scripts/]
 
 ### L421
 - 规则：按数值大小给手写配置值分流时，先去掉前导 0 再判断，不按字符位数；用带前导 0 的 0、1 和超大值经真实轮询断言派工数
@@ -235,3 +235,10 @@
 - 为什么：按位数判断把 0000000001 当成大数，改变旧配置含义并多派工
 - 这样做是对的：判断用去零后的数值，交给外部命令的仍是配置原文；轮询用例覆盖 0000000000、0000000001 和补零的 10 亿
 - Seen 1×: #568 https://github.com/GigleAI/cavil-loop/pull/568#issuecomment-6920610750 [scripts/]
+
+### L424
+- 规则：shell 里对手写配置值做算术前，先按十进制字符串校验每个操作数并确认每次运算不会越界，不靠检查运算结果发现回绕。
+- 适用：scripts/ 下用配置里手写整数做加法、取余等 shell 算术的代码。
+- 为什么：超大偏移在 bash 里回绕成 0，两个服务登记到同一端口，结果检查看到的是合法数字。
+- 这样做是对的：取余先保证除数是合法非零整数，每次加法前比较余量，超限按越界拒绝且不做运算。
+- Seen 1×: #570 https://github.com/GigleAI/cavil-loop/pull/570#issuecomment-6931841643 [scripts/]
