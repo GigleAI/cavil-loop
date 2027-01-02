@@ -144,3 +144,10 @@
 - 为什么：省掉跨组映射后，另一条 PR 把第二个关联 issue 带进本组，原本单独一行的多关联 PR 就改挂到它下面。
 - 这样做是对的：#775 返工后分组只查全局归属及所属 issue 是否在本组，用一条关联两个 issue 的 PR 验证第二个 issue 进组前后它都不改挂。
 - Seen 1×: #775 https://github.com/GigleAI/cavil-loop/pull/775#issuecomment-7248312981 [client/src/data/]
+
+### L610
+- 规则：并行分页读取逐页交出结果时，任一列表失败后其余列表在下一页停下、不再交出，全部停下后才抛错。
+- 适用：client/src/data/ 里同一来源并行读多个分页列表、且边读边落地的代码。
+- 为什么：来源已报失败后，其余列表仍可能继续读并交出页面，在失败之后又落地。
+- 这样做是对的：每页交出前检查共用的失败标志，读取函数等所有列表停下后才报来源失败。
+- Seen 1×: #810 https://github.com/GigleAI/cavil-loop/pull/810#issuecomment-7383674377 [client/src/data/]
