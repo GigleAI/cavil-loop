@@ -410,3 +410,10 @@
 - 为什么：服务器错误的正文里提到另一个 4xx 状态时，会被当成明确拒绝而放行重发。
 - 这样做是对的：返工后只认状态行，假 GitHub 造「504 正文提到 404」和「写上了却只拿到连接错误」两种回复，断言不重发。
 - Seen 1×: #865 https://github.com/GigleAI/cavil-loop/pull/865#issuecomment-7543164535 [scripts/]
+
+### L649
+- 规则：读取 issue / PR 的事件记录时经公共入口 `item_events`，不直接调 REST events 接口，也不在一次 GraphQL 时间线查询里混查多类事件。
+- 适用：scripts/ 下凭加摘标签、关闭、重开、合并、指派等事件记录做判断的代码。
+- 为什么：REST 与多类混查实测都只给最早约 310 条且不报错，长条目读不到最新授权而一直不派工。
+- 这样做是对的：短条目沿用 REST 结果，长条目按事件类型分别补读并与已读记录核对，读不全时明说记录太长并交人。
+- Seen 1×: #871 https://github.com/GigleAI/cavil-loop/issues/870 [scripts/]
