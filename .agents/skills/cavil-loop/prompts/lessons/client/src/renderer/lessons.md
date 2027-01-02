@@ -242,3 +242,10 @@
 - 为什么：WebKit 会让重新插入的面板沿用旧的隐藏值且不再重算，画面正常但读出来是隐藏，Chromium 上发现不了。
 - 这样做是对的：样式限定在首页 data-front 为 yes 时写明浮动面板可见，回到首页后先断言可见，再做点击。
 - Seen 1×: #542 https://github.com/GigleAI/cavil-loop/issues/541#issuecomment-6886283133 [client/src/renderer/]
+
+### L416
+- 规则：对话框里发起的写操作，失败或结果未知时需要的处理按钮要放在对话框内，不能只放在通知区。
+- 适用：client/src/renderer/ 里模态对话框发起、结果写到窗口顶部通知区的操作。
+- 为什么：对话框开着时通知区按钮被盖住点不到，人只能看到重发入口，做不了只读核查。
+- 这样做是对的：结果未知时在对话框的说明框里给只读的「再查一次」，并在真实窗口不关对话框点它验证。
+- Seen 1×: #564 https://github.com/GigleAI/cavil-loop/pull/564#issuecomment-6917102041 [client/src/renderer/]
