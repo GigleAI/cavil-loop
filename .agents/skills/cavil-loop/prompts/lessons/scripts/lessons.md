@@ -164,7 +164,7 @@
 - 适用：scripts/ 下传递正文、评论、修改历史及由它们拼出的说明的代码。
 - 为什么：Linux 单个参数超过上限时程序起不来；首版只改了读取扫描，合并说明的保存、发送、补发仍失败。
 - 这样做是对的：保存记录用 `jq --rawfile`，发送与补发用 `gh api -F body=@文件`，同一份长总结分别断言发出、记录、补发。
-- Seen 2×: #432 https://github.com/GigleAI/cavil-loop/pull/432#issuecomment-6818669525 [scripts/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7080004933 [scripts/]
+- Seen 3×: #432 https://github.com/GigleAI/cavil-loop/pull/432#issuecomment-6818669525 [scripts/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7080004933 [scripts/] · #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7505429446 [scripts/]
 
 ### L357
 - 规则：daemon 本轮对某条目停手或判不了后，同一次轮询里后续会处理它的入口（重试队列、清扫）都要跳过；记号在入口函数返回失败时统一打，不在各分支分别打。
@@ -178,7 +178,7 @@
 - 适用：scripts/ 下用 jq 读本机状态文件里的开关字段并据此分流的代码。
 - 为什么：通用状态读取函数把明确的 false 变成空串，旧交接被当成新模式整轮停手。
 - 这样做是对的：缺字段、false、true、其他值、形状错误和不可解析文件逐种直接调读取函数断言结果。
-- Seen 1×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6845468669 [scripts/]
+- Seen 2×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6845468669 [scripts/] · #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7506068730 [scripts/]
 
 ### L410
 - 规则：判断项目配置里有没有用到某个设置名、据此决定能否改写时，同时看加载后该名字是否有定义，不只搜主配置文件的文字。
@@ -262,7 +262,7 @@
 - 适用：scripts/ 下把 git 路径整理成清单、供 agent 判断改动是否重叠的代码。
 - 为什么：引号路径、先解码后去重、替换字符、依赖同条目其他目录的后缀和 8 位短哈希，先后让目录被拆开、并掉或重名，返工五轮。
 - 这样做是对的：整条路径收进 scripts/concurrent_work_dirs.py，超长名带完整 SHA-256，把实测撞上短哈希的一对目录名写进测试。
-- Seen 1×: #604 https://github.com/GigleAI/cavil-loop/pull/604#issuecomment-7042247639 [scripts/]
+- Seen 2×: #604 https://github.com/GigleAI/cavil-loop/pull/604#issuecomment-7042247639 [scripts/] · #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7505429446 [scripts/]
 
 ### L462
 - 规则：读本机缓存、状态、时刻与锁文件时，以非阻塞方式打开、确认是普通文件并限制读取大小，不满足按没有或到时处理。
@@ -389,3 +389,17 @@
 - 为什么：最后一次读取之后人加的叫停标签会被整体写回的旧列表擦掉，事后读回也发现不了。
 - 这样做是对的：方案复审打回整体替换后，改回逐个增删，交回写法保持原样。
 - Seen 1×: #848 https://github.com/GigleAI/cavil-loop/issues/846#issuecomment-7500357272 [scripts/]
+
+### L639
+- 规则：用 jq 对外部 JSON 做放行判断前，先单独校验整份形状与用到的字段，判定表达式不靠 `arrays`、`?` 一类宽松过滤跳过坏项。
+- 适用：scripts/ 下按 GitHub 返回的分页列表或记录决定合并、放行或交人的 jq 代码。
+- 为什么：坏分页被静默跳过后 jq 正常退出，只检查了部分资料就判成没有受控文件。
+- 这样做是对的：形状规则收成一份函数，每个判定步骤先过它；用一页正常加一页 null 的输入断言零写入，恢复后识别出受控文件。
+- Seen 1×: #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7506068730 [scripts/]
+
+### L640
+- 规则：脚本要整份读全的输入文件先一次拷成快照，拷贝失败即退出，编码检查与解析都只读快照，不靠 `read` 返回码区分文件末尾和读错。
+- 适用：scripts/ 下读清单文件并据内容输出判定的 shell 命令。
+- 为什么：读错与文件末尾返回同一退出码，检查后再次打开还可能读到另一版内容。
+- 这样做是对的：验算命令先拷贝清单再校验和解析；用读取出错、传目录、校验后替换原文件三种输入断言结果。
+- Seen 1×: #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7506068730 [scripts/]
