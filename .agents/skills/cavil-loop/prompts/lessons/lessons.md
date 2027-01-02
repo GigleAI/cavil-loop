@@ -101,3 +101,17 @@
 - 为什么：两种语言认的 Unicode 空白和整数范围不同，同一节在内层标题有时长、外层却算缺失，超长数字还会让写入端抛异常。
 - 这样做是对的：两端只认 6 个 ASCII 空白和 0 到 2^53−1 的整数，同一批输入对拍秒数、折叠标题与合计。
 - Seen 1×: #655 https://github.com/GigleAI/cavil-loop/pull/655#issuecomment-7071274252 [client/src/shared/ · scripts/]
+
+### L569
+- 规则：读取 gh 保存的登录前，清掉 `GH_TOKEN`、`GITHUB_TOKEN`、`GH_ENTERPRISE_TOKEN`、`GITHUB_ENTERPRISE_TOKEN`，假 gh 按同样的取值先后实现。
+- 适用：scripts/ 下用 `gh auth token` 取本机登录作凭据或判断是否已登录的代码。
+- 为什么：只清一个变量时，没有保存过登录的机器把环境里的临时令牌当成本机登录交给 worker。
+- 这样做是对的：用「只有环境令牌应拒绝」与「保存登录和环境令牌并存取保存的那把」两条经真实入口对照。
+- Seen 1×: #743 https://github.com/GigleAI/cavil-loop/pull/743#issuecomment-7216543971 [scripts/ · tests/fixtures/]
+
+### L570
+- 规则：改公共脚本库的报错输出行为时，搜出 tests/ 下合并标准输出与报错输出后整段对拍或数行的测试，并本机实跑。
+- 适用：scripts/ 公共库让更多内容写到 stderr 或改变重定向，且 tests/ 有 `2>&1` 整段断言时。
+- 为什么：恢复报错输出后，原本看不到的权限提醒进了合并输出，新旧逐字节对拍在 CI 变红。
+- 这样做是对的：按读取命令本身的输出分开断言，夹具配置收紧权限后对拍通过。
+- Seen 1×: #743 https://github.com/GigleAI/cavil-loop/pull/743#issuecomment-7228741745 [scripts/ · tests/]
