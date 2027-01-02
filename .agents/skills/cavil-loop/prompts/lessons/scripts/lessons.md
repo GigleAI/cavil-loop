@@ -171,7 +171,7 @@
 - 适用：scripts/ 下主轮询里同一条目可被多个入口处理的写入流程。
 - 为什么：停手只结束当前函数时，同轮重试从新基线继续写并清掉记录；分支各自打记号又漏了判不了的出口。
 - 这样做是对的：注入一次中途异常且同轮恢复，断言首轮只留已完成的写入、记录保留，下一轮才收尾。
-- Seen 1×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844931220 [scripts/]
+- Seen 2×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844931220 [scripts/] · #970 https://github.com/GigleAI/cavil-loop/pull/970#issuecomment-8309227200 [scripts/]
 
 ### L358
 - 规则：读状态记录里的布尔字段时，不经带 `//` 兜底的 jq 读取（它把 false 当空值）；用能区分 true、false 或缺字段、读不出的专用读取。
@@ -431,3 +431,10 @@
 - 为什么：编码步骤失败得到空串，请求地址变成整个标签集合。
 - 这样做是对的：让编码步骤单独失败，断言删除请求 0 次、其他标签保留，恢复后只摘指定标签。
 - Seen 1×: #966 https://github.com/GigleAI/cavil-loop/pull/966#issuecomment-8293276562 [scripts/]
+
+### L664
+- 规则：给 agent 会话做失败恢复时，同时覆盖进程退出与停在输入框不退出两种收场，并用存活的假 CLI 经真实轮询验证恢复。
+- 适用：scripts/ 下按会话状态判定续接失败、决定停用旧对话或重派的代码。
+- 为什么：续接失败的检查只在进程非 0 退出后触发，进程停在输入框时反复催促、重派同一坏对话，数小时后转人工。
+- 这样做是对的：轮询时对处理中的条目读对话记录末行认出报错，会话仍活着也停用旧对话并重派；完整路径用例让假 CLI 报错后停着不退出。
+- Seen 1×: #970 https://github.com/GigleAI/cavil-loop/issues/969 [scripts/]
