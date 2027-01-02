@@ -39,3 +39,10 @@
 - 为什么：刚失败的来源要等退避时间到了才自动重读，紧接着的一轮会跳过它，用例等不到新数据。
 - 这样做是对的：PR #375 两处界面用例改为手动刷新，控制层用例改为把时钟拨过 1、2 分钟。
 - Seen 1×: #375 https://github.com/GigleAI/cavil-loop/pull/375#issuecomment-6796589839 [client/test/e2e/ · client/test/unit/]
+
+### L352
+- 规则：在客户端假 GitHub 里模拟条目关闭或删除时，改服务端保存的仓库原始数据，不改接口返回的转换对象，改后读回确认再下复现结论
+- 适用：client/test/ 下用假 GitHub 写回归或临时复现脚本时。
+- 为什么：复审临时脚本改的是查询时新生成的对象，条目并未关闭，那次失败后来被判为无效证据。
+- 这样做是对的：终审改为直接修改服务端仓库数据后复跑，公开更正首轮证据并废弃旧脚本。
+- Seen 1×: #452 https://github.com/GigleAI/cavil-loop/pull/452#issuecomment-6838434860 [client/test/]
