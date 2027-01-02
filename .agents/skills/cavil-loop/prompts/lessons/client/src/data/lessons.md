@@ -143,7 +143,7 @@
 - 适用：client/src/data/ 里按分组缩进 PR、且归属要跨分组保持一致的表格构建代码。
 - 为什么：省掉跨组映射后，另一条 PR 把第二个关联 issue 带进本组，原本单独一行的多关联 PR 就改挂到它下面。
 - 这样做是对的：#775 返工后分组只查全局归属及所属 issue 是否在本组，用一条关联两个 issue 的 PR 验证第二个 issue 进组前后它都不改挂。
-- Seen 1×: #775 https://github.com/GigleAI/cavil-loop/pull/775#issuecomment-7248312981 [client/src/data/]
+- Seen 2×: #775 https://github.com/GigleAI/cavil-loop/pull/775#issuecomment-7248312981 [client/src/data/] · #844 https://github.com/GigleAI/cavil-loop/pull/844#issuecomment-7499345407 [client/src/data/]
 
 ### L610
 - 规则：并行分页读取逐页交出结果时，任一列表失败后其余列表在下一页停下、不再交出，全部停下后才抛错。
@@ -151,3 +151,17 @@
 - 为什么：来源已报失败后，其余列表仍可能继续读并交出页面，在失败之后又落地。
 - 这样做是对的：每页交出前检查共用的失败标志，读取函数等所有列表停下后才报来源失败。
 - Seen 1×: #810 https://github.com/GigleAI/cavil-loop/pull/810#issuecomment-7383674377 [client/src/data/]
+
+### L632
+- 规则：全表只出现一次的带出行，按实际显示顺序（先仓库段，再段内分组）选位置，不按行排序取第一条关联行。
+- 适用：client/src/data/ 里表格分组或仓库分层时放置随 PR 带出的 issue。
+- 为什么：按行排序挑第一条 PR，带出的 issue 落到靠后的仓库段，排在前面的 PR 失去上下文。
+- 这样做是对的：带出位置与仓库段排序共用同一个比较函数，用默认、保存的仓库顺序和不分层三种跨仓库输入验证。
+- Seen 1×: #844 https://github.com/GigleAI/cavil-loop/pull/844#issuecomment-7499345407 [client/src/data/]
+
+### L633
+- 规则：分组或列表按名字里的数字排序时按数值大小比较，不靠补固定宽度后比字符串，并用超过任何固定宽度的位数做用例。
+- 适用：client/src/data/ 里按标签名等用户可定义名称排序的代码。
+- 为什么：数字超过补齐宽度后按首位字符比较，较大的数排到前面。
+- 这样做是对的：数字段去前导零后先比位数再比内容，用 12 位与 13 位的数字对照顺序。
+- Seen 1×: #844 https://github.com/GigleAI/cavil-loop/pull/844#issuecomment-7499031836 [client/src/data/]
