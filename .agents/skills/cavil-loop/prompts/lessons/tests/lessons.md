@@ -38,7 +38,7 @@
 - 适用：tests/ 下经真实派工脚本渲染提示词的测试。
 - 为什么：同机另一工作区跑同名测试时互相覆盖提示词文件，结果随并发时机变红。
 - 这样做是对的：复审用进程派生的夹具编号隔离后 22 项全过；切换测试换掉编号后两份并跑均通过。
-- Seen 5×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 [tests/] · #264 https://github.com/GigleAI/cavil-loop/pull/264#issuecomment-6715018103 [tests/] · #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6765707982 [tests/]
+- Seen 6×: #219 https://github.com/GigleAI/cavil-loop/pull/219#issuecomment-6701028057 [tests/] · #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6700111802 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705185136 [tests/] · #264 https://github.com/GigleAI/cavil-loop/pull/264#issuecomment-6715018103 [tests/] · #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6765707982 [tests/] · #420 https://github.com/GigleAI/cavil-loop/issues/396#issuecomment-6814188148 [tests/]
 
 ### L138
 - 规则：测试入口按单位名收集并行结果时，启动任何子进程前先去重（含整文件与其中一段重叠），或给每次执行独立标识并分别检查退出码。
@@ -102,3 +102,10 @@
 - 为什么：Bash `wait` 对两种情况都给 143，改坏后服务管理器不再拉起，测试仍全绿。
 - 这样做是对的：先确认服务答过请求再发信号，断言返回值为 143；改成被信号直接结束时读到 -15，测试变红。
 - Seen 1×: #961 https://github.com/GigleAI/cavil-loop/pull/961#issuecomment-8225265512 [tests/]
+
+### L338
+- 规则：测试用假系统服务按整机进程认分组成员时，自造的分组编号要带本次运行的进程号，并两份同时跑验证。
+- 适用：tests/ 下自带假 systemd、按进程表找成员并会停进程的测试。
+- 为什么：编号固定时，两份测试同时跑会停掉对方的进程，单份运行看不出来。
+- 这样做是对的：#420 并发验收查出 heavy-test 两份互停进程，把本次进程号放进编号前 8 位后并发全绿。
+- Seen 1×: #420 https://github.com/GigleAI/cavil-loop/pull/420 [tests/]
