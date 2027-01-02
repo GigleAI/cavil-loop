@@ -108,7 +108,7 @@
 - 适用：client/src/renderer/ 里用脚本设置输入框等元素尺寸、且上限随面板变化的代码。
 - 为什么：回复框只在文字或条目变化时重算，窗口缩小后仍保留旧高度，超过面板比例上限。
 - 这样做是对的：返工后面板尺寸观察与内容变化共用同一个计算函数，真实窗口里缩小、恢复、缩窄和拖动后输入各有断言。
-- Seen 1×: #325 https://github.com/GigleAI/cavil-loop/pull/325#issuecomment-6755142027 [client/src/renderer/]
+- Seen 2×: #325 https://github.com/GigleAI/cavil-loop/pull/325#issuecomment-6755142027 [client/src/renderer/] · #805 https://github.com/GigleAI/cavil-loop/issues/804#issuecomment-7354822381 [client/src/renderer/]
 
 ### L238
 - 规则：弹层的打开状态绑定打开时那份数据的身份，数据清空或换成另一份时关闭，不能只靠暂时不渲染来隐藏。
