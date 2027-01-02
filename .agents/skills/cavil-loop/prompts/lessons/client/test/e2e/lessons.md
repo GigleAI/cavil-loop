@@ -87,3 +87,10 @@
 - 为什么：CI 的 Linux WebKit 不画拖角；按高度没变来触发代设，会盖掉 Chromium 上的真实失效。
 - 这样做是对的：#412 按运行平台和浏览器类型限定代设；Linux WebKit 上只验证高度变化后应用的处理。
 - Seen 1×: #412 https://github.com/GigleAI/cavil-loop/pull/412#issuecomment-6814948480 [client/test/e2e/]
+
+### L350
+- 规则：界面测试为每次运行新建的 `cavil-e2e-*` 临时目录要在结束时清理；本机大批用例异常失败时先用 `df -i` 查 inode，环境故障的那次不作产品结论。
+- 适用：client/test/e2e/ 里启动应用与后端时建临时目录的测试夹具。
+- 为什么：临时目录从不清理，本机 inode 用尽，全量单测与界面回归大批报错、结果作废。
+- 这样做是对的：复审写明首次全量因 ENOSPC 无效，只清理可确认属于测试的目录后重跑，并按重跑范围记数；夹具自动清理在本 PR 未实现。
+- Seen 1×: #445 https://github.com/GigleAI/cavil-loop/pull/445#issuecomment-6826377153 [client/test/e2e/]

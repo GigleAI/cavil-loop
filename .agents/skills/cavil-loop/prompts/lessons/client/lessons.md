@@ -5,6 +5,13 @@
 
 ## 目录经验
 
+### L64
+- 规则：给客户端全局快捷键（如 Esc 关闭）写回归时，把焦点所在位置作为变量，至少覆盖外层页面、隔离 iframe 内点击后、输入框三种，并用真实键盘事件；不要只在焦点在外层时测。
+- 适用：客户端详情面板等把不可信内容放进隔离 iframe、同时靠外层窗口监听按键的界面。
+- 为什么：PR #171 的 Esc 回归在拖宽后按键，焦点仍在外层；点过隔离框里的讨论后按 Esc，外层收不到，详情关不掉，靠复审用真实键盘才发现。
+- 这样做是对的：返工后在真实窗口点隔离框内的折叠标题、按 Esc、再点面板标题、再按 Esc，断言面板先留后关，并在 README 写明用法。
+- Seen 2×: #171 https://github.com/GigleAI/cavil-loop/pull/171#issuecomment-6676374392 [client/src/renderer/] · #445 https://github.com/GigleAI/cavil-loop/pull/445#issuecomment-6824860968 [client/test/e2e/ · client/src/renderer/]
+
 ### L67
 - 规则：重构把某段被负对照（mutations.mjs）当作替换原文的代码抽成共享函数或删除时，在同一提交里把对应变异改指向新调用点，并在交付前跑 `node test/mutation/run.mjs --check`；不得靠删掉该条保护消除检查错误。
 - 适用：client/test/mutation/ 的负对照清单与被它引用的 client/src/ 代码一起被重构时。
@@ -66,7 +73,7 @@
 - 适用：client/ 下改动界面的方案、PR 正文和交付评论，尤其是本机 WebKit 起不来时。
 - 为什么：方案、PR 正文和交付评论都写 WebKit 以本 PR 的 CI 为准，实际该任务在 PR 上跳过，代码复审打回。
 - 这样做是对的：更正后写明只在本机 Chromium 跑过、PR 的 CI 不运行 WebKit，并把这项限制放在折叠区外。
-- Seen 8×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/] · #410 https://github.com/GigleAI/cavil-loop/pull/410#issuecomment-6814672886 [client/] · #419 https://github.com/GigleAI/cavil-loop/pull/419 [client/] · #520 https://github.com/GigleAI/cavil-loop/pull/520 [client/] · #425 https://github.com/GigleAI/cavil-loop/pull/425 [client/] · #436 https://github.com/GigleAI/cavil-loop/pull/436 [client/]
+- Seen 9×: #402 https://github.com/GigleAI/cavil-loop/pull/402#issuecomment-6813272612 [client/] · #406 https://github.com/GigleAI/cavil-loop/pull/406#issuecomment-6814143950 [client/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/] · #410 https://github.com/GigleAI/cavil-loop/pull/410#issuecomment-6814672886 [client/] · #419 https://github.com/GigleAI/cavil-loop/pull/419 [client/] · #520 https://github.com/GigleAI/cavil-loop/pull/520 [client/] · #425 https://github.com/GigleAI/cavil-loop/pull/425 [client/] · #436 https://github.com/GigleAI/cavil-loop/pull/436 [client/] · #445 https://github.com/GigleAI/cavil-loop/pull/445 [client/]
 
 ### L294
 - 规则：解析 GitHub Release 下载地址时，`releases/download/` 之后最后一段作文件名、中间全部作标签（斜杠可能原样或写成 `%2F`），附件比对用解析结果而非转义文字。
