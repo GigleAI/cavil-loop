@@ -102,6 +102,13 @@
 - 这样做是对的：两端只认 6 个 ASCII 空白和 0 到 2^53−1 的整数，同一批输入对拍秒数、折叠标题与合计。
 - Seen 1×: #655 https://github.com/GigleAI/cavil-loop/pull/655#issuecomment-7071274252 [client/src/shared/ · scripts/]
 
+### L547
+- 规则：给派工脚本新增开工前置条件时，搜出 tests/ 下全部直接调派工脚本的用例，按真实派工状态准备夹具并实跑，逐次断言派工退出码。
+- 适用：scripts/ 下派工脚本新增认领、核对等会提前退出的条件，且 tests/ 有用例直接调用它们时。
+- 为什么：提交署名测试没挂触发标签，派工在认领前就停下，署名断言照样通过，只有到达性断言在 CI 变红。
+- 这样做是对的：三个派工包装每次调用前挂上触发标签，保留到达性断言，并追加本文件全部派工退出码为 0 的断言。
+- Seen 3×: #710 https://github.com/GigleAI/cavil-loop/pull/710#issuecomment-7178990889 [tests/] · #734 https://github.com/GigleAI/cavil-loop/pull/734#issuecomment-7197692276 [tests/] · #745 https://github.com/GigleAI/cavil-loop/pull/745#issuecomment-7231188598 [scripts/drivers/ · tests/]
+
 ### L569
 - 规则：读取 gh 保存的登录前，清掉 `GH_TOKEN`、`GITHUB_TOKEN`、`GH_ENTERPRISE_TOKEN`、`GITHUB_ENTERPRISE_TOKEN`，假 gh 按同样的取值先后实现。
 - 适用：scripts/ 下用 `gh auth token` 取本机登录作凭据或判断是否已登录的代码。
