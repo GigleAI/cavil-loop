@@ -5443,6 +5443,9 @@ conversation. `poll.log` says `续接的旧对话坏了（…）→ 已停用这
   `⏸ self-heal: … 这一轮停手：<reason>`, and the next round judges again from the new state.
 - While the item or its linked item carries a label such as `pending/human` or `pending/blocked`, nothing is touched; once the
   label is removed it continues on its own, also when the session had already ended and only the label change was left.
+- After `SELFHEAL_MAX_RETRIES` self-heal attempts in a row without recovery, the label becomes `pending/human` and a comment says
+  how to continue; the same checks come first, so while someone has paused it or something cannot be read, nothing is changed
+  and no comment is posted.
 - To pause it: put `pending/human` on the item or on its linked item.
 
 </details>

@@ -584,10 +584,28 @@ poll_round
 mv "$P/home/.codex.away" "$P/home/.codex"
 chk "摘掉后只补换标签（一加一摘两次写入）" "$(cxnow)|$(( $(cxwrites) - w0 ))" "gone//pending/review|2"
 chk "记了一次自动恢复" "$(cat "$P/state/selfheal/$N")" 1
-# 之后派工认领了却一直起不来（标签又回到 doing/agent、没有新的启动记录）：满次数照旧转人工，不会无限换标签
+# 之后派工认领了却一直起不来（标签又回到 doing/agent、没有新的启动记录）：满次数转人工，不会无限换标签。
+# 转人工也要过同一道核对：暂停着、读不到、核对之间变了 → 不留言、不换标签、次数留着
 setlab "$CXPR" doing/agent; echo 9 > "$P/state/selfheal/$N"
+comments() { jq -r --arg n "$CXPR" '(.[$n] // []) | length' "$GD/comments.json"; }
+capped() {   # <说明> <日志里应有的原因>
+    w0="$(cxwrites)"; : > "$P/state/poll.log"
+    poll_round
+    chk "满次数 · $1 → 不动" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(cat "$P/state/selfheal/$N")" "gone//doing/agent|0|9"
+    has "满次数 · $1 → 日志写了停手的原因" "$(plog)" "这一轮停手：$2"
+}
+setlab "$N" pending/PR pending/human
+capped "关联 issue 暂停着" "关联的 #$N 挂着 pending/human"
+setlab "$N" pending/PR; touch "$GD/F_issues_$N"
+capped "关联 issue 读不到" "读不全条目或关联条目"
+rm -f "$GD/F_issues_$N"
+on_read 2 "$(hjq labels.json ".[\"$N\"] += [\"pending/human\"]")"
+capped "两次核对之间关联 issue 被暂停" "和刚才认定时不一样了"
+chk "到达性 · 真的读了第二次" "$(hook_ran)" yes
+setlab "$N" pending/PR
 poll_round
-chk "满次数 → 转人工" "$(cxnow)" "gone//pending/human"
+chk "满次数、没有人暂停 → 转人工、留一条说明、次数清零" "$(cxnow)|$(comments)|$(ls "$P/state/selfheal")" "gone//pending/human|1|"
+has "说明写了怎么继续" "$(jq -r --arg n "$CXPR" '.[$n][0].body' "$GD/comments.json")" '把标签改回 `pending/review`，daemon 会开一条新对话接着做'
 
 echo "【11】停用之后、结束会话之前被打断 → 下一轮接着做完，仍受同一套核对"
 cx_broken interrupted
@@ -598,6 +616,11 @@ chk "关联 issue 暂停着 → 会话留着、标签不动" "$(cxnow)" "alive//
 setlab "$N" pending/PR
 poll_round
 chk "摘掉后结束会话、换回标签，停用名单不重复记" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/review"
+
+cx_broken capped-alive
+mkdir -p "$P/state/selfheal"; echo 9 > "$P/state/selfheal/$N"
+poll_round
+chk "会话还活着、但已满次数 → 停用、结束会话，直接转人工" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/human"
 
 echo "【12】不该动的"
 cx_broken fresh-launch new-broken
