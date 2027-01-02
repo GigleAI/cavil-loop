@@ -129,4 +129,4 @@
 - 适用：tests/ 下强杀带子进程的持锁进程树、随后用非阻塞方式拿锁或断言锁已释放的测试。
 - 为什么：杀掉循环里的子进程后，尚存的父 shell 可能又起一个继承锁描述符的新子进程，下一次拿锁偶发失败（根因为 worker 自报，复审未独立验证）。
 - 这样做是对的：先对整棵树发 SIGSTOP 再逐个 SIGKILL，或断言前等继承锁的进程退出（来源 PR 只提出修法，尚未实施和验证）。
-- Seen 1×: #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887938568 [tests/]
+- Seen 2×: #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887938568 [tests/] · #547 https://github.com/GigleAI/cavil-loop/pull/547#issuecomment-6889698580 [tests/]
