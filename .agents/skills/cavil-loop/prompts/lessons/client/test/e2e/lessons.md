@@ -163,3 +163,10 @@
 - 适用：client/ 下快捷键表新增、删除或改名动作时。
 - 为什么：新增的快捷键没写进一览测试的期望列表，主干该用例变红，后续无关 PR 的界面回归跟着失败（原因为 worker 说明，未经独立复核）。
 - Seen 1×: #720 https://github.com/GigleAI/cavil-loop/pull/720 [client/test/e2e/]
+
+### L556
+- 规则：客户端界面测试验证触屏行为时，用启用触屏的测试窗口（launchApp 带 touch: true）和 page.touchscreen.tap 点被测控件，不用 dispatchEvent 拼点按或离开。
+- 适用：client/test/e2e/ 里验证触屏与鼠标行为不同的控件时。
+- 为什么：手工派发的事件可能发到无关控件，也不能代表浏览器触屏点按的完整事件序列。
+- 这样做是对的：点「只看我的」本身，断言触屏进出事件到达组件外层后面板仍开着，再用同一位置鼠标移开应收起作对照。
+- Seen 1×: #729 https://github.com/GigleAI/cavil-loop/pull/729#issuecomment-7191004324 [client/test/e2e/]
