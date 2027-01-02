@@ -82,6 +82,13 @@
 - 这样做是对的：报错的带洞版与普通文字版在同一处生成，嵌套时把不属于自身的 {名字} 当原文保留，并经真实客户端逐种失败用中英文核对。
 - Seen 1×: #537 https://github.com/GigleAI/cavil-loop/pull/537#issuecomment-6878791240 [client/src/]
 
+### L503
+- 规则：按暂缓等可按仓库改名的标签判断计数行含义时，只看勾选来源里各仓库实际用的标签，含 Project 时写明范围未知的回退。
+- 适用：client/src/shared/ 里凭标签名决定计数行显示方式的代码。
+- 为什么：方案先后误收同名普通标签、被未勾选仓库干扰、漏掉只勾改名仓库，连续三轮打回。
+- 这样做是对的：用两个真实仓库来源走只勾改名仓库、加入同名普通标签仓库、再移除三步，核对计数、折叠位置和点击结果。
+- Seen 2×: #645 https://github.com/GigleAI/cavil-loop/issues/643#issuecomment-7068956226 [client/src/shared/] · #742 https://github.com/GigleAI/cavil-loop/pull/742#issuecomment-7216409827 [client/src/data/ · client/src/renderer/]
+
 ### L549
 - 规则：点一下就写入的多选浮层，打开期间固定各行顺序，只更新勾选与禁用；测试按行位置（不按名字）连续点击与回车，断言实际请求且其他项不受影响。
 - 适用：client/src/renderer/ 与 client/src/shared/ 里行按当前选中状态排序、点选即发请求的选人框等浮层。
