@@ -213,7 +213,7 @@
 - 适用：scripts/project-config.sh 一类被客户端经真实子进程调用、按登记项循环的脚本。
 - 为什么：登记项增加后读一次起约 550 个进程，客户端远程读写配置的单测在 CI 上超过 20 秒时限。
 - 这样做是对的：行数改在 bash 里数、最后一次 jq 拼 JSON，并在多份配置上核对改前改后输出逐字节一致。
-- Seen 1×: #557 https://github.com/GigleAI/cavil-loop/pull/557#issuecomment-6918586260 [scripts/]
+- Seen 2×: #557 https://github.com/GigleAI/cavil-loop/pull/557#issuecomment-6918586260 [scripts/] · #596 https://github.com/GigleAI/cavil-loop/pull/596#issuecomment-7039269466 [scripts/]
 
 ### L412
 - 规则：用 jq 把含非 ASCII 文字的整段文本读成字符串时用 `--rawfile` 整份读入，不用 `jq -R` 从管道分块读。
