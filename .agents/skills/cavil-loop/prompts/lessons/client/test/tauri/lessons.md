@@ -60,3 +60,10 @@
 - 为什么：用例挪了顺序后测试表仍写旧顺序，还把默认保留通知的步骤写成会收起通知，被复审打回。
 - 这样做是对的：测试表把两项分开写，各自标明 activate 的时点，以及通知是保留还是收起。
 - Seen 1×: #579 https://github.com/GigleAI/cavil-loop/pull/579#issuecomment-6952464290 [client/test/tauri/]
+
+### L443
+- 规则：客户端后台编译时新读 `client/src-tauri/` 以外的文件时，把所在目录加进 `mutations.mjs` 的 `COPY_ALWAYS`，并跑 `node test/tauri/mutations.mjs --check-copy`。
+- 适用：client/ 下后台新增编译时读入的文件，或改动真实窗口负对照的副本拷法时。
+- 为什么：后台开始编译时读英文对照表后，副本没带 `client/src/`，7 项负对照每晚都停在编译失败。
+- 这样做是对的：副本清单带上 `src`，并在后台快速测试末尾对不改坏的副本跑 `cargo check`。
+- Seen 1×: #592 https://github.com/GigleAI/cavil-loop/pull/592 [client/test/tauri/]
