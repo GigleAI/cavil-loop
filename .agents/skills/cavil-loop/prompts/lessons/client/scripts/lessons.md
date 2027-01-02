@@ -60,3 +60,10 @@
 - 为什么：构建判断看不到未公开的草稿，后到的运行在交接时把别人已发出的版本当成错误，每晚运行变红。
 - 这样做是对的：先从一次读到的发版列表得出结论再照结论做，已完整发出按整版文件、提交和标签核对，用真实命令加假 gh 断言退出码与写调用。
 - Seen 1×: #788 https://github.com/GigleAI/cavil-loop/issues/776#issuecomment-7248939817 [client/scripts/]
+
+### L598
+- 规则：按 App Store Connect 状态决定动作时，把版本 READY_FOR_REVIEW 当作已加进草稿但未提交，把审核提交 UNRESOLVED_ISSUES 当作会与版本被拒同时出现；假服务照这两种情形模拟。
+- 适用：client/scripts/ 里读取苹果版本与审核提交状态、决定送审或报告被拒的代码。
+- 为什么：前者被当成审核中导致中断后永不提交，后者被当成还在走导致拒审不报告。
+- 这样做是对的：中断在提交前的下一轮接着提交同一份草稿；版本被拒且审核单有待解决问题时照样开报告、苹果端零写入。
+- Seen 1×: #791 https://github.com/GigleAI/cavil-loop/pull/791#issuecomment-7277073147 [client/scripts/]
