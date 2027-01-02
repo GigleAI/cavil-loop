@@ -53,3 +53,17 @@
 - 为什么：该用例子进程有 120 秒上限，负载约 83 时输出为空、断言失败，负载约 35 时原样通过。
 - 这样做是对的：先确认用例用自带条目清单、不读本次改动的条目，再于低负载原样重跑两文件得 19/19，并保留历史失败记录。
 - Seen 3×: #479 https://github.com/GigleAI/cavil-loop/pull/479#issuecomment-6842875870 [client/test/] · #486 https://github.com/GigleAI/cavil-loop/pull/486#issuecomment-6844064238 [client/test/unit/] · #493 https://github.com/GigleAI/cavil-loop/pull/493#issuecomment-6844592421 [client/test/unit/]
+
+### L402
+- 规则：改客户端后台的返回类型或错误类型时，搜出负对照清单里落在这些位置的替换文字（不只原文），按新类型改指向，并在临时副本里只编译改坏后的代码确认能过。
+- 适用：client/src-tauri/ 改类型、且 client/test/mutation/ 有对应条目时。
+- 为什么：原文仍在但替换文字还是旧类型时，改坏的副本编译不过，测试没跑起来，到每晚运行才报执行异常。
+- 这样做是对的：#543 把三条替换文字改成当前错误类型，临时副本里旧写法编译失败、新写法 `cargo check -p cavil-core` 通过（只编译，是否变红待每晚运行）。
+- Seen 1×: #544 https://github.com/GigleAI/cavil-loop/pull/544 [client/test/]
+
+### L403
+- 规则：给已有负对照覆盖的限制再加一道关卡时，同一提交把该条目改成多处编辑，让全部关卡一起失效，并推演哪一句断言会变红。
+- 适用：client/src/ 里同一限制在按键处理、提交函数等多处把关，且 client/test/mutation/ 有对应条目时。
+- 为什么：只拆一道时另一道照样拦住，条目改坏后不变红，证明不了测试能发现限制失效。
+- 这样做是对的：#543 把确认框开着时的创建拦截改为一个条目里同时拆按键处理与创建函数两处（实际变红待每晚运行确认）。
+- Seen 1×: #544 https://github.com/GigleAI/cavil-loop/pull/544 [client/test/]
