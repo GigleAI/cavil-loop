@@ -122,7 +122,7 @@
 - 适用：client/ 下本机跑默认 WebKit 界面测试、缺系统库又不装进系统时。
 - 为什么：Playwright 自带启动脚本会覆盖 LD_LIBRARY_PATH；默认 WebKit 起不来时代码复审不放行。
 - 这样做是对的：另建浏览器目录（其余用符号链接）、只改启动脚本副本，点名文件 4 项通过；临时环境与 CI 的布局仍可能不同，剩余超时用 CI 对拍。
-- Seen 9×: #540 https://github.com/GigleAI/cavil-loop/pull/540#issuecomment-6885198272 [client/] · #542 https://github.com/GigleAI/cavil-loop/pull/542#issuecomment-6886989044 [client/test/e2e/] · #627 https://github.com/GigleAI/cavil-loop/pull/627 [client/test/e2e/] · #681 https://github.com/GigleAI/cavil-loop/pull/681 [client/test/e2e/] · #720 https://github.com/GigleAI/cavil-loop/pull/720 [client/test/e2e/] · #729 https://github.com/GigleAI/cavil-loop/pull/729 [client/] · #766 https://github.com/GigleAI/cavil-loop/pull/766 [client/test/e2e/] · #805 https://github.com/GigleAI/cavil-loop/pull/805#issuecomment-7378024167 [client/] · #818 https://github.com/GigleAI/cavil-loop/pull/818#issuecomment-7393731757 [client/]
+- Seen 10×: #540 https://github.com/GigleAI/cavil-loop/pull/540#issuecomment-6885198272 [client/] · #542 https://github.com/GigleAI/cavil-loop/pull/542#issuecomment-6886989044 [client/test/e2e/] · #627 https://github.com/GigleAI/cavil-loop/pull/627 [client/test/e2e/] · #681 https://github.com/GigleAI/cavil-loop/pull/681 [client/test/e2e/] · #720 https://github.com/GigleAI/cavil-loop/pull/720 [client/test/e2e/] · #729 https://github.com/GigleAI/cavil-loop/pull/729 [client/] · #766 https://github.com/GigleAI/cavil-loop/pull/766 [client/test/e2e/] · #805 https://github.com/GigleAI/cavil-loop/pull/805#issuecomment-7378024167 [client/] · #818 https://github.com/GigleAI/cavil-loop/pull/818#issuecomment-7393731757 [client/] · #874 https://github.com/GigleAI/cavil-loop/pull/874 [client/]
 
 ### L446
 - 规则：改详情隔离框的沙箱或脚本许可时，搜出界面测试里依赖旧许可的全部断言一起改（含其他功能的用例），并跑全量界面测试。
@@ -136,4 +136,4 @@
 - 适用：client/ 下 worker 或复审在本机分组运行界面测试时。
 - 为什么：复审并发启动两条含前端重建的命令，一条用例停在等页面根节点出现，判断为共享构建目录被重建。
 - 这样做是对的：停止重建后用同一提交的现成产物重跑该组全过，并在结论里保留首次失败记录。
-- Seen 2×: #789 https://github.com/GigleAI/cavil-loop/pull/789#issuecomment-7267071725 [client/test/e2e/] · #867 https://github.com/GigleAI/cavil-loop/pull/867#issuecomment-7549559613 [client/]
+- Seen 3×: #789 https://github.com/GigleAI/cavil-loop/pull/789#issuecomment-7267071725 [client/test/e2e/] · #867 https://github.com/GigleAI/cavil-loop/pull/867#issuecomment-7549559613 [client/] · #874 https://github.com/GigleAI/cavil-loop/pull/874#issuecomment-7691485133 [client/]

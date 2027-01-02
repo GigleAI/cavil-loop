@@ -73,7 +73,7 @@
 - 适用：client/src/renderer/ 里详情面板标题栏及其浮层的样式。
 - 为什么：禁止折行且子项不可收缩后，360px 面板的收起按钮跑到窗口外，浮层左侧被裁掉，宽面板测试查不出。
 - 这样做是对的：标题栏分成可截断的信息组与可整体换行的按钮组，浮层相对标题栏限宽，在 360px 下实际点击收起。
-- Seen 1×: #269 https://github.com/GigleAI/cavil-loop/pull/269#issuecomment-6716113904 [client/src/renderer/]
+- Seen 2×: #269 https://github.com/GigleAI/cavil-loop/pull/269#issuecomment-6716113904 [client/src/renderer/] · #874 https://github.com/GigleAI/cavil-loop/pull/874#issuecomment-7690807131 [client/src/renderer/]
 
 ### L193
 - 规则：按仓库分区的列表把行标识简写成 `#编号` 前，比较条目实际所属仓库与分区仓库；跨仓库挂进来的条目保留仓库名。
@@ -339,3 +339,10 @@
 - 为什么：只滚一次时，上方卡片读完数据变长后目标停在视口外；此前只改测试未解决。
 - 这样做是对的：四处跳转入口共用一个函数，界面用例分别核对卡片变长后目标仍在视口、人滚动后不被拉回。
 - Seen 1×: #789 https://github.com/GigleAI/cavil-loop/pull/789 [client/src/renderer/]
+
+### L650
+- 规则：让下拉框收起时只显示简称时，展开后的候选项保留原有区分信息；界面测试分别读框面和候选项的可见文字，不读隐藏属性。
+- 适用：client/src/renderer/ 里为省空间缩短原生下拉框显示文字的改动。
+- 为什么：原生下拉框的框面跟着所选项文字走，为了框面紧凑而改短候选项后，同名迭代无法按开始日期区分，读隐藏属性的测试仍全绿。
+- 这样做是对的：#874 返工后框面另显示所选名字，原生下拉框透明覆盖接收点击，候选项仍带开始日期，测试断言两处可见文字。
+- Seen 1×: #874 https://github.com/GigleAI/cavil-loop/pull/874#issuecomment-7690807131 [client/src/renderer/]
