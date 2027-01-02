@@ -360,3 +360,10 @@
 - 为什么：放在 useEffect 的清理迟到执行，把点击刚记下的原搜索作废，再点一次时搜索框偶发变空。
 - 这样做是对的：沿用原判定函数，只把清理时机提前到界面提交时；难以写出必现用例时写明限制，并用同一用例改前改后重复运行作证据。
 - Seen 1×: #895 https://github.com/GigleAI/cavil-loop/issues/894#issuecomment-7877233151 [client/src/renderer/]
+
+### L662
+- 规则：恢复滚动位置时先把目标值取整到整像素再滚动，并在 WebKit 里用多个不同小数的目标位置断言偏差不超过 0.5 像素。
+- 适用：client/src/renderer/ 里用脚本按计算出的位置恢复滚动、且目标值可能带小数时。
+- 为什么：WebKit 滚动时舍掉小数，重新显示后正文偏移将近 1 像素。
+- 这样做是对的：#967 用 Math.round 后再 scrollTo，界面测试依次恢复到 -40、-40.25、-40.5、-40.75。
+- Seen 1×: #968 https://github.com/GigleAI/cavil-loop/pull/968 [client/src/renderer/]
