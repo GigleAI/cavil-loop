@@ -66,4 +66,4 @@
 - 适用：client/src/ 里同一限制在按键处理、提交函数等多处把关，且 client/test/mutation/ 有对应条目时。
 - 为什么：只拆一道时另一道照样拦住，条目改坏后不变红，证明不了测试能发现限制失效。
 - 这样做是对的：#543 把确认框开着时的创建拦截改为一个条目里同时拆按键处理与创建函数两处（实际变红待每晚运行确认）。
-- Seen 1×: #544 https://github.com/GigleAI/cavil-loop/pull/544 [client/test/]
+- Seen 2×: #544 https://github.com/GigleAI/cavil-loop/pull/544 [client/test/] · #553 https://github.com/GigleAI/cavil-loop/issues/552#issuecomment-6905223472 [client/test/]
