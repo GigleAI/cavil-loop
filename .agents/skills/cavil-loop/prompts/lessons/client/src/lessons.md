@@ -10,7 +10,7 @@
 - 适用：client/src/renderer/ 与 client/src/app/ 里提交后可关掉面板的写操作。
 - 为什么：发回复途中收起面板，成功后旧草稿仍可再发，GitHub 上出现两条相同评论。
 - 这样做是对的：发回复时带上来源操作，由控制层记结果；窗口用例在发送途中收起面板再重开，断言不再提供放进回复框且评论只有一条。
-- Seen 2×: #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 [client/src/renderer/ · client/src/app/] · #510 https://github.com/GigleAI/cavil-loop/pull/510#issuecomment-6847172738 [client/src/renderer/ · client/src/app/]
+- Seen 3×: #255 https://github.com/GigleAI/cavil-loop/pull/255#issuecomment-6710029850 [client/src/renderer/ · client/src/app/] · #510 https://github.com/GigleAI/cavil-loop/pull/510#issuecomment-6847172738 [client/src/renderer/ · client/src/app/] · #638 https://github.com/GigleAI/cavil-loop/pull/638#issuecomment-7058157024 [client/src/renderer/]
 
 ### L170
 - 规则：判断派工标签是否加上只认本次新增的标签事件，不按条目当前有没有该标签来判成功、失败或补加。
