@@ -186,3 +186,10 @@
 - 为什么：确认框只把初始焦点移进来时，按 Shift+Tab、空格激活了被遮住的「创建」，建出没有派工标签的 issue。
 - 这样做是对的：确认框内循环焦点、下层设 inert、创建入口只放行确认框发出的那次；用例断言请求数与焦点位置，并配取消后和确认后的正向创建。
 - Seen 1×: #459 https://github.com/GigleAI/cavil-loop/pull/459#issuecomment-6839211495 [client/src/renderer/]
+
+### L355
+- 规则：新增或改动客户端快捷键提示时，逐个核对目标系统默认占用的组合，会被系统截走的组合不作为提示里的可用键。
+- 适用：client/src/renderer/ 里快捷键表、按钮提示和快捷键一览。
+- 为什么：Mac 上依赖图提示把默认用于整屏截图的 ⌘⇧3 排在最前，人照着按只会截图、视图不切（系统占用依据官方说明，未在实机复现）。
+- 这样做是对的：Mac 上只在显示层隐藏 ⌘⇧3、先写 ⌥⌘3，事件真送达时仍响应，其他平台不变。
+- Seen 1×: #470 https://github.com/GigleAI/cavil-loop/issues/465#issuecomment-6841188306 [client/src/renderer/]
