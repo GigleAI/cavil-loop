@@ -16,7 +16,7 @@
 - 规则：WebKit 下界面测试在导航前，若页面上有内容会随异步读取变长的卡片（如本机 daemon 状态卡），要先等该卡片读完（不再显示「读取中」）再触发依赖整页滚动到位的操作，不要假定页面平滑滚动过程中页面长度不会变化。
 - 适用：client/test/e2e/ 里依赖滚动到目标元素才能点击、且页面上存在异步加载后变长的卡片的 WebKit 界面测试。
 - 为什么：PR #702 的验收运行中，「设置页点目录里的快捷键」在 WebKit 上连续两次失败（目标卡片完全不在屏幕上），本机 Chromium 和此前一次 CI 运行均通过；worker 推测是「本机 daemon」卡片在页面画出后才读到状态并变长，导致 WebKit 的平滑滚动途中页面长度变化而提前停止——这一机制是推理，未在本机 WebKit 复现验证，但改为先等该卡片读完再点目录后，WebKit 运行转为通过。
-- Seen 1×: #702 https://github.com/GigleAI/cavil-loop/pull/702#issuecomment-7158628222 [client/test/e2e/]
+- Seen 2×: #702 https://github.com/GigleAI/cavil-loop/pull/702#issuecomment-7158628222 [client/test/e2e/] · #521 https://github.com/GigleAI/cavil-loop/pull/521#issuecomment-6877038099 [client/test/e2e/]
 
 ### L94
 - 规则：界面测试的短时限只计被断言的行为：先等首次同步结束、目标卡片进入最终列、场景依赖的真实读取已到达假服务，再点击并计时；用人为扣住读取的确定性对照验证。
