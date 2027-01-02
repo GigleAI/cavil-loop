@@ -58,7 +58,7 @@
 - 适用：scripts/ 与 prompts/ 里从评论线程确定最新交付或复审依据的代码和说明。
 - 为什么：读取成功却没给出所审依据，首次打回按提示词只能停下，条目停在派工中。
 - 这样做是对的：返工后读取标出正文本身作依据，跨轮用例覆盖打回发布以及之后旧结论过期。
-- Seen 1×: #625 https://github.com/GigleAI/cavil-loop/pull/625#issuecomment-7056022365 [scripts/ · prompts/]
+- Seen 2×: #625 https://github.com/GigleAI/cavil-loop/pull/625#issuecomment-7056022365 [scripts/ · prompts/] · #639 https://github.com/GigleAI/cavil-loop/issues/614#issuecomment-7056774139 [scripts/ · prompts/]
 
 ### L469
 - 规则：向复审提供轮次材料时，只数往返记录的复审节和 loop 账号首行整行是轮次标记的评论，其余评论带作者照列，全历史总数不当当前轮次。
@@ -66,3 +66,10 @@
 - 为什么：按开头匹配会把讨论里贴的标记示例算成复审，直接数总数会把人工重派前的轮次累加进来。
 - 这样做是对的：用同一线程放真实复审、标记示例、半截写法和维护者重派，断言只计真实复审且重置点可见。
 - Seen 1×: #625 https://github.com/GigleAI/cavil-loop/pull/625#issuecomment-7056432729 [scripts/ · prompts/]
+
+### L492
+- 规则：派工说明要求 agent 按时间、顺序、身份或原决定全文判断时，逐项核对同一份读取输出确实给出这些字段。
+- 适用：scripts/ 里给 agent 提供读取结果的脚本，以及 prompts/ 里依据该结果分流的说明。
+- 为什么：输出缺发表时间、最新答复和绑定记录全文，agent 判不了本轮反馈，也恢复不了原来的工作。
+- 这样做是对的：返工后同一次读取给出时间、顺序、角色、绑定记录全文和最新答复，并补历史要求加本轮提问等用例。
+- Seen 1×: #639 https://github.com/GigleAI/cavil-loop/pull/639#issuecomment-7058294085 [scripts/ · prompts/]

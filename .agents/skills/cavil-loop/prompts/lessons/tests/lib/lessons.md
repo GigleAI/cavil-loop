@@ -32,3 +32,10 @@
 - 为什么：bash 执行带重定向的内置命令时会临时改自身标准输出，忙时服务看到连接而非管道便退回旧方式，计数断言间歇变红。
 - 这样做是对的：发送行放进子 shell 后，40 份并行跑 3 轮由 31/120 红降到 0/120（worker 实测，复审未独立复跑压力对比）。
 - Seen 1×: #430 https://github.com/GigleAI/cavil-loop/pull/430#issuecomment-6819516620 [tests/lib/]
+
+### L493
+- 规则：测试里给旧版脚本打文本补丁时按字面匹配，并断言补丁确实生效。
+- 适用：tests/lib/ 下用 awk 等工具改写旧版脚本再做新旧对拍的辅助函数。
+- 为什么：带正则转义的 awk 在本机 mawk 下匹配、在 CI 的 gawk 下一行没匹配上，多项对拍在 CI 全红。
+- 这样做是对的：返工改为经环境变量传参、按字面查找，并以 CI 实跑全部分片通过为证据。
+- Seen 1×: #639 https://github.com/GigleAI/cavil-loop/pull/639#issuecomment-7059682155 [tests/lib/]
