@@ -80,7 +80,7 @@
 - 适用：client/src/data/ 里判断条目有没有变化、决定是否重读的代码。
 - 为什么：更新时间只到秒，且看板条目时间不一定跟随 issue 改动，单看时间相等或单一路径会漏读。
 - 这样做是对的：看板与仓库两路一起找变化，刚改完就读到的条目下一轮再确认，缺时间的来源整个退回整份读取。
-- Seen 1×: #547 https://github.com/GigleAI/cavil-loop/issues/545#issuecomment-6888602349 [client/src/data/]
+- Seen 2×: #547 https://github.com/GigleAI/cavil-loop/issues/545#issuecomment-6888602349 [client/src/data/] · #561 https://github.com/GigleAI/cavil-loop/pull/561#issuecomment-6916852817 [client/src/data/]
 
 ### L408
 - 规则：同步额度保护覆盖同步发出的全部请求（含身份、计数、检查）并防止并发穿透；超时请求不得凭重查余额或账号共享的已用数认定已结清。
