@@ -59,7 +59,7 @@
 - 适用：scripts/ 下用分隔符在函数或进程间传多列记录、再用 read 读回的代码。
 - 为什么：连续的空白分隔符会被合并，空列丢失、后续列前移；标题清理为空时，已推送的改动被报成「还没有推送改动」。
 - 这样做是对的：清单行改用 US（0x1f）分隔，生产者与两处读回一致，行形状不对整段写「未能读取」，空标题输入放进多入口对拍夹具。
-- Seen 2×: #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6765818194 [scripts/] · #626 https://github.com/GigleAI/cavil-loop/pull/626#issuecomment-7056369369 [scripts/]
+- Seen 3×: #352 https://github.com/GigleAI/cavil-loop/pull/352#issuecomment-6765818194 [scripts/] · #626 https://github.com/GigleAI/cavil-loop/pull/626#issuecomment-7056369369 [scripts/] · #842 https://github.com/GigleAI/cavil-loop/pull/842#issuecomment-7499643295 [scripts/]
 
 ### L241
 - 规则：派工时生成的可选附加内容放在子 shell 里写临时文件，成功才采用；用注入致命错误的用例断言派工照常完成。
@@ -368,3 +368,10 @@
 - 为什么：内容接口会把仓库内的链接解引用、报成普通文件并给出目标大小，指向空文件的链接曾让未被使用的另一份文件可能被免审。
 - 这样做是对的：改用 GraphQL 读所在目录的树条目，只认 100644 / 100755 的 blob，并用指向空文件的链接走真实轮询断言转人工。
 - Seen 1×: #817 https://github.com/GigleAI/cavil-loop/pull/817#issuecomment-7393472042 [scripts/]
+
+### L629
+- 规则：判断已批准的改动在新基线上是否仍一致时，用逐文件三方合并重放再比有无、模式和内容，不用 `git apply` 重放。
+- 适用：scripts/ 下比较授权时改动与 PR 现在改动的代码。
+- 为什么：贴着文件开头的改动在 `git apply` 下不肯挪位置，主干在顶部插一行就被误判成改动变了。
+- 这样做是对的：改用 `git merge-file` 逐文件合并且只写对象库，用主干在同一文件顶部插一行仍应合并的用例验证。
+- Seen 1×: #842 https://github.com/GigleAI/cavil-loop/pull/842 [scripts/]
