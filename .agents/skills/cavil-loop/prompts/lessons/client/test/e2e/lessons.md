@@ -150,3 +150,10 @@
 - 为什么：原断言用没有某一种带出标记代表命中；新增另一种带出条目后口径失效，只搜一个 PR 编号的徽章用例也因卡片前缀变化而失败。
 - 这样做是对的：几处命中行断言同时排除新旧两种带出标记，徽章用例放宽为可带层级前缀，随后整份应用窗口用例通过。
 - Seen 1×: #627 https://github.com/GigleAI/cavil-loop/pull/627 [client/test/e2e/]
+
+### L545
+- 规则：给 `scripts/config-fields.txt` 增删登记项时，同一提交更新 `client/test/e2e/settings-layout.spec.ts` 里的设置总数（标题与断言），并跑 `npm run test:e2e -- settings-layout`。
+- 适用：client/test/e2e/ 里核对项目设置总数的完整界面测试，在项目配置登记表增删项时。
+- 为什么：完整界面测试在 PR 检查里按设计跳过，漏改固定总数会到客户端发版时才变红。
+- 这样做是对的：#707 实际登记 87 项而断言仍为 86，同步标题与断言后相关界面测试 5 项通过，并保留固定总数作新增项提醒。
+- Seen 1×: #707 https://github.com/GigleAI/cavil-loop/pull/707 [client/test/e2e/]
