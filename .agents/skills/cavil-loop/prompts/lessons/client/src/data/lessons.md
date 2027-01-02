@@ -60,3 +60,10 @@
 - 为什么：解析器会忽略不支持的条件（如以 < > 开头的值），结果放大成全部开着的条目，而计数仍是 1。
 - 这样做是对的：读回核对后禁点并给出原因，用含无关开着条目的数据对拍计数、提醒和筛选结果。
 - Seen 2×: #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814352820 [client/src/data/] · #476 https://github.com/GigleAI/cavil-loop/issues/468#issuecomment-6841217227 [client/src/data/]
+
+### L362
+- 规则：按配置里的标签名向 GitHub 用 `labels=` 参数查询时，名字含逗号就不能用该参数，改为分页读全候选后按完整名字筛。
+- 适用：client/src/data/ 里按用户配置的标签名读取 GitHub issue 列表的代码。
+- 为什么：服务端把 `a,b` 当成同时带两个标签，带完整标签的条目不会返回，读回后再过滤也找不回来。
+- 这样做是对的：#481 返工后仅含逗号时整读已关闭条目，普通标签仍按参数查；用例正向断言带完整名字的旧条目读入、只分开带两段的不算。
+- Seen 1×: #481 https://github.com/GigleAI/cavil-loop/pull/481#issuecomment-6842609412 [client/src/data/]
