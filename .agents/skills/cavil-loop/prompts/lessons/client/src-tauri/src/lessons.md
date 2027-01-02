@@ -46,3 +46,10 @@
 - 为什么：交给资源管理器后打开了文件夹，客户端仍当作成功；触发原因未查实。
 - 这样做是对的：#732 改用 ShellExecuteExW 的 open 动作，失败时报打不开浏览器；Windows 实机效果尚待验收。
 - Seen 1×: #732 https://github.com/GigleAI/cavil-loop/pull/732 [client/src-tauri/src/]
+
+### L594
+- 规则：带唤醒有效期的系统通知，在等完通知权限答复之后的提交点上判定能否交出（与过期回调互斥），不只在命令入口判；测试记录模式也经同一个提交函数。
+- 适用：client/src-tauri/src/ 里后台唤醒期间发系统通知的代码。
+- 为什么：发通知的函数内部先等权限答复，入口判过之后仍可能过期，而记录模式跳过真实发送，测试走不到这段等待。
+- 这样做是对的：扣住权限答复、期间叫停、再放行，断言没有提交，下一次唤醒提交一次。
+- Seen 1×: #790 https://github.com/GigleAI/cavil-loop/pull/790#issuecomment-7267835287 [client/src-tauri/src/]
