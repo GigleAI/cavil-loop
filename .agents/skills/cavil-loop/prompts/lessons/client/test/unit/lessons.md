@@ -52,7 +52,7 @@
 - 适用：client/test/unit/ 里经真实控制层和后台子进程、用替身挂起凭据删除等操作的用例。
 - 为什么：界面先切到登录页，之后才发起凭据删除，只等登录页会偶发变红，并因跳过放行多出未处理异常。
 - 这样做是对的：#303 返工后等登录页再等删除开始标志，保留正向断言，在 finally 里放行并等退出结束。
-- Seen 2×: #303 https://github.com/GigleAI/cavil-loop/pull/303#issuecomment-6737647249 [client/test/unit/] · #459 https://github.com/GigleAI/cavil-loop/pull/459#issuecomment-6842251535 [client/test/unit/]
+- Seen 3×: #303 https://github.com/GigleAI/cavil-loop/pull/303#issuecomment-6737647249 [client/test/unit/] · #459 https://github.com/GigleAI/cavil-loop/pull/459#issuecomment-6842251535 [client/test/unit/] · #585 https://github.com/GigleAI/cavil-loop/issues/584#issuecomment-6968960523 [client/test/unit/]
 
 ### L292
 - 规则：新增反复起真实子进程的客户端测试文件后，看全量并行时其他慢用例的耗时与时限余量，先减少重复搭环境的开销。
