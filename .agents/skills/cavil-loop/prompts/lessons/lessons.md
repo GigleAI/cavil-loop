@@ -51,7 +51,7 @@
 - 适用：scripts/ 下读 issue 事件记录决定是否写标签或收尾的 daemon 代码。
 - 为什么：只取最后一次关闭或加上的事件编号，矛盾响应与重开过的 issue 仍被收尾。
 - 这样做是对的：一个读取函数同时给出开关与提醒的最终状态，清扫和交接用同一批矛盾输入各验一次，并配一致输入能收敛的对照。
-- Seen 2×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844319744 [scripts/] · #652 https://github.com/GigleAI/cavil-loop/pull/652#issuecomment-7073139188 [docs/]
+- Seen 3×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844319744 [scripts/] · #652 https://github.com/GigleAI/cavil-loop/pull/652#issuecomment-7073139188 [docs/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7076964500 [scripts/]
 
 ### L459
 - 规则：改步骤脚本的结果或模板里的读取规则时，验证旧版提示词调用新版脚本：合法结果认得出，缺旧流程依赖的数据时按结果未知处理。

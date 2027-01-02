@@ -38,7 +38,7 @@
 - 适用：scripts/ 下翻标签后会清除交接记录或重试待办的 daemon 代码。
 - 为什么：摘 pending/PR 返回 500 时交接仍报成功，两个状态标签长期并存且无人重试。
 - 这样做是对的：合并后交接自行逐个摘标签，失败即停手保留记录，恢复后下一轮补摘。
-- Seen 1×: #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705515369 [scripts/]
+- Seen 2×: #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705515369 [scripts/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7076525787 [scripts/]
 
 ### L203
 - 规则：脚本按启动来源决定是否对外写入时，用只交给目标进程、收下即 unset 的一次性标记，不用会被子会话继承的环境变量。
@@ -164,7 +164,7 @@
 - 适用：scripts/ 下传递正文、评论、修改历史及由它们拼出的说明的代码。
 - 为什么：Linux 单个参数超过上限时程序起不来；首版只改了读取扫描，合并说明的保存、发送、补发仍失败。
 - 这样做是对的：保存记录用 `jq --rawfile`，发送与补发用 `gh api -F body=@文件`，同一份长总结分别断言发出、记录、补发。
-- Seen 1×: #432 https://github.com/GigleAI/cavil-loop/pull/432#issuecomment-6818669525 [scripts/]
+- Seen 2×: #432 https://github.com/GigleAI/cavil-loop/pull/432#issuecomment-6818669525 [scripts/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7080004933 [scripts/]
 
 ### L357
 - 规则：daemon 本轮对某条目停手或判不了后，同一次轮询里后续会处理它的入口（重试队列、清扫）都要跳过；记号在入口函数返回失败时统一打，不在各分支分别打。

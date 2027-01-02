@@ -10,7 +10,7 @@
 - 适用：tests/ 里按 GitHub 调用序列与改动前版本逐条对拍的测试。
 - 为什么：PR #701 的新开关默认开，每次派工多出的条目、权限读取混进 ci-failure-report、concurrent-work、heavy-test、poll-runlog、stuck-worker 的调用对拍；本机快速检查全过，所交提交的 CI 却有 6 个分片失败（其中 4 个来自这类对拍），被复审打回。
 - 这样做是对的：PR #701 返工后五处照已有做法把新开关置空，五个对拍各自实跑通过；默认开启的行为仍由独立的真实派工测试覆盖，没有靠删断言绕过。
-- Seen 1×: #701 https://github.com/GigleAI/cavil-loop/pull/701#issuecomment-7153252813 [tests/]
+- Seen 2×: #701 https://github.com/GigleAI/cavil-loop/pull/701#issuecomment-7153252813 [tests/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7082576743 [tests/]
 
 ### L90
 - 规则：测试里的假进程用 `read -t` 限时逐行读输入时，超时读到的半行要缓存并与下次读到的内容拼接，读到完整行才写出；验证时构造一行跨过时限分两段送入。
