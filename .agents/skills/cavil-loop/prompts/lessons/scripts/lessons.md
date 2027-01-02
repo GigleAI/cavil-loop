@@ -325,7 +325,7 @@
 - 适用：scripts/ 里合并后待办标记的读法及同类手写逐行 Markdown 解析。
 - 为什么：列表状态与列计算的组合在两轮代码复审中出现把代码示例读成无待办、或漏掉有效标记；首批随机对拍的词表不含混合空白和标题。
 - 这样做是对的：#677 先展开制表符、列数一处计算，生成器加入列表符号后的制表符、标题和标题下划线后再对拍一批（结果为自报，只覆盖生成的输入）。
-- Seen 1×: #677 https://github.com/GigleAI/cavil-loop/pull/677#issuecomment-7086845587 [scripts/]
+- Seen 2×: #677 https://github.com/GigleAI/cavil-loop/pull/677#issuecomment-7086845587 [scripts/] · #829 https://github.com/GigleAI/cavil-loop/pull/829#issuecomment-7433898755 [scripts/]
 
 ### L551
 - 规则：给由 agent 或人直接调用的脚本新增或改动非零退出出口时，在标准输出写明原因和有没有写入，并把退出码写进脚本头注释和调用方的按退出码处理清单。
