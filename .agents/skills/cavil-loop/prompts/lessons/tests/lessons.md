@@ -52,7 +52,7 @@
 - 适用：tests/ 下会读取 DISPATCH_ 一类派工变量、可能由 worker 会话直接运行的测试。
 - 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
 - 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
-- Seen 12×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/] · #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #946 https://github.com/GigleAI/cavil-loop/pull/946#issuecomment-8111781788 [tests/] · #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887542339 [tests/] · #563 https://github.com/GigleAI/cavil-loop/pull/563#issuecomment-6917215687 [tests/] · #565 https://github.com/GigleAI/cavil-loop/pull/565 [tests/] · #607 https://github.com/GigleAI/cavil-loop/pull/607#issuecomment-7042778243 [tests/]
+- Seen 13×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/] · #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #946 https://github.com/GigleAI/cavil-loop/pull/946#issuecomment-8111781788 [tests/] · #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887542339 [tests/] · #563 https://github.com/GigleAI/cavil-loop/pull/563#issuecomment-6917215687 [tests/] · #565 https://github.com/GigleAI/cavil-loop/pull/565 [tests/] · #607 https://github.com/GigleAI/cavil-loop/pull/607#issuecomment-7042778243 [tests/] · #754 https://github.com/GigleAI/cavil-loop/pull/754#issuecomment-7237118422 [tests/]
 
 ### L142
 - 规则：给测试文件加负对照时，负对照结论另行记录，或在进入负对照前保存回归计数；只有回归计数确实不含负对照结果的文件才声明 REPORT_REGRESS_ONLY=1。
@@ -172,3 +172,10 @@
 - 为什么：测试入口会读分类标记和注释里的文件名来挑测试，搬来的说明点名另一测试文件后，无关测试被多选中。
 - 这样做是对的：#661 把该段规则移到读这项设置的函数上方，测试文件与主干逐字相同，再用两份克隆经真实入口对拍叶子文件。
 - Seen 1×: #661 https://github.com/GigleAI/cavil-loop/pull/661#issuecomment-7071982467 [tests/]
+
+### L575
+- 规则：经 `scripts/_lib.sh` 跑真实脚本、又用假命令替身的测试，把 `HOME` 指向本次的空目录，不让 `$HOME/.local/bin` 里的真程序排到替身前面。
+- 适用：tests/ 下加载公共脚本库、靠 PATH 放假 codex 等命令行替身的测试。
+- 为什么：公共库把 `$HOME/.local/bin` 放到 PATH 最前，本机装了真 codex 时主干同样红 4 项，而 CI 机器没有该文件所以是绿的。
+- 这样做是对的：`tests/worker-selection.test.sh` 改用空 HOME、断言不变，在 worker 会话环境与真 HOME 下均 16 通过、0 失败。
+- Seen 1×: #754 https://github.com/GigleAI/cavil-loop/pull/754#issuecomment-7237118422 [tests/]
