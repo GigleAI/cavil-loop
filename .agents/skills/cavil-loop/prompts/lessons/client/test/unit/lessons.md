@@ -73,4 +73,4 @@
 - 适用：client/test/unit/ 里准备阶段要打包、克隆仓库，或经真实后端读回大量条目的用例。
 - 为什么：空闲约 7 秒的准备步骤配默认 10 秒上限，全量并行时超时并使整文件用例跳过，代码复审打回。
 - 这样做是对的：给打包准备步骤和读回 101 条的用例单独设上限并记下空闲耗时；提高上限不代表并发超时已根治。
-- Seen 1×: #419 https://github.com/GigleAI/cavil-loop/pull/419#issuecomment-6816932672 [client/test/unit/]
+- Seen 2×: #419 https://github.com/GigleAI/cavil-loop/pull/419#issuecomment-6816932672 [client/test/unit/] · #458 https://github.com/GigleAI/cavil-loop/pull/458#issuecomment-6842643111 [client/test/unit/]

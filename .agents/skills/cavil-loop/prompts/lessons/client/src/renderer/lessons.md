@@ -115,7 +115,7 @@
 - 适用：client/src/renderer/ 里内容来自后台状态、可能被清空后又到达新数据的弹层或展开区。
 - 为什么：组件仍挂载时打开状态一直留着，下一轮清单到达后弹窗不点自开。
 - 这样做是对的：记下打开的是哪个版本区间，不一致即关闭；窗口用例覆盖清空后再来、同版本重来、换渠道，并断言同一轮进度变化时保持打开。
-- Seen 1×: #351 https://github.com/GigleAI/cavil-loop/pull/351#issuecomment-6765832799 [client/src/renderer/]
+- Seen 2×: #351 https://github.com/GigleAI/cavil-loop/pull/351#issuecomment-6765832799 [client/src/renderer/] · #458 https://github.com/GigleAI/cavil-loop/pull/458#issuecomment-6839021477 [client/src/renderer/]
 
 ### L254
 - 规则：在会裁切内容的画布里放锚定浮层时，按浮层实际高度定位、放不下时限高并内部滚动，操作按钮与画布原有工具栏都须可点。
