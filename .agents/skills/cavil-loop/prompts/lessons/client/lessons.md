@@ -102,3 +102,10 @@
 - 为什么：旧页面遗留的请求会取走新页面该收的提醒，而无条件重交又会让点击执行两次。
 - 这样做是对的：本次采用查看后按编号认领，并测旧请求先得到回答、新旧请求同时等待、认领后换页面不重做。
 - Seen 1×: #955 https://github.com/GigleAI/cavil-loop/issues/954#issuecomment-8198291780 [client/src-tauri/src/ · client/src/backend/]
+
+### L360
+- 规则：后台给窗口的报错，把客户端说明（按语言）和外部原话分开，从产生处（钥匙串、数据库等适配层）一直带到显示处，不把拼过固定前缀的字符串当外部原话。
+- 适用：client/src-tauri/crates/core/src/ 里生成、转换、组合会显示到窗口的错误时。
+- 为什么：登录页连续三轮出现固定中文混进英文界面或被标成系统原话，逐个补上层出口仍漏掉适配层。
+- 这样做是对的：#480 返工后适配层返回带空位的消息，上层整个嵌套组合；测试走真实钥匙串适配层和数据库写失败，断言原样标记内恰好等于系统或数据库原话。
+- Seen 2×: #480 https://github.com/GigleAI/cavil-loop/pull/480#issuecomment-6843807863 [client/src-tauri/crates/core/src/] · #537 https://github.com/GigleAI/cavil-loop/pull/537#issuecomment-6878791240 [client/src/app/ · client/src/data/]
