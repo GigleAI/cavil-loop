@@ -45,3 +45,10 @@
 - 为什么：CI 的 jq 1.8 与本机 jq 1.7 解析结果不同，CI 上所有步骤结果被拒，本机测试与复审复跑却全绿。
 - 这样做是对的：改写括号后用同一批 7 个结果在 jq 1.6、1.7、1.7.1、1.8.1 上对拍一致，再确认 CI 通过。
 - Seen 1×: #607 https://github.com/GigleAI/cavil-loop/pull/607#issuecomment-7052218906 [scripts/ · prompts/ · tests/fixtures/]
+
+### L465
+- 规则：首页或文档引用、重拍客户端截图前，打开成图，把标签颜色与仓库现在的标签逐个核对；录制数据过期就在截图脚本的换色表里改，不手改录制数据。
+- 适用：docs/client-screens/ 的截图，以及 client/test/e2e/doc-screenshots.spec.ts 用录制数据生成它们时。
+- 为什么：首版方案原样复用旧图，标签仍是旧配色，人指出后方案返工。
+- 这样做是对的：#618 截图脚本在喂给假 GitHub 前按注明出处与读取日期的颜色表换色，看板与依赖图两条取数路径共用，复审重拍后对拍像素计数一致。
+- Seen 1×: #618 https://github.com/GigleAI/cavil-loop/issues/609#issuecomment-7052919294 [client/test/e2e/ · docs/client-screens/]
