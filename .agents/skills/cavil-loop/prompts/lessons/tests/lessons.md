@@ -52,7 +52,7 @@
 - 适用：tests/ 下会读取 DISPATCH_ 一类派工变量、可能由 worker 会话直接运行的测试。
 - 为什么：外层会话的派工变量漏进 autopilot 测试，本分支与 main 都红了同样的提示词断言。
 - 这样做是对的：发现红项后在 main 上复现以区分既有问题，再用 env -u 清掉派工变量复跑并写明命令。
-- Seen 8×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/] · #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #946 https://github.com/GigleAI/cavil-loop/pull/946#issuecomment-8111781788 [tests/]
+- Seen 9×: #221 https://github.com/GigleAI/cavil-loop/pull/221#issuecomment-6699886143 [tests/] · #239 https://github.com/GigleAI/cavil-loop/pull/239 [tests/] · #242 https://github.com/GigleAI/cavil-loop/pull/242#issuecomment-6705341744 [tests/] · #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6706605581 [tests/] · #265 https://github.com/GigleAI/cavil-loop/pull/265#issuecomment-6715309049 [tests/] · #383 https://github.com/GigleAI/cavil-loop/pull/383 [tests/] · #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #946 https://github.com/GigleAI/cavil-loop/pull/946#issuecomment-8111781788 [tests/] · #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887542339 [tests/]
 
 ### L142
 - 规则：给测试文件加负对照时，负对照结论另行记录，或在进入负对照前保存回归计数；只有回归计数确实不含负对照结果的文件才声明 REPORT_REGRESS_ONLY=1。
@@ -123,3 +123,10 @@
 - 为什么：流程传入的比较基点变量被发版自测继承，首次远端运行变红。
 - 这样做是对的：发版自测开头清掉继承的基点变量，再带着该变量复跑一次，全部通过。
 - Seen 1×: #504 https://github.com/GigleAI/cavil-loop/pull/504 [tests/]
+
+### L404
+- 规则：测试强杀持锁的进程树后马上断言锁可再拿时，先自上而下暂停整棵树再逐个强杀，或等继承锁的进程全部退出，不由叶到根边杀边让父进程继续运行。
+- 适用：tests/ 下强杀带子进程的持锁进程树、随后用非阻塞方式拿锁或断言锁已释放的测试。
+- 为什么：杀掉循环里的子进程后，尚存的父 shell 可能又起一个继承锁描述符的新子进程，下一次拿锁偶发失败（根因为 worker 自报，复审未独立验证）。
+- 这样做是对的：先对整棵树发 SIGSTOP 再逐个 SIGKILL，或断言前等继承锁的进程退出（来源 PR 只提出修法，尚未实施和验证）。
+- Seen 1×: #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887938568 [tests/]
