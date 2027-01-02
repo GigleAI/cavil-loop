@@ -19,7 +19,7 @@
 #   ⑥ 交任务开始后起程序报错 → 77，doing/agent 留着
 #   ⑦ 真实轮询主程序：失败次数到上限减一时，77 / 78 不留言、不写标签、计数不动；确定失败（1）照旧转人工
 #   ⑧ 真实轮询主程序：查不清远端有没有任务分支 → 第一次就转人工，什么都不建、不再自动试；人恢复后接着远端那份做。
-#     转人工自己没做成（断网、换标签失败）→ 照样不开工，问清了自己接着远端那份做；标签名转不出来时不发删除请求
+#     转人工自己没做成（断网、换标签失败）→ 照样不开工，问清了自己接着远端那份做；标签名转不出来时不发删除请求，要换的标签算不出来时不写
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -473,14 +473,21 @@ poll; chk "一直问不清：再试几轮都不开工" "$(now_at 73 | cut -d' ' 
 rm -f "$GD/F_post_label_pending/human" "$GD/remote_down"; poll
 chk "恢复之后：自己接着远端那份做" "$(now_at 73 | cut -d' ' -f1,3-)" "bug,doing/agent $task_tip 起1"
 
-# 摘标签时名字没转成网址：少了名字的地址指的是这个条目的全部标签，不许发
-printf '#!/usr/bin/env bash\nif [ -e "%s/no_uri" ] && [[ "$*" == *@uri* ]]; then echo x >> "%s/uri_hit"; exit 2; fi\nexec "%s" "$@"\n' "$GD" "$GD" "$(command -v jq)" > "$SANDBOX/gitbin/jq" \
+# 换标签的中途，算清单 / 转标签名的那一次 jq 自己出错。jq_fail 里写要拦的那次命令行里的文字
+printf '#!/usr/bin/env bash\nif [ -s "%s/jq_fail" ] && [[ "$*" == *"$(cat "%s/jq_fail")"* ]]; then echo x >> "%s/jq_hit"; exit 2; fi\nexec "%s" "$@"\n' "$GD" "$GD" "$GD" "$(command -v jq)" > "$SANDBOX/gitbin/jq" \
     && chmod +x "$SANDBOX/gitbin/jq" || fixture_die "假 jq"
-twice 74 no_uri; poll
+# 少了名字的地址指的是这个条目的全部标签，不许发
+twice 74 jq_fail; echo '@uri' > "$GD/jq_fail"; poll
 chk "标签名转不出来：没有发删除请求，别的标签都在" \
-    "$([ -s "$GD/uri_hit" ] && echo 拦到) $(now_at 74) 删$(grep -c "^gh api -X DELETE $R/issues/74/labels" "$CALLS")" "拦到 bug,pending/agent,pending/human 留言1 没开工 起0 删0"
-rm -f "$GD/no_uri"; poll
+    "$([ -s "$GD/jq_hit" ] && echo 拦到) $(now_at 74) 删$(grep -c "^gh api -X DELETE $R/issues/74/labels" "$CALLS")" "拦到 bug,pending/agent,pending/human 留言1 没开工 起0 删0"
+rm -f "$GD/jq_fail"; poll
 chk "转得出来了：只摘派工标签，停下等人" "$(labels_of 74) $(now_at 74 | cut -d' ' -f3-)" "bug,pending/human 没开工 起0"
+# 算不出要摘哪些 ≠ 没有要摘的：只加不摘会留下派工标签，还报成「已转人工」
+twice 75 jq_fail; printf '"rm\\t"' > "$GD/jq_fail"; poll
+chk "要换的标签算不出来：一个都不换，不报成已转人工" \
+    "$([ -s "$GD/jq_hit" ] && echo 拦到) $(now_at 75) 已转$(grep -c "派工 #75：.*已转 pending/human" "$W/state/poll.log")" "拦到 bug,pending/agent 留言1 没开工 起0 已转0"
+rm -f "$GD/jq_fail"; poll
+chk "算得出来了：换好标签，停下等人" "$(labels_of 75) $(now_at 75 | cut -d' ' -f3-)" "bug,pending/human 没开工 起0"
 rm -f "$SANDBOX/gitbin/jq"
 
 echo
