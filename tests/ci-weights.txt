@@ -13,6 +13,7 @@
 # blocked-notice (GitHub#904) likewise.
 # project-patrol (GitHub#919) likewise.
 # heavy-test was split in three with GitHub#931, in six with GitHub#947: dev-box numbers, rounded up, likewise.
+# resume-failure was split in four with GitHub#969: dev-box numbers, rounded up, likewise.
 agent-trust-paths 69
 auto-assign-human:1/2 65
 auto-assign-human:2/2 120
@@ -120,6 +121,10 @@ requester-bot-any-item 54
 requester-bot-wait 30
 requester-bot:1/2 84
 requester-bot:2/2 170
+resume-failure:1/4 90
+resume-failure:2/4 110
+resume-failure:3/4 90
+resume-failure:4/4 90
 retrospective-directory-cutoff 19
 retrospective-directory-history 36
 retrospective-directory-lessons 2

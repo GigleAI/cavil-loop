@@ -188,6 +188,11 @@ self_heal_one() {
     local sess
     sess="$(tmux_session_name "$issue_n")"
     if session_alive "$sess"; then
+        # 续接的旧对话已经坏了、程序停在输入框没退出（GitHub#969）：停用那条、结束会话、送回派工标签
+        if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv"; then
+            [ "$BROKEN_RESUME_ACTED" = 0 ] || pace_mark_acted
+            return 0
+        fi
         selfheal_alive "$issue_n" "$sess"   # 活着、且本次启动确实开工了 → 清连续失败计数（GitHub#744）
         return 0                    # session 真活着，不是 zombie
     fi
@@ -221,6 +226,12 @@ self_heal_one() {
     # session 死了：优先自动重新派工（翻回 pending/agent，下面的派工路径会 resume/fresh），
     # 只有连续自愈 SELFHEAL_MAX_RETRIES 次仍立刻死（多半是损坏会话）才转人工，避免无限重启烧 API。
     local tries cap=${SELFHEAL_MAX_RETRIES:-3}
+    # 上面那种情况做到一半（会话已结束、标签没换）：由同一个函数核对完接着做，不走下面不看关联条目的路。
+    # 已经自动恢复满次数的照旧往下走，转人工
+    if [ "$(selfheal_count "$issue_n")" -lt "$cap" ] && broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv"; then
+        [ "$BROKEN_RESUME_ACTED" = 0 ] || pace_mark_acted
+        return 0
+    fi
     local model pending_label
     model=$(jq -r --arg key "$issue_n" '.worker_models[$key] // ""' "$STATE_FILE")
     pending_label="$(worker_requeue_label "$issue_n")"

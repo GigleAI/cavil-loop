@@ -2034,11 +2034,12 @@ session_alive() {
 # self-heal 连续失败计数（防损坏会话被无限自动重派烧 API）。key = issue_n。
 # 每次探到 session 死就 bump，探到活就 reset；累计超 SELFHEAL_MAX_RETRIES 转人工。
 SELFHEAL_DIR="$STATE_DIR/selfheal"
+selfheal_count() { cat "$SELFHEAL_DIR/$1" 2>/dev/null || echo 0; }
 selfheal_bump() {
     mkdir -p "$SELFHEAL_DIR"
-    local f="$SELFHEAL_DIR/$1" c=0
-    [ -f "$f" ] && c=$(cat "$f" 2>/dev/null || echo 0)
-    c=$((c + 1)); echo "$c" > "$f"; echo "$c"
+    local c
+    c=$(selfheal_count "$1")
+    c=$((c + 1)); echo "$c" > "$SELFHEAL_DIR/$1"; echo "$c"
 }
 selfheal_reset() {
     rm -f "$SELFHEAL_DIR/$1" 2>/dev/null || true
@@ -11876,14 +11877,15 @@ stuck_verdict_items() {   # <身份串 JSON>
     return 0
 }
 # 完整结论。STUCK_V = stuck / no / unknown（原因在 STUCK_V_WHY）
-stuck_verdict() {   # <身份串 JSON>
+# 第二个参数 absent-ok：会话确认不在也算通过（broken_resume_heal 结束会话之后接着做时用，GitHub#969）
+stuck_verdict() {   # <身份串 JSON> [absent-ok]
     local doc="$1" st
     STUCK_V=unknown; STUCK_V_WHY=""
     st=$(printf '%s' "$doc" | jq -r '.sample.state' 2>/dev/null) || { STUCK_V_WHY="身份串不成形"; return 0; }
     case "$st" in
         idle) ;;
         busy) STUCK_V=no; STUCK_V_WHY="agent 在忙"; return 0 ;;
-        absent) STUCK_V=no; STUCK_V_WHY="会话已经不在"; return 0 ;;
+        absent) [ "${2:-}" = absent-ok ] || { STUCK_V=no; STUCK_V_WHY="会话已经不在"; return 0; } ;;
         *) STUCK_V_WHY="$(printf '%s' "$doc" | jq -r '.sample.why')"; return 0 ;;
     esac
     if [ "$(printf '%s' "$doc" | jq -r '.owner == .host and .owner != ""')" != true ]; then
@@ -14306,6 +14308,143 @@ agent_session_retire_verified() {   # <num> <agent> <role> <id>
     grep -qxF -- "$4" "$rf" 2>/dev/null || return 1
     agent_session_id_forget "$1" "$2" "$3" 2>/dev/null || return 1
     [ ! -e "$(agent_session_file "$1" "$2" "$3")" ]
+}
+
+# ── 旧对话续不上、程序却不退出（GitHub#969）──
+# 上面那套只在程序以非 0 退出之后才看。codex 续接一条加密内容解不开的旧对话时，报完错停在输入框等人打字：
+# 会话一直活着，催促和重派又都续同一条，只能一直失败到转人工。自动恢复每轮对挂着 doing/agent 的条目先问这里。
+#   · 认（只读本机）：这次启动是续接；登记的仍是这次续的那条，或登记已空、它在停用名单里（上次做到一半）；
+#     它的对话记录以「续不上」的报错收场、而且晚于这次启动（resume_failure.py --record）
+#   · 动手之前核对条目：身份串和结论用卡住检测的 stuck_doc / stuck_verdict（不依赖那项检查开没开）。
+#     第 1 次读到的是基线；结束会话前、换标签前各重读一遍整串比，任何一处变了、缺字段、读不到 → 这一轮停手。
+#     基线不跨轮保存：变过之后该做的是按新的样子重新判断，不是拿旧基线比
+#   · 动手：停用旧对话 → 结束会话并确认 → 换回派工标签（dispatch_label_steps：先加后摘、逐步读回）
+# 没有单独的恢复分支：哪一步断了，下一轮还是从头走这一个函数，做过的步骤自然跳过。
+# 每条对话最多停用一次，停用后再派的是新对话，新对话不满足「这次启动是续接」，所以不会循环。
+
+# 认。设 BROKEN_RESUME_KEY（「记号 编号 agent 角色 对话 id」，空 = 不是这种情况或读不出）、
+# BROKEN_RESUME_WHY（原因，固定句子）、BROKEN_RESUME_HELD（1 = 登记还在，要停用）
+broken_resume_seen() {   # <tmux_session>
+    local sess="$1" f want tok num agent role kind id cur rec v e=0
+    BROKEN_RESUME_KEY=""; BROKEN_RESUME_WHY=""; BROKEN_RESUME_HELD=0
+    f="$(agent_exit_file "$sess")"
+    want="$(agent_exit_want_token "$sess")" || return 0
+    read -r tok num agent role kind id < "$f.session" 2>/dev/null || return 0
+    [ "$tok" = "$want" ] || return 0
+    case "$kind" in resume|adopt) ;; *) return 0 ;; esac
+    [ "$id" != - ] && [ "$num" != - ] && [ "$role" != - ] || return 0
+    cur="$(agent_session_id_get "$num" "$agent" "$role" 2>/dev/null)" || return 0
+    if [ -n "$cur" ]; then
+        [ "$cur" = "$id" ] || return 0
+        BROKEN_RESUME_HELD=1
+    else
+        grep -qxF -- "$id" "$(agent_session_retired_file "$num" "$agent" "$role")" 2>/dev/null || return 0
+        # 已停用、会话也确认没了 = 只差换标签。不再看对话记录：它读不出时落回旧的自动恢复，
+        # 那条路不看关联条目，人在关联 issue 上的暂停会被绕过去
+        worker_session_exists "$sess" || e=$?
+        if [ "$e" = 1 ]; then
+            BROKEN_RESUME_KEY="$tok $num $agent $role $id"; BROKEN_RESUME_WHY="这条对话已停用"
+            return 0
+        fi
+    fi
+    rec="$(
+        source_driver "$agent" >/dev/null 2>&1 && declare -F agent_session_record >/dev/null || exit 0
+        agent_session_record "$(worktree_path "$num")" "$id" 2>/dev/null
+    )" || return 0
+    [ -n "$rec" ] || return 0
+    v="$(python3 "$RESUME_FAILURE_SCRIPT" "$agent" --record "$rec" --after "$f.launch" 2>/dev/null)" || return 0
+    [ -n "$v" ] || return 0
+    BROKEN_RESUME_KEY="$tok $num $agent $role $id"; BROKEN_RESUME_WHY="${v#*$'\t'}"
+}
+
+# 本轮快照里目标或关联条目就挂着保护标签 → 输出一句原因、返回 0（零额外请求）。读不出快照 → 返回 1，由重读去判
+broken_resume_paused() {   # <pr|issue> <编号> <工作编号> <目标的标签串>
+    local p b bl rows=""
+    if p="$(stuck_labels_protect target "$4")"; then printf '条目上挂着 %s' "$p"; return 0; fi
+    if [ "$1" = issue ]; then
+        rows="$(stuck_pr_rows | awk -F'\t' -v n="$2" '$2 == n { print $1 "\t" $4 }')" || return 1
+    elif [ "$3" != "$2" ]; then
+        rows="$(stuck_issue_rows | awk -F'\t' -v n="$3" '$1 == n { print $1 "\t" $3 }')" || return 1
+    fi
+    while IFS=$'\t' read -r b bl; do
+        [ -n "$b" ] || continue
+        if p="$(stuck_labels_protect bound "$bl")"; then printf '关联的 #%s 挂着 %s' "$b" "$p"; return 0; fi
+    done <<< "$rows"
+    return 1
+}
+
+# 每一次动手之前的同一道核对：条目重读一遍、本机再认一遍，都要和第 1 次一样。0 = 一样；1 = 不一样或读不出
+# （原因在 BROKEN_RESUME_HOLD）。最后一个参数 absent：会话应当确认不在，基线里会话那一段不比
+broken_resume_same() {   # <pr|issue> <编号> <工作编号> <基线身份串> <认定时的 KEY> [absent]
+    local doc f=. a b
+    if ! doc="$(stuck_doc "$1" "$2" "$3")"; then BROKEN_RESUME_HOLD="读不全条目或关联条目"; return 1; fi
+    if [ "${6:-}" = absent ]; then
+        f='del(.sample)'
+        if [ "$(printf '%s' "$doc" | jq -r '.sample.state')" != absent ]; then
+            BROKEN_RESUME_HOLD="没能确认会话已经结束"; return 1
+        fi
+    fi
+    a="$(printf '%s' "$4" | jq -cS "$f")" && b="$(printf '%s' "$doc" | jq -cS "$f")" && [ -n "$a" ] && [ "$a" = "$b" ] \
+        || { BROKEN_RESUME_HOLD="和刚才认定时不一样了（条目、关联条目或会话有变化）"; return 1; }
+    broken_resume_seen "$(tmux_session_name "$3")"
+    [ "$BROKEN_RESUME_KEY" = "$5" ] || { BROKEN_RESUME_HOLD="旧对话的登记或记录有变化"; return 1; }
+}
+
+broken_resume_retire() {   # 停用刚认出的那条对话；已经停用过的直接算成
+    local tok num agent role id
+    [ "$BROKEN_RESUME_HELD" = 1 ] || return 0
+    read -r tok num agent role id <<< "$BROKEN_RESUME_KEY"
+    agent_session_retire_verified "$num" "$agent" "$role" "$id" && return 0
+    BROKEN_RESUME_HOLD="停用不了旧对话（停用名单写不进或登记删不掉）"
+    return 1
+}
+
+# 自动恢复调用。返回 0 = 就是这种情况（已换好，或这一轮停手），调用方不再管这一条；1 = 不是，照原来的路走。
+# BROKEN_RESUME_ACTED = 1：这一轮结束过会话或写过标签（只是停手的轮次不算有动作，轮询照常放慢）
+broken_resume_heal() {   # <PR|issue> <编号> <工作编号> <本轮快照里的标签串>
+    local kind=issue num="$2" n="$3" sess key why base trig pre rc=0 e=0
+    BROKEN_RESUME_ACTED=0
+    [ "$1" = PR ] && kind=pr
+    sess="$(tmux_session_name "$n")"
+    broken_resume_seen "$sess"
+    [ -n "$BROKEN_RESUME_KEY" ] || return 1
+    # 卡住检测停住的条目归它管，等人恢复
+    if stuck_frozen_work "$n"; then return 1; fi
+    key="$BROKEN_RESUME_KEY"; why="$BROKEN_RESUME_WHY"
+    BROKEN_RESUME_HOLD=""
+    if BROKEN_RESUME_HOLD="$(broken_resume_paused "$kind" "$num" "$n" "$4")"; then :
+    elif ! base="$(stuck_doc "$kind" "$num" "$n")"; then BROKEN_RESUME_HOLD="读不全条目或关联条目"
+    else
+        stuck_verdict "$base" absent-ok
+        [ "$STUCK_V" = stuck ] || BROKEN_RESUME_HOLD="$STUCK_V_WHY"
+    fi
+    if [ -z "$BROKEN_RESUME_HOLD" ] && [ "$(printf '%s' "$base" | jq -r '.sample.state')" != absent ]; then
+        if broken_resume_same "$kind" "$num" "$n" "$base" "$key" && broken_resume_retire; then
+            BROKEN_RESUME_ACTED=1
+            log "  #$n 续接的旧对话已停用（${why}），结束会话 $sess"
+            kill_session_procs "$sess"
+            tmux kill-session -t "=$sess" 2>/dev/null || true
+            worker_session_exists "$sess" || e=$?
+            [ "$e" = 1 ] || BROKEN_RESUME_HOLD="没能确认会话已经结束"
+        fi
+    fi
+    if [ -z "$BROKEN_RESUME_HOLD" ] && broken_resume_same "$kind" "$num" "$n" "$base" "$key" absent && broken_resume_retire; then
+        # 起点就是刚核对过的样子，字段和 dispatch_item_doc 相同：第一次写完的读回同时核对了这中间没人动过
+        trig="$(printf '%s' "$base" | jq -c '[.trigger]')"
+        pre="$(printf '%s' "$base" | jq -c '.target | {state, pr, merged: (.merged // false), base: (.base // ""),
+            head: (.head // ""), src: (.src // ""), labels: (.labels | unique)}')"
+        # 记一次自动恢复：派工一直起不来时，和别的「会话不在」一样满次数转人工
+        selfheal_bump "$n" >/dev/null
+        BROKEN_RESUME_ACTED=1
+        dispatch_label_steps "$num" "$pre" "$trig" "$(jq -cn --arg l "$LABEL_AGENT_DOING" '[$l]')" "换新对话" || rc=$?
+        if [ "$rc" = 0 ]; then
+            log "🔄 self-heal: $1 #$num 续接的旧对话坏了（${why}）→ 已停用这条对话、会话已结束，翻 $LABEL_AGENT_DOING → $(printf '%s' "$trig" | jq -r '.[0]')，下一次派工开新对话"
+            return 0
+        fi
+        BROKEN_RESUME_HOLD="换标签没做完"
+    fi
+    log "⏸ self-heal: $1 #$num 续接的旧对话坏了（${why}），这一轮停手：${BROKEN_RESUME_HOLD}。下一轮重新判断"
+    return 0
 }
 
 # 交人评论里接在退出码后面的一句（固定句子，不带屏幕原文）。先调过 agent_exit_resume_heal
