@@ -10,7 +10,7 @@
 - 适用：docs/ 下外部用户文档及同批改写的 README 做整合或大幅改写时。
 - 为什么：只扫编号发现不了版本史和取舍记录，功能细目摊在主文也不会让链接检查变红。
 - 这样做是对的：删去首发版本注记和「看过的替代办法」，客户端一节主文收成两句、功能细目进折叠块。
-- Seen 1×: #629 https://github.com/GigleAI/cavil-loop/pull/629#issuecomment-7056059394 [docs/]
+- Seen 2×: #629 https://github.com/GigleAI/cavil-loop/pull/629#issuecomment-7056059394 [docs/] · #642 https://github.com/GigleAI/cavil-loop/pull/642#issuecomment-7059360223 [docs/]
 
 ### L477
 - 规则：合入主干后、交付前，逐项核对客户端指南「正在开发中」清单里的 issue 是否仍开着，已合入的功能改写到对应章节。

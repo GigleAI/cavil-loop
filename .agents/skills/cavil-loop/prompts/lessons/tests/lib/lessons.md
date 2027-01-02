@@ -24,7 +24,7 @@
 - 适用：tests/lib/ 下扫描 shell 源码、判断某种写法是否允许的检查器。
 - 为什么：区分是否展开的手写解析连续三轮漏判或误判，自动修复还会改坏原样文字。
 - 这样做是对的：改为只读的逐字匹配，并保留历轮反例，逐例用真 bash 核对「报错的输入必须被检查报出」。
-- Seen 1×: #417 https://github.com/GigleAI/cavil-loop/pull/417#issuecomment-6816153644 [tests/lib/]
+- Seen 2×: #417 https://github.com/GigleAI/cavil-loop/pull/417#issuecomment-6816153644 [tests/lib/] · #642 https://github.com/GigleAI/cavil-loop/pull/642#issuecomment-7060307267 [tests/lib/]
 
 ### L341
 - 规则：向会检查调用方标准输出等描述符的常驻服务发请求时，带重定向的 shell 内置写入放进子 shell，不让调用方进程的描述符在发送瞬间改变。
