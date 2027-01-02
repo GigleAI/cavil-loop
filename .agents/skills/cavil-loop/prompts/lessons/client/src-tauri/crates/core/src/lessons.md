@@ -39,3 +39,10 @@
 - 为什么：ureq 3.5.1 先解析域名再走连接器，解析暂时失败报普通 IO 错误，只包连接器会让修改请求漏重试。
 - 这样做是对的：两处写同一个按线程隔离、每次尝试前清零的标记，并用首次解析失败的写请求和跨请求不串用例验证。
 - Seen 1×: #366 https://github.com/GigleAI/cavil-loop/pull/366#issuecomment-6770259303 [client/src-tauri/crates/core/src/]
+
+### L607
+- 规则：给 ureq 请求限定单次尝试时长时，用覆盖解析到读完正文的全程上限（timeout_global），不用 timeout_recv_response 等分段上限拼总时限。
+- 适用：client/src-tauri/crates/core/src/ 里给 GitHub 请求设置或调整超时与重试预算的代码。
+- 为什么：等回应开头的上限不含读正文，分段相加也给不出单次总上限；首版方案照此设计，正文传一半停住时仍会耗尽整个预算。
+- 这样做是对的：单次上限取剩余预算与 15 秒的较小值，用真实套接字分别验证正文停住、解析慢后无回应都在上限处结束并换连接重试。
+- Seen 1×: #803 https://github.com/GigleAI/cavil-loop/issues/802#issuecomment-7345129708 [client/src-tauri/crates/core/src/]
