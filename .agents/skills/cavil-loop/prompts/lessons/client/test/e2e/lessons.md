@@ -30,7 +30,7 @@
 - 适用：client/test/e2e/ 里「改设置 → 重启 → 核对」的用例。
 - 为什么：界面先切换、设置稍后逐条存盘，机器忙时立刻重启会读到旧值；PR #924 复审跑出两条这类旧用例失败。问题不是该 PR 引入的，记的是在该 PR 查明并修复。
 - 这样做是对的：PR #924 把同一文件四处重启一次补齐（含没红过的一条），只改测试并保留重启后的原断言；复审独立复跑 28 项通过。
-- Seen 2×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/]
+- Seen 3×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/] · #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6845007890 [client/test/e2e/]
 
 ### L123
 - 规则：开着详情面板的窗口测试要操作面板外控件、后续步骤又依赖详情时，用键盘激活该控件，保留原断言。
@@ -101,3 +101,24 @@
 - 为什么：后台仍占锁时建触发器直接报数据库锁，用例随机失败，走不到要验证的保存失败步骤。
 - 这样做是对的：#480 返工后用一次性连接最多等 10 秒锁，装拆后查触发器是否存在，两条故障用例各连跑 8 次通过。
 - Seen 1×: #480 https://github.com/GigleAI/cavil-loop/pull/480#issuecomment-6844905607 [client/test/e2e/]
+
+### L365
+- 规则：界面测试记录条目总数作基线前，等每个来源都已完整读取过且当前没有同步，不以同步按钮空闲代替。
+- 适用：client/test/e2e/ 里添加多个来源后，用总数比较隐藏、重启、恢复结果的用例。
+- 为什么：首轮同步可能只读完一个来源就停下，基线少记条目，重启读全后恢复断言对不上。
+- 这样做是对的：读界面同步状态里各来源的完整读取时间，两个来源都读过且无同步时再取基线，原行为断言不变。
+- Seen 1×: #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6843215441 [client/test/e2e/]
+
+### L366
+- 规则：界面测试靠单次定时同步推进状态时，发请求前等当前无同步，发出后核对假服务确实收到本次应有的读取；同文件的同类调用一并处理。
+- 适用：client/test/e2e/ 里改假服务数据后只触发一次同步、再等界面状态变化的用例。
+- 为什么：同步进行中收到的定时请求会被吞掉且不补跑，测试没有下一次请求，状态一直不变。
+- 这样做是对的：单次请求统一走一个先等空闲再核对仓库列表读取的辅助函数；读取失败退避的用例改用逐轮单项读取次数作证据。
+- Seen 1×: #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6846018945 [client/test/e2e/]
+
+### L367
+- 规则：合入主干或改了渲染层后跑界面测试，用自带构建的 `npm run test:e2e`；直接跑 `npx playwright test` 前先重新构建测试用窗口产物。
+- 适用：client/test/e2e/ 在本机复跑界面测试时。
+- 为什么：沿用合入前的测试构建，与新脚本校验值对不上，查找和标签页用例出现与代码无关的失败。
+- 这样做是对的：发现一批失败来自旧的 `dist/renderer-test` 后重新构建再跑，只剩一条确属主干既有的失败。
+- Seen 1×: #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6847662522 [client/test/e2e/]
