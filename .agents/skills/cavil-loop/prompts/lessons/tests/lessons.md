@@ -109,3 +109,10 @@
 - 为什么：编号固定时，两份测试同时跑会停掉对方的进程，单份运行看不出来。
 - 这样做是对的：#420 并发验收查出 heavy-test 两份互停进程，把本次进程号放进编号前 8 位后并发全绿。
 - Seen 1×: #420 https://github.com/GigleAI/cavil-loop/pull/420 [tests/]
+
+### L345
+- 规则：改 daemon 向 gh 传正文的方式时，假 GitHub 要按真 gh 读取文件参数，并在调用记录里展开内容，再复跑新旧对拍。
+- 适用：tests/ 下按 GitHub 调用记录与改动前版本对拍的测试。
+- 为什么：调用记录里留着每次不同的临时文件名，三组对拍因此变红。
+- 这样做是对的：记录里把 `-F 键=@文件` 展开成文件内容，对拍比较实际发出的正文。
+- Seen 1×: #432 https://github.com/GigleAI/cavil-loop/pull/432#issuecomment-6819205079 [tests/]
