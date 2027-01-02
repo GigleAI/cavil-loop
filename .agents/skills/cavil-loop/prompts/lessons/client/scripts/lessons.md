@@ -81,3 +81,10 @@
 - 为什么：设置在一轮开始时读入，上传与送审由独立子进程执行，主进程退出后仍会继续。
 - 这样做是对的：停用后续轮次后反复 pgrep -lf 工作目录直到清空，再看 status，并写明已上传和已送审的内容不会自动撤回。
 - Seen 1×: #795 https://github.com/GigleAI/cavil-loop/pull/795#issuecomment-7294481509 [client/scripts/]
+
+### L615
+- 规则：按路径识别或清理 cargo 构建产物时，同时覆盖 `build/<包名>-<编号>`（1.99 及以前）与 `build/<包名>/<编号>/`（1.100 起）两种位置，并用真实 cargo 产物分别验证。
+- 适用：client/scripts/ 里读取或删除 Rust target 目录产物的脚本及其测试。
+- 为什么：远端 cargo 升到 1.100 后产物换了位置，只认旧位置的清理一个也删不掉，本机旧版本测试仍全绿。
+- 这样做是对的：测试按 cargo 默认位置跑一遍，默认是旧位置时再用 `-Zbuild-dir-new-layout` 强制新位置跑一遍。
+- Seen 1×: #823 https://github.com/GigleAI/cavil-loop/pull/823#issuecomment-7507423314 [client/scripts/]
