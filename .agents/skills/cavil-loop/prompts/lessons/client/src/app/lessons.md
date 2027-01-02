@@ -46,3 +46,10 @@
 - 为什么：本机 daemon 状态在中文下读过后，切到 English 仍显示中文。
 - 这样做是对的：后台确认换好语言后，重读本机 daemon、远程 daemon 和本机远程入口状态；已显示的操作回执保持原语言。
 - Seen 1×: #521 https://github.com/GigleAI/cavil-loop/pull/521 [client/src/app/]
+
+### L565
+- 规则：按计时器触发次数判超时时，两次触发间隔过长（睡眠或挂起）要清零累计次数，并用睡前已累计到差一次的状态验收醒来不误报。
+- 适用：client/src/app/ 里同步看门一类按连续次数判超时的逻辑。
+- 为什么：只说睡眠时不计数时，睡前累计的次数加上醒来第一次就会达到阈值。
+- 这样做是对的：修订版在间隔超过上限时清零，用例覆盖睡前累计十一次后睡八小时不报，以及清醒连续十二次仍报。
+- Seen 1×: #735 https://github.com/GigleAI/cavil-loop/issues/733#issuecomment-7192514483 [client/src/app/]
