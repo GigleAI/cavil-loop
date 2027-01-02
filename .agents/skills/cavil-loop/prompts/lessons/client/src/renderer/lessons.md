@@ -256,3 +256,10 @@
 - 为什么：清空后重打或粘贴同一句话是新草稿，按文字相等会当成旧稿丢掉。
 - 这样做是对的：回复框每次改动记一个草稿编号并随草稿保存，界面测试扣住应答期间清空再打同样的字，断言文字保留且评论只发一次。
 - Seen 1×: #638 https://github.com/GigleAI/cavil-loop/issues/633#issuecomment-7057758308 [client/src/renderer/]
+
+### L494
+- 规则：客户端浮层支持 Esc 关闭时，用真实按键验收两种情形：鼠标点开但按钮没拿到焦点时能关闭；所在页面切到后台仍挂载时不消费前台页面的 Esc。
+- 适用：client/src/renderer/ 里顶栏、看板等页面内由按钮打开的非模态浮层。
+- 为什么：WebKit 点按钮不给焦点，后台页面用 visibility 隐藏仍挂载，接连出现关不掉面板和吃掉详情页 Esc。
+- 这样做是对的：打开时焦点不在浮层内就移到触发按钮，焦点离开即收起；鼠标无焦点打开和后台切页各有真实窗口断言（WebKit 实机未验）。
+- Seen 1×: #640 https://github.com/GigleAI/cavil-loop/pull/640#issuecomment-7058876065 [client/src/renderer/]
