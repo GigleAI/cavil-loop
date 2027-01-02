@@ -137,3 +137,10 @@
 - 为什么：只在进入重试等待前检查时限，等待中到期仍要等退避结束才停。
 - 这样做是对的：#755 返工让重试等待与时限信号赛跑，用永不结束的等待断言第 119 秒仍在读、第 120 秒停下，并配正常重试成功的对照。
 - Seen 1×: #757 https://github.com/GigleAI/cavil-loop/pull/757#issuecomment-7237551257 [client/src/data/]
+
+### L582
+- 规则：用一份全局归属决定 PR 缩进时，缩进步骤只读这份归属；不能靠从传给 `nestPrs` 的 `follow` 里省掉映射来表示单独一行，缺省项会在本组内重新选 issue。
+- 适用：client/src/data/ 里按分组缩进 PR、且归属要跨分组保持一致的表格构建代码。
+- 为什么：省掉跨组映射后，另一条 PR 把第二个关联 issue 带进本组，原本单独一行的多关联 PR 就改挂到它下面。
+- 这样做是对的：#775 返工后分组只查全局归属及所属 issue 是否在本组，用一条关联两个 issue 的 PR 验证第二个 issue 进组前后它都不改挂。
+- Seen 1×: #775 https://github.com/GigleAI/cavil-loop/pull/775#issuecomment-7248312981 [client/src/data/]
