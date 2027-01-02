@@ -289,6 +289,52 @@ class PromotionTest(Case):
         self.assertEqual(check(old, new, mode='confirm'), [])
 
 
+def marked(text, n, line):
+    """`text` with a 并入 / 停用 line in entry n, right above its Seen line."""
+    return re.sub(rf'(### L{n}\n(?:- (?!Seen).*\n)*)', lambda m: f'{m[1]}- {line}\n', text, count=1)
+
+
+class MarkTest(Case):
+    """并入 / 停用 (GitHub#938): only a human edit writes them; counting goes on."""
+    def setUp(self):
+        self.plain = doc(hard=[entry(i, f'规则{i}', [(1, None), (2, None), (3, None)]) for i in (1, 2, 3)],
+                         watch=[entry(4, '观察', [(4, None)])])
+        self.old = marked(marked(self.plain, 1, '并入：L2'), 3, '停用：说明里已有')
+
+    def test_读出标记_写错的报错并指明条目(self):
+        by = rl.parse(self.old).by_id()
+        self.assertEqual([by[i].mark for i in (1, 2, 3)], [(2, None), (None, None), (None, '说明里已有')])
+        for n, line, why in ((1, '并入：L1', 'L1: 并入 L1 is the entry itself'),
+                             (1, '并入：L9', 'L1: 并入 L9, but there is no L9 in 硬规则'),
+                             (1, '并入：L4', 'L1: 并入 L4, but there is no L4 in 硬规则'),
+                             (1, '并入：2', 'L1: 并入 must name one entry'),
+                             (4, '停用：x', 'L4: 并入 / 停用 only belong in 硬规则')):
+            with self.subTest(line=line), self.assertRaisesRegex(rl.LessonsError, why):
+                rl.parse(marked(self.plain, n, line))
+        for n, line, why in ((2, '并入：L3', 'L1: 并入 L2, but L2 is itself marked'),
+                             (3, '并入：L2', 'L3: more than one 并入 / 停用 line')):
+            with self.subTest(line=line), self.assertRaisesRegex(rl.LessonsError, why):
+                rl.parse(marked(self.old, n, line))
+
+    def test_写错时复盘在调模型之前停下_不计失败次数(self):
+        with self.assertRaisesRegex(runner.NotReady, 'L1: 并入 L9'):
+            runner.baseline(marked(self.plain, 1, '并入：L9'))
+
+    def test_改动_删掉_新写标记都被拒(self):
+        self.assertEqual(check(self.old, self.old), [])
+        self.rejects(self.old, self.old.replace('停用：说明里已有', '停用：别的'), 'mark')
+        self.rejects(self.old, self.old.replace('- 并入：L2\n', ''), 'mark')
+        self.rejects(self.plain, self.old, 'mark')
+
+    def test_带标记的条目照常计次_标记原样(self):
+        hits = [{'id': i, 'url': C9} for i in (1, 3)]
+        text, _, counted = rl.merge_output(self.old, {'lesson_hits': hits, 'new_lessons': [], 'lesson_rewrites': []},
+                                           pr=9, evidence_urls=EVIDENCE)
+        self.assertEqual([(i, n) for i, n, *_ in counted], [(1, 4), (3, 4)])
+        self.assertEqual(check(self.old, text), [])
+        self.assertEqual([e.mark for e in rl.parse(text).entries], [e.mark for e in rl.parse(self.old).entries])
+
+
 class LengthTest(Case):
     def test_总长度没有上限(self):
         old = doc(watch=[entry(1, '判存活', [(1, None)], why='很长' * 20000)])
@@ -915,17 +961,25 @@ class DirectoryParseTest(Case):
         confirm = entry(2, 'CONFIRM-待确认', [(4, None), (5, None), (6, None)], why='WHY-待')
         watch = entry(3, 'WATCH-观察', [(7, None)], why='WHY-观察')
         text = doc(hard=[hard], confirm=[confirm], watch=[watch], dirs=[])
-        out = rl.prompt_text(text)
+        out = rl.prompt_section(text)
         for kept in ('### L1', 'HARD-判存活', 'WHY-硬', '### L2', 'CONFIRM-待确认', 'WHY-待',
-                     '- 适用：异步回调', '## 硬规则', '## 待确认', '<!-- next-id: 4 -->', PRE.split('\n')[0]):
+                     '- 适用：异步回调', '## 硬规则', '## 待确认', '硬规则共 1 条，本次带 1 条', PRE.split('\n')[0]):
             self.assertIn(kept, out)
-        for gone in ('EXAMPLE-硬', '- Seen', '## 观察中', 'WATCH-观察', 'WHY-观察', '## 目录经验'):
+        for gone in ('EXAMPLE-硬', '- Seen', '## 观察中', 'WATCH-观察', 'WHY-观察', '## 目录经验', 'next-id'):
             self.assertNotIn(gone, out)
-        self.assertTrue(out.endswith('\n\n' + rl.PROMPT_NOTE + '\n'))
+        for eol in ('\r\n', '\r'):   # the same whatever the file's line ends are
+            self.assertEqual(rl.prompt_section(text.replace('\n', eol)), out)
 
     def test_非计次格式的文件不裁字段(self):
-        text = '# 通用经验\n\n### L1\n- Seen 3×: 普通文本\n- 这样做是对的：也是普通文本\n\n## 观察中\n- 留着\n'
-        self.assertEqual(rl.prompt_text(text), text)
+        text = '# 手写经验\n\n- Seen 3×: 普通文本\n- 这样做是对的：也是普通文本\n\n## 硬规则\n- 留着\n\n## 观察中\n- 留着\n'
+        out = rl.prompt_section(text)
+        self.assertTrue(out.startswith(text))
+        self.assertIn('本项目暂无硬规则：上面这份经验是手写的', out[len(text):])
+
+    def test_计次文件丢了next_id行_报错_不当手写文件(self):
+        text = re.sub(r'<!-- next-id: \d+ -->', '', doc(hard=[entry(7, 'x', [(1, None), (2, None), (3, None)])]))
+        with self.assertRaisesRegex(rl.LessonsError, 'L7 has a Seen line but the file has no'):
+            rl.prompt_section(text)
 
 
 class DirectoryValidateTest(DirTree, Case):
@@ -1120,8 +1174,8 @@ class RuleLimitParseTest(Case):
     def test_标记行读出编号_不进派工说明(self):
         text = held(doc(watch=[long_entry(1, 301, [(1, None), (2, None), (3, None)])]), 1)
         self.assertEqual(rl.parse(text).held, (1,))
-        self.assertNotIn('held-over-limit', rl.prompt_text(text))
-        self.assertEqual(rl.prompt_text(text), rl.prompt_text(text.replace('<!-- held-over-limit: L1 -->\n', '')))
+        self.assertNotIn('held-over-limit', rl.prompt_section(text))
+        self.assertEqual(rl.prompt_section(text), rl.prompt_section(text.replace('<!-- held-over-limit: L1 -->\n', '')))
 
     def test_没有标记行就是空(self):
         self.assertEqual(rl.parse(doc()).held, ())
@@ -1159,7 +1213,7 @@ class RuleLimitParseTest(Case):
         pre = PRE + '\n<!-- Maintenance note: keep held-over-limit examples in the docs. -->\n'
         text = doc(watch=[entry(1, 'x', [(4, None)])], pre=pre)
         self.assertEqual(rl.parse(text).held, ())
-        self.assertIn('Maintenance note', rl.prompt_text(text))
+        self.assertIn('Maintenance note', rl.prompt_section(text))
 
     def test_过长的数字一律是格式错误_不是程序异常(self):
         base = doc(watch=[entry(1, 'x', [(4, None)])])

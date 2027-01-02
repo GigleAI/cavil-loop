@@ -26,8 +26,7 @@ mkdir -p "$SANDBOX/bin" "$SANDBOX/home" "$SANDBOX/out"
 export HOME="$SANDBOX/home"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TZ=UTC
 unset CODING_AGENT_RELEASE_ROOT LABEL_AUTOPILOT LABEL_PENDING_BLOCKED GH_TOKEN WRITE_GH_TOKEN GITHUB_TOKEN
-unset DISPATCH_AUTOPILOT DISPATCH_AUTOPILOT_ISSUE DISPATCH_AUTOPILOT_PR DISPATCH_PROMPT_KIND
-unset DISPATCH_WORKER_AGENT DISPATCH_WORKER_MODEL DISPATCH_WORKER_MODEL_SET CAVIL_PROMPT_ARGV_MAX
+unset CLAUDE_PLUGIN_ROOT CAVIL_PROMPT_ARGV_MAX ${!DISPATCH_@}
 
 pass=0; fail=0
 chk() {   # <名字> <实得> <期望>
@@ -282,7 +281,7 @@ setup small
 run_pr; rc=$?
 chk "派工成功" "$rc" 0
 yes_ "会话命令整份读这次启动用的提示词" grep -qF "\$(cat $W/state/prompts/$N-pr-$PR.md.launch.md)" "$W/log/tmux.log"
-chk "提示词目录只有原提示词和这次启动用的副本（没有转交文件）" "$(ls "$W/state/prompts" | tr '\n' ' ')" "$N-pr-$PR.md $N-pr-$PR.md.launch.md "
+chk "提示词目录只有原提示词、这次启动用的副本和硬规则名单（没有转交文件）" "$(ls "$W/state/prompts" | tr '\n' ' ')" "$N-lessons.md $N-pr-$PR.md $N-pr-$PR.md.launch.md "
 
 echo "── 4c. 派工脚本：转交文件写不出 → 不起会话，评论说明，转 pending/human ──"
 setup refuse

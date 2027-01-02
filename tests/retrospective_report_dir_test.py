@@ -89,6 +89,14 @@ class Default(_ReportDir):
         self.assertEqual(self.run_round(), 0, self.out)
         self.assertEqual(self.pushed_files(), sorted(['docs/retrospectives/pr-50.md', *WITH_LESSONS]))
 
+    def test_tag_on_origin_named_like_the_base_branch(self):
+        # `git push origin HEAD:main` is refused when origin has both a branch and a tag of that name
+        self.git('push', '-q', 'origin', 'HEAD:refs/tags/main', cwd=self.project)
+        self.assertEqual(self.run_round(), 0, self.out)
+        self.assertEqual(self.read_job(50)['status'], 'done', self.out)
+        subprocess.run([base.REAL_GIT, '--git-dir', str(self.origin), 'cat-file', '-e',
+                        'refs/heads/main:docs/retrospectives/pr-50.md'], check=True)
+
 
 class Configured(_ReportDir):
     def test_report_goes_to_the_configured_directory_only(self):

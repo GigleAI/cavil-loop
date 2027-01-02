@@ -6,15 +6,10 @@
 # with this repo's real lessons file and checks every hard rule's fields against the parser); the
 # machine-wide lock (`CAVIL_RETROSPECTIVE_LOCK` in `_names.sh`, never derived from the skill directory
 # — a release directory is not a git checkout, GitHub#165) → `tests/retrospective-global-lock.test.sh`
-# (~1 s, real shell entry on a non-git and a git copy). Prompt composition leaves the directory
-# section out through one function, `lessons_for_prompt` in `_lib.sh`, used by both lessons entry
-# points; for a counted-format file (it has a `next-id` line) the same function also drops the whole
-# `观察中` section and every entry's `这样做是对的` / `Seen` lines, then appends one pointer line (GitHub#208).
-# Its Python twin (`prompt_text`) must stay byte-identical to it — the test diffs the
-# two on one set of fixtures (LF, CRLF and lone-CR files:
-# the shell side reads line breaks the way Python's text mode does, since that is how the
-# retrospective decides the section exists), and with no heading the composed prompt must match the
-# merge-base copy byte for byte. Any new check goes into `CHECKS` and gets its own case in
+# (~1 s, real shell entry on a non-git and a git copy). What of the project's lessons a dispatch
+# carries is decided here alone (`prompt_section`, GitHub#938; `lessons_section` in `_lib.sh` runs this
+# file as a command and keeps the result per work number, so worker and reviewer read the same bytes)
+# → `tests/retrospective-directory-lessons.test.sh`. Any new check goes into `CHECKS` and gets its own case in
 # `tests/retrospective_lessons_test.py`. The length limit on promotions (GitHub#600:
 # `RETROSPECTIVE_RULE_MAX_CHARS`, the `<!-- held-over-limit: … -->` line under next-id) →
 # `tests/retrospective-rule-limit.test.sh` (~30 s, real entry in the cutoff sandbox) plus the
@@ -24,14 +19,12 @@
 # second eligibility rule next to it. Eligible = in 观察中 in the previous version, 3+ sightings now, and
 # either just crossed 3 or on the previous held line — a human typing an id onto the line never
 # promotes it. The line is the program's alone: the model neither sees nor can write it, a broken one
-# makes the baseline `NotReady` (uncounted), and prompt composition drops it in
-# both `lessons_for_prompt` and `prompt_text`. Every edit `place` makes
+# makes the baseline `NotReady` (uncounted), and prompt composition leaves it out. Every edit `place` makes
 # (moving an entry, removing / inserting the line) uses the positions `parse` returned for that very
 # text (`Entry.at` / `.end`, `sections_at`, `marker_at`, `held_at`) — never a search for a heading,
 # which picked up a `### L1` quoted in the preamble (PR #601 review round 2). Which lines are the
 # program's line is one rule, `HELD_TAG` (comment opening at the line start, optional blanks,
-# `held-over-limit:`; mirrored byte for byte by the awk pattern in `lessons_for_prompt`) — a comment
-# that merely mentions the name is ordinary text (PR #601 review round 3). `parse` raises only
+# `held-over-limit:`) — a comment that merely mentions the name is ordinary text (PR #601 review round 3). `parse` raises only
 # `LessonsError` (numbers over 9 digits included), so a broken baseline is always `NotReady` and never
 # costs an attempt. The limit accepts exactly what the settings dialog saves (plain decimal, no
 # leading zeros; `tests/project_config_retro_test.py` runs one batch through both). A mistyped limit
@@ -82,6 +75,7 @@ File shape (one file, the section an entry sits in *is* its state):
     - 适用：<when it applies>                 locked (optional; presence locked too)
     - 为什么：<why>                           free
     - 这样做是对的：<a good example>           free
+    - 并入：L36    or    - 停用：<reason>     optional, 硬规则 only; written by a human edit
     - Seen 3×: #1054 · #1092 <url> · #1112 <url>
 
     ## 待确认
@@ -114,6 +108,13 @@ is simply the next baseline):
   decided by `promotion_plan` alone — `place` puts the entries there and
   `validate` checks the result against the same plan. The line is the program's:
   the model never sees it. Entries already in 硬规则 / 待确认 are never measured.
+* Marks (GitHub#938): an entry in 硬规则 may carry one line, `- 并入：L36` (the rule is said by L36
+  too) or `- 停用：<reason>`. Neither goes into prompts any more, while id, text and sightings stay
+  and sightings go on being counted. Only a human edit writes or changes them (`mark`). A
+  merge target sits in 硬规则 and carries no mark itself, so there are no chains or loops; anything
+  else is a broken file, for the retrospective and for a dispatch alike.
+* Prompts (`prompt_section`): the PROMPT_MAX unmarked entries of 硬规则 with the most different PRs,
+  the PRs of the entries merged into one counted with it (`ranked`); 待确认 has the same limit.
 * Backslash spellings (GitHub#750): a model reading a text as a JSON string can copy
   `\\` as two real characters and double every backslash. A *spelling* is a
   maximal run of visible ASCII but backtick (`SPELLING`) holding at least one backslash.
@@ -147,6 +148,7 @@ the same and share next-id, but every sighting names the directories it happened
 """
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -155,6 +157,7 @@ WATCH = '观察中'
 DIRS = '目录经验'
 THRESHOLD = 3
 KEEP_PER_NODE = 5       # directory lessons shown per directory
+PROMPT_MAX = 15         # entries of 硬规则, and of 待确认, a dispatch carries; the same for every project
 FIELDS = {'规则': 'rule', '适用': 'applies', '为什么': 'why', '这样做是对的': 'example'}
 
 NEXT_ID = re.compile(r'^<!-- next-id: (\d+) -->$')
@@ -162,13 +165,12 @@ SECTION = re.compile(r'^## (\S+)$')
 ENTRY = re.compile(r'^### L(\d+)$')
 FIELD = re.compile(r'^- (规则|适用|为什么|这样做是对的)：(.+)$')
 SEEN = re.compile(r'^- Seen (\d+)×:(.*)$')
+MARKED = re.compile(r'^- (并入|停用)：(.+)$')
 SIGHTING = re.compile(r'^#(\d+)(?: (https://\S+))?(?: \[([^\[\]]*)\])?$')
 HELD_PREFIX = '<!-- held-over-limit:'   # what the program writes
 # Which lines are the program's line, well-formed or not: an HTML comment opening at the start
 # of the line, optional blanks, then the tag and a colon. The one identity rule, used by the
-# parser, the model-output check, the prompt trim here and `lessons_for_prompt` in _lib.sh
-# (`/^<!--[[:blank:]]*held-over-limit:/`, same bytes in the C locale). A comment that merely
-# mentions the name is ordinary text.
+# parser and the model-output check. A comment that merely mentions the name is ordinary text.
 HELD_TAG = re.compile(r'^<!--[ \t]*held-over-limit:')
 # Zero ids is allowed: a human deleting the last id from the line leaves `<!-- held-over-limit: -->`.
 HELD = re.compile(r'^<!-- held-over-limit:((?: L\d+)*) -->$')
@@ -185,7 +187,7 @@ STORE = 'lessons'                     # folder next to lessons.md holding one fi
 CHECKS = ('count', 'dup_pr', 'dup_id', 'preamble', 'next_id', 'keep_ids', 'locked',
           'seen_prefix', 'seen_pr', 'seen_url', 'new_entry', 'dup_rule', 'section',
           'dir_section', 'dir_required', 'dir_valid', 'dir_frozen', 'held', 'backslash',
-          'hit_id', 'new_text',
+          'hit_id', 'new_text', 'mark',
           # Checked by post-merge-retrospective.py around the project command:
           'cmd_files', 'cmd_head')
 
@@ -206,6 +208,8 @@ class Entry:
     applies: str = None
     why: str = None
     example: str = None
+    merged_into: int = None   # 并入: the entry that says this rule too
+    retired: str = None       # 停用: why it is no longer handed out
     seen: list = field(default_factory=list)  # [(pr, url-or-None, dirs-tuple-or-None)]
     at: int = -1     # 0-based line of its `### L<n>` heading in the parsed text
     end: int = -1    # one past its last non-blank line
@@ -213,6 +217,10 @@ class Entry:
     @property
     def seen_prs(self):
         return [pr for pr, _, _ in self.seen]
+
+    @property
+    def mark(self):
+        return self.merged_into, self.retired
 
 
 @dataclass
@@ -330,6 +338,19 @@ def parse(text):
                 raise LessonsError(f'L{current.id}: field {m[1]} given twice')
             setattr(current, attr, m[2].strip())
             continue
+        if m := MARKED.match(line):
+            if current.mark != (None, None):
+                raise LessonsError(f'L{current.id}: more than one 并入 / 停用 line')
+            if current.section != SECTIONS[0]:
+                raise LessonsError(f'L{current.id}: 并入 / 停用 only belong in {SECTIONS[0]}')
+            value = m[2].strip()
+            if m[1] == '停用':
+                current.retired = value
+            elif target := re.fullmatch(r'L(\d+)', value):
+                current.merged_into = _int(target[1], n, '并入: an id')
+            else:
+                raise LessonsError(f'L{current.id}: 并入 must name one entry like L36, not {value[:60]!r}')
+            continue
         if m := SEEN.match(line):
             if current.seen:
                 raise LessonsError(f'L{current.id}: Seen given twice')
@@ -366,6 +387,16 @@ def parse(text):
             raise LessonsError(f'[dup_pr] L{e.id}: the same PR is counted twice')
         if e.id >= next_id:
             raise LessonsError(f'L{e.id}: id not below next-id {next_id}')
+    rules = {e.id: e for e in entries if e.section == SECTIONS[0]}
+    for e in entries:
+        if (i := e.merged_into) is None:
+            continue
+        if i == e.id:
+            raise LessonsError(f'L{e.id}: 并入 L{i} is the entry itself')
+        if i not in rules:
+            raise LessonsError(f'L{e.id}: 并入 L{i}, but there is no L{i} in {SECTIONS[0]}')
+        if rules[i].mark != (None, None):
+            raise LessonsError(f'L{e.id}: 并入 L{i}, but L{i} is itself marked 并入 / 停用')
     return Lessons(preamble, next_id, entries, seen_sections[-1:] == [DIRS], held,
                    marker_at=marker, held_at=-1 if held_line is None else held_line - 1,
                    sections_at=sections_at)
@@ -414,49 +445,65 @@ def split_directory_section(text):
     return join_lines(lines[:before]), join_lines(lines[at:])
 
 
-# Appended after a trimmed counted-format file; same text as LESSONS_PROMPT_NOTE in _lib.sh.
-PROMPT_NOTE = ('> 派工说明里只带上面这些：硬规则和待确认经验的编号、规则、适用、为什么。'
-               '「观察中」的经验，以及每条的「这样做是对的」举例和 Seen 出现记录，'
-               '只在本项目仓库的经验文件 `lessons.md` 里（项目 prompts 目录下），需要时自己去读。')
-PROMPT_ENTRY = re.compile(r'^### L[0-9]+$')
-PROMPT_DROP = re.compile(r'^- (这样做是对的：|Seen [0-9]+×:)')
+# ── What a dispatch carries (GitHub#938) ─────────────────────────────────────
+
+def by_count(count, latest, entry_id):
+    """Sort key of every "most often hit first" list: most PRs, then the latest PR, then the lowest id."""
+    return -count, -latest, entry_id
 
 
-def prompt_text(text):
-    """What prompt composition injects for this file (GitHub#152, #208).
+def ranked(lessons, section):
+    """[(entry, its PRs)] of a section's unmarked entries, most often hit first. The PRs of the
+    entries merged into one count with it, each PR once."""
+    prs = {e.id: set(e.seen_prs) for e in lessons.entries if e.section == section and e.mark == (None, None)}
+    for e in lessons.entries:
+        if e.merged_into in prs:
+            prs[e.merged_into] |= set(e.seen_prs)
+    known = lessons.by_id()
+    return [(known[i], prs[i]) for i in sorted(prs, key=lambda i: by_count(len(prs[i]), max(prs[i], default=0), i))]
 
-    Always drops 目录经验. A counted-format file (it has a `next-id` line) is also
-    trimmed to what an agent must act on: the 观察中 section goes, and inside entries
-    the 这样做是对的 / Seen lines go, and so does the held-over-limit line (GitHub#600);
-    then PROMPT_NOTE says where the rest lives.
-    Must equal `lessons_for_prompt` in scripts/_lib.sh byte for byte (a file needing
-    neither is passed through untouched; otherwise trailing blank lines go)."""
-    lines = text.split('\n')
-    counted = any(NEXT_ID.match(line) for line in lines)
-    if not counted and DIR_HEADING not in lines:
-        return text
-    out, blank, skip, in_entry = [], 0, False, False
-    for line in lines:
-        if line.startswith('## '):
-            section, in_entry = line[3:], False
-            skip = section == DIRS or (counted and section == WATCH)
-        if skip:
+
+NO_RULES = '本项目暂无硬规则'
+
+
+def prompt_section(text):
+    """The project's lessons as a dispatch carries them; None = the base branch has no such file.
+
+    A counted file: its preamble, the PROMPT_MAX first entries of 硬规则 and of 待确认 (id, 规则, 适用,
+    为什么), and how many there are. A file nobody counts in is carried as it is and never becomes
+    part of the hard-rule table. Anything in between — broken, or a counted file that lost its
+    next-id line — is a LessonsError: a list nobody can vouch for stops the dispatch."""
+    if text is None:
+        return f'# 项目复盘经验\n\n{NO_RULES}：项目仓库的主干上没有经验文件。\n'
+    lines = line_texts(text)
+    if not any(NEXT_ID.match(line) for line in lines):
+        entry = None
+        for line in lines:
+            if line.startswith('#'):
+                entry = ENTRY.match(line)
+            elif entry and SEEN.match(line):
+                raise LessonsError(f'L{entry[1]} has a Seen line but the file has no <!-- next-id: N --> line')
+        return (text.rstrip('\r\n') + f'\n\n> {NO_RULES}：上面这份经验是手写的，没有计次，当参考读，不进硬规则核对表。\n')
+    lessons = parse(text)
+    out, note = [lessons.preamble, ''], []
+    for section in SECTIONS[:2]:
+        rows = ranked(lessons, section)
+        if not rows and section != SECTIONS[0]:
             continue
-        if counted and held_like(line):
-            continue
-        if PROMPT_ENTRY.match(line):
-            in_entry = True
-        if counted and in_entry and PROMPT_DROP.match(line):
-            continue
-        if line == '':
-            blank += 1
-            continue
-        out.extend([''] * blank)
-        blank = 0
-        out.append(line)
-    if counted:
-        out += ['', PROMPT_NOTE]
-    return '\n'.join(out) + '\n' if out else ''
+        out += [f'## {section}', '']
+        for e, _ in rows[:PROMPT_MAX]:
+            out += [f'### L{e.id}', *(f'- {name}：{getattr(e, attr)}' for name, attr in FIELDS.items()
+                                      if attr != 'example' and getattr(e, attr)), '']
+        if not rows:
+            out += [NO_RULES, '']
+        elif section == SECTIONS[0]:
+            note.append(f'硬规则共 {len(rows)} 条，本次带 {min(len(rows), PROMPT_MAX)} 条（踩到的不同 PR 多的在前，'
+                        f'最多 {PROMPT_MAX} 条）。逐条核对只核对带上的这几条；没带上的不用核对，也不据此打回。')
+        elif len(rows) > PROMPT_MAX:
+            note.append(f'待确认共 {len(rows)} 条，本次带 {PROMPT_MAX} 条。')
+    note.append('每条只带编号、规则、适用、为什么。其余的条目、举例和出现记录在项目仓库的经验文件 `lessons.md` 里'
+                '（项目 prompts 目录下），需要时自己去读。')
+    return '\n'.join([*out, '> ' + ''.join(note)]) + '\n'
 
 
 def directory_problem(directory, root):
@@ -603,6 +650,8 @@ def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, dir
             continue
         if _on('locked') and (after.rule, after.applies) != (before.rule, before.applies):
             errors.append(f'[locked] L{i}: 规则/适用 are locked; write a new entry for a new meaning')
+        if _on('mark') and after.mark != before.mark:
+            errors.append(f'[mark] L{i}: 并入 / 停用 may only be changed by a human edit')
         if _on('seen_prefix') and after.seen[:len(before.seen)] != before.seen:
             errors.append(f'[seen_prefix] L{i}: existing Seen entries must be kept unchanged')
         appended = after.seen[len(before.seen):]
@@ -634,6 +683,8 @@ def validate(old_text, new_text, *, pr, evidence_urls, mode, repo_root=None, dir
             errors.append(f'[new_entry] L{i}: a new entry starts with exactly one sighting, this PR #{pr}')
         errors += _check_sightings(f'L{i}', entry.seen, pr, evidence_urls)
         errors += _check_directories(f'L{i}', entry.section, entry.seen, repo_root)
+        if _on('mark') and entry.mark != (None, None):
+            errors.append(f'[mark] L{i}: 并入 / 停用 may only be written by a human edit')
         if _on('section') and entry.section not in (WATCH, DIRS):
             errors.append(f'[section] L{i}: a new entry starts in {WATCH} (or {DIRS})')
     if _on('backslash'):
@@ -979,8 +1030,8 @@ def top_entries(entries, nodes):
     shown = {}
     for n in sorted(nodes, key=lambda n: (len(n.split('/')) if n else 0, n)):
         above = {i for up in _nodes_above(n, nodes) - {n} for i, _, _ in shown[up]}
-        ranked = sorted((-len(prs), -max(prs, default=0), i) for i, prs in seen_at[n].items() if i not in above)
-        shown[n] = [(i, -count, -latest) for count, latest, i in ranked[:KEEP_PER_NODE]]
+        rows = [(i, len(prs), max(prs, default=0)) for i, prs in seen_at[n].items() if i not in above]
+        shown[n] = sorted(rows, key=lambda row: by_count(row[1], row[2], row[0]))[:KEEP_PER_NODE]
     return {n: rows for n, rows in shown.items() if rows}
 
 
@@ -1203,3 +1254,29 @@ def summary_log(summary):
     if summary.get('dropped'):
         parts.append('dropped from the held line ' + ' '.join(f'L{i}({w})' for i, w in summary['dropped']))
     return f'rule length limit {summary["max"]}: ' + '; '.join(parts) if parts else ''
+
+
+REFUSED = 3   # the file was read and no list can be made from it; any other failure = the program did not run
+
+
+def main(args):
+    """`prompt [FILE]`: what a dispatch carries from this project's lessons.md, on stdout; no FILE =
+    the project has none. Exit REFUSED: one line on stdout says why not."""
+    if args[:1] != ['prompt'] or len(args) > 2:
+        print('usage: retrospective_lessons.py prompt [lessons.md]', file=sys.stderr)
+        return 2
+    try:
+        text = Path(args[1]).read_bytes().decode() if args[1:] else None
+        out, code = prompt_section(text), 0
+    except OSError as error:
+        out, code = f'经验文件读不了（{error.strerror}）\n', REFUSED
+    except UnicodeDecodeError as error:
+        out, code = f'经验文件不是合法的 UTF-8（第 {error.start + 1} 个字节起）\n', REFUSED
+    except LessonsError as error:
+        out, code = ' '.join(f'经验文件写坏了：{error}'.split()) + '\n', REFUSED
+    sys.stdout.buffer.write(out.encode())
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

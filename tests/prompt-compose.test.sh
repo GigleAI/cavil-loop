@@ -19,6 +19,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/review-converge.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
+# 派工会话带进来的这些会让测试跑到已安装的版本上
+unset CODING_AGENT_RELEASE_ROOT CLAUDE_PLUGIN_ROOT ${!DISPATCH_@}
 
 TMP=$(mktemp -d)
 cat > "$TMP/coding-agent.config" <<CONF
@@ -118,11 +120,13 @@ chk "main 上删了 → 回落 skill base" "$(grep -c '^BASE-通用工作流$' "
 chk "本地残留没被捡回来"            "$(grep -c '^LOCAL-老分支上的残留$' "$out")" "0"
 
 echo "── 没有任何别的追加段的项目：「测试写多少」照样追加（GitHub#941）──"
-# 先证明这就是「什么都不追加」的情形（直接返回 base 那个文件），再放上规则文件，结果只多这一段
-chk "没有规则文件时直接返回 base" "$(compose_prompt_template new-issue)" "$SKILL_DIR/prompts/new-issue.template.md"
+# 先证明没有规则文件时只有 base 和「暂无硬规则」（主干上确实没有经验文件，GitHub#938），再放上规则文件，结果只多这一段
+NONE=$'\n\n---\n\n# 项目复盘经验\n\n本项目暂无硬规则：项目仓库的主干上没有经验文件。\n'
+out=$(compose_prompt_template new-issue)
+chk "没有规则文件时 = base + 暂无硬规则" "$(cmp "$out" <(cat "$SKILL_DIR/prompts/new-issue.template.md"; printf '%s' "$NONE") >/dev/null 2>&1 && echo same || echo differ)" "same"
 cp "$REPO_DIR/prompts/test-writing.md" "$SKILL_DIR/prompts/"
 out=$(compose_prompt_template new-issue)
-chk "有规则文件时 = base + 这一段原文" "$(cmp "$out" <(cat "$SKILL_DIR/prompts/new-issue.template.md"; printf '\n\n---\n\n'; cat "$REPO_DIR/prompts/test-writing.md") >/dev/null 2>&1 && echo same || echo differ)" "same"
+chk "有规则文件时只多这一段原文" "$(cmp "$out" <(cat "$SKILL_DIR/prompts/new-issue.template.md"; printf '\n\n---\n\n'; cat "$REPO_DIR/prompts/test-writing.md"; printf '%s' "$NONE") >/dev/null 2>&1 && echo same || echo differ)" "same"
 rm -f "$SKILL_DIR/prompts/test-writing.md"
 rm -rf "$TMP/project/.git"
 
@@ -136,6 +140,15 @@ printf 'EXTRA-项目要求\n' > "$PROMPTS/new-issue.extra.md"
 out=$(compose_prompt_template new-issue)
 chk "项目覆写也包含经验" "$(grep -c '^LESSONS-' "$out")" "1"
 chk "项目要求排在经验之后" "$([ "$(grep -n '^EXTRA-' "$out" | cut -d: -f1)" -gt "$(grep -n '^LESSONS-' "$out" | cut -d: -f1)" ] && echo yes || echo no)" "yes"
+
+echo "── 通用经验带给所有项目、不占硬规则名额，里面不许有硬规则（GitHub#938）──"
+chk "仓库里的 prompts/lessons.md 没有硬规则" "$(grep -nE "$TOOL_LESSONS_HARD_RE" "$REPO_DIR/prompts/lessons.md")" ""
+for line in '## 硬规则' '### L3' '<!-- next-id: 4 -->'; do
+    printf 'LESSONS-通用经验\n\n%s\n' "$line" > "$SKILL_DIR/prompts/lessons.md"
+    why=$(compose_prompt_template new-issue); rc=$?
+    chk "出现「$line」→ 不拼，写明原因" "$rc ${why%%里出现*}" "1 拒绝派工：工具自带的通用经验 prompts/lessons.md "
+done
+printf 'LESSONS-通用经验\n' > "$SKILL_DIR/prompts/lessons.md"
 
 echo "── 项目经验只进入来源项目 ──"
 printf 'PROJECT-LESSON-内部经验\n' > "$PROMPTS/lessons.md"

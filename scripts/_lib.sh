@@ -452,6 +452,8 @@ REQUESTER_BOT_DISPATCH_CLEAR=()
 # 75（条目锁等不到）、76（恢复派工最后一次核对没过）是早就有的「什么都没做」，不在此列。
 DISPATCH_RC_UNKNOWN=77
 DISPATCH_RC_WITHDRAWN=78
+# create-worktree.sh 告诉 dispatch-new-issue.sh：查不清远端有没有任务分支，什么都没建（派工脚本据此转人工，不传给轮询）
+WORKTREE_RC_BRANCH_UNKNOWN=79
 
 # 派工时要摘的标签：全部触发标签 + 等外部机器人 / 等前置标签（这两种被人又打了触发标签时一并摘）。
 # 每行一个，去空去重，不含 doing/agent。
@@ -564,8 +566,12 @@ dispatch_doc_eq() { [ "$(printf '%s\n%s\n' "$1" "$2" | jq -cs '.[0] == .[1]' 2>/
 #   0 = 全部生效；1 = 某一次写没生效（读回和写之前一样，后面的不再写）；77 = 读不回；78 = 读回有别的变化
 DISPATCH_NOW_DOC=""
 dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数组> <要摘的标签 JSON 数组> <日志前缀>
-    local num="$1" add="$3" rm="$4" what="$5" l want now op
+    local num="$1" add="$3" rm="$4" what="$5" l want now op ops enc
     DISPATCH_NOW_DOC="$2"
+    # 先把清单整份算出来，以 end 收尾：算不出来不是「没有要换的」
+    ops=$(printf '%s\n%s\n' "$add" "$rm" | jq -rs 'if length == 2 and all(.[]; type == "array")
+        then (.[0][] | "add\t" + .), (.[1][] | "rm\t" + .), "end" else error("bad list") end' 2>/dev/null) || ops=""
+    case "$ops" in *end) ;; *) log "$what #${num}：要换的标签算不出来，不写"; return "$DISPATCH_RC_UNKNOWN" ;; esac
     while IFS=$'\t' read -r op l; do
         [ -n "$l" ] || continue
         if [ "$op" = add ]; then
@@ -573,8 +579,11 @@ dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数�
             run_gh "$what #${num}：加 $l" gh_write api -X POST "repos/$REPO/issues/$num/labels" -f "labels[]=$l" >/dev/null || true
         else
             want=$(printf '%s' "$DISPATCH_NOW_DOC" | jq -c --arg l "$l" '.labels -= [$l]')
+            # 名字没转出来就不发：少了名字的地址指的是这个条目的全部标签
+            enc=$(printf '%s' "$l" | jq -sRr @uri) || enc=""
+            if [ -z "$enc" ]; then log "$what #${num}：标签名 $l 转不成网址，没有发请求，之后不再写"; return 1; fi
             run_gh "$what #${num}：摘 $l" \
-                gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$(printf '%s' "$l" | jq -sRr @uri)" >/dev/null || true
+                gh_write api -X DELETE "repos/$REPO/issues/$num/labels/$enc" >/dev/null || true
         fi
         if ! now=$(dispatch_item_doc "$num") || [ -z "$now" ]; then
             log "$what #${num}：写完读不回条目，之后不再写"; return "$DISPATCH_RC_UNKNOWN"
@@ -585,7 +594,7 @@ dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数�
         fi
         log "$what #${num}：读回发现条目被别人改过（状态 / 标签 / PR 和预期不符），之后不再写"
         DISPATCH_NOW_DOC="$now"; return "$DISPATCH_RC_WITHDRAWN"
-    done < <({ printf '%s' "$add" | jq -r '.[] | "add\t" + .'; printf '%s' "$rm" | jq -r '.[] | "rm\t" + .'; })
+    done <<< "${ops%end}"
     return 0
 }
 
@@ -702,7 +711,7 @@ dispatch_human_steps() {   # <编号> <核对过的条目> <原因> <怎么继�
     fi
     [ -n "${TRIGGER_LABELS_ALL+x}" ] || trigger_labels_array
     rm=$({ printf '%s\n' "${TRIGGER_LABELS_ALL[@]}" "$LABEL_AGENT_DOING"; } | jq -R . \
-        | jq -cs --argjson d "$now" --arg h "$LABEL_PENDING_HUMAN" '[.[] | select(. != "" and . != $h and (. as $l | $d.labels | index($l)))] | unique')
+        | jq -cs --argjson d "$now" --arg h "$LABEL_PENDING_HUMAN" '[.[] | select(. != "" and . != $h and (. as $l | $d.labels | index($l)))] | unique') || rm=""
     dispatch_label_steps "$num" "$now" "$(printf '%s' "$now" | jq -c --arg h "$LABEL_PENDING_HUMAN" 'if (.labels | index($h)) then [] else [$h] end')" "$rm" "转人工"
 }
 
@@ -3495,13 +3504,14 @@ prompt_dir() {
     printf '%s/prompts\n' "$STATE_DIR"
 }
 
-prompt_file_path() {   # <new|cmt|pr> <工作编号> [评论号 | PR 号]
+prompt_file_path() {   # <new|cmt|pr|lessons> <工作编号> [评论号 | PR 号]
     local kind="$1" n="$2" x="${3:-}" d
     d="$(prompt_dir)"
     case "$kind" in
         new) printf '%s/%s-new.md\n' "$d" "$n" ;;
         cmt) printf '%s/%s-cmt-%s.md\n' "$d" "$n" "$x" ;;
         pr)  printf '%s/%s-pr-%s.md\n' "$d" "$n" "$x" ;;
+        lessons) printf '%s/%s-lessons.md\n' "$d" "$n" ;;   # 这个编号的硬规则名单（lessons_section）
         *)   return 2 ;;
     esac
 }
@@ -3520,7 +3530,7 @@ prompt_files_forget() {   # <工作编号>
     d="$(prompt_dir)"
     [ -d "$d" ] || return 0
     # GitHub#744：*.launch.md*（带启动标记的副本，及从它派生的转交 / 设置文件）、*.settings.json（claude 的 bypass 临时设置）
-    rm -f -- "$d/$1"-new.md "$d/$1"-cmt-*.md "$d/$1"-pr-*.md "$d/$1"-*.launch.md* "$d/$1"-*.settings.json
+    rm -f -- "$d/$1"-new.md "$d/$1"-cmt-*.md "$d/$1"-pr-*.md "$d/$1"-lessons.md* "$d/$1"-*.launch.md* "$d/$1"-*.settings.json
 }
 
 # ── preview 端口与归属（GigleAI/GigleTutor-Web#1009）──
@@ -5630,17 +5640,18 @@ pr_conflict_verdict() {
     fi
 }
 
-# 目标分支名 → 最新提交，每行 "<分支>\t<提交>"。只认 refs/heads/<分支> 的**整名**
-# （ls-remote 的模式是按尾部匹配的，refs/heads/x/main 也会被 main 匹配上）。
-# 失败返回非 0，什么都不输出——调用方必须把它当「本轮不查」，不能当「没变」。
-pr_conflict_base_tips() {
+# 远端分支名 → 最新提交，每行 "<分支>\t<提交>"；成功而没有某个分支那一行 = 远端确定没有它。只认 refs/heads/<分支>
+# 的**整名**（ls-remote 的模式是按尾部匹配的，refs/heads/x/main 也会被 main 匹配上）。
+# 失败返回非 0，什么都不输出 = 没问到，调用方不能当「没变」或「没有」。
+# 用它的：等人 PR 的冲突检查；建工作目录前问远端有没有任务分支（create-worktree.sh）。
+remote_branch_tips() {
     local out rc=0 b sha ref line
     [ $# -gt 0 ] || return 0
     local -a pats=()
     for b in "$@"; do pats+=("refs/heads/$b"); done
     out=$(git -C "$PROJECT_ROOT" ls-remote origin "${pats[@]}" 2>&1) || rc=$?
     if [ "$rc" -ne 0 ]; then
-        log "  ⚠️ 取目标分支最新提交失败（git ls-remote 退出码 ${rc}），本轮不查等人 PR 的冲突:"
+        log "  ⚠️ 问远端分支的最新提交失败（git ls-remote 退出码 ${rc}）:"
         while IFS= read -r line; do [ -n "$line" ] && log "    $line"; done <<< "$out"
         return 1
     fi
@@ -5812,7 +5823,7 @@ pending_human_conflict_tick() {
 
     bases=$(printf '%s\n' "${todo[@]}" | cut -f3 | awk 'NF && !seen[$0]++')
     # shellcheck disable=SC2086
-    tips=$(pr_conflict_base_tips $bases) || return 0
+    tips=$(remote_branch_tips $bases) || { log "  没取到目标分支最新提交，本轮不查等人 PR 的冲突"; return 0; }
 
     local row
     for row in "${todo[@]}"; do
@@ -9716,7 +9727,7 @@ checkout_stale_alert_open() {
 | --- | --- |
 | 主 checkout | \`${PROJECT_ROOT}\` |
 | 本地 \`$base\` | \`$(git -C "$PROJECT_ROOT" log -1 --format='%h %s' "refs/heads/$base" 2>/dev/null | head -c 100)\` |
-| \`origin/$base\` | \`$(git -C "$PROJECT_ROOT" log -1 --format='%h %s' "origin/$base" 2>/dev/null | head -c 100)\` |
+| \`origin/$base\` | \`$(git -C "$PROJECT_ROOT" log -1 --format='%h %s' "$(base_ref)" 2>/dev/null | head -c 100)\` |
 | 落后 | ${behind} commit |
 
 **影响范围**：派工 prompt 本身**不受影响** —— find_project_prompt_file 把 \`origin/$base\` 当唯一真值直读远端，主 checkout 再旧也拿得到最新模板（GigleTutor-Web#516 的结构性修复）。真正受影响的是：人在主 checkout 上手工看到的代码是旧的，以及任何直接读工作区文件的流程（如常驻「最新站」刷新）。
@@ -9756,7 +9767,7 @@ check_checkout_staleness() {
     local threshold="${CHECKOUT_STALE_ALERT_COMMITS:-0}" behind
     case "$threshold" in ''|*[!0-9]*) return 0 ;; esac
     [ "$threshold" -gt 0 ] || return 0
-    behind=$(git -C "$PROJECT_ROOT" rev-list --count "refs/heads/$base..origin/$base" 2>/dev/null || echo "")
+    behind=$(git -C "$PROJECT_ROOT" rev-list --count "refs/heads/$base..$(base_ref)" 2>/dev/null || echo "")
     case "$behind" in ''|*[!0-9]*) return 0 ;; esac
     if [ "$behind" -ge "$threshold" ]; then
         checkout_stale_alert_open "$base" "$behind" "$reason"
@@ -9859,6 +9870,13 @@ config_notice_tick() {
     return 0
 }
 
+# 主干在本机的引用，和把它拉到最新。凡是读主干的都用这两个，不写短名：`git fetch origin main` 只在项目跟踪着
+# 主干时才顺手更新 origin/main（只跟踪开发分支的项目会一直读旧主干），而短名 origin/main 会先认本机同名的分支或
+# 标签，拉取、推送写 main 会撞上远端同名的标签。一处写全名、一处写短名，同一次派工就新旧混用。
+# tests/checkout-stale-alert.test.sh 扫全部脚本和提示词
+base_ref() { printf 'refs/remotes/origin/%s\n' "${BASE_BRANCH:-main}"; }
+base_fetch() { git -C "$PROJECT_ROOT" fetch -q origin "+refs/heads/${BASE_BRANCH:-main}:$(base_ref)"; }
+
 # ── 派工前同步主 checkout（GigleTutor-Web#516）──
 # 主 checkout 是 prompt 模板 / 项目脚本的读取源；它落后 origin 时 daemon 会拿旧模板
 # 渲染派工 prompt（#516 根因：主 checkout 落后 74 commit，#506 的 stale-e2e 分流段
@@ -9869,13 +9887,14 @@ config_notice_tick() {
 # 得让人知道。
 sync_project_checkout() {
     local base="${BASE_BRANCH:-main}"
-    if ! git -C "$PROJECT_ROOT" fetch origin "$base" --quiet 2>/dev/null; then
+    if ! base_fetch 2>/dev/null; then
         # 离线时 origin/<base> 是旧的，落后数不可信，这轮不判断 staleness。
         log "sync_project_checkout: fetch origin/$base 失败（离线?），跳过"
         return 0
     fi
     local cur
-    cur=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+    cur=$(git -C "$PROJECT_ROOT" symbolic-ref -q HEAD 2>/dev/null || echo HEAD)   # 不用 --abbrev-ref：有同名标签时它写成 heads/main
+    cur="${cur#refs/heads/}"
     if [ "$cur" != "$base" ]; then
         log "sync_project_checkout: 主 checkout 在 '$cur' ≠ '$base'，不动工作区"
         check_checkout_staleness "$base" "主 checkout 停在分支 \`$cur\`，不在 \`$base\` 上"
@@ -9886,7 +9905,7 @@ sync_project_checkout() {
         check_checkout_staleness "$base" "主 checkout 有未提交改动（daemon 不碰人的工作区）"
         return 0
     fi
-    if git -C "$PROJECT_ROOT" merge --ff-only "origin/$base" --quiet 2>/dev/null; then
+    if git -C "$PROJECT_ROOT" merge --ff-only "$(base_ref)" --quiet 2>/dev/null; then
         log "sync_project_checkout: 主 checkout → $(git -C "$PROJECT_ROOT" log -1 --format='%h %s' 2>/dev/null | head -c 80)"
         check_checkout_staleness "$base" ""
     else
@@ -9917,7 +9936,6 @@ project_prompt_rels() {   # <文件名>
 # 找不到返回空串（不含 skill 默认——那是 base 专属的兜底，见 find_prompt_template）。
 find_project_prompt_file() {
     local file="$1" tag="$2"   # tag 只用于临时文件命名，避免 base / overlay 互相覆盖
-    local base="${BASE_BRANCH:-main}"
     local remote_copy="$STATE_DIR/prompt-remote-${tag}-${file}"
     local rels=() rel c
     while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels "$file")
@@ -9928,16 +9946,12 @@ find_project_prompt_file() {
     # 一个很隐蔽的坑——文件在 main 上**已经删了**，本地那条老分支还留着，于是 daemon
     # 捡起早就废弃的那份当 base。实测：tutor 把 .template.md 迁成 .extra.md 之后，
     # base 捡到本地分支上的旧覆写，跟新增量拼在一起，合成 558 行（应为 382）且内容重复。
-    if git -C "$PROJECT_ROOT" rev-parse --verify -q "origin/${base}" >/dev/null 2>&1; then
-        for rel in "${rels[@]}"; do
-            if git -C "$PROJECT_ROOT" show "origin/${base}:${rel}" > "$remote_copy" 2>/dev/null \
-               && [ -s "$remote_copy" ]; then
-                echo "$remote_copy"
-                return
-            fi
-        done
-        rm -f "$remote_copy"
-        echo ""      # 远端可读但没有这个文件 = 它确实不存在，别去本地捡尸
+    if git -C "$PROJECT_ROOT" rev-parse --verify -q "$(base_ref)" >/dev/null 2>&1; then
+        case "$(base_file_read "$remote_copy" "${rels[@]}")" in
+            present*) echo "$remote_copy" ;;
+            absent) echo "" ;;      # 远端可读但没有这个文件 = 它确实不存在，别去本地捡尸
+            *) log "⚠️ 主干上的项目 prompt 文件 ${file} 读不出来，这一份不带它"; echo "" ;;
+        esac
         return
     fi
 
@@ -9950,6 +9964,74 @@ find_project_prompt_file() {
         fi
     done
     echo ""
+}
+
+# 读 origin/<base> 上的一份文件，候选路径按先后取第一份不空的。结果分三种，不把「读不到」当成「没有」（硬规则 L36）：
+#   present origin/<base>:<路径>    主干上有、能读出来（写到 $1）
+#   absent     主干能读、上面确实没有（或都是空文件）
+#   unreadable 远端引用不在、读目录出错、不是普通文件、读内容失败
+base_file_read() {   # <输出文件> <相对仓库根的路径>...
+    local out="$1" ref rel ent; shift
+    ref=$(base_ref)
+    rm -f "$out"
+    git -C "$PROJECT_ROOT" rev-parse --verify -q "${ref}^{commit}" >/dev/null 2>&1 || { echo unreadable; return 0; }
+    for rel in "$@"; do
+        ent=$(git -C "$PROJECT_ROOT" ls-tree "$ref" -- "$rel" 2>/dev/null) || { echo unreadable; return 0; }
+        case "$ent" in
+            "") continue ;;
+            100644\ blob\ *|100755\ blob\ *) ;;
+            *) echo unreadable; return 0 ;;
+        esac
+        git -C "$PROJECT_ROOT" show "${ref}:${rel}" > "$out" 2>/dev/null || { rm -f "$out"; echo unreadable; return 0; }
+        [ ! -s "$out" ] || { echo "present ${ref#refs/remotes/}:${rel}"; return 0; }
+    done
+    rm -f "$out"; echo absent
+}
+
+# 项目有没有远端：remote = 有；local = 确定没有 origin（不是 git 仓库 / 没配远端）；unknown = 查不出来。
+# 只有 git 明确回答「没有」才算 local——当成没有，经验文件会去读本地那份、主干上的规则就悄悄没了，
+# 新工作目录会从本地 main 开始、丢开远端已有的任务分支
+project_origin_state() {
+    local d="$PROJECT_ROOT" names rc=0
+    git -C "$d" rev-parse --verify -q "$(base_ref)" >/dev/null 2>&1 || rc=$?
+    [ "$rc" != 0 ] || { echo remote; return 0; }
+    if names=$(LC_ALL=C git -C "$d" remote 2>&1); then
+        names=$'\n'"$names"$'\n'   # 不用 grep：它自己出错会和「没找到」走到同一边，变成「没配远端」
+        case "$names" in
+            *$'\n'origin$'\n'*) echo remote ;;
+            # git 遇到某些坏配置行只打印 error:，退出码仍是 0
+            *$'\n'error:*|*$'\n'fatal:*) echo unknown ;;
+            # 1 = 没有这个引用，别的退出码是查询本身出错
+            *) if [ "$rc" = 1 ]; then echo local; else echo unknown; fi ;;
+        esac
+        return 0
+    fi
+    # git 出错和「不是 git 仓库」的退出码都是 128：往上各层都没有 .git 才是后者
+    d=$(cd "$d" 2>/dev/null && pwd -P) || { echo unknown; return 0; }
+    while [ ! -e "$d/.git" ] && [ ! -L "$d/.git" ]; do
+        [ -n "$d" ] || { echo local; return 0; }
+        d="${d%/*}"
+    done
+    echo unknown
+}
+
+# 项目经验文件，同样三种结果（本地那份写成 present <相对项目根的路径>）
+project_lessons_read() {   # <输出文件>
+    local rels=() rel err
+    while IFS= read -r rel; do rels+=("$rel"); done < <(project_prompt_rels lessons.md)
+    case "$(project_origin_state)" in
+        remote) base_file_read "$1" "${rels[@]}"; return ;;
+        local) ;;
+        *) rm -f "$1"; echo unreadable; return 0 ;;
+    esac
+    for rel in "${rels[@]}"; do
+        if err=$( { LC_ALL=C cat -- "$PROJECT_ROOT/$rel" > "$1"; } 2>&1 ); then
+            [ ! -s "$1" ] || { echo "present $rel"; return 0; }
+        else
+            case "$err" in *": No such file or directory"|*": Not a directory") ;; *) rm -f "$1"; echo unreadable; return 0 ;; esac
+        fi
+    done
+    rm -f "$1"; echo absent
 }
 
 # base 模板：项目有同名 .template.md 就用项目的（完全覆写，老行为不变），
@@ -10179,42 +10261,74 @@ autopilot_requester_bot_section() {
     printf '%s\n' "$text"
 }
 
-# 把经验文件拼进派工说明时用。两件事，规则都按行首认、不看内容：
-# ① 可选的「## 目录经验」段（只在某块代码会踩的坑，GitHub#152）经项目自己的各层目录说明到达
-#    agent，不进派工说明。从这一行切到下一个「## 」标题或文件末尾。
-# ② 计次格式的经验文件（有 `<!-- next-id: N -->` 这一行，GitHub#208）只带要照做的部分：去掉整段
-#    「## 观察中」，每条经验去掉「这样做是对的」举例和「Seen」出现记录；硬规则、待确认的编号 /
-#    规则 / 适用 / 为什么都留着（自审和复审逐条核对要用）。末尾加一句说明完整版在哪。
-#    复盘程序自己维护的「超长待升」那一行（`<!-- held-over-limit: … -->`，GitHub#600）也去掉：认法是行首注释开头、
-#    可有空格或制表符、紧跟 `held-over-limit:`，写坏的也去掉；只是提到这个词的普通注释留着。与 python 的 HELD_TAG 同一条。
-#    没有这一行的文件（工具自带的通用经验、项目手写的自由文本）不做这一步：普通文本里恰好以
-#    「- Seen」开头的行不能被误删。
-# 切完再去掉切口留下的末尾空行。
-# 换行按 python 读文本的规矩认（复盘程序就是这么读、这么判断有没有这一段的）：\r\n、单独的 \r
-# 都算换行。否则 Windows 换行的文件 python 认出了这一段、这里却认不出，整段原样进了派工说明。
-# 两件事都不用做的文件原样 cat、逐字节不变——awk 会给缺末尾换行的文件补一个，所以不能一律走 awk。
-# 输出（按同样的换行规矩读回）与 scripts/retrospective_lessons.py:prompt_text 相同
-# （tests/retrospective-directory-lessons.test.sh 用同一批输入对拍两边）。
-LESSONS_PROMPT_NOTE='> 派工说明里只带上面这些：硬规则和待确认经验的编号、规则、适用、为什么。「观察中」的经验，以及每条的「这样做是对的」举例和 Seen 出现记录，只在本项目仓库的经验文件 `lessons.md` 里（项目 prompts 目录下），需要时自己去读。'
-_lessons_lf() { sed 's/\r$//' "$1" | tr '\r' '\n'; }
-lessons_for_prompt() {   # <经验文件>
-    local counted=0
-    # 进程替换而不是管道：grep -q 找到就退出，sed 可能吃 SIGPIPE，pipefail 下整条管道会算失败、判反
-    if grep -qxE '<!-- next-id: [0-9]+ -->' < <(_lessons_lf "$1"); then
-        counted=1
-    elif ! grep -qx '## 目录经验' < <(_lessons_lf "$1"); then
-        cat "$1"; return
+# ── 派工说明里的项目经验段与硬规则名单（GitHub#938）──
+# 带哪些条目只由 scripts/retrospective_lessons.py 定（prompt_section）。这里管三件事：
+#   · 派 worker 时按主干现算，存成这个工作编号的名单；派复审用存好的那份——复审期间主干上的次数会变，
+#     现算就会拿 worker 没见过的硬规则去打回。没有名单（外部 PR 直接送审、换了机器）才现算并存下；
+#   · 名单存在但读不了、是空的、缺开头标记：停止派工，不现算顶替（那不是「没有名单」）；
+#   · 算不出名单就停止派工，不拿「全部带上」或「一条不带」当后路：前者等于没有上限，后者悄悄少核对。
+LESSONS_LIST_MARK='<!-- cavil-loop lessons list v1 -->'
+# 工具自带的通用经验原样带给所有项目，不占名额，所以里面不许有硬规则（会绕过上限，编号还会和项目的相撞）。
+# 派工时查；tests/prompt-compose.test.sh 用同一条查仓库里的那份。
+TOOL_LESSONS_HARD_RE='^(##[[:space:]]*硬规则|###[[:space:]]*L[0-9]|<!--[[:space:]]*next-id:)'
+
+lessons_list_make() {   # <名单文件>；失败 = 非 0，stdout 是一行原因，已有的名单不动。LESSONS_READ = 读的结果
+    local list="$1" raw="$1.src" tmp="$1.tmp" args=() rc=0 err
+    LESSONS_READ=""
+    { printf '%s\n' "$LESSONS_LIST_MARK" > "$tmp"; } 2>/dev/null || { echo "拒绝派工：硬规则名单存不下（写不进状态目录）"; return 1; }
+    LESSONS_READ=$(project_lessons_read "$raw")
+    case "$LESSONS_READ" in
+        present\ *) args=("$raw") ;;
+        absent) ;;
+        *) rm -f -- "$tmp"; echo "拒绝派工：读取主干上的项目经验文件失败，不知道有哪些硬规则"; return 1 ;;
+    esac
+    err=$( { python3 -B "$_LIB_DIR/retrospective_lessons.py" prompt ${args[@]+"${args[@]}"} >> "$tmp"; } 2>&1 ) || rc=$?
+    if [ "$rc" = 3 ]; then
+        echo "拒绝派工：整理不出硬规则名单，$(sed -n 2p "$tmp")（文件：${LESSONS_READ#present }）"
+    elif [ "$rc" != 0 ]; then
+        log "整理硬规则名单的程序报错：$(tail -n 1 <<<"$err")"
+        echo "拒绝派工：整理硬规则名单的程序没跑成（python3 退出码 ${rc}）"
+    elif [ -d "$list" ] || ! mv -f -- "$tmp" "$list" 2>/dev/null; then   # 是目录时 mv 会挪到它里面去
+        rc=1; echo "拒绝派工：硬规则名单存不下（写不进状态目录）"
     fi
-    _lessons_lf "$1" | awk -v counted="$counted" -v note="$LESSONS_PROMPT_NOTE" '
-         /^## / { sec = substr($0, 4); entry = 0
-                  skip = (sec == "目录经验") || (counted && sec == "观察中") }
-         skip { next }
-         /^### L[0-9]+$/ { entry = 1 }
-         counted && /^<!--[[:blank:]]*held-over-limit:/ { next }
-         counted && entry && /^- (这样做是对的：|Seen [0-9]+×:)/ { next }
-         /^$/ { blank++; next }
-         { while (blank > 0) { print ""; blank-- } print }
-         END { if (counted) { print ""; print note } }'
+    rm -f -- "$raw" "$tmp"
+    [ "$rc" = 0 ]
+}
+
+# 人手核对（docs/operations「整理不出硬规则名单」）：派工会读哪份文件、选出哪些。退出码 0 = 名单选得出来；1 = 选不出来，
+# 说明原因。不让文档写一条 git 命令：拉哪里、读哪个引用、候选路径的先后、「读不到」的判断都要和派工是同一份，
+# 而且只读一次，打印的位置就是选名单用的那份。和派工只差一处：拉不到时派工用本机上次拉到的，这里停下。不碰任何编号的名单
+lessons_check() {
+    local d err rc=0
+    d=$(mktemp -d) || return 1
+    if [ "$(project_origin_state)" != local ] && ! err=$(base_fetch 2>&1); then
+        printf '%s\n' "$err" | redact_pipe
+        echo "拉不到最新的主干，没有检查：先照上面的报错修好"; rc=1
+    else
+        lessons_list_make "$d/list" > "$d/why" || rc=1
+        case "$LESSONS_READ" in
+            present\ *) echo "项目 ${REPO}，派工读的文件：${LESSONS_READ#present }" ;;
+            absent) echo "项目 ${REPO}，派工读的文件：没有（几个候选位置上都没有经验文件）" ;;
+        esac
+        if [ "$rc" = 0 ]; then tail -n +2 -- "$d/list"; else cat -- "$d/why"; fi
+    fi
+    rm -rf -- "$d"
+    return "$rc"
+}
+
+# 项目经验段的正文；失败 = 非 0，stdout 是一行原因。没给工作编号（不是派工）= 现算，不算谁的名单
+lessons_section() {   # <模板名> [工作编号]
+    local list="$STATE_DIR/prompt-lessons.md" body
+    [ -z "${2:-}" ] || list="$(prompt_file_path lessons "$2")"
+    if [ "$1" != review ] || [ -z "${2:-}" ] || { [ ! -e "$list" ] && [ ! -L "$list" ]; }; then
+        lessons_list_make "$list" || return 1
+    fi
+    if [ "$(head -n 1 -- "$list" 2>/dev/null)" != "$LESSONS_LIST_MARK" ] \
+       || ! body=$(tail -n +2 -- "$list" 2>/dev/null) || [ -z "$body" ]; then
+        echo "拒绝派工：存好的硬规则名单读不了、是空的或缺开头标记（状态目录下的 prompts/$(basename "$list")）"
+        return 1
+    fi
+    printf '%s\n' "$body"
 }
 
 # ── 同时在进行的其他工作（GitHub#340；每条一行「摘要 + 涉及目录」、整份封顶 GitHub#598）──
@@ -11088,24 +11202,10 @@ heavy_prompt_section() {
 }
 
 # ── 本项目的审查标准 REVIEW.md 与复审收敛规则（GitHub#621）──
-# REVIEW.md 在项目仓库根目录，写本项目复审「重点看什么、什么算必须改、什么只算建议」。和项目 prompt 文件同一种
-# 读法只认远端主干（origin/<base>），但结果分三种，不把「读不到」当成「没有」（硬规则 L36）：
-#   present   主干上有、能读出来（文件写到 $1）
-#   absent    主干能读、上面确实没有这个文件（或是空文件）
-#   unreadable 远端引用不在、读目录出错、不是普通文件、读内容失败——不回落去读本地工作区的旧文件
+# REVIEW.md 在项目仓库根目录，写本项目复审「重点看什么、什么算必须改、什么只算建议」。只认远端主干，
+# 结果分三种（base_file_read），不回落去读本地工作区的旧文件。
 review_md_read() {   # <输出文件>
-    local base="${BASE_BRANCH:-main}" out="$1" ent
-    rm -f "$out"
-    git -C "$PROJECT_ROOT" rev-parse --verify -q "origin/${base}^{commit}" >/dev/null 2>&1 || { echo unreadable; return 0; }
-    ent=$(git -C "$PROJECT_ROOT" ls-tree "origin/${base}" -- REVIEW.md 2>/dev/null) || { echo unreadable; return 0; }
-    [ -n "$ent" ] || { echo absent; return 0; }
-    case "$ent" in
-        100644\ blob\ *|100755\ blob\ *) ;;
-        *) echo unreadable; return 0 ;;
-    esac
-    git -C "$PROJECT_ROOT" show "origin/${base}:REVIEW.md" > "$out" 2>/dev/null || { rm -f "$out"; echo unreadable; return 0; }
-    [ -s "$out" ] || { rm -f "$out"; echo absent; return 0; }
-    echo present
+    base_file_read "$1" REVIEW.md | cut -d' ' -f1   # 只要状态词，不要后面的文件位置
 }
 
 # 复审 prompt 里的 REVIEW.md 段：有 → 全文；未能读取 → 一句「按全量复审」；没有 → 什么都不输出
@@ -11123,14 +11223,13 @@ review_md_review_section() {   # <状态> <文件>
 
 # worker prompt 里的那一句：只给路径，不贴全文
 review_md_worker_section() {   # <状态>
-    local base="${BASE_BRANCH:-main}"
     case "$1" in
         present)
             printf '# 本项目的审查标准（仓库根目录 REVIEW.md）\n\n'
-            printf '本项目主干的仓库根目录有 `REVIEW.md`，写的是复审重点看什么、什么算必须改。交出 PR 或方案之前，先读它（`git show origin/%s:REVIEW.md`）按它自查一遍；复审会按它定级。\n' "$base" ;;
+            printf '本项目主干的仓库根目录有 `REVIEW.md`，写的是复审重点看什么、什么算必须改。交出 PR 或方案之前，先读它（`git show %s:REVIEW.md`）按它自查一遍；复审会按它定级。\n' "$(base_ref)" ;;
         unreadable)
             printf '# 本项目的审查标准（仓库根目录 REVIEW.md）\n\n'
-            printf 'REVIEW.md 未能读取（daemon 拼这份说明时读不到主干上的它，不代表没有）：交出前照上文自查；能读到 `origin/%s:REVIEW.md` 时按它再自查一遍。\n' "$base" ;;
+            printf 'REVIEW.md 未能读取（daemon 拼这份说明时读不到主干上的它，不代表没有）：交出前照上文自查；能读到 `%s:REVIEW.md` 时按它再自查一遍。\n' "$(base_ref)" ;;
     esac
 }
 
@@ -11152,8 +11251,10 @@ review_converge_section() {
         !skip { print }'
 }
 
-compose_prompt_template() {
-    local name="$1" base_tpl overlay out lessons project_lessons review_md review_md_state test_writing
+# 拼一份派工说明，stdout 是它的路径；空 = 找不到模板。非 0 = 停止这次派工，stdout 是一行原因（调用方原样
+# 写到自己的 stdout，daemon 记失败、满次转人工时带上它）。发生在认领之前，什么标签都还没动。
+compose_prompt_template() {   # <模板名> [工作编号]
+    local name="$1" base_tpl overlay out lessons project_lessons review_md review_md_state test_writing why=""
     base_tpl="$(find_prompt_template "$name")"
     if [ -z "$base_tpl" ]; then
         # 找不到模板 = 调用方会回落到内联的极简 prompt。那份 prompt 只说「实现 → 开 PR →
@@ -11164,12 +11265,16 @@ compose_prompt_template() {
     fi
     overlay="$(find_project_prompt_file "${name}.extra.md" extra)"
     lessons="$SKILL_DIR/prompts/lessons.md"
-    project_lessons="$(find_project_prompt_file lessons.md lessons)"
+    if grep -qE "$TOOL_LESSONS_HARD_RE" "$lessons" 2>/dev/null; then
+        why="拒绝派工：工具自带的通用经验 prompts/lessons.md 里出现了硬规则，会绕过每次派工的条数上限"
+    elif ! project_lessons="$(lessons_section "$name" "${2:-}")"; then
+        why="$project_lessons"
+    fi
+    [ -z "$why" ] || { log "❌ $why"; echo "$why"; return 1; }
     review_md="$STATE_DIR/prompt-remote-review-md-${name}.md"
     review_md_state=$(review_md_read "$review_md")
     test_writing="$SKILL_DIR/prompts/test-writing.md"
     [ -s "$test_writing" ] || { log "⚠️ 「测试写多少」规则文件缺失：$test_writing" 2>/dev/null || true; test_writing=""; }
-    if [ "$name" != review ] && [ -z "$test_writing" ] && [ "$review_md_state" = absent ] && [ -z "$overlay" ] && [ ! -s "$lessons" ] && [ -z "$project_lessons" ] && ! requester_bot_enabled && ! blocked_enabled && ! autopilot_section_active && ! concurrent_work_section_active "$name" && ! heavy_enabled && ! round_log_enabled && [ -z "${AGENT_PROMPT_SECTION:-}" ]; then echo "$base_tpl"; return; fi
 
     out="$STATE_DIR/prompt-composed-${name}.md"
     {
@@ -11182,12 +11287,9 @@ compose_prompt_template() {
         fi
         if [ -s "$lessons" ]; then
             printf '\n\n---\n\n'
-            lessons_for_prompt "$lessons"
+            cat "$lessons"
         fi
-        if [ -n "$project_lessons" ]; then
-            printf '\n\n---\n\n'
-            lessons_for_prompt "$project_lessons"
-        fi
+        printf '\n\n---\n\n%s\n' "$project_lessons"
         if [ -n "$overlay" ]; then
         printf '\n\n---\n\n'
         printf '# 本项目的附加要求（覆盖上面与之冲突的部分）\n\n'

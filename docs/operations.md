@@ -3151,7 +3151,7 @@ confirmation / `观察中` watching) is its state, and `Seen N×` lists the dist
 - A rule reaching 3 distinct PRs is promoted when it is within the length limit described below (an
   over-long one waits in `观察中`): `RETROSPECTIVE_PROMOTION=auto` (default) moves it into `硬规则`,
   `confirm` only into `待确认`, from where a human edit moves it on. Any violation voids the whole
-  output. The self-review and cross-review templates check every hard rule one by one.
+  output. The self-review and cross-review templates check the hard rules a prompt carries one by one.
 - While a project's lessons.md is in an old, uncounted format, or is not valid UTF-8, the run is
   skipped before the model call, without counting an attempt, and retried hourly until it is fixed.
 - The model reads all of these entries every time, so its input, and the cost of a retrospective,
@@ -3163,13 +3163,55 @@ confirmation / `观察中` watching) is its state, and `Seen N×` lists the dist
 
 </details>
 
-<details><summary>What a prompt gets: a trimmed copy</summary>
+<details><summary>Which entries a prompt gets: at most 15 hard rules</summary>
 
-For a file in the counted format (it has the `<!-- next-id: N -->` line), dispatch and review prompts
-carry the preamble plus each `硬规则` / `待确认` entry's id, 规则, 适用 and 为什么; the whole `观察中`
-section, every 这样做是对的 example and every `Seen` line stay in the file only, and one closing line
-tells the agent where to read them. A file without the `next-id` line (the skill's public lessons, a
-hand-written file) goes in as it is. The file itself is unchanged.
+For a file in the counted format (it has the `<!-- next-id: N -->` line), every dispatch carries the
+preamble, at most 15 entries of `硬规则` and at most 15 of `待确认`, each with its id, 规则, 适用 and
+为什么 only. The limit is the same for every project; there is no setting for it.
+
+- **Which ones**: those hit by the most different PRs; on a tie, the one hit by the latest PR. An entry
+  left out goes on being counted and is carried as soon as it has enough.
+- **Worker and reviewer get the same list**: the list chosen when a worker is dispatched is kept as
+  `$STATE_DIR/prompts/<work number>-lessons.md`, and the reviewer gets that one, whatever has changed on
+  the base branch since. The next worker dispatch replaces it; cleaning up the item removes it. An item
+  no worker was dispatched for (an outside PR sent straight to review) gets one from the base branch as
+  it is then. Both check only the entries carried; a PR is never sent back over one that was not.
+- **What is left out**: the whole `观察中` section, every 这样做是对的 example and every `Seen` line stay in
+  the file; one closing line tells the agent where to read them.
+- **A hand-written file without the `next-id` line** goes in as it is and is not part of the check table.
+  With no lessons file on the base branch the prompt says so (`本项目暂无硬规则`, no hard rules yet).
+- A file that is broken or cannot be read stops the dispatch, see
+  [Dispatch fails every round for the same item](#dispatch-fails-every-round-for-the-same-item).
+
+The file itself is unchanged.
+
+</details>
+
+<details><summary>Merging or retiring a hard rule</summary>
+
+When several hard rules say the same thing, or the tool's own prompts already say it, add one mark line to
+the entry in the lessons file and merge that to the base branch; the next dispatch follows it. The id, the
+`Seen` line and the other fields stay as they are. Marks go into the `硬规则` section only, one per entry:
+
+```markdown
+### L267
+- 规则：…
+- 并入：L36
+- Seen 5×: …
+```
+
+| Mark | When | Effect |
+|---|---|---|
+| `- 并入：L36` (merged into) | L36 says the same; first add to L36 what only L267 asks for | Prompts carry L36 only, counted with the different PRs of both, a shared PR once |
+| `- 停用：<reason>` (retired) | It no longer needs checking one by one | Prompts do not carry it |
+
+- The retrospective model still sees marked entries and goes on counting them. It may not write, change or
+  remove a mark (that voids its output); hard rules it finds to be duplicates are listed in the report
+  under 建议修改 (suggested changes) for a human to decide.
+- The target of `并入` must be in `硬规则` and carry no mark itself. A target that does not exist, the entry
+  itself, or a chain makes the file broken: the retrospective stops before the model call without counting
+  an attempt, and dispatches stop too, both naming the entry.
+- To bring an entry back, delete its mark line.
 
 </details>
 
@@ -5774,6 +5816,71 @@ The label is not flipped and the comment cursors do not advance on a failed disp
 written into `poll.log` itself — you should not need `journalctl`. If a line looks truncated or empty, that is a
 bug: every `git` call on a dispatch path is supposed to go through the `run_git` helper, which logs the command's
 full output on failure.
+
+</details>
+
+<details><summary>拒绝派工 (dispatch refused): no list of hard rules</summary>
+
+Every worker dispatch chooses its hard rules from the project's lessons file on the base branch
+([which ones](#post-merge-retrospectives)). When it cannot, it does not dispatch — it never falls back to all
+of them or to none; labels, the list already kept and the lessons file are untouched. `poll.log` and the
+hand-over comment give the reason:
+
+| The reason says | What to do |
+|---|---|
+| `经验文件写坏了：[…] L5: …（文件：…）` (the file is broken) | Fix that entry in the file named at the end, then merge it with the steps below |
+| `经验文件写坏了：… no <!-- next-id: N --> line` | Take that line back from that file's git history, put it above `## 硬规则`, then merge it with the steps below |
+| `读取主干上的项目经验文件失败` (reading it from the base branch failed) | It cannot tell whether the project has a remote, or cannot read the file on the base branch. Run step 1 below and fix the git error it prints |
+| `整理硬规则名单的程序没跑成` (the program did not run) | Make sure `python3 --version` runs; the last line of its error is in `poll.log` |
+| `硬规则名单存不下` (the list cannot be saved) | Check disk space and permissions of the state directory |
+| `存好的硬规则名单读不了、是空的或缺开头标记` (the kept list is unreadable, empty or has lost its first line) | Delete the file the reason names; the next review dispatch chooses again from the base branch |
+| `工具自带的通用经验 … 里出现了硬规则` (hard rules in the tool's own lessons) | Move them from cavil-loop's `prompts/lessons.md` to the project's own lessons file |
+
+From the refusal back to dispatching:
+
+1. On the machine that runs this project, check the file a dispatch would read. Change only the first line; any folder
+   will do. It fetches the base branch, finds the file and chooses the list with the same code a dispatch runs — so for a
+   project with a remote it looks at the base branch it has just fetched, not at the files in the local checkout. This also
+   holds for a project that normally tracks other branches only.
+
+<!-- lessons-check-ops:begin -->
+```bash
+KEY=myproject    # the instance name / 实例名: systemctl --user list-timers 'cavil-loop-poll@*'
+ENV_FILE="$HOME/.config/cavil-loop/$KEY.conf"
+[ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.config/coding-agent-work-loop/$KEY.conf"   # installed before the rename / 改名前装的
+CONF=$(sed -n 's/^CODING_AGENT_CONFIG=//p' "$ENV_FILE" | tr -d '"')
+if [[ "$CONF" == /* && -f "$CONF" ]]; then
+    CODING_AGENT_CONFIG="$CONF" bash -c 'source "$HOME/.agents/skills/cavil-loop/scripts/_lib.sh" && lessons_check'; echo "exit=$?"
+else
+    echo "no config for $KEY, nothing checked / 找不到 $KEY 的配置，没有检查"; echo "exit=2"
+fi
+```
+<!-- lessons-check-ops:end -->
+
+   First see that the project it prints is the right one. `exit=0`: the list can be made; above it are the file a
+   dispatch reads and what it would carry. `exit=1`: it cannot, or the base branch could not be fetched or read; the
+   reason is above it. When it could not be fetched or read there is no verdict: fix the network or the repository and run it again.
+   `exit=2`: no config found for this instance, and nothing was checked; look at the instance name on the first line, then
+   whether the path after `CODING_AGENT_CONFIG=` in `~/.config/cavil-loop/<instance name>.conf` still exists.
+
+2. Fix the file, and check the fixed copy in the project repository before merging. `FILE` is the path step 1 printed
+   (the part after `origin/main:`). The first line of the output is the file it checks. A good file ends with `exit=0`; one
+   that is still broken prints the reason and `exit=3`:
+
+<!-- lessons-check-file-ops:begin -->
+```bash
+FILE=.agents/skills/cavil-loop/prompts/lessons.md    # the path step 1 printed / 第 1 步打印的路径
+echo "$PWD/$FILE"; python3 "$HOME/.agents/skills/cavil-loop/scripts/retrospective_lessons.py" prompt "$FILE"; echo "exit=$?"
+```
+<!-- lessons-check-file-ops:end -->
+
+3. Merge it to the base branch and run step 1 again: it must end with `exit=0`.
+4. An item still below the retry limit is dispatched again by the next poll. For one already on `pending/human`, set the
+   label back to `pending/agent` (`pending/review` if it was waiting for a review). Success: `poll.log` shows
+   `prompt: base=…（合成 N 行）` and the item turns `doing/agent`.
+
+To undo a wrong fix, `git revert` it on the base branch and run step 1 again to see where things stand. A refused dispatch
+leaves the labels, the list already kept and the lessons file untouched, so there is nothing else to undo.
 
 </details>
 

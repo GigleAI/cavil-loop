@@ -24,6 +24,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TEST_DIR")"
+# 派工会话带进来的这些会让测试跑到已安装的版本上，或改变认领条件
+unset CODING_AGENT_RELEASE_ROOT CLAUDE_PLUGIN_ROOT ${!DISPATCH_@}
 
 TMP_CONF=$(mktemp -d)/coding-agent.config
 SANDBOX="$(dirname "$TMP_CONF")"
@@ -430,6 +432,55 @@ chk_has "poll.log 记了借用本机登录"   "$e3_log" "借用本机 gh 登录�
 chk "没有拒绝派工"                    "$(printf '%s' "$e3_log" | grep -c '拒绝派工')" "0"
 chk "交给 worker 的文件里是登录那把"  "$(cat "$E3/state/secrets/GH_TOKEN" 2>/dev/null)" "ghp_loginloginloginloginlogin0000000000"
 chk "poll.log 里没有令牌值"           "$(printf '%s' "$e3_log" | grep -c 'ghp_')" "0"
+
+# ────────────────────────────────────────────────────────────────────────────
+# 端到端：整理不出硬规则名单就不派（GitHub#938）。真 agent-poll.sh + 真派工脚本（#50 上面已经建过工作
+# 目录，走续作；新 issue、PR、复审几条路同样停下在 tests/review-converge.test.sh「远端引用不在」），经验文件在真的远端主干上。
+# 四种原因各一轮，都发生在认领之前；接着改好文件，同一条照常派出去。
+# ────────────────────────────────────────────────────────────────────────────
+echo "── 端到端：100 条硬规则的经验文件出了问题 → 不派工，第 3 次转人工；改好后照常派 ──"
+LREL=.agents/skills/cavil-loop/prompts/lessons.md
+LSEED="$GIT_SB/seed"
+{ mkdir -p "$LSEED/$(dirname "$LREL")" \
+    && python3 "$TEST_DIR/lib/lessons_gen.py" $(for i in $(seq 1 100); do echo "$i:1-$((i % 9 + 3))"; done) > "$E3/good.md"; } || fixture_die "100 条的经验文件"
+push_lessons() { (cp "$1" "$LSEED/$LREL" && cd "$LSEED" && git add -A && git commit -qm lessons && git push -q origin HEAD:main) >/dev/null 2>&1 || fixture_die "经验文件没推上主干：$1"; }
+LNAME="$E3/state/prompts/50-lessons.md"
+e3_reset() {   # 条目重新挂上触发标签、清掉失败次数和会话记录；旧名单留一份在，看它动没动
+    rm -rf "$E3/state"; mkdir -p "$E3/state/prompts"; echo OLD-LIST > "$LNAME"
+    printf 'pending/agent\n' > "$E3/labels.txt"; : > "$E3/gh-calls.log"; rm -f "$E3/sessions"
+}
+# 起会话记一行；git show 经验文件、跑整理程序这两步各有一个开关让它失败，其余照常
+printf '#!/usr/bin/env bash\n[ "$1" = new-session ] && echo "$*" >> "%s"\nexec "%s" "$@"\n' "$E3/sessions" "$E2E/bin/tmux" > "$E3/bin/tmux"
+printf '#!/usr/bin/env bash\ncase "$*" in *" show refs/remotes/origin/main:%s") [ ! -e "%s" ] || exit 128 ;; esac\nexec "%s" "$@"\n' "$LREL" "$E3/no-read" "$(command -v git)" > "$E3/bin/git"
+printf '#!/usr/bin/env bash\ncase "$*" in *"retrospective_lessons.py prompt"*) [ ! -e "%s" ] || exit 127 ;; esac\nexec "%s" "$@"\n' "$E3/no-python" "$(command -v python3)" > "$E3/bin/python3"
+chmod +x "$E3/bin/"* || fixture_die "会失败的 git / python3"
+refused_round() {   # <说明> <失败次数> <原因>
+    e3_poll
+    chk "$1：没起 worker、标签和旧名单没动、失败次数 $2" \
+        "$(grep -vc cavil-bincheck "$E3/sessions" 2>/dev/null) $(tr '\n' ',' < "$E3/labels.txt") $(cat "$LNAME") $(cat "$E3/state/dispatch-fail/issue-50" 2>/dev/null)" " pending/agent, OLD-LIST $2"
+    chk_has "$1：原因写明是哪一种" "$(grep "第 $2/3 次" "$E3/state/poll.log")" "$3"
+}
+e3_reset
+sed 's/^- Seen 8×: #1 · /- Seen 8×: /' "$E3/good.md" > "$E3/broken.md" || fixture_die "写坏的经验文件"; push_lessons "$E3/broken.md"
+refused_round "某条写坏" 1 "经验文件写坏了：[count] L5: says Seen 8× but lists 7"
+sed '/next-id/d' "$E3/good.md" > "$E3/lost.md" || fixture_die "丢了 next-id 的经验文件"; push_lessons "$E3/lost.md"
+refused_round "丢了 next-id 行" 2 "L1 has a Seen line but the file has no <!-- next-id"
+push_lessons "$E3/good.md"; : > "$E3/no-python"
+e3_poll
+chk "连续第 3 次（python3 跑不起来）：交人，没起 worker，旧名单没动" \
+    "$(tr '\n' ',' < "$E3/labels.txt") $(grep -vc cavil-bincheck "$E3/sessions" 2>/dev/null) $(cat "$LNAME")" "pending/human,  OLD-LIST"
+chk_has "留言带着原因" "$(grep -A 20 -- '-X POST repos/example/none/issues/50/comments' "$E3/gh-calls.log")" "最后一次的错误：\`拒绝派工：整理硬规则名单的程序没跑成（python3 退出码 127）\`"
+rm -f "$E3/no-python"; : > "$E3/no-read"; e3_reset
+refused_round "读不到主干上的文件" 1 "读取主干上的项目经验文件失败"
+rm -f "$E3/no-read"
+# 通用经验里混进硬规则（有和项目同号的）：同样停下
+{ rm "$E3/prompts" && cp -r "$REPO_DIR/prompts" "$E3/prompts"; } || fixture_die "通用经验的副本"
+sed -n '/^## 硬规则/,/^### L21$/p' "$E3/good.md" | sed '$d' >> "$E3/prompts/lessons.md" || fixture_die "混进硬规则的通用经验"
+refused_round "通用经验里混进 20 条硬规则" 2 "工具自带的通用经验 prompts/lessons.md 里出现了硬规则"
+cp "$REPO_DIR/prompts/lessons.md" "$E3/prompts/lessons.md" || fixture_die "写回原来的通用经验"
+e3_poll
+chk "都改好后的下一轮：起了 worker，失败次数清零，说明里的硬规则正好 15 条" \
+    "$([ "$(grep -vc cavil-bincheck "$E3/sessions")" -ge 1 ] && echo started) $([ -e "$E3/state/dispatch-fail/issue-50" ] || echo cleared) $(grep -c '^### L' "$E3/state/prompts/50-cmt-0.md") $(grep -c '^### L' "$LNAME")" "started cleared 15 15"
 
 echo
 echo "通过 $pass，失败 $fail"

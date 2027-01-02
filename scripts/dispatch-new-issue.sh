@@ -41,8 +41,22 @@ prompt_dir_ensure || { log "派工 #${ISSUE}：建不出提示词目录 $(prompt
 # 0. 定下这次启动的条目代数和启动编号（重测试排队，功能关着什么都不做）
 heavy_launch_prepare "$ISSUE" || exit 1
 
-# 1. 建 worktree
-bash "$SCRIPT_DIR/create-worktree.sh" "$ISSUE" main
+# 1. 建 worktree。查不清远端有没有任务分支时什么都没建：第一次就转人工，不计失败（GitHub#938，维护者选的）。转人工自己没
+# 做成时（例如整个断网）不另记：条目还挂着派工标签，下一轮照常派，再问一次远端，问清了就接着做。不从 main 重来靠的是
+# create-worktree.sh「问不清就不建」，不靠人确认。试过在本机记住「谁停着」来保证一定等人，代价太大，维护者选了不要（PR #966）
+_wt=0; bash "$SCRIPT_DIR/create-worktree.sh" "$ISSUE" main || _wt=$?
+if [ "$_wt" = "$WORKTREE_RC_BRANCH_UNKNOWN" ]; then
+    _r=0; dispatch_to_human "$ISSUE" \
+        "开工前要先问远端有没有这个 issue 的任务分支 \`$BRANCH\`，这次没问清（git 报错，原文在 daemon 机器的 poll.log 里）。远端可能已有做了一半的工作，所以没有从 \`main\` 另起一份：没有建分支和工作目录，也没有起会话。这种情况第一次就暂停，不自动重试。" \
+        "1. 在 daemon 所在机器的项目目录里执行 \`git ls-remote origin refs/heads/$BRANCH\`。还报错就先修好网络、凭据或远端地址；不报错就是能查清了：有一行正好是 \`refs/heads/$BRANCH\` 说明远端已有这个分支，没有这一行说明没有。
+2. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`$LABEL_PENDING_AGENT\`。
+3. daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。
+
+要是条目还挂着 \`$LABEL_PENDING_AGENT\`（daemon 换标签没做成），不用做第 2 步：daemon 下一轮会自己再问，问清了就接着做。" \
+        "查不清远端有没有任务分支" strict || _r=$?
+    DISPATCH_PHASE=done; exit "$_r"
+fi
+[ "$_wt" = 0 ] || exit "$_wt"
 
 # 2. 拉 issue 信息
 issue_title="$(github_issue_title "$ISSUE")"
@@ -50,7 +64,7 @@ issue_title="$(github_issue_title "$ISSUE")"
 # 3. 写 prompt（用模板 + 占位）
 # DISPATCH_PROMPT_KIND 由 agent-poll 按触发 label 指定（如 review 关卡用 "review"）；
 # 不设就是本路径的默认模板。
-TEMPLATE="$(compose_prompt_template "${DISPATCH_PROMPT_KIND:-new-issue}")"
+TEMPLATE="$(compose_prompt_template "${DISPATCH_PROMPT_KIND:-new-issue}" "$ISSUE")" || { printf '%s\n' "$TEMPLATE"; exit 1; }
 
 # 3a. 本工具拆出来的 sub-issue（#43）：方案已在父 issue 上确认过，跳过设计轮直接开发。
 # 用 issue-comment 模板（开发阶段 § A，连同项目自己的 issue-comment.extra.md）打底，
@@ -69,7 +83,7 @@ if [ -z "${DISPATCH_PROMPT_KIND:-}" ]; then
     fi
 fi
 if [ -n "$PARENT_ISSUE" ]; then
-    sub_base="$(compose_prompt_template issue-comment)"
+    sub_base="$(compose_prompt_template issue-comment "$ISSUE")" || { printf '%s\n' "$sub_base"; exit 1; }
     sub_overlay="$(find_prompt_template sub-issue)"
     if [ -n "$sub_base" ] && [ -n "$sub_overlay" ]; then
         TEMPLATE="$STATE_DIR/prompt-composed-sub-issue.md"

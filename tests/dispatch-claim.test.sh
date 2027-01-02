@@ -18,6 +18,8 @@
 #   ⑤ 认领只做成一部分 → 复原成原样、读回一致 → 1；复原前人改了 → 78；读回读不到 → 77
 #   ⑥ 交任务开始后起程序报错 → 77，doing/agent 留着
 #   ⑦ 真实轮询主程序：失败次数到上限减一时，77 / 78 不留言、不写标签、计数不动；确定失败（1）照旧转人工
+#   ⑧ 真实轮询主程序：查不清远端有没有任务分支 → 第一次就转人工，什么都不建、不再自动试；人恢复后接着远端那份做。
+#     转人工自己没做成（断网、换标签失败）→ 照样不开工，问清了自己接着远端那份做；标签名转不出来时不发删除请求，要换的标签算不出来时不写
 set -uo pipefail
 # shellcheck source=lib/report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/report.sh"
@@ -427,6 +429,66 @@ fresh; mkissue 66 "pending/agent"; preset_fail issue-66; live 66
 poll
 chk "已送出：失败次数清零" "$(fails_of issue-66)" 0
 chk "已送出：标签是 doing/agent" "$(labels_of 66)" "doing/agent"
+
+echo "── ⑧ 真实轮询主程序：查不清远端有没有任务分支（GitHub#938）──"
+# 远端已有一份做了一半的任务分支，本机没见过；只让「问远端有没有它」这一条命令失败
+mkdir -p "$SANDBOX/gitbin" || fixture_die "假 git 的目录"
+{ printf '#!/usr/bin/env bash\nif [ -e "%s/remote_down" ] && [[ " $* " == *" ls-remote "*" refs/heads/feature/issue-"* ]]; then\n    echo "git $*" >> "%s"; echo "fatal: injected" >&2; exit 128\nfi\nexec "%s" "$@"\n' \
+    "$GD" "$CALLS" "$(command -v git)" > "$SANDBOX/gitbin/git" && chmod +x "$SANDBOX/gitbin/git"; } || fixture_die "假 git"
+fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue 71 "pending/agent"; : > "$GD/remote_down"   # 先克隆，再推任务分支：本机没见过它
+(cd "$SANDBOX/seed" && git -c user.email=t@x -c user.name=t commit -q --allow-empty -m "half done" && git push -q origin HEAD:refs/heads/feature/issue-71) >/dev/null 2>&1 \
+    || fixture_die "远端的任务分支"
+task_tip=$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/feature/issue-71) || fixture_die "任务分支的提交号"
+asked() { grep -c '^git .*ls-remote .*refs/heads/feature/issue-71$' "$CALLS"; }
+built() { echo "$([ -e "$W/wt/issue-71" ] && echo dir)/$(git -C "$W/project" branch --list feature/issue-71)/$(grep -c '^tmux new-session' "$CALLS")"; }
+poll
+chk "第一次就转人工：标签、留言各一次，不计失败" "$(labels_of 71) $(comments_on 71) $(fails_of issue-71)" "pending/human 1 0"
+chk "到达性 · 确实问过远端一次" "$(asked)" 1
+chk "没有建目录、分支，也没有起会话" "$(built)" "//0"
+poll
+chk "人没恢复之前不再自动试：没有再问远端，没有再留言" "$(asked) $(comments_on 71) $(labels_of 71)" "1 1 pending/human"
+# 人照留言做：先跑里面那条命令（故障修好之后），再换回标签
+rm -f "$GD/remote_down"
+cmd=$(jq -r '.["71"][0].body' "$GD/comments.json" | grep -oE 'git ls-remote [^`]+' | head -1)
+chk "留言里的命令照字面跑：看得到远端那个分支" "$(cd "$W/project" && bash -c "$cmd" 2>&1 | cut -f2)" "refs/heads/feature/issue-71"
+setlabels 71 "pending/agent"; poll
+chk "恢复后派出去了，从远端任务分支的提交接着做" \
+    "$(labels_of 71) $(git -C "$W/wt/issue-71" rev-parse HEAD) $(git -C "$W/wt/issue-71" symbolic-ref HEAD)" "doing/agent $task_tip refs/heads/feature/issue-71"
+
+# 暂停自己没做成：不一定等人，但问不清就是不开工；问清了接着远端那份做，不从 main 重来（维护者在 PR #966 选的）
+twice() {   # <编号> <让转人工失败的假 GitHub 开关>：远端有它的任务分支，头一轮问不清
+    fresh "PATH=\"$SANDBOX/gitbin:\$PATH\""; mkissue "$1" "bug,pending/agent"; : > "$GD/remote_down"
+    git -C "$SANDBOX/origin.git" branch -f "feature/issue-$1" "$task_tip" || fixture_die "远端的任务分支 $1"
+    mkdir -p "$(dirname "$GD/$2")" && : > "$GD/$2" || fixture_die "假 GitHub 的开关 $2"
+}
+now_at() { echo "$(labels_of "$1") 留言$(comments_on "$1") $(git -C "$W/wt/issue-$1" rev-parse HEAD 2>/dev/null || echo 没开工) 起$(grep -c '^tmux new-session' "$CALLS")"; }
+twice 72 F_issues_72; poll
+chk "整个断网（GitHub 也读不到）：没开工，什么都没写" "$(now_at 72)" "bug,pending/agent 留言0 没开工 起0"
+rm -f "$GD/F_issues_72" "$GD/remote_down"; poll
+chk "网络恢复：自己接着远端那份做" "$(now_at 72)" "bug,doing/agent 留言0 $task_tip 起1"
+twice 73 F_post_label_pending/human; poll
+chk "留言发了、换标签失败：没开工" "$(now_at 73)" "bug,pending/agent 留言1 没开工 起0"
+chk "留言写明标签没换成时不用人动手" "$(jq -r '.["73"][0].body' "$GD/comments.json" | grep -c '要是条目还挂着 `pending/agent`')" 1
+poll; chk "一直问不清：再试几轮都不开工" "$(now_at 73 | cut -d' ' -f1,3-)" "bug,pending/agent 没开工 起0"
+rm -f "$GD/F_post_label_pending/human" "$GD/remote_down"; poll
+chk "恢复之后：自己接着远端那份做" "$(now_at 73 | cut -d' ' -f1,3-)" "bug,doing/agent $task_tip 起1"
+
+# 换标签的中途，算清单 / 转标签名的那一次 jq 自己出错。jq_fail 里写要拦的那次命令行里的文字
+printf '#!/usr/bin/env bash\nif [ -s "%s/jq_fail" ] && [[ "$*" == *"$(cat "%s/jq_fail")"* ]]; then echo x >> "%s/jq_hit"; exit 2; fi\nexec "%s" "$@"\n' "$GD" "$GD" "$GD" "$(command -v jq)" > "$SANDBOX/gitbin/jq" \
+    && chmod +x "$SANDBOX/gitbin/jq" || fixture_die "假 jq"
+# 少了名字的地址指的是这个条目的全部标签，不许发
+twice 74 jq_fail; echo '@uri' > "$GD/jq_fail"; poll
+chk "标签名转不出来：没有发删除请求，别的标签都在" \
+    "$([ -s "$GD/jq_hit" ] && echo 拦到) $(now_at 74) 删$(grep -c "^gh api -X DELETE $R/issues/74/labels" "$CALLS")" "拦到 bug,pending/agent,pending/human 留言1 没开工 起0 删0"
+rm -f "$GD/jq_fail"; poll
+chk "转得出来了：只摘派工标签，停下等人" "$(labels_of 74) $(now_at 74 | cut -d' ' -f3-)" "bug,pending/human 没开工 起0"
+# 算不出要摘哪些 ≠ 没有要摘的：只加不摘会留下派工标签，还报成「已转人工」
+twice 75 jq_fail; printf '"rm\\t"' > "$GD/jq_fail"; poll
+chk "要换的标签算不出来：一个都不换，不报成已转人工" \
+    "$([ -s "$GD/jq_hit" ] && echo 拦到) $(now_at 75) 已转$(grep -c "派工 #75：.*已转 pending/human" "$W/state/poll.log")" "拦到 bug,pending/agent 留言1 没开工 起0 已转0"
+rm -f "$GD/jq_fail"; poll
+chk "算得出来了：换好标签，停下等人" "$(labels_of 75) $(now_at 75 | cut -d' ' -f3-)" "bug,pending/human 没开工 起0"
+rm -f "$SANDBOX/gitbin/jq"
 
 echo
 echo "结果：$pass 通过 / $fail 失败"

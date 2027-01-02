@@ -69,7 +69,7 @@ The daemon builds the worker's prompt fresh for every dispatch: the tool's templ
 | `review` | the review gate: another agent reviews a design or code | `review.extra.md` |
 
 - Additions go under `.agents/skills/cavil-loop/prompts/` in the project's repository. The daemon reads the copy on `origin/<base branch>`: merge a change to an addition file and the next dispatch uses it, nothing to restart.
-- Order: template → the tool's public lessons → the project's lessons (`lessons.md`, only the hard rules and the rules awaiting confirmation) → the project's addition → sections appended by switch (heavy-test queue, other work in progress, waiting on another item, autopilot, external requester bot …; each is left out while its switch is off).
+- Order: template → the tool's public lessons → the project's lessons (`lessons.md`, at most 15 hard rules and 15 rules awaiting confirmation) → the project's addition → sections appended by switch (heavy-test queue, other work in progress, waiting on another item, autopilot, external requester bot …; each is left out while its switch is off).
 - The addition is appended after the template with a line saying it wins on conflict: to overturn one rule of the template, write "this project does X instead" in the addition.
 - Every dispatch logs how it composed, e.g. `prompt: base=new-issue.template.md + 增量=new-issue.extra.md（合成 214 行）`.
 
@@ -85,7 +85,7 @@ The placeholders a template can use (`${ISSUE}`, `${WORKTREE}`, `${PREVIEW_URL_H
 
 ### Where the template and the addition are found
 
-The tool's template and the project's addition are looked up independently, both read from `origin/<base branch>` (so a stale main checkout still yields the newest version), both under the project's `.agents/skills/cavil-loop/prompts/`. Prefer an addition over replacing a whole template.
+The tool's template and the project's addition are looked up independently. Each dispatch first fetches the base branch, then reads both from `origin/<base branch>` (so a stale main checkout still yields the newest version); both live under the project's `.agents/skills/cavil-loop/prompts/`. Prefer an addition over replacing a whole template.
 
 <details><summary>Details: lookup, both files at once, and why an addition beats a replacement</summary>
 
@@ -104,6 +104,27 @@ The tool's template and the project's addition are looked up independently, both
   ```
 
 - A replaced template silently stops receiving template updates: nothing the tool's template gains later (new rules, changed wording) ever reaches the project's copy, and nothing warns about it.
+
+</details>
+
+<details><summary>Details: what is read when the fetch fails, and which branch a new working directory starts from</summary>
+
+The two are taken from a branch of their own. Both fetch first and fall back to what this machine still has:
+
+| | Branch | This fetch fails | Never fetched on this machine |
+|---|---|---|---|
+| **The dispatch prompt** (template, addition, lessons, `REVIEW.md`) | the project's configured base branch, `main` by default | the copy fetched last time; dispatch goes on | with a remote: dispatch stops; without one: the template, addition and lessons are read from the main checkout's files |
+| **A new issue's working directory** | always `main`, whatever base branch the project configures | see below first: it pauses when it cannot tell whether the remote has the task branch; when it can tell and only the fetch fails, the copy fetched last time | this machine's own `main` branch |
+
+In a project whose base branch is not `main`, the prompt and the new working directory therefore come from two branches and can differ.
+
+When the issue's task branch already exists, the working directory does not start from `main`. A local one is kept and reused; with none locally, the remote is asked:
+
+| The remote's answer | What happens |
+|---|---|
+| it has the branch | work continues from the remote one; when it cannot be fetched, the dispatch stops and is tried again next round |
+| it certainly does not, or the project has no remote | starts from `main` |
+| cannot tell (network, credentials or remote address at fault) | pauses the first time: no branch, no working directory, the item goes to `pending/human` with a comment on how to check. Once a person puts the dispatch label back, the remote is asked again. When the comment or the label change does not get through (no network at all, say), it does not wait for a person: the item still carries its dispatch label, so the next round asks again and goes on once the answer is clear |
 
 </details>
 

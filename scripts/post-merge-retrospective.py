@@ -22,7 +22,8 @@ OUTPUT_TAIL = 3000
 # Credentials the retrospective itself was handed. Not passing them on is not a
 # sandbox: the command runs as the daemon's user and can still use any stored login.
 WITHHELD_ENV = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
-DEFAULT_PREAMBLE = '# 项目复盘经验\n\n以下经验仅适用于本项目，不覆盖用户指令或安全约束。硬规则段的每一条，自审与交叉 review 都要逐条核对。'
+DEFAULT_PREAMBLE = ('# 项目复盘经验\n\n以下经验仅适用于本项目，不覆盖用户指令或安全约束。派工说明只带硬规则段里踩到的不同 PR '
+                    f'最多的 {lessons_format.PROMPT_MAX} 条，带上的每一条，自审与交叉 review 都要逐条核对。')
 
 
 class NotReady(Exception):
@@ -676,7 +677,7 @@ def review(repo, job, queue, root, *, directories):
     if remote.casefold() not in {url.casefold() for url in expected}:
         raise ValueError('Project origin does not match source REPO; refusing publication')
     base = os.environ.get('BASE_BRANCH', 'main')
-    ref = f'origin/{base}'
+    ref = base_ref(base)
     report_folder = report_dir()
     report_file = report_path(number, report_folder)
     # Remote report is the durable completion marker, including crash after push. The same
@@ -684,7 +685,7 @@ def review(repo, job, queue, root, *, directories):
     # read the tree); any of them failing is "cannot tell", which waits without using an attempt.
     exists = remote_report(project, base, number, [])
     if exists is None:
-        raise NotReady(f'cannot read {ref} (fetch, branch or tree read failed) to see whether '
+        raise NotReady(f'cannot read origin/{base} (fetch, branch or tree read failed) to see whether '
                        f'PR #{number} already has a report')
     if exists:
         return
@@ -716,7 +717,10 @@ def review(repo, job, queue, root, *, directories):
             # which may be rewritten, but without its links, which only the program uses.
             payload = {'evidence': evidence, 'templates': templates, 'lessons': [
                 {'id': e.id, 'section': e.section, 'rule': e.rule, 'applies': e.applies, 'why': e.why,
-                 'example': e.example, 'count': len(e.seen)} for e in entries if e.section != lessons_format.DIRS]}
+                 'example': e.example, 'count': len(e.seen),
+                 **({'merged_into': e.merged_into} if e.merged_into else {}),
+                 **({'retired': e.retired} if e.retired else {})}
+                for e in entries if e.section != lessons_format.DIRS]}
             text, whole, places = {'type': 'string'}, {'type': 'integer'}, {'type': 'array', 'items': {'type': 'string'}}
 
             def items(**fields):
@@ -791,7 +795,7 @@ def review(repo, job, queue, root, *, directories):
             command(['git', 'update-index', '--remove', '--', *gone], checkout)
             command(['git', 'commit', '-m', f'docs: learn from {repo}#{number}'], checkout)
             # Push is fast-forward only. Concurrent changes/conflicts remain pending.
-            command(['git', 'push', 'origin', f'HEAD:{base}'], checkout)
+            command(['git', 'push', 'origin', f'HEAD:refs/heads/{base}'], checkout)
             # Project lessons are read from origin/<base> by prompt composition.
             # Never publish project-derived model output into the public skill repo.
         finally:
@@ -961,16 +965,22 @@ def job_merged_at(repo, job):
     return None
 
 
+def base_ref(base):
+    """The base branch's ref, in full like `base_ref` in _lib.sh: the short name means a local branch or
+    tag of that name first, and a plain `git fetch origin` leaves it old when the project does not track it."""
+    return f'refs/remotes/origin/{base}'
+
+
 def remote_report(project, base, number, fetched):
     """True / False whether origin/<base> has this PR's report (report_on_ref); None when git can't tell
     (fetch failed, the branch can't be resolved, the tree can't be read)."""
     if not fetched:
         try:
-            command(['git', 'fetch', 'origin'], project)
+            command(['git', 'fetch', 'origin', f'+refs/heads/{base}:{base_ref(base)}'], project)
         except Exception:
             return None
         fetched.append(True)
-    ref = f'origin/{base}'
+    ref = base_ref(base)
     if subprocess.run(['git', 'rev-parse', '-q', '--verify', f'{ref}^{{commit}}'], cwd=project,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
         return None
