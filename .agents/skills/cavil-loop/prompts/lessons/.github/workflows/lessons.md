@@ -11,3 +11,10 @@
 - 为什么：PR #686 查明，客户端流程新增「每晚失败开 issue」任务后要写 issue、读运行记录，每周发版流程调用它时只给了写代码库内容的权限，GitHub 整个拒绝启动发版流程（两次定时运行启动失败、零任务），因此也不会自动开失败 issue，当周正式版缺失靠维护者追问才发现。引入缺口的改动不在 PR #686（其正文称来自此前合并的客户端每晚开发版），本次记的是问题在该 PR 被查明并修复。
 - 这样做是对的：PR #686 修一处的同时加了扫全部流程调用的守卫，守卫读真实流程文件；worker 自报守卫在修改前文件上报出 2 处缺口（复审未跑负对照），修改后 154 次比较通过并经复审复跑一致；本地无法验证的真实启动检查登记为合并后待办，复审也写明不能把通过当作已发版（https://github.com/GigleAI/cavil-loop/pull/686#issuecomment-7102410884）。
 - Seen 1×: #686 https://github.com/GigleAI/cavil-loop/pull/686 [.github/workflows/]
+
+### L437
+- 规则：新增或改动在 Windows 机器上运行的任务时，用稀疏检出只取构建和测试实际要读的目录，并在真实 Windows 任务里验证。
+- 适用：.github/workflows/ 里跑在 Windows 上、需要检出本仓库的任务。
+- 为什么：仓库里有文件名含 `\x2d` 的 systemd 单元文件，Windows 机器整仓检出失败。
+- 这样做是对的：#581 的 Windows 打包任务只稀疏检出客户端目录和后端测试要读的几个目录。
+- Seen 1×: #581 https://github.com/GigleAI/cavil-loop/pull/581 [.github/workflows/]
