@@ -75,13 +75,6 @@
 - 这样做是对的：#288 用 export -n MUTATION，需要传递开关的用例保留命令上的 MUTATION=1，两种方式回归都是 118 通过 0 失败。
 - Seen 1×: #288 https://github.com/GigleAI/cavil-loop/pull/288 [tests/]
 
-### L276
-- 规则：给 daemon 在状态目录新增落盘文件时，搜出所有按状态目录文件清单与改动前对拍的测试，同步处理并在干净环境实跑。
-- 适用：scripts/ 新增状态文件，且 tests/ 有状态目录清单对拍时。
-- 为什么：只改了一份对拍的排除清单，另一份在 CI 一直红。
-- 这样做是对的：两份清单对拍用同样规则排除扫描状态文件，其他调用与状态对比保留，复跑都通过。
-- Seen 1×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/]
-
 ### L281
 - 规则：假外部命令里调用真命令用绝对路径，不改写 PATH 使其他假命令失效。
 - 适用：tests/ 下同时替换 gh、timeout 等外部命令的沙盘测试。

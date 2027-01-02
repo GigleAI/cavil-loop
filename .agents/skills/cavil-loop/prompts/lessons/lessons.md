@@ -18,6 +18,13 @@
 - 为什么：客户端测试的触发条件只看 client/，只改脚本的 PR 要到每周定时运行才会发现联动回归。
 - Seen 1×: #318 https://github.com/GigleAI/cavil-loop/pull/318 [scripts/ · tests/]
 
+### L276
+- 规则：给 daemon 在状态目录新增落盘文件时，搜出所有按状态目录文件清单与改动前对拍的测试，同步处理并在干净环境实跑。
+- 适用：scripts/ 新增状态文件，且 tests/ 有状态目录清单对拍时。
+- 为什么：只改了一份对拍的排除清单，另一份在 CI 一直红。
+- 这样做是对的：两份清单对拍用同样规则排除扫描状态文件，其他调用与状态对比保留，复跑都通过。
+- Seen 2×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #612 https://github.com/GigleAI/cavil-loop/pull/612#issuecomment-7057300926 [scripts/ · tests/]
+
 ### L329
 - 规则：给派工说明加例外或覆盖规则时，在拼装成品里找出所有要求相反动作的步骤和声明以本段为准的后置段落，逐处注明优先级
 - 适用：prompts/ 的派工、复审说明，以及 scripts/ 里拼接项目附加要求的代码

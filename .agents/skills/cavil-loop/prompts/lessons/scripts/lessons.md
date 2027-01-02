@@ -284,3 +284,24 @@
 - 为什么：引号路径、先解码后去重、替换字符、依赖同条目其他目录的后缀和 8 位短哈希，先后让目录被拆开、并掉或重名，返工五轮。
 - 这样做是对的：整条路径收进 scripts/concurrent_work_dirs.py，超长名带完整 SHA-256，把实测撞上短哈希的一对目录名写进测试。
 - Seen 1×: #604 https://github.com/GigleAI/cavil-loop/pull/604#issuecomment-7042247639 [scripts/]
+
+### L462
+- 规则：读本机缓存、状态、时刻与锁文件时，以非阻塞方式打开、确认是普通文件并限制读取大小，不满足按没有或到时处理。
+- 适用：scripts/ 下抓价、取价脚本及 daemon 钩子读缓存目录的代码。
+- 为什么：缓存路径上是没有写端的命名管道时，抓价与取价卡住，而 daemon 同步调用该入口。
+- 这样做是对的：读取收成公共函数，用真实命名管道走钩子、抓价、取价和驱动，全部在时限内结束。
+- Seen 1×: #612 https://github.com/GigleAI/cavil-loop/pull/612#issuecomment-7055364265 [scripts/]
+
+### L463
+- 规则：Python 处理缓存或网络 JSON 里的数时，先查类型和范围再做浮点转换或有限值判断，并用超大整数走真实入口。
+- 适用：scripts/drivers/token-usage/ 与 scripts/weekly-report/ 里解析价格缓存、抓价状态和外部价目的代码。
+- 为什么：超大整数在浮点判断时抛溢出异常：一项单价让整张表取价失败，一项重试时刻让整轮抓价中止。
+- 这样做是对的：所有读回的数走同一个检查函数，每个缺价模型单独兜住异常，一个坏项不影响其他模型。
+- Seen 1×: #612 https://github.com/GigleAI/cavil-loop/pull/612#issuecomment-7055889366 [scripts/drivers/token-usage/ · scripts/weekly-report/]
+
+### L464
+- 规则：daemon 轮询里新增默认开启的联网动作时，限定只由调度器起的轮询执行，并确认直接启动轮询脚本的测试没有触发。
+- 适用：scripts/ 下主轮询及其钩子新增定时下载类动作时。
+- 为什么：每日价目刷新在直接运行轮询的测试里真实联网并多写缓存文件，CI 分片变红。
+- 这样做是对的：复用已有的调度器来源判断，并用探针确认经调度入口跑轮询的测试一次也没触发刷新。
+- Seen 1×: #612 https://github.com/GigleAI/cavil-loop/pull/612#issuecomment-7057300926 [scripts/]
