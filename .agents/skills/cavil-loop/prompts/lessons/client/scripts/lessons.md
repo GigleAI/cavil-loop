@@ -38,7 +38,7 @@
 - 适用：client/scripts/ 里补传、续发 GitHub 草稿发版的代码。
 - 为什么：公开过的版本改回草稿后 draft 为真，只看草稿标志会覆盖曾公开的文件。
 - 这样做是对的：假服务按真实行为在改回草稿后保留发布时间，对拍新草稿、转回的草稿和历史读不出三种输入。
-- Seen 1×: #630 https://github.com/GigleAI/cavil-loop/pull/630#issuecomment-7060158751 [client/scripts/]
+- Seen 2×: #630 https://github.com/GigleAI/cavil-loop/pull/630#issuecomment-7060158751 [client/scripts/] · #827 https://github.com/GigleAI/cavil-loop/pull/827#issuecomment-7412761335 [client/scripts/]
 
 ### L482
 - 规则：Windows 上由 Git Bash 调原生程序时，核对以斜杠开头的参数没有被改写成 Windows 路径，并让 Python 输入输出显式用 UTF-8。
@@ -88,3 +88,10 @@
 - 为什么：远端 cargo 升到 1.100 后产物换了位置，只认旧位置的清理一个也删不掉，本机旧版本测试仍全绿。
 - 这样做是对的：测试按 cargo 默认位置跑一遍，默认是旧位置时再用 `-Zbuild-dir-new-layout` 强制新位置跑一遍。
 - Seen 1×: #823 https://github.com/GigleAI/cavil-loop/pull/823#issuecomment-7507423314 [client/scripts/]
+
+### L617
+- 规则：补传 GitHub 发版附件时把 `--clobber` 当作先删后传：本机重建不出的交接文件只核对不替换，其余只传缺的和内容不同的，并逐个上传。
+- 适用：client/scripts/ 里往已有草稿发版补传、续传附件的代码。
+- 为什么：覆盖上传中断会留下缺交接文件的草稿，之后无人接手；方案首版在摘要缺失时仍会走到删除原安装包的路径（删除时序按 gh 源码推断）。
+- 这样做是对的：#827 三个入口共用上传函数，摘要缺失时下载比对、比不了整轮不写，假 gh 模拟先删后传失败后交接文件仍在、下一轮仍能发布。
+- Seen 1×: #827 https://github.com/GigleAI/cavil-loop/issues/826#issuecomment-7412155801 [client/scripts/]
