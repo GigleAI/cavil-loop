@@ -81,3 +81,10 @@
 - 为什么：请求改为一次一个后，原扣住点造不出旧回答迟到和旧轮次晚结束，负对照在合并后的每晚运行里才暴露失效。
 - 这样做是对的：#553 先记录一轮同步的实际请求顺序，再改扣住最后一个仓库列表或开头的额度读取，并断言旧读取全部成功、两轮结束先后符合场景。
 - Seen 1×: #553 https://github.com/GigleAI/cavil-loop/issues/552#issuecomment-6905223472 [client/test/unit/]
+
+### L554
+- 规则：在客户端假 GitHub 里改条目时，REST 与 GraphQL 两份副本（含修改时间）一起改
+- 适用：client/test/ 下用假 GitHub 模拟条目在服务端发生变化的用例
+- 为什么：夹具只改 REST 副本，两份修改时间差一个多月；新增按详情时间补读后，用例变红
+- 这样做是对的：夹具改为两份一起改，用例原断言不动
+- Seen 1×: #727 https://github.com/GigleAI/cavil-loop/pull/727 [client/test/unit/]
