@@ -67,3 +67,17 @@
 - 为什么：后台开始编译时读英文对照表后，副本没带 `client/src/`，7 项负对照每晚都停在编译失败。
 - 这样做是对的：副本清单带上 `src`，并在后台快速测试末尾对不改坏的副本跑 `cargo check`。
 - Seen 1×: #592 https://github.com/GigleAI/cavil-loop/pull/592 [client/test/tauri/]
+
+### L484
+- 规则：把控件收进默认收起且收起时不渲染的区域，或改其显示条件时，搜出真实窗口用例里按该控件标识操作的步骤，同一提交补展开步骤并实跑这些用例。
+- 适用：client/src/renderer/ 调整设置页等界面的控件位置或显示条件，而 client/test/tauri/ 有用例操作该控件时。
+- 为什么：勾选框收进折叠后，真实窗口的隐藏启动用例在开头就报错，走不到要检查的同步断言。
+- 这样做是对的：#635 先点卡片的「高级」、等折叠标记为已展开，再滚动勾选，原断言不变。
+- Seen 1×: #635 https://github.com/GigleAI/cavil-loop/issues/631#issuecomment-7056656945 [client/test/tauri/]
+
+### L485
+- 规则：改变功能实际经过的路径、让旧代码降为兜底时，核对真实窗口负对照里指向该功能的条目，把仍改旧路径的条目改指到新路径。
+- 适用：client/src/ 或 client/src-tauri/ 改动事件转交链路，且 client/test/tauri/mutations.mjs 有对应功能的条目时。
+- 为什么：旧原文仍在文件里，静态核对发现不了，改坏后测试照常通过，要到夜间运行才暴露。
+- 这样做是对的：#635 把链接条目从外壳开新窗口的兜底代码改指到窗口实际转交链接的那一行，条目数不变。
+- Seen 1×: #635 https://github.com/GigleAI/cavil-loop/issues/631#issuecomment-7056656945 [client/test/tauri/]
