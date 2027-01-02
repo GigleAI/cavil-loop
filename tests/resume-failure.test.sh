@@ -603,7 +603,8 @@ stops() {   # <说明> <起始标签> <k> <命令> <停下时的标签> <已经�
     w0="$(cxwrites)"; : > "$P/state/poll.log"
     on_read "$3" "$4"
     poll_round
-    chk "$1 → 停在那一步" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))|$(started)" "yes|gone//$5|$6|1"
+    chk "$1 → 停在那一步、保护记录还在" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))|$(started)|$(ls "$P/state/selfheal" | grep -c recover)" \
+        "yes|gone//$5|$6|1|1"
     has "　日志写明原因" "$(plog)" "$7"
 }
 BOUND="绑定的 #$N 挂着 pending/human"; UNREAD="读不全条目或关联条目"; BOTH="doing/agent,pending/review"
@@ -616,6 +617,14 @@ stops "认领写完、起会话之前关联 issue 被暂停" pending/review 6 "$
 w0="$(cxwrites)"
 poll_round; poll_round
 chk "还暂停着 → 再两轮也不动" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "gone//doing/agent|0|1"
+# 不只看暂停：刚读到的条目要和这一步的依据整份一样
+CHANGED_ITEM="条目变了（打开 / 合并状态、目标分支、提交、来源或标签）"
+stops "认领第一次写之前读到 PR 推了新提交" pending/review 3 "$(hjq items.json ".[\"$CXPR\"].head.sha = \"2222222222222222222222222222222222222222\"")" \
+    pending/review 0 "认领 #$CXPR：正在换新对话，$CHANGED_ITEM"
+setpr '.head.sha = "1111111111111111111111111111111111111111"'
+stops "起会话之前最后一次读到 PR 已关闭" pending/review 7 "$(hjq items.json ".[\"$CXPR\"].state = \"closed\"")" \
+    doing/agent 2 "起会话之前 #$CXPR：正在换新对话，$CHANGED_ITEM"
+setpr '.state = "open"'
 setlab "$N" pending/PR
 poll_round
 chk "摘掉暂停 → 接着换回派工标签" "$(cxnow)|$(started)" "gone//pending/review|1"
