@@ -157,3 +157,9 @@
 - 为什么：完整界面测试在 PR 检查里按设计跳过，漏改固定总数会到客户端发版时才变红。
 - 这样做是对的：#707 实际登记 87 项而断言仍为 86，同步标题与断言后相关界面测试 5 项通过，并保留固定总数作新增项提醒。
 - Seen 1×: #707 https://github.com/GigleAI/cavil-loop/pull/707 [client/test/e2e/]
+
+### L552
+- 规则：给客户端快捷键表增删动作时，同一提交更新 `client/test/e2e/app.spec.ts` 里快捷键一览的期望列表，并实跑该用例。
+- 适用：client/ 下快捷键表新增、删除或改名动作时。
+- 为什么：新增的快捷键没写进一览测试的期望列表，主干该用例变红，后续无关 PR 的界面回归跟着失败（原因为 worker 说明，未经独立复核）。
+- Seen 1×: #720 https://github.com/GigleAI/cavil-loop/pull/720 [client/test/e2e/]
