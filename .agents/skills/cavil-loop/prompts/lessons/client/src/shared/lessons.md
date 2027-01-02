@@ -25,3 +25,10 @@
 - 为什么：不存在的仓库返回 404，被说成缺 Project 权限并引导重新登录。
 - 这样做是对的：同一份 404 与已授予权限分别进入仓库、Project、组织名单读取，只有 Project 判缺权限。
 - Seen 1×: #414 https://github.com/GigleAI/cavil-loop/pull/414#issuecomment-6815425429 [client/src/shared/]
+
+### L348
+- 规则：客户端写 daemon 会消费的等待类流程标签前，按 daemon 的阻挡标签全集决定能否操作，其余状态置灰并写明是哪个标签，默认集合与配置模板对拍。
+- 适用：client/src/shared/ 里决定条目能否进入某个流程状态、并据此翻标签的规则。
+- 为什么：首版方案只摘等人和派工两个标签，挂着复审等标签的条目会显示登记成功，daemon 却直接跳过、永远不恢复。
+- 这样做是对的：只允许等人处理、已在等待或无流程标签的条目登记，其他流程标签按设置匹配后置灰，自定义名字的限制写明。
+- Seen 1×: #441 https://github.com/GigleAI/cavil-loop/issues/434#issuecomment-6819668983 [client/src/shared/]
