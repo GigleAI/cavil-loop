@@ -326,3 +326,10 @@
 - 为什么：先是同一评论的多题共用一个时间，拆题后又按位置对齐，插题或换序会被认成人改了勾选。
 - 这样做是对的：返工后当前正文和历史版本共用题号解析，插题、换序、删题、改措辞、真改勾和题号重复各有用例。
 - Seen 1×: #639 https://github.com/GigleAI/cavil-loop/pull/639#issuecomment-7059413785 [scripts/]
+
+### L506
+- 规则：经发布目录运行的只读脚本导入 Python 模块时，在脚本内禁写字节码（不靠调用方环境），并用干净目录比对运行前后文件清单。
+- 适用：scripts/ 下内嵌 Python、导入随发布带的依赖库的只读命令。
+- 为什么：检查命令运行一次就在发布版的依赖库目录里写出多个缓存目录，违反只读约定。
+- 这样做是对的：以 python3 -B 启动并在导入前设 sys.dont_write_bytecode，另用普通导入作对照确认清单比较能看出差别。
+- Seen 1×: #650 https://github.com/GigleAI/cavil-loop/pull/650#issuecomment-7070227558 [scripts/]
