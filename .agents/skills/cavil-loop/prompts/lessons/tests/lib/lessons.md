@@ -74,3 +74,10 @@
 - 为什么：夹具大量省略改动类型，交付据此保留缺类型也算资料齐全的规则，随后被复审打回。
 - 这样做是对的：假 GitHub 按有无旧路径补上改动类型，缺类型的用例走原样响应并断言读不全、零写入。
 - Seen 1×: #855 https://github.com/GigleAI/cavil-loop/pull/855#issuecomment-7538425097 [tests/lib/]
+
+### L651
+- 规则：给工作流步骤级的 `if` 写回归时用 `gha_expr.py run-job` 按步骤执行；`eval` / `simulate` 的 `success()` / `failure()` 只看依赖任务结果，不能代替步骤状态。
+- 适用：tests/lib/gha_expr.py 及用它验证 .github/workflows/ 步骤条件的测试。
+- 为什么：只加步骤结果字段时，前一步失败后带 `failure()` 的收集步骤仍被判为跳过。
+- 这样做是对的：#878 新增按步骤执行模式，覆盖全绿、两套各自失败、启动自检失败与缺结果文件，断言收集步骤确实执行或跳过。
+- Seen 1×: #878 https://github.com/GigleAI/cavil-loop/issues/877#issuecomment-7725109177 [tests/lib/]
