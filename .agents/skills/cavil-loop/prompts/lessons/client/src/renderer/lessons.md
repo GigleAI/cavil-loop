@@ -353,3 +353,10 @@
 - 为什么：框已经可见而 Esc 还没登记，这段时间按下的键会被丢掉。
 - 这样做是对的：改登记时机后，界面用例在标签框插入页面的同一时刻发 Esc 并断言框关闭。
 - Seen 1×: #879 https://github.com/GigleAI/cavil-loop/pull/879 [client/src/renderer/]
+
+### L657
+- 规则：按当前状态作废「记住的旧值」的清理，要在下一次用户操作能写入该值之前执行完（如用 useLayoutEffect），不能让迟到的清理拿旧快照覆盖新值。
+- 适用：client/src/renderer/ 里事件处理与状态清理共用同一个 ref 保存旧值时。
+- 为什么：放在 useEffect 的清理迟到执行，把点击刚记下的原搜索作废，再点一次时搜索框偶发变空。
+- 这样做是对的：沿用原判定函数，只把清理时机提前到界面提交时；难以写出必现用例时写明限制，并用同一用例改前改后重复运行作证据。
+- Seen 1×: #895 https://github.com/GigleAI/cavil-loop/issues/894#issuecomment-7877233151 [client/src/renderer/]

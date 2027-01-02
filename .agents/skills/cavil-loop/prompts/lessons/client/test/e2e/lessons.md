@@ -30,7 +30,7 @@
 - 适用：client/test/e2e/ 里「改设置 → 重启 → 核对」的用例。
 - 为什么：界面先切换、设置稍后逐条存盘，机器忙时立刻重启会读到旧值；PR #924 复审跑出两条这类旧用例失败。问题不是该 PR 引入的，记的是在该 PR 查明并修复。
 - 这样做是对的：PR #924 把同一文件四处重启一次补齐（含没红过的一条），只改测试并保留重启后的原断言；复审独立复跑 28 项通过。
-- Seen 5×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/] · #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6845007890 [client/test/e2e/] · #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6845173247 [client/test/e2e/] · #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
+- Seen 6×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/] · #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6845007890 [client/test/e2e/] · #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6845173247 [client/test/e2e/] · #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/] · #895 https://github.com/GigleAI/cavil-loop/pull/895#issuecomment-7878239237 [client/test/e2e/]
 
 ### L123
 - 规则：开着详情面板的窗口测试要操作面板外控件、后续步骤又依赖详情时，用键盘激活该控件，保留原断言。
@@ -51,7 +51,7 @@
 - 适用：client/test/e2e/ 里在表格视图下验证点外部收起详情的用例。
 - 为什么：方案指定点不可编辑列来收起详情，实现时发现除标题格外的列在详情打开时都被盖住。
 - 这样做是对的：改为点左侧仓库列表标题收起，并保留「收起后点不可编辑格子不打开详情」的断言。
-- Seen 2×: #262 https://github.com/GigleAI/cavil-loop/pull/262 [client/test/e2e/] · #371 https://github.com/GigleAI/cavil-loop/pull/371 [client/test/e2e/]
+- Seen 3×: #262 https://github.com/GigleAI/cavil-loop/pull/262 [client/test/e2e/] · #371 https://github.com/GigleAI/cavil-loop/pull/371 [client/test/e2e/] · #895 https://github.com/GigleAI/cavil-loop/pull/895#issuecomment-7878136962 [client/test/e2e/]
 
 ### L186
 - 规则：客户端界面测试要验证 HTTP 跳转时，不用 Playwright 请求拦截当假网络；改用本机代理加本机 TLS 服务应答 302，断言起始与目标请求都到达该服务、同一元素最终呈现，且没有请求出本机。
@@ -197,7 +197,7 @@
 - 适用：client/test/e2e/ 里点顶栏、画布等空白处收起浮层或取消选中的用例。
 - 为什么：顶栏加开关、依赖图节点变多后，固定落点进了面板内或画布左下没有空位，用例变红。
 - 这样做是对的：先在原区域找空白点，找不到再扫整张画布；顶栏逐点核对命中的是顶栏本身。
-- Seen 1×: #789 https://github.com/GigleAI/cavil-loop/pull/789 [client/test/e2e/]
+- Seen 2×: #789 https://github.com/GigleAI/cavil-loop/pull/789 [client/test/e2e/] · #895 https://github.com/GigleAI/cavil-loop/issues/894#issuecomment-7877233151 [client/test/e2e/]
 
 ### L605
 - 规则：重启客户端后要让迟到结果落地再点「再查一次」的界面测试，先扣住启动同步触发的自动核对读取，放行并等它回「还没查到」，再落地点击，并断言核对读取次数。
