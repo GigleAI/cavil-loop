@@ -73,7 +73,7 @@
 - 适用：client/src/renderer/ 调整设置页等界面的控件位置或显示条件，而 client/test/tauri/ 有用例操作该控件时。
 - 为什么：勾选框收进折叠后，真实窗口的隐藏启动用例在开头就报错，走不到要检查的同步断言。
 - 这样做是对的：#635 先点卡片的「高级」、等折叠标记为已展开，再滚动勾选，原断言不变。
-- Seen 1×: #635 https://github.com/GigleAI/cavil-loop/issues/631#issuecomment-7056656945 [client/test/tauri/]
+- Seen 2×: #635 https://github.com/GigleAI/cavil-loop/issues/631#issuecomment-7056656945 [client/test/tauri/] · #876 https://github.com/GigleAI/cavil-loop/pull/876 [client/test/tauri/]
 
 ### L485
 - 规则：改变功能实际经过的路径、让旧代码降为兜底时，核对真实窗口负对照里指向该功能的条目，把仍改旧路径的条目改指到新路径。
