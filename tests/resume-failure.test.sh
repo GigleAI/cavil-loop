@@ -22,8 +22,8 @@
 #   8–12. 报完错停在输入框、不退出的（GitHub#969，codex 复审一条 PR，卡住检测关着）：
 #      8 下一轮就认出来 → 停用旧对话、结束会话、换回触发标签，再一轮开的是新对话
 #      9 结束会话之前条目变了（提交、分支、关闭、标签、关联 issue 被暂停、读不全）→ 什么都不动；之后按新的样子重新判断
-#     10 会话结束后，直到新对话派出去之前：换标签前、换到一半、换完还没派、派工认领前，条目被暂停 / 读不到 →
-#        都停在原地不派工；解除后接着做完
+#     10 会话结束后，直到起新会话之前：换标签、派工认领、转人工，每一次写之前条目被暂停 / 读不到 → 停在那一步、
+#        不起会话；解除后接着做完
 #     11 停用之后被打断 → 下一轮接着做，仍受同一套核对；换回标签后派工一直起不来 → 转人工
 #     12 不该动的：这次是新开的对话、登记已换、停用名单写不进
 set -uo pipefail
@@ -597,32 +597,42 @@ setlab "$N" pending/PR pending/human
 poll_round
 chk "标签换完、还没派工时才暂停 → 不派工" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "gone//pending/review|0|1"
 has "　日志写明在等什么" "$(plog)" "本轮不派工（摘掉括号里的标签就继续）: pr#$CXPR（关联的 #$N 挂着 pending/human）"
-before_claim() {   # <说明> <这一轮第 1 次读 PR 之前执行的命令> <日志里应有的原因>：入队时还没有，认领前才有
-    setlab "$N" pending/PR; w0="$(cxwrites)"; : > "$P/state/poll.log"
-    on_read 1 "$2"
-    poll_round
-    chk "派工到一半、认领之前$1 → 不认领" "$(hook_ran)|$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "yes|gone//pending/review|0|1"
-    has "　日志写明原因" "$(plog)" "认领前核对没过（正在换新对话，$3"
-}
-before_claim "关联 issue 读不到" "touch F_issues_$N" "读不全条目或关联条目"
-rm -f "$GD/F_issues_$N"
-before_claim "关联 issue 被暂停" "$PAUSE" "绑定的 #$N 挂着 pending/human"
-# 换标签是一加一摘两次写入，中间同样核对（这一轮第 4 次读 PR）：不过就停在原地。上面没认领成的派工已经重写了启动
-# 记录，这里能接着换，靠的是「正在换新对话」那份记录
-midswap() {   # <说明> <第 4 次读 PR 之前执行的命令> <日志里应有的原因>
-    setlab "$CXPR" doing/agent; setlab "$N" pending/PR
+# 一轮走到一半条目变了：这一轮第 k 次读 PR 之前执行命令，写入应停在那一步、没有新会话
+stops() {   # <说明> <起始标签> <k> <命令> <停下时的标签> <已经写了几次> <日志里应有的原因>
+    setlab "$CXPR" "$2"; setlab "$N" pending/PR; rm -f "$GD/F_issues_$N"
     w0="$(cxwrites)"; : > "$P/state/poll.log"
-    on_read 4 "$2"
+    on_read "$3" "$4"
     poll_round
-    chk "换标签中途$1 → 停在原地" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))|$(started)" \
-        "yes|gone//doing/agent,pending/review|1|1"
-    has "　日志写了停手的原因" "$(plog)" "这一轮停手：$3"
+    chk "$1 → 停在那一步" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))|$(started)" "yes|gone//$5|$6|1"
+    has "　日志写明原因" "$(plog)" "$7"
 }
-CHANGED="和刚才认定时不一样了"
-midswap " PR 被暂停" "$(hjq labels.json ".[\"$CXPR\"] += [\"pending/human\"]")" "$CHANGED"
-midswap "关联 issue 读不到" "touch F_issues_$N" "读不全条目或关联条目"
-rm -f "$GD/F_issues_$N"
-midswap "关联 issue 被暂停、摘标签的请求也失败" "$PAUSE; touch F_delete_labels" "$CHANGED"
+BOUND="绑定的 #$N 挂着 pending/human"; UNREAD="读不全条目或关联条目"; BOTH="doing/agent,pending/review"
+# 派工认领：配提交身份 1 → 读条目 2 → 核对 3 → 加 doing/agent → 读回 4 → 核对 5 → 摘派工标签 → 读回 6 → 核对 7 → 起会话
+stops "认领之前关联 issue 读不到" pending/review 1 "touch F_issues_$N" pending/review 0 "认领 #$CXPR：正在换新对话，$UNREAD"
+stops "认领之前关联 issue 被暂停" pending/review 1 "$PAUSE" pending/review 0 "认领 #$CXPR：正在换新对话，$BOUND"
+stops "认领写了一半关联 issue 读不到" pending/review 4 "touch F_issues_$N" "$BOTH" 1 "认领 #$CXPR：正在换新对话，$UNREAD"
+stops "认领写了一半关联 issue 被暂停" pending/review 4 "$PAUSE" "$BOTH" 1 "认领 #$CXPR：正在换新对话，$BOUND"
+stops "认领写完、起会话之前关联 issue 被暂停" pending/review 6 "$PAUSE" doing/agent 2 "起会话之前 #$CXPR：正在换新对话，$BOUND"
+w0="$(cxwrites)"
+poll_round; poll_round
+chk "还暂停着 → 再两轮也不动" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "gone//doing/agent|0|1"
+setlab "$N" pending/PR
+poll_round
+chk "摘掉暂停 → 接着换回派工标签" "$(cxnow)|$(started)" "gone//pending/review|1"
+# 派工一直失败、满次转人工：读条目 1 → 核对 2 → 留言 → 读条目 3 → 核对 4 → 加 pending/human …
+echo DISPATCH_MAX_RETRIES=1 >> "$P/config"
+mv "$P/state/prompts" "$P/state/prompts.away"; : > "$P/state/prompts"   # 建不出提示词：派工失败
+stops "转人工留言之前关联 issue 被暂停" pending/review 1 "$PAUSE" pending/review 0 "转人工 #$CXPR：正在换新对话，$BOUND"
+stops "转人工留言之后关联 issue 被暂停" pending/review 3 "$PAUSE" pending/review 1 "转人工 #$CXPR：正在换新对话，$BOUND"
+setlab "$N" pending/PR
+poll_round
+chk "摘掉暂停 → 转人工做完（自己加的 pending/human 不算暂停）" "$(cxnow)" "gone//pending/human"
+rm -f "$P/state/prompts"; mv "$P/state/prompts.away" "$P/state/prompts"
+# 自动恢复换标签：基线 1 → 比对 2 → 核对 3 → 加派工标签 → 读回 4 → 核对 5 → 摘 doing/agent。没认领成的派工已经重写了
+# 启动记录，这里还能接着换，靠的是「正在换新对话」那份记录
+stops "换标签中途 PR 被暂停" doing/agent 4 "$(hjq labels.json ".[\"$CXPR\"] += [\"pending/human\"]")" "$BOTH" 1 "这一轮停手：换标签没做完"
+stops "换标签中途关联 issue 读不到" doing/agent 4 "touch F_issues_$N" "$BOTH" 1 "这一轮停手：$UNREAD"
+stops "换标签中途关联 issue 被暂停、摘标签的请求也失败" doing/agent 4 "$PAUSE; touch F_delete_labels" "$BOTH" 1 "这一轮停手：$BOUND"
 rm -f "$GD/F_delete_labels"; w0="$(cxwrites)"
 poll_round; poll_round
 chk "请求恢复、还暂停着 → 再两轮也不派工" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "gone//doing/agent,pending/review|0|1"

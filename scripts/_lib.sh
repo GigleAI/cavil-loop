@@ -535,8 +535,6 @@ dispatch_precheck() {   # <编号> <来源 label|autopilot|free|""> <触发标�
         DISPATCH_PRECHECK_WHY="$why"
         return "$DISPATCH_RC_WITHDRAWN"
     fi
-    # 正在换新对话的条目（GitHub#969）：人在关联条目上的暂停，到这次认领为止都有效
-    broken_resume_gate "$num" "$(printf '%s' "$doc" | jq -r '.pr')" || return $?
     DISPATCH_PRE_DOC="$doc"
     return 0
 }
@@ -565,6 +563,7 @@ dispatch_doc_eq() { [ "$(printf '%s\n%s\n' "$1" "$2" | jq -cs '.[0] == .[1]' 2>/
 # 一次只写一个标签，写完立刻读回：读到的必须恰好是「写之前读到的 + 这一次写入」。这一次读回就是下一次
 # 写之前的核对——两次写之间没有任何没核对过的空档；人在两次写之间改了任何东西，下一次就不写。
 # 先加（$add 里的，逐个），再摘（$rm 里的，逐个）。DISPATCH_NOW_DOC = 最后一次读回的条目。
+# 正在换新对话的条目（GitHub#969）每次写之前另过一遍关联条目（broken_resume_gate），不过就停在原地，照样 77 / 78。
 #   0 = 全部生效；1 = 某一次写没生效（读回和写之前一样，后面的不再写）；77 = 读不回；78 = 读回有别的变化
 DISPATCH_NOW_DOC=""
 dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数组> <要摘的标签 JSON 数组> <日志前缀>
@@ -576,6 +575,7 @@ dispatch_label_steps() {   # <编号> <起点条目> <要加的标签 JSON 数�
     case "$ops" in *end) ;; *) log "$what #${num}：要换的标签算不出来，不写"; return "$DISPATCH_RC_UNKNOWN" ;; esac
     while IFS=$'\t' read -r op l; do
         [ -n "$l" ] || continue
+        broken_resume_gate "$num" "$DISPATCH_NOW_DOC" "$add" "$what" || return $?
         if [ "$op" = add ]; then
             want=$(printf '%s' "$DISPATCH_NOW_DOC" | jq -c --arg l "$l" '.labels = (.labels + [$l] | unique)')
             run_gh "$what #${num}：加 $l" gh_write api -X POST "repos/$REPO/issues/$num/labels" -f "labels[]=$l" >/dev/null || true
@@ -624,8 +624,11 @@ dispatch_claim() {   # <编号>
     STUCK_RELEASE_FLIP_OK=""
     case "$rc" in
         0)
-            DISPATCH_CLAIM_DOC="$DISPATCH_NOW_DOC"; DISPATCH_PHASE=claimed
-            rm -f "$(broken_resume_mark_file "$num")" 2>/dev/null || true   # 换新对话到此做完，之后是普通任务
+            DISPATCH_CLAIM_DOC="$DISPATCH_NOW_DOC"
+            # 起会话之前最后再过一次；过了，换新对话就到此做完，之后是普通任务
+            broken_resume_gate "$num" "$DISPATCH_NOW_DOC" '[]' "认领之后、起会话之前" || { rc=$?; DISPATCH_PHASE=done; exit "$rc"; }
+            rm -f "$(broken_resume_mark_file "$num")" 2>/dev/null || true
+            DISPATCH_PHASE=claimed
             log "派工 #${num}：已认领（$LABEL_AGENT_DOING 已打上、触发标签已摘，每一步都读回确认）"
             return 0 ;;
         1)
@@ -701,6 +704,7 @@ dispatch_write_check() {   # <编号>
 # 步骤时用（GitHub#731：找不到 agent 命令的修法）。不写时照旧：留言失败不拦后面的标签。
 dispatch_human_steps() {   # <编号> <核对过的条目> <原因> <怎么继续> [strict]
     local num="$1" doc="$2" now rm
+    broken_resume_gate "$num" "$doc" '[]' "转人工" || return $?
     if ! notify_bounced_to_human "$num" "$3" "$4"; then
         if [ "${5:-}" = strict ]; then
             log "转人工 #${num}：说明留言没发成（失败或结果不明），不翻标签"; return "$DISPATCH_RC_UNKNOWN"
@@ -14328,9 +14332,12 @@ agent_session_retire_verified() {   # <num> <agent> <role> <id>
 #     第 1 次读到的是基线；下表每个动作之前各重读一遍整串比，任何一处变了、缺字段、读不到 → 这一轮停手。
 #     基线不跨轮保存：变过之后该做的是按新的样子重新判断，不是拿旧基线比
 #   · 动手。停用之前先在本机记一笔「这一条正在换新对话」（broken_resume_mark_file），派工认领成功才删。
-#     **记录在，每一次写 GitHub 之前都要过关联条目这一关，不管标签停在哪一步**：
-#       加派工标签、摘 doing/agent   broken_resume_same（和基线整串比）；不过 → 停在原地，不撤回
-#       派工（认领、认领前转人工、派工失败满次转人工）  broken_resume_gate，放在 dispatch_precheck 里：所有派工入口写之前都走它
+#     **记录在，每一次写 GitHub 之前都要过关联条目这一关（broken_resume_gate），不管标签停在哪一步、是谁在写**。
+#     关口守在写的地方，不守在入口，所以不用逐个流程去找漏掉的那一步：
+#       改标签     dispatch_label_steps，每一次写之前（自动恢复换标签、派工认领和复原、转人工，都只用它）
+#       留言       dispatch_human_steps，转人工说明之前（认领前转人工、派工失败满次转人工，都只用它）
+#       起新会话   dispatch_claim，最后一次写完之后、删记录之前
+#     不过 → 停在原地，不撤回：撤回也是一次会失败的写入，而记录还在，下一轮照样先过这一关
 #     为什么要单独记：派工标签一加上，条目就归普通派工，而普通派工不看关联条目；别的本机记录都替不了它——派工在
 #     认领之前就重写启动记录（agent_exit_wrap_into 在 dispatch_claim 之前），没认领成的那次之后就认不出来了。
 # 没有单独的恢复分支：哪一步断了，下一轮还是从头走这一个函数，做过的步骤自然跳过。
@@ -14339,22 +14346,24 @@ agent_session_retire_verified() {   # <num> <agent> <role> <id>
 # 「正在换新对话」的记录：按条目编号（issue / PR 共用一套编号）一份，内容就是 BROKEN_RESUME_KEY
 broken_resume_mark_file() { printf '%s/%s.recover' "$SELFHEAL_DIR" "$1"; }
 
-# 派工写 GitHub 之前（dispatch_precheck 调用）：没有记录 → 0。有 → 条目和关联条目现读一遍，
-# 挂着暂停类标签 78、读不全 77（原因在 DISPATCH_PRECHECK_WHY），派工照这两个码什么都不写、不计失败
-broken_resume_gate() {   # <编号> <true = PR>
-    local kind=issue doc p
+# 写 GitHub 之前的关口。没有记录 → 0，不读 GitHub。有 → 条目和关联条目现读一遍：挂着暂停类标签 78、读不全 77
+# （和派工结果同一套码：什么都不再写、不计失败），原因记日志并放进 BROKEN_RESUME_HOLD。
+# 自己这一步要加的标签不算暂停（转人工加的 pending/human）；条目自己有没有别的变化由调用方的读回去比
+broken_resume_gate() {   # <编号> <条目（dispatch_item_doc 的样子）> <自己这一步要加的标签 JSON 数组> <日志前缀>
+    local kind=issue doc p rc="$DISPATCH_RC_WITHDRAWN"
     [ -e "$(broken_resume_mark_file "$1")" ] || return 0
-    [ "$2" != true ] || kind=pr
-    DISPATCH_PRECHECK_WHY="正在换新对话，读不全条目或关联条目"
-    doc="$(stuck_gather "$kind" "$1")" || return "$DISPATCH_RC_UNKNOWN"
-    if p="$(stuck_labels_protect bound "$(printf '%s' "$doc" | jq -r '.target.labels | join(",")')")"; then
-        DISPATCH_PRECHECK_WHY="正在换新对话，条目上挂着 $p"
-        return "$DISPATCH_RC_WITHDRAWN"
+    [ "$(printf '%s' "$2" | jq -r '.pr')" != true ] || kind=pr
+    if ! doc="$(stuck_gather "$kind" "$1")"; then
+        BROKEN_RESUME_HOLD="读不全条目或关联条目"; rc="$DISPATCH_RC_UNKNOWN"
+    elif p="$(stuck_labels_protect bound "$(printf '%s' "$doc" | jq -r --argjson own "$3" '.target.labels - $own | join(",")')")"; then
+        BROKEN_RESUME_HOLD="条目上挂着 $p"
+    elif stuck_verdict_bound "$doc"; then return 0
+    else
+        BROKEN_RESUME_HOLD="$STUCK_V_WHY"
+        [ "$STUCK_V" = no ] || rc="$DISPATCH_RC_UNKNOWN"
     fi
-    if stuck_verdict_bound "$doc"; then DISPATCH_PRECHECK_WHY=""; return 0; fi
-    DISPATCH_PRECHECK_WHY="正在换新对话，$STUCK_V_WHY"
-    [ "$STUCK_V" != no ] || return "$DISPATCH_RC_WITHDRAWN"
-    return "$DISPATCH_RC_UNKNOWN"
+    log "$4 #${1}：正在换新对话，$BROKEN_RESUME_HOLD → 停在这里，不再写"
+    return "$rc"
 }
 
 # 认。设 BROKEN_RESUME_KEY（「记号 编号 agent 角色 对话 id」，空 = 不是这种情况或读不出）、
@@ -14426,19 +14435,17 @@ broken_resume_hold() {   # <pr|issue> <编号> <标签串>
 }
 
 # 每一次动手之前的同一道核对：条目重读一遍、本机再认一遍，都要和第 1 次一样。0 = 一样；1 = 不一样或读不出
-# （原因在 BROKEN_RESUME_HOLD）。最后一个参数：absent = 会话应当确认不在，基线里会话那一段不比；
-# added = 同上，而且标签应当恰好多出自己刚加的派工标签（标签事件编号因此必然变了，不比）
-broken_resume_same() {   # <pr|issue> <编号> <工作编号> <基线身份串> <认定时的 KEY> [absent|added]
-    local doc f=. own=. a b
+# （原因在 BROKEN_RESUME_HOLD）。最后一个参数 absent：会话应当确认不在，基线里会话那一段不比
+broken_resume_same() {   # <pr|issue> <编号> <工作编号> <基线身份串> <认定时的 KEY> [absent]
+    local doc f=. a b
     if ! doc="$(stuck_doc "$1" "$2" "$3")"; then BROKEN_RESUME_HOLD="读不全条目或关联条目"; return 1; fi
-    if [ -n "${6:-}" ]; then
+    if [ "${6:-}" = absent ]; then
         f='del(.sample)'
-        if [ "$6" = added ]; then f='del(.sample, .target.event)'; own='.target.labels = (.target.labels + [.trigger] | unique)'; fi
         if [ "$(printf '%s' "$doc" | jq -r '.sample.state')" != absent ]; then
             BROKEN_RESUME_HOLD="没能确认会话已经结束"; return 1
         fi
     fi
-    a="$(printf '%s' "$4" | jq -cS "$own | $f")" && b="$(printf '%s' "$doc" | jq -cS "$f")" && [ -n "$a" ] && [ "$a" = "$b" ] \
+    a="$(printf '%s' "$4" | jq -cS "$f")" && b="$(printf '%s' "$doc" | jq -cS "$f")" && [ -n "$a" ] && [ "$a" = "$b" ] \
         || { BROKEN_RESUME_HOLD="和刚才认定时不一样了（条目、关联条目或会话有变化）"; return 1; }
     broken_resume_seen "$(tmux_session_name "$3")" "$2"
     [ "$BROKEN_RESUME_KEY" = "$5" ] || { BROKEN_RESUME_HOLD="旧对话的登记或记录有变化"; return 1; }
@@ -14494,9 +14501,7 @@ broken_resume_heal() {   # <PR|issue> <编号> <工作编号> <本轮快照里�
         pre="$(printf '%s' "$base" | jq -c '.target | {state, pr, merged: (.merged // false), base: (.base // ""),
             head: (.head // ""), src: (.src // ""), labels: (.labels | unique)}')"
         BROKEN_RESUME_ACTED=1
-        if dispatch_label_steps "$num" "$pre" "$(jq -cn --arg l "$trig" '[$l]')" '[]' "换新对话" \
-            && broken_resume_same "$kind" "$num" "$n" "$base" "$key" added \
-            && dispatch_label_steps "$num" "$DISPATCH_NOW_DOC" '[]' "$(jq -cn --arg l "$LABEL_AGENT_DOING" '[$l]')" "换新对话"; then
+        if dispatch_label_steps "$num" "$pre" "$(jq -cn --arg l "$trig" '[$l]')" "$(jq -cn --arg l "$LABEL_AGENT_DOING" '[$l]')" "换新对话"; then
             log "🔄 self-heal: $1 #$num 续接的旧对话坏了（${why}）→ 已停用这条对话、会话已结束，翻 $LABEL_AGENT_DOING → ${trig}，下一次派工开新对话"
             return 0
         fi
