@@ -346,3 +346,10 @@
 - 为什么：原生下拉框的框面跟着所选项文字走，为了框面紧凑而改短候选项后，同名迭代无法按开始日期区分，读隐藏属性的测试仍全绿。
 - 这样做是对的：#874 返工后框面另显示所选名字，原生下拉框透明覆盖接收点击，候选项仍带开始日期，测试断言两处可见文字。
 - Seen 1×: #874 https://github.com/GigleAI/cavil-loop/pull/874#issuecomment-7690807131 [client/src/renderer/]
+
+### L653
+- 规则：弹层、选择框的按键与「最上层」登记经 useShortcuts / useLayer 在画到屏幕前（useLayoutEffect）完成，不放在 useEffect。
+- 适用：client/src/renderer/ 里新增或改动弹层、选择框的按键与层级登记时机时。
+- 为什么：框已经可见而 Esc 还没登记，这段时间按下的键会被丢掉。
+- 这样做是对的：改登记时机后，界面用例在标签框插入页面的同一时刻发 Esc 并断言框关闭。
+- Seen 1×: #879 https://github.com/GigleAI/cavil-loop/pull/879 [client/src/renderer/]

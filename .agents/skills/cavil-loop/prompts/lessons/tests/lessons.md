@@ -193,3 +193,10 @@
 - 为什么：主干上对拍被跳过、耗时偏短，改了脚本的分支要真跑，整份文件在 CI 超过 900 秒时限被判超时。
 - 这样做是对的：用现有分段机制拆成 3 段、共用辅助函数上移，同步参考时间与拆分清单，三段合计通过数与对拍组数和拆分前整份一致。
 - Seen 1×: #831 https://github.com/GigleAI/cavil-loop/pull/831#issuecomment-7436074482 [tests/]
+
+### L655
+- 规则：能从源码直接判定、需在提交前拦住的一致性检查放进 `# kind: guard` 测试，并核对 `bash tests/run.sh --kind guard` 会选中它。
+- 适用：tests/ 下新增或安置源码、配置一致性检查时。
+- 为什么：首版方案把比对加进 meta 类入口测试，提交前钩子不会执行，被方案复审打回。
+- 这样做是对的：新增独立的分片一致性 guard 检查，提交前钩子实际跑到它。
+- Seen 1×: #879 https://github.com/GigleAI/cavil-loop/issues/873#issuecomment-7690533981 [tests/]
