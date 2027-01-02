@@ -39,3 +39,10 @@
 - 为什么：目录不删会在本机累积，并让 CI 后续步骤的临时目录检查变红。
 - 这样做是对的：删除放在窗口位置写完之后，冒烟测试与通知检查两种启动退出后临时目录均为空，普通资料目录不走清理。
 - Seen 1×: #542 https://github.com/GigleAI/cavil-loop/pull/542#issuecomment-6887963669 [client/src-tauri/src/]
+
+### L558
+- 规则：客户端打开网页时经系统的默认程序打开接口并上报失败，不在 Windows 上把网址交给 explorer.exe，也不把启动中转程序成功当作打开成功。
+- 适用：client/src-tauri/src/ 里打开外部网址的系统打开器。
+- 为什么：交给资源管理器后打开了文件夹，客户端仍当作成功；触发原因未查实。
+- 这样做是对的：#732 改用 ShellExecuteExW 的 open 动作，失败时报打不开浏览器；Windows 实机效果尚待验收。
+- Seen 1×: #732 https://github.com/GigleAI/cavil-loop/pull/732 [client/src-tauri/src/]
