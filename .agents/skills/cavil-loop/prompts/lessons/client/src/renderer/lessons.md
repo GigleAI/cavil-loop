@@ -213,7 +213,7 @@
 - 适用：client/src/renderer/ 里改动设置页等界面文字时。
 - 为什么：快捷键、更新、daemon 几块的新短句直接写死中文，切到英文仍显示中文，代码复审打回。
 - 这样做是对的：返工后接入翻译函数并补英文对照，界面测试在真实窗口切到英文逐块核对。
-- Seen 1×: #519 https://github.com/GigleAI/cavil-loop/pull/519#issuecomment-6855955706 [client/src/renderer/]
+- Seen 2×: #519 https://github.com/GigleAI/cavil-loop/pull/519#issuecomment-6855955706 [client/src/renderer/] · #769 https://github.com/GigleAI/cavil-loop/pull/769 [client/src/renderer/]
 
 ### L387
 - 规则：看板顶栏这一行新增数字或控件时，在看板布局、1280 宽、两位数计数下断言整行单行且留有余量，中英文界面都量。
