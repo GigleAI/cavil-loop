@@ -81,3 +81,17 @@
 - 为什么：固定录制超出客户端 14 天窗口后条目被剔除，迭代结束后拖放目标消失，界面基线随日历变红。
 - 这样做是对的：假 GitHub 两份录制用同一整天偏移；依赖已结束迭代的详情排序用例改在录制时刻运行。
 - Seen 2×: #573 https://github.com/GigleAI/cavil-loop/pull/573 [client/test/e2e/] · #595 https://github.com/GigleAI/cavil-loop/pull/595#issuecomment-7039016128 [client/test/tauri/]
+
+### L533
+- 规则：客户端单测等异步结果时用随用例时限结束的共用等待或 `expect.poll`，不另设固定超时或固定圈数
+- 适用：client/ 下单测里等待后台或控制层达到某状态的用例。
+- 为什么：`expect.poll` 默认 1 秒就放弃，各文件自写的等待带固定上限或转满不报错，机器一忙就误判。
+- 这样做是对的：统一用 client/test/support/wait.ts，用例超时即停并写明在等什么；`expect.poll` 的时限在 vitest 配置里跟随用例。
+- Seen 1×: #670 https://github.com/GigleAI/cavil-loop/pull/670 [client/test/]
+
+### L534
+- 规则：每晚负对照脚本只在主进程里经统一函数调用执行器，不用命令替换或子 shell 包裹，并为每次调用写明标准输出去向
+- 适用：client/test/mutation/run.sh 新增或修改执行器调用时。
+- 为什么：子 shell 里退出丢掉专用失败状态；统一重定向的设计曾漏掉下一步要读的改动清单。
+- 这样做是对的：按调用点列表写明输出去向、读取方和两类失败处理，用真实脚本断言失败后后续步骤没有启动。
+- Seen 1×: #670 https://github.com/GigleAI/cavil-loop/issues/649#issuecomment-7071454375 [client/test/]

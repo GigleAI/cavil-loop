@@ -110,13 +110,6 @@
 - 这样做是对的：受控停在打开与追加之间删掉文件，断言路径不再出现且结果显示未知。
 - Seen 1×: #390 https://github.com/GigleAI/cavil-loop/pull/390#issuecomment-6811742182 [scripts/]
 
-### L285
-- 规则：能对外写入的子进程链留在同一进程组，由启动方整组停掉并等清空；子层不另开会话，回收不依赖被停程序运行清理。
-- 适用：scripts/ 下给子进程设时限、处理停止信号或调起 gh 的 daemon 代码。
-- 为什么：超时、人工停止、强制结束三条路径先后留下后代进程，在入口返回后仍开了报告。
-- 这样做是对的：主轮询与人工入口共用一个整组停止函数；让后代延迟发请求并冻住检查程序，停入口后请求数不变。
-- Seen 2×: #393 https://github.com/GigleAI/cavil-loop/pull/393#issuecomment-6814598749 [scripts/] · #409 https://github.com/GigleAI/cavil-loop/pull/409#issuecomment-6814477833 [scripts/]
-
 ### L286
 - 规则：daemon 新增运行路径不依赖安装脚本未要求的系统命令或 GNU 专用参数；用不含它们的命令目录经真实入口验证。
 - 适用：scripts/ 下主轮询、子进程与人工命令新增外部命令调用时。
