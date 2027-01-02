@@ -185,11 +185,11 @@ self_heal_one() {
     local n="$2"      # 真编号（PR 编号 or issue 编号）
     local issue_n="$3"   # 用来推 session name（PR 走 pr_to_issue_num 链；issue 自己）
     local labels_csv="${4:-}"
-    local sess tries cap=${SELFHEAL_MAX_RETRIES:-3}
+    local sess
     sess="$(tmux_session_name "$issue_n")"
     if session_alive "$sess"; then
         # 续接的旧对话已经坏了、程序停在输入框没退出（GitHub#969）：停用那条、结束会话、送回派工标签
-        if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv" "$cap"; then
+        if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv"; then
             [ "$BROKEN_RESUME_ACTED" = 0 ] || pace_mark_acted
             return 0
         fi
@@ -225,9 +225,10 @@ self_heal_one() {
     fi
     # session 死了：优先自动重新派工（翻回 pending/agent，下面的派工路径会 resume/fresh），
     # 只有连续自愈 SELFHEAL_MAX_RETRIES 次仍立刻死（多半是损坏会话）才转人工，避免无限重启烧 API。
-    # 上面那种情况做到一半（会话已结束、标签没换）：由同一个函数核对完接着做，满次数转人工也在那里面。
+    local tries cap=${SELFHEAL_MAX_RETRIES:-3}
+    # 上面那种情况做到一半（会话已结束、标签没换）：由同一个函数核对完接着做。
     # 不走下面的路：那条路不看关联条目，人在关联条目上的暂停会被绕过去
-    if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv" "$cap"; then
+    if broken_resume_heal "$kind" "$n" "$issue_n" "$labels_csv"; then
         [ "$BROKEN_RESUME_ACTED" = 0 ] || pace_mark_acted
         return 0
     fi

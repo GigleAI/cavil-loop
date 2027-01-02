@@ -2034,12 +2034,11 @@ session_alive() {
 # self-heal 连续失败计数（防损坏会话被无限自动重派烧 API）。key = issue_n。
 # 每次探到 session 死就 bump，探到活就 reset；累计超 SELFHEAL_MAX_RETRIES 转人工。
 SELFHEAL_DIR="$STATE_DIR/selfheal"
-selfheal_count() { cat "$SELFHEAL_DIR/$1" 2>/dev/null || echo 0; }
 selfheal_bump() {
     mkdir -p "$SELFHEAL_DIR"
-    local c
-    c=$(selfheal_count "$1")
-    c=$((c + 1)); echo "$c" > "$SELFHEAL_DIR/$1"; echo "$c"
+    local f="$SELFHEAL_DIR/$1" c=0
+    [ -f "$f" ] && c=$(cat "$f" 2>/dev/null || echo 0)
+    c=$((c + 1)); echo "$c" > "$f"; echo "$c"
 }
 selfheal_reset() {
     rm -f "$SELFHEAL_DIR/$1" 2>/dev/null || true
@@ -14316,12 +14315,15 @@ agent_session_retire_verified() {   # <num> <agent> <role> <id>
 #   · 认（只读本机）：这次启动是续接；登记的仍是这次续的那条，或登记已空、它在停用名单里（上次做到一半）；
 #     它的对话记录以「续不上」的报错收场、而且晚于这次启动（resume_failure.py --record）
 #   · 动手之前核对条目：身份串和结论用卡住检测的 stuck_doc / stuck_verdict（不依赖那项检查开没开）。
-#     第 1 次读到的是基线；结束会话前、换标签前各重读一遍整串比，任何一处变了、缺字段、读不到 → 这一轮停手。
+#     第 1 次读到的是基线；下表每个动作之前各重读一遍整串比，任何一处变了、缺字段、读不到 → 这一轮停手。
 #     基线不跨轮保存：变过之后该做的是按新的样子重新判断，不是拿旧基线比
-#   · 动手：停用旧对话 → 结束会话并确认 → 换回派工标签（dispatch_label_steps：先加后摘、逐步读回）。
-#     连续自动恢复满次数时换成 pending/human 并留言，走的是同一道核对、同一步换标签，没有例外
+#   · 动手，一共这四个动作，对 GitHub 的写入只有后两个（broken_resume_same 是唯一的核对）：
+#       停用旧对话、结束会话   核对（基线原样）
+#       加派工标签             核对（会话确认不在）
+#       摘 doing/agent         核对（会话确认不在 + 自己刚加的标签）；不过 → 把刚加的撤回，条目回到动手前的样子
 # 没有单独的恢复分支：哪一步断了，下一轮还是从头走这一个函数，做过的步骤自然跳过。
-# 每条对话最多停用一次，停用后再派的是新对话，新对话不满足「这次启动是续接」，所以不会循环。
+# 不计次数、不转人工、不留言：标签换回之后就是一次普通派工。派工在认领之前已写下新的启动记号（三个派工脚本都先
+# agent_exit_wrap_into 再 dispatch_claim），条目再回到 doing/agent 时不会又认成这一次，之后起不来由原来的次数上限管。
 
 # 认。设 BROKEN_RESUME_KEY（「记号 编号 agent 角色 对话 id」，空 = 不是这种情况或读不出）、
 # BROKEN_RESUME_WHY（原因，固定句子）、BROKEN_RESUME_HELD（1 = 登记还在，要停用）
@@ -14375,17 +14377,19 @@ broken_resume_paused() {   # <pr|issue> <编号> <工作编号> <目标的标签
 }
 
 # 每一次动手之前的同一道核对：条目重读一遍、本机再认一遍，都要和第 1 次一样。0 = 一样；1 = 不一样或读不出
-# （原因在 BROKEN_RESUME_HOLD）。最后一个参数 absent：会话应当确认不在，基线里会话那一段不比
-broken_resume_same() {   # <pr|issue> <编号> <工作编号> <基线身份串> <认定时的 KEY> [absent]
-    local doc f=. a b
+# （原因在 BROKEN_RESUME_HOLD）。最后一个参数：absent = 会话应当确认不在，基线里会话那一段不比；
+# added = 同上，而且标签应当恰好多出自己刚加的派工标签（标签事件编号因此必然变了，不比）
+broken_resume_same() {   # <pr|issue> <编号> <工作编号> <基线身份串> <认定时的 KEY> [absent|added]
+    local doc f=. own=. a b
     if ! doc="$(stuck_doc "$1" "$2" "$3")"; then BROKEN_RESUME_HOLD="读不全条目或关联条目"; return 1; fi
-    if [ "${6:-}" = absent ]; then
+    if [ -n "${6:-}" ]; then
         f='del(.sample)'
+        if [ "$6" = added ]; then f='del(.sample, .target.event)'; own='.target.labels = (.target.labels + [.trigger] | unique)'; fi
         if [ "$(printf '%s' "$doc" | jq -r '.sample.state')" != absent ]; then
             BROKEN_RESUME_HOLD="没能确认会话已经结束"; return 1
         fi
     fi
-    a="$(printf '%s' "$4" | jq -cS "$f")" && b="$(printf '%s' "$doc" | jq -cS "$f")" && [ -n "$a" ] && [ "$a" = "$b" ] \
+    a="$(printf '%s' "$4" | jq -cS "$own | $f")" && b="$(printf '%s' "$doc" | jq -cS "$f")" && [ -n "$a" ] && [ "$a" = "$b" ] \
         || { BROKEN_RESUME_HOLD="和刚才认定时不一样了（条目、关联条目或会话有变化）"; return 1; }
     broken_resume_seen "$(tmux_session_name "$3")"
     [ "$BROKEN_RESUME_KEY" = "$5" ] || { BROKEN_RESUME_HOLD="旧对话的登记或记录有变化"; return 1; }
@@ -14400,10 +14404,19 @@ broken_resume_retire() {   # 停用刚认出的那条对话；已经停用过的
     return 1
 }
 
+# 换标签没做完：把自己刚加的派工标签撤回。留着它，下一轮会直接派工，人刚挂上的暂停就不起作用了。
+# 只在 doing/agent 也还挂着时撤：它已经摘掉（只是读不回）= 其实换完了，再撤条目就一个流程标签都没有、没人管了
+broken_resume_undo() {   # <编号> <派工标签>
+    local now
+    now="$(dispatch_item_doc "$1")" || return 0
+    printf '%s' "$now" | jq -e --arg t "$2" --arg d "$LABEL_AGENT_DOING" '.labels | index($t) and index($d)' >/dev/null 2>&1 || return 0
+    dispatch_label_steps "$1" "$now" '[]' "$(jq -cn --arg l "$2" '[$l]')" "换新对话（撤回）" || true
+}
+
 # 自动恢复调用。返回 0 = 就是这种情况（已换好，或这一轮停手），调用方不再管这一条；1 = 不是，照原来的路走。
 # BROKEN_RESUME_ACTED = 1：这一轮结束过会话或写过标签（只是停手的轮次不算有动作，轮询照常放慢）
-broken_resume_heal() {   # <PR|issue> <编号> <工作编号> <本轮快照里的标签串> <最多连续自动恢复几次>
-    local kind=issue num="$2" n="$3" cap="$5" sess key why base trig to tries pre rc=0 e=0
+broken_resume_heal() {   # <PR|issue> <编号> <工作编号> <本轮快照里的标签串>
+    local kind=issue num="$2" n="$3" sess key why base trig pre e=0
     BROKEN_RESUME_ACTED=0
     [ "$1" = PR ] && kind=pr
     sess="$(tmux_session_name "$n")"
@@ -14431,28 +14444,18 @@ broken_resume_heal() {   # <PR|issue> <编号> <工作编号> <本轮快照里�
     fi
     if [ -z "$BROKEN_RESUME_HOLD" ] && broken_resume_same "$kind" "$num" "$n" "$base" "$key" absent && broken_resume_retire; then
         # 起点就是刚核对过的样子，字段和 dispatch_item_doc 相同：第一次写完的读回同时核对了这中间没人动过
-        trig="$(printf '%s' "$base" | jq -r '.trigger')"; to="$trig"
+        trig="$(printf '%s' "$base" | jq -r '.trigger')"
         pre="$(printf '%s' "$base" | jq -c '.target | {state, pr, merged: (.merged // false), base: (.base // ""),
             head: (.head // ""), src: (.src // ""), labels: (.labels | unique)}')"
-        # 派工一直起不来时，和别的「会话不在」一样满次数转人工
-        tries="$(selfheal_count "$n")"
-        if [ "$tries" -lt "$cap" ]; then selfheal_bump "$n" >/dev/null; else to="$LABEL_PENDING_HUMAN"; fi
         BROKEN_RESUME_ACTED=1
-        dispatch_label_steps "$num" "$pre" "$(jq -cn --arg l "$to" '[$l]')" "$(jq -cn --arg l "$LABEL_AGENT_DOING" '[$l]')" "换新对话" || rc=$?
-        if [ "$rc" = 0 ] && [ "$to" = "$trig" ]; then
+        if dispatch_label_steps "$num" "$pre" "$(jq -cn --arg l "$trig" '[$l]')" '[]' "换新对话" \
+            && broken_resume_same "$kind" "$num" "$n" "$base" "$key" added \
+            && dispatch_label_steps "$num" "$DISPATCH_NOW_DOC" '[]' "$(jq -cn --arg l "$LABEL_AGENT_DOING" '[$l]')" "换新对话"; then
             log "🔄 self-heal: $1 #$num 续接的旧对话坏了（${why}）→ 已停用这条对话、会话已结束，翻 $LABEL_AGENT_DOING → ${trig}，下一次派工开新对话"
             return 0
         fi
-        if [ "$rc" = 0 ]; then
-            log "⚠️ self-heal: $1 #$num 续接的旧对话坏了（${why}），已停用这条对话、会话已结束；连续自动恢复 $tries 次仍没恢复 → 转人工 $LABEL_PENDING_HUMAN"
-            # 标签换成了才留言：核对到第一次写之间不隔别的写入；没换成的下一轮重来，也不会重复留言
-            notify_bounced_to_human "$num" \
-                "worker 续接的旧对话已经坏了，daemon 停用了它，之后不会再续。这一条已经连续自动恢复 $tries 次，仍然没有恢复正常。" \
-                "把标签改回 \`$trig\`，daemon 会开一条新对话接着做。如果又回到这里，在 daemon 机器上看 poll.log 里这一条的派工记录。" || true
-            selfheal_reset "$n"   # 人工改回派工标签后重新计数
-            return 0
-        fi
-        BROKEN_RESUME_HOLD="换标签没做完"
+        [ -n "$BROKEN_RESUME_HOLD" ] || BROKEN_RESUME_HOLD="换标签没做完"
+        broken_resume_undo "$num" "$trig"
     fi
     log "⏸ self-heal: $1 #$num 续接的旧对话坏了（${why}），这一轮停手：${BROKEN_RESUME_HOLD}。下一轮重新判断"
     return 0

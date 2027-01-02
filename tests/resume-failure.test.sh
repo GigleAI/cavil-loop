@@ -22,8 +22,8 @@
 #   8–12. 报完错停在输入框、不退出的（GitHub#969，codex 复审一条 PR，卡住检测关着）：
 #      8 下一轮就认出来 → 停用旧对话、结束会话、换回触发标签，再一轮开的是新对话
 #      9 结束会话之前条目变了（提交、分支、关闭、标签、关联 issue 被暂停、读不全）→ 什么都不动；之后按新的样子重新判断
-#     10 会话结束后、换标签前关联 issue 被暂停 → 不换标签，摘掉后只补换标签
-#     11 停用之后被打断 → 下一轮接着做，仍受同一套核对
+#     10 会话结束后、换标签前或换到一半时条目被暂停 / 读不到 → 不换（换了一半的撤回），之后只补换标签
+#     11 停用之后被打断 → 下一轮接着做，仍受同一套核对；换回标签后派工一直起不来 → 转人工
 #     12 不该动的：这次是新开的对话、登记已换、停用名单写不进
 set -uo pipefail
 # shellcheck source=lib/report.sh
@@ -152,12 +152,13 @@ exec sleep 120
 SH
 chmod +x "$TMP/agentbin/claude"
 
-# 垫片：tmux 在 \$CTL/fail-capture 在时拒绝 capture-pane；python3 在 \$CTL/fail-redact 在时、被保存最后一屏的
+# 垫片：tmux 在 \$CTL/fail-capture 在时拒绝 capture-pane、\$CTL/fail-launch 在时起不了会话；python3 在 \$CTL/fail-redact 在时、被保存最后一屏的
 # 脚本调用时失败（别处照常）
 mkdir -p "$TMP/shim"
 cat > "$TMP/shim/tmux" <<SH
 #!/usr/bin/env bash
 [ -e "$CTL/fail-capture" ] && [ "\${1:-}" = capture-pane ] && exit 1
+[ -e "$CTL/fail-launch" ] && [ "\${1:-}" = new-session ] && exit 1
 exec "$NEXT_TMUX" "\$@"
 SH
 cat > "$TMP/shim/python3" <<SH
@@ -583,29 +584,37 @@ setlab "$N" pending/PR
 poll_round
 mv "$P/home/.codex.away" "$P/home/.codex"
 chk "摘掉后只补换标签（一加一摘两次写入）" "$(cxnow)|$(( $(cxwrites) - w0 ))" "gone//pending/review|2"
-chk "记了一次自动恢复" "$(cat "$P/state/selfheal/$N")" 1
-# 之后派工认领了却一直起不来（标签又回到 doing/agent、没有新的启动记录）：满次数转人工，不会无限换标签。
-# 转人工也要过同一道核对：暂停着、读不到、核对之间变了 → 不留言、不换标签、次数留着
-setlab "$CXPR" doing/agent; echo 9 > "$P/state/selfheal/$N"
 comments() { jq -r --arg n "$CXPR" '(.[$n] // []) | length' "$GD/comments.json"; }
-capped() {   # <说明> <日志里应有的原因>
+chk "没有留言" "$(comments)" 0
+# 换标签是一加一摘两次写入，中间同样核对（这一轮第 4 次读 PR）：不过就撤回刚加的派工标签，否则下一轮照样会派工
+midswap() {   # <说明> <第 4 次读 PR 之前执行的命令>
+    setlab "$CXPR" doing/agent; setlab "$N" pending/PR
     w0="$(cxwrites)"; : > "$P/state/poll.log"
+    on_read 4 "$2"
     poll_round
-    chk "满次数 · $1 → 不动" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(cat "$P/state/selfheal/$N")" "gone//doing/agent|0|9"
-    has "满次数 · $1 → 日志写了停手的原因" "$(plog)" "这一轮停手：$2"
+    chk "换标签中途$1 → 撤回刚加的标签，回到动手前的样子" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))" "yes|gone//doing/agent|2"
+    has "换标签中途$1 → 日志写了停手" "$(plog)" "这一轮停手：$3"
 }
-setlab "$N" pending/PR pending/human
-capped "关联 issue 暂停着" "关联的 #$N 挂着 pending/human"
-setlab "$N" pending/PR; touch "$GD/F_issues_$N"
-capped "关联 issue 读不到" "读不全条目或关联条目"
+CHANGED="和刚才认定时不一样了"
+midswap " PR 被暂停" "$(hjq labels.json ".[\"$CXPR\"] += [\"pending/human\"]")" "$CHANGED"
+midswap "关联 issue 读不到" "touch F_issues_$N" "读不全条目或关联条目"
 rm -f "$GD/F_issues_$N"
-on_read 2 "$(hjq labels.json ".[\"$N\"] += [\"pending/human\"]")"
-capped "两次核对之间关联 issue 被暂停" "和刚才认定时不一样了"
-chk "到达性 · 真的读了第二次" "$(hook_ran)" yes
+poll_round
+chk "读得到了 → 接着换完" "$(cxnow)" "gone//pending/review"
+midswap "关联 issue 被暂停" "$(hjq labels.json ".[\"$N\"] += [\"pending/human\"]")" "$CHANGED"
+w0="$(cxwrites)"
+poll_round
+chk "还暂停着 → 再一轮仍不动、没有派工" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(launches | wc -l | tr -d ' ')" "gone//doing/agent|0|1"
 setlab "$N" pending/PR
 poll_round
-chk "满次数、没有人暂停 → 转人工、留一条说明、次数清零" "$(cxnow)|$(comments)|$(ls "$P/state/selfheal")" "gone//pending/human|1|"
-has "说明写了怎么继续" "$(jq -r --arg n "$CXPR" '.[$n][0].body' "$GD/comments.json")" '把标签改回 `pending/review`，daemon 会开一条新对话接着做'
+chk "摘掉暂停 → 接着换完" "$(cxnow)" "gone//pending/review"
+# 摘 doing/agent 已经生效、只是那一次读不回：不能把派工标签撤掉，否则条目一个流程标签都没有、没人再管
+setlab "$CXPR" doing/agent; : > "$P/state/poll.log"
+on_read 5 "touch F_pulls_$CXPR"
+printf 'rm -f %q\n' "$GD/F_pulls_$CXPR" > "$GD/hook_issues_${CXPR}_$(( $(cat "$GD/count_issues_$CXPR") + 6 ))"
+poll_round
+chk "换完了但最后一次读不回 → 派工标签留着" "$(hook_ran)|$(cxnow)" "yes|gone//pending/review"
+has "　日志写明没做完" "$(plog)" "这一轮停手：换标签没做完"
 
 echo "【11】停用之后、结束会话之前被打断 → 下一轮接着做完，仍受同一套核对"
 cx_broken interrupted
@@ -617,10 +626,16 @@ setlab "$N" pending/PR
 poll_round
 chk "摘掉后结束会话、换回标签，停用名单不重复记" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/review"
 
-cx_broken capped-alive
-mkdir -p "$P/state/selfheal"; echo 9 > "$P/state/selfheal/$N"
+
+# 标签换回之后就是普通派工：这里不计次数，每次都起不来时由原来的次数上限转人工，不会一直循环
+cx_broken never-starts
+echo SELFHEAL_MAX_RETRIES=1 >> "$P/config"; touch "$CTL/fail-launch"
 poll_round
-chk "会话还活着、但已满次数 → 停用、结束会话，直接转人工" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/human"
+chk "到达性 · 先换回派工标签" "$(cxnow)" "gone//pending/review"
+rounds=0
+while [ "$(lab "$CXPR")" != pending/human ] && [ "$rounds" -lt 8 ]; do poll_round; rounds=$((rounds + 1)); done
+chk "派工每次都起不来 → 满次数转人工，留一条说明" "$(cxnow)|$(comments)" "gone//pending/human|1"
+rm -f "$CTL/fail-launch"
 
 echo "【12】不该动的"
 cx_broken fresh-launch new-broken

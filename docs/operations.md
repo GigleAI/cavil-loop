@@ -5437,15 +5437,14 @@ conversation. `poll.log` says `续接的旧对话坏了（…）→ 已停用这
   code is `invalid_encrypted_content`, and it is later than this launch. An agent quoting that error in a reply, or a new turn
   after the error, does not count. Only sessions launched as a resume are covered; any other error that leaves the program at
   its input box is still handled by the stuck-worker check (`STUCK_WORKER_QUIET_SECS`).
-- Before ending the session and again before changing labels, the daemon re-reads the item and compares it with what it saw when
+- Before ending the session and again before each label change, the daemon re-reads the item and compares it with what it saw when
   it recognised the error: open / merged state, target branch, latest commit, source, labels, comments, the linked issue / PR
   and the local session. If anything changed or cannot be read, it does nothing this round, `poll.log` says
   `⏸ self-heal: … 这一轮停手：<reason>`, and the next round judges again from the new state.
 - While the item or its linked item carries a label such as `pending/human` or `pending/blocked`, nothing is touched; once the
   label is removed it continues on its own, also when the session had already ended and only the label change was left.
-- After `SELFHEAL_MAX_RETRIES` self-heal attempts in a row without recovery, the label becomes `pending/human` and a comment says
-  how to continue; the same checks come first, so while someone has paused it or something cannot be read, nothing is changed
-  and no comment is posted.
+- The dispatch label is added first and `doing/agent` removed second, with the same check in between; if something changed or cannot
+  be read at that point, the label just added is taken back and the next round tries again.
 - To pause it: put `pending/human` on the item or on its linked item.
 
 </details>
