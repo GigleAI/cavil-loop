@@ -663,11 +663,13 @@ test('GitHub#800 iPhone: three-line cards with small labels, no zoom or sideways
 /** PR 146 of the recording, open, waiting for ME, two comments, with or without a conflict */
 function openPr(conflict: boolean) {
   const st = env.fake.state;
-  for (const r of st.repos.get('gigleai/cavil-loop')!) if (r.number === 146) Object.assign(r, { state: 'open', labels: PENDING_LABELS(), pull_request: { ...r.pull_request, merged_at: null } });
+  // full-width characters are as wide in every font, so these are three lines on any machine
+  const title = '手机上打开一个标题比较长的合并请求时讨论区仍然要占到屏幕的一半以上不能被标题挤得只剩下一小条';
+  for (const r of st.repos.get('gigleai/cavil-loop')!) if (r.number === 146) Object.assign(r, { title, state: 'open', labels: PENDING_LABELS(), pull_request: { ...r.pull_request, merged_at: null } });
   for (const p of st.projects.get('org/gigleai/11')!)
     for (const n of p.items.nodes)
       if (n.content?.number === 146) {
-        Object.assign(n.content, { state: 'OPEN', merged: false });
+        Object.assign(n.content, { title, state: 'OPEN', merged: false });
         n.content.labels.nodes = PENDING_LABELS();
       }
   st.w.comments.set(
@@ -702,6 +704,8 @@ test('GitHub#913 iPhone: a PR with a conflict leaves the discussion half the scr
   await expect(page.getByTestId('vbar')).toBeVisible();
   await openPr146(page);
   const detail = page.getByTestId('detail');
+  // a third of this repository's titles take three lines at this width
+  expect(Math.round((await heightOf(detail.getByTestId('detail-title'))) / 21.6)).toBe(3);
   await expect(detail.getByTestId('merge')).toBeVisible();
   await shot(page, 'mobile-913-01-iphone-pr-conflict');
   expect(await discussion(page)).toBeGreaterThanOrEqual(844 / 2);

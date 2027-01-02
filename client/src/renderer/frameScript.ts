@@ -149,7 +149,8 @@ export const FRAME_SCRIPT = `(function () {
   }
   var y = Number(b.getAttribute('data-scroll')) || 0, top = back && back.at ? entryOf(back.at.entry) : null;
   if (top) y = (window.scrollY || 0) + top.getBoundingClientRect().top - Number(back.at.top);
-  if (y > 0) window.scrollTo(0, y);
+  // to the nearest pixel: WebKit drops a scroll's fraction, which left the text up to a pixel off
+  if (y > 0) window.scrollTo(0, Math.round(y));
   // GitHub#949: how every box stands, and whether "edit" can be clicked: changed in place. An entry whose
   // boxes are not the ones the window counted is left alone
   function setBoxes(m) {
@@ -495,7 +496,7 @@ ${LINK_JS}
 })();`;
 
 /** CSP source for FRAME_SCRIPT: the same string sits in tauri.conf.json's script-src. */
-export const FRAME_SCRIPT_HASH = "'sha256-XKPhO3Vm2enaUJJz4VTt1n9J0qSOulA3LDIpvRcwkEo='";
+export const FRAME_SCRIPT_HASH = "'sha256-05qyDaHvQjBULiAC2vFURuDG8Eo5O6wrib2A7RoTtbg='";
 
 /**
  * The one script the reply preview runs (GitHub#590): web links go to the window, nothing else. Its

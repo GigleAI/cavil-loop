@@ -75,7 +75,12 @@ test('GitHub#949: a new drawing puts back folds and place — not onto an entry 
   const folds = (id: string) => f.evaluate((x) => [...document.querySelectorAll(`[data-entry="${x}"] .md details`)].map((n) => (n as HTMLDetailsElement).open), id);
   expect(await folds('SAME')).toEqual([false, true]);
   expect(await folds('FEWER')).toEqual([false]);
-  expect(await f.evaluate(() => Math.round(document.querySelector('[data-entry="SAME"]')!.getBoundingClientRect().top))).toBe(-40);
+  // to the nearest pixel, whatever fraction the fonts of this machine leave (WebKit drops a scroll's fraction)
+  for (const top of [-40, -40.25, -40.5, -40.75]) {
+    f = await draw({ entry: 'SAME', top });
+    const off = await f.evaluate((x) => document.querySelector('[data-entry="SAME"]')!.getBoundingClientRect().top - x, top);
+    expect(Math.abs(off), `SAME put back at ${top}, off by ${off}`).toBeLessThanOrEqual(0.5);
+  }
 
   const said = (render: string) => ({ cavil: 'boxes', render, canTick: false, entries: [{ id: 'SAME', boxes: [{ checked: true, pending: true, disabled: true, label: 'Completed task' }] }] });
   const box = () => f.evaluate(() => { const x = document.querySelector('input')!; return [x.checked, x.disabled, x.hasAttribute('data-pending'), x.getAttribute('aria-label')]; });
