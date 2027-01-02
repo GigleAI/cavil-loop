@@ -130,3 +130,10 @@
 - 为什么：杀掉循环里的子进程后，尚存的父 shell 可能又起一个继承锁描述符的新子进程，下一次拿锁偶发失败（根因为 worker 自报，复审未独立验证）。
 - 这样做是对的：先对整棵树发 SIGSTOP 再逐个 SIGKILL，或断言前等继承锁的进程退出（来源 PR 只提出修法，尚未实施和验证）。
 - Seen 2×: #546 https://github.com/GigleAI/cavil-loop/pull/546#issuecomment-6887938568 [tests/] · #547 https://github.com/GigleAI/cavil-loop/pull/547#issuecomment-6889698580 [tests/]
+
+### L457
+- 规则：给项目配置登记表增删项时，在与最新主干的合并结果上跑 `bash tests/project-config.test.sh`，分组项数的固定断言按合并后的实际值更新。
+- 适用：scripts/config-fields.txt 增删登记项，且主干同期可能也改了登记表时。
+- 为什么：主干与本 PR 各加一项，分支上单独看不出问题，CI 在合并结果上项数断言变红，合并被打回。
+- 这样做是对的：合入主干后把组内高级项数改为 25，项目配置测试 356 通过、0 失败。
+- Seen 1×: #604 https://github.com/GigleAI/cavil-loop/pull/604#issuecomment-7042929088 [tests/]
