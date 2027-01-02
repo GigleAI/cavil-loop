@@ -332,3 +332,10 @@
 - 为什么：松手产生的点击落到刚出现的遮罩上，移列菜单一松手就消失，无法选目标列。
 - 这样做是对的：返工后弹层忽略长按松手那下点击，键盘操作照常，之后点遮罩关闭、点行选列。
 - Seen 1×: #781 https://github.com/GigleAI/cavil-loop/pull/781#issuecomment-7249835740 [client/src/renderer/]
+
+### L592
+- 规则：设置页里由程序发起的跳转复用 settingsJump.ts 的共用处理：上方内容迟到变长仍让目标可见，人一操作或离开页面即停止跟随。
+- 适用：client/src/renderer/ 里设置页新增或改动目录、快捷键一览、卡片间跳转时。
+- 为什么：只滚一次时，上方卡片读完数据变长后目标停在视口外；此前只改测试未解决。
+- 这样做是对的：四处跳转入口共用一个函数，界面用例分别核对卡片变长后目标仍在视口、人滚动后不被拉回。
+- Seen 1×: #789 https://github.com/GigleAI/cavil-loop/pull/789 [client/src/renderer/]
