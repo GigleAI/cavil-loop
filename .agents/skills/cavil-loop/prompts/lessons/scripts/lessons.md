@@ -38,7 +38,7 @@
 - 适用：scripts/ 下翻标签后会清除交接记录或重试待办的 daemon 代码。
 - 为什么：摘 pending/PR 返回 500 时交接仍报成功，两个状态标签长期并存且无人重试。
 - 这样做是对的：合并后交接自行逐个摘标签，失败即停手保留记录，恢复后下一轮补摘。
-- Seen 2×: #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705515369 [scripts/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7076525787 [scripts/]
+- Seen 3×: #246 https://github.com/GigleAI/cavil-loop/pull/246#issuecomment-6705515369 [scripts/] · #674 https://github.com/GigleAI/cavil-loop/pull/674#issuecomment-7076525787 [scripts/] · #858 https://github.com/GigleAI/cavil-loop/pull/858#issuecomment-7513596042 [scripts/]
 
 ### L203
 - 规则：脚本按启动来源决定是否对外写入时，用只交给目标进程、收下即 unset 的一次性标记，不用会被子会话继承的环境变量。
@@ -388,7 +388,7 @@
 - 适用：scripts/ 下给 issue 或 PR 翻流程标签的 daemon 代码。
 - 为什么：最后一次读取之后人加的叫停标签会被整体写回的旧列表擦掉，事后读回也发现不了。
 - 这样做是对的：方案复审打回整体替换后，改回逐个增删，交回写法保持原样。
-- Seen 1×: #848 https://github.com/GigleAI/cavil-loop/issues/846#issuecomment-7500357272 [scripts/]
+- Seen 2×: #848 https://github.com/GigleAI/cavil-loop/issues/846#issuecomment-7500357272 [scripts/] · #858 https://github.com/GigleAI/cavil-loop/pull/858#issuecomment-7514008182 [scripts/]
 
 ### L639
 - 规则：用 jq 对外部 JSON 做放行判断前，先单独校验整份形状与用到的字段，判定表达式不靠 `arrays`、`?` 一类宽松过滤跳过坏项。
