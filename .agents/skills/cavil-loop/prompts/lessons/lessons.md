@@ -32,6 +32,13 @@
 - 这样做是对的：优先级表只留一份，附加要求开头与开发、复审步骤引用它，并用带项目附加要求的各入口成品核对
 - Seen 1×: #958 https://github.com/GigleAI/cavil-loop/issues/956#issuecomment-8205344103 [prompts/ · scripts/]
 
+### L356
+- 规则：凭 issue 事件记录判断标签或开关状态时，按记录内顺序推出最终状态（加上或摘掉、关闭或重开），与当前读到的标签和开关逐项核对，对不上按未知处理、不写。
+- 适用：scripts/ 下读 issue 事件记录决定是否写标签或收尾的 daemon 代码。
+- 为什么：只取最后一次关闭或加上的事件编号，矛盾响应与重开过的 issue 仍被收尾。
+- 这样做是对的：一个读取函数同时给出开关与提醒的最终状态，清扫和交接用同一批矛盾输入各验一次，并配一致输入能收敛的对照。
+- Seen 2×: #478 https://github.com/GigleAI/cavil-loop/pull/478#issuecomment-6844319744 [scripts/] · #652 https://github.com/GigleAI/cavil-loop/pull/652#issuecomment-7073139188 [docs/]
+
 ### L459
 - 规则：改步骤脚本的结果或模板里的读取规则时，验证旧版提示词调用新版脚本：合法结果认得出，缺旧流程依赖的数据时按结果未知处理。
 - 适用：scripts/ 下经长期入口运行的步骤脚本，以及 prompts/ 里随派工渲染的结果读取规则。
@@ -58,7 +65,7 @@
 - 适用：scripts/ 与 prompts/ 里从评论线程确定最新交付或复审依据的代码和说明。
 - 为什么：读取成功却没给出所审依据，首次打回按提示词只能停下，条目停在派工中。
 - 这样做是对的：返工后读取标出正文本身作依据，跨轮用例覆盖打回发布以及之后旧结论过期。
-- Seen 2×: #625 https://github.com/GigleAI/cavil-loop/pull/625#issuecomment-7056022365 [scripts/ · prompts/] · #639 https://github.com/GigleAI/cavil-loop/issues/614#issuecomment-7056774139 [scripts/ · prompts/]
+- Seen 3×: #625 https://github.com/GigleAI/cavil-loop/pull/625#issuecomment-7056022365 [scripts/ · prompts/] · #639 https://github.com/GigleAI/cavil-loop/issues/614#issuecomment-7056774139 [scripts/ · prompts/] · #652 https://github.com/GigleAI/cavil-loop/pull/652#issuecomment-7074153337 [docs/]
 
 ### L469
 - 规则：向复审提供轮次材料时，只数往返记录的复审节和 loop 账号首行整行是轮次标记的评论，其余评论带作者照列，全历史总数不当当前轮次。
