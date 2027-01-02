@@ -59,7 +59,7 @@
 - 适用：client/src/data/ 与 client/src/renderer/ 里顶栏计数的点击查询、高亮和按数保存的设置。
 - 为什么：点击查询去掉状态条件后两行文字相同，点「等人处理」用了「运行中」的开关，已关闭条目被藏掉。
 - 这样做是对的：返工后窗口记住最后点的数，同查询时以它为准，没有记忆时取第一个并在开关文字写明；单元与真窗口用例都走点击到列表的整条链路。
-- Seen 1×: #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6844623185 [client/src/data/ · client/src/renderer/]
+- Seen 2×: #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6844623185 [client/src/data/ · client/src/renderer/] · #571 https://github.com/GigleAI/cavil-loop/pull/571#issuecomment-6941524974 [client/src/data/ · client/src/renderer/]
 
 ### L382
 - 规则：客户端凭同账号同文的新评论证明无应答请求已生效时，只要同条目另一请求也可能是来源就保持不确定；排除依据不随记录清理、重启或时间流逝失效。
