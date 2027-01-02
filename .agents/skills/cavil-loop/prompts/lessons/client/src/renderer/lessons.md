@@ -270,3 +270,10 @@
 - 为什么：整段摘要只在节点有来源条目时渲染，卡片标了受阻而点开看不到是哪个 PR。
 - 这样做是对的：摘要与徽标读同一份受阻 PR 列表，保留「不在当前来源中」提示，用跨仓库节点做单测和界面用例。
 - Seen 1×: #641 https://github.com/GigleAI/cavil-loop/pull/641#issuecomment-7058552797 [client/src/renderer/]
+
+### L517
+- 规则：给回复框新增程序写字入口时与打字走同一改字函数作废在途预览，并扣住预览应答验收。
+- 适用：client/src/renderer/ 里引用、插入等不经键盘修改回复草稿的代码。
+- 为什么：只填字并收起已显示的预览时，先发出的旧预览迟到仍会盖回编辑框。
+- 这样做是对的：扣住预览应答后分别走按钮和快捷键引用，再放行，断言焦点与新引用保留、旧预览不出现。
+- Seen 1×: #659 https://github.com/GigleAI/cavil-loop/issues/653#issuecomment-7071025445 [client/src/renderer/]
