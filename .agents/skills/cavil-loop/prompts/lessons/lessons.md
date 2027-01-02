@@ -30,7 +30,7 @@
 - 适用：scripts/ 新增状态文件，且 tests/ 有状态目录清单对拍时。
 - 为什么：只改了一份对拍的排除清单，另一份在 CI 一直红。
 - 这样做是对的：两份清单对拍用同样规则排除扫描状态文件，其他调用与状态对比保留，复跑都通过。
-- Seen 2×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #612 https://github.com/GigleAI/cavil-loop/pull/612#issuecomment-7057300926 [scripts/ · tests/]
+- Seen 3×: #389 https://github.com/GigleAI/cavil-loop/pull/389#issuecomment-6812421686 [tests/] · #612 https://github.com/GigleAI/cavil-loop/pull/612#issuecomment-7057300926 [scripts/ · tests/] · #966 https://github.com/GigleAI/cavil-loop/pull/966 [scripts/ · tests/]
 
 ### L285
 - 规则：能对外写入的子进程链留在同一进程组，由启动方整组停掉并等清空；子层不另开会话，回收不依赖被停程序运行清理。
@@ -129,3 +129,10 @@
 - 为什么：恢复报错输出后，原本看不到的权限提醒进了合并输出，新旧逐字节对拍在 CI 变红。
 - 这样做是对的：按读取命令本身的输出分开断言，夹具配置收紧权限后对拍通过。
 - Seen 1×: #743 https://github.com/GigleAI/cavil-loop/pull/743#issuecomment-7228741745 [scripts/ · tests/]
+
+### L659
+- 规则：读、拉、推、签出分支都写完整引用（refs/…），并用同名分支、同名标签、只跟踪别的分支三种仓库验证。
+- 适用：scripts/ 与 prompts/ 里操作主干或任务分支的 git 命令。
+- 为什么：短名在同名分支或标签时认错对象，只跟踪别的分支时远端跟踪引用不更新，读到旧模板、空清单或旧提交。
+- 这样做是对的：拉取写明目标引用并读同一引用；先按完整远端引用建本地任务分支再签出；长期用例同时放同名分支与标签。
+- Seen 1×: #966 https://github.com/GigleAI/cavil-loop/pull/966#issuecomment-8277413900 [scripts/ · prompts/]
