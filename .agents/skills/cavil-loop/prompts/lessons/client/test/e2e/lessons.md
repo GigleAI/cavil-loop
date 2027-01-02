@@ -170,3 +170,10 @@
 - 为什么：手工派发的事件可能发到无关控件，也不能代表浏览器触屏点按的完整事件序列。
 - 这样做是对的：点「只看我的」本身，断言触屏进出事件到达组件外层后面板仍开着，再用同一位置鼠标移开应收起作对照。
 - Seen 2×: #729 https://github.com/GigleAI/cavil-loop/pull/729#issuecomment-7191004324 [client/test/e2e/] · #781 https://github.com/GigleAI/cavil-loop/pull/781#issuecomment-7249835740 [client/test/e2e/]
+
+### L586
+- 规则：界面测试模拟手机时启用移动端模拟（isMobile），页面保留 width=device-width 的 viewport 声明，并断言实际呈现为窄布局
+- 适用：client/test/e2e/ 里按手机或平板设备跑的用例，以及改动页面 viewport 声明时。
+- 为什么：页面缺该声明时 iOS 按 980 点宽排版成桌面布局，未启用移动端模拟的界面测试查不出。
+- 这样做是对的：#782 模拟器实跑发现后补上声明，并把带设备的界面用例改为按手机浏览器模拟。
+- Seen 1×: #782 https://github.com/GigleAI/cavil-loop/pull/782 [client/test/e2e/]

@@ -17,7 +17,7 @@
 - 适用：client/src-tauri/ 里通知等依赖系统授权的能力选型与升级。
 - 为什么：所查版本的官方通知插件在桌面端权限查询固定返回允许、异步发送错误不回传；点击回调则是有的，不能笼统说没有。
 - 这样做是对的：固定到具体提交逐项列表比较，Mac 上自接系统通知接口回报结果，并写明只是读源码、未真机实测。
-- Seen 1×: #173 https://github.com/GigleAI/cavil-loop/issues/169#issuecomment-6675747844 [client/src-tauri/ · client/src-tauri/src/]
+- Seen 2×: #173 https://github.com/GigleAI/cavil-loop/issues/169#issuecomment-6675747844 [client/src-tauri/ · client/src-tauri/src/] · #782 https://github.com/GigleAI/cavil-loop/pull/782#issuecomment-7253629871 [client/src-tauri/src/]
 
 ### L559
 - 规则：在没构建过界面的源码副本里直接用 Cargo 编译或测试客户端后台前，先在 client 目录跑 `npm ci` 和 `node scripts/build.mjs`。
