@@ -178,4 +178,4 @@
 - 适用：scripts/ 下派工脚本新增认领、核对等会提前退出的条件，且 tests/ 有用例直接调用它们时。
 - 为什么：提交署名测试没挂触发标签，派工在认领前就停下，署名断言照样通过，只有到达性断言在 CI 变红。
 - 这样做是对的：三个派工包装每次调用前挂上触发标签，保留到达性断言，并追加本文件全部派工退出码为 0 的断言。
-- Seen 1×: #710 https://github.com/GigleAI/cavil-loop/pull/710#issuecomment-7178990889 [tests/]
+- Seen 2×: #710 https://github.com/GigleAI/cavil-loop/pull/710#issuecomment-7178990889 [tests/] · #734 https://github.com/GigleAI/cavil-loop/pull/734#issuecomment-7197692276 [tests/]
