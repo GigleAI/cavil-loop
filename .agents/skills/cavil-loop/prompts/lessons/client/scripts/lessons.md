@@ -67,3 +67,17 @@
 - 为什么：前者被当成审核中导致中断后永不提交，后者被当成还在走导致拒审不报告。
 - 这样做是对的：中断在提交前的下一轮接着提交同一份草稿；版本被拒且审核单有待解决问题时照样开报告、苹果端零写入。
 - Seen 1×: #791 https://github.com/GigleAI/cavil-loop/pull/791#issuecomment-7277073147 [client/scripts/]
+
+### L603
+- 规则：改 mac-release.sh 与它调用的脚本之间的开关或参数时，按「Mac 上已装的旧拷贝调用主干新脚本」推演并实跑旧脚本
+- 适用：client/scripts/ 里发版脚本的设置项、传给 app-store.mjs 等程序的参数
+- 为什么：已装拷贝要重新安装才更新，却调用主干上的程序；安装还会立即起一轮。
+- 这样做是对的：新程序在旧拷贝没传发布方式时拒绝运行，测试用旧提交上的 mac-release.sh 跑一轮并断言没读发版列表。
+- Seen 1×: #795 https://github.com/GigleAI/cavil-loop/pull/795#issuecomment-7293692214 [client/scripts/]
+
+### L604
+- 规则：写停用 mac-release.sh 的步骤时，不把改设置或停主进程当作停住在跑的一轮；先 uninstall，再等按工作目录查进程什么都不列
+- 适用：client/scripts/ 的发版脚本及其文档里的应急、回退步骤
+- 为什么：设置在一轮开始时读入，上传与送审由独立子进程执行，主进程退出后仍会继续。
+- 这样做是对的：停用后续轮次后反复 pgrep -lf 工作目录直到清空，再看 status，并写明已上传和已送审的内容不会自动撤回。
+- Seen 1×: #795 https://github.com/GigleAI/cavil-loop/pull/795#issuecomment-7294481509 [client/scripts/]
