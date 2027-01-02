@@ -135,7 +135,7 @@
 - 适用：client/test/e2e/ 里点重新读取、刷新后继续断言结果的用例。
 - 为什么：新请求尚未发出时，旧页面或读取中状态就让几个等待提前通过，后续断言读到旧结果。
 - 这样做是对的：重新读取用例改为只等目标组织分组出现且其中没有失败提示。
-- Seen 1×: #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
+- Seen 2×: #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/] · #818 https://github.com/GigleAI/cavil-loop/issues/815#issuecomment-7392820483 [client/test/e2e/]
 
 ### L438
 - 规则：改详情浮层默认宽度等默认布局尺寸时，跑全量窗口测试；不测默认尺寸、但依赖点击目标或整张卡片不被浮层盖住的用例，在开头显式设定尺寸。
@@ -212,3 +212,10 @@
 - 为什么：启动后的同步会自动核对，先查到迟到评论就撤掉按钮，测试等到超时；通知上的核对次数会受重启前在途核对影响，不能当完成信号。
 - 这样做是对的：#797 重启前扣住该读取，见它发出且通知在查证后放行，未查到后才让评论落地、点击，并断言重启后读取恰好两次。
 - Seen 1×: #797 https://github.com/GigleAI/cavil-loop/issues/796#issuecomment-7297509894 [client/test/e2e/]
+
+### L612
+- 规则：界面测试断言受面板剩余空间限制的高度时，先在当前窗口量出上限再比较，不写死像素；要求全部显示的样本在各引擎下实测低于上限。
+- 适用：client/test/e2e/ 里断言回复框等高度随容器剩余空间封顶的元素时。
+- 为什么：用例假定十行文字能全部显示、长文本能超过 200px，而 WebKit 下上限是 196px，每晚运行必红。
+- 这样做是对的：先填满量出上限，短文本断言长高、低于上限且全部显示，长文本断言等于上限，换行样本在宽窄两种宽度下都不撞上限。
+- Seen 1×: #818 https://github.com/GigleAI/cavil-loop/pull/818 [client/test/e2e/]

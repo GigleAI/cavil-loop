@@ -793,7 +793,7 @@ This repo's PR flow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Highlights:
 - **L293**（踩过 49 次，最近 PR 816）写客户端改动的验收或未验证范围时，不把 PR 的 CI 当作 WebKit 界面验证：先核对 .github/workflows/client.yml 的触发条件与本 PR 检查状态，跳过就写明 WebKit 与真实 Mac 窗口未验证。
 - **L139**（踩过 13 次，最近 PR 946）经派工脚本的测试在开头清掉派工会话带入的环境变量，并在带这些变量的环境与干净环境各跑一次，结果须一致。
 - **L67**（踩过 11 次，最近 PR 594）重构把某段被负对照（mutations.mjs）当作替换原文的代码抽成共享函数或删除时，在同一提交里把对应变异改指向新调用点，并在交付前跑 `node test/mutation/run.mjs --check`；不得靠删掉该条保护消除检查错误。
-- **L398**（踩过 8 次，最近 PR 805）本机缺 Playwright WebKit 系统库时，把依赖包解到临时目录，并在复制出的浏览器启动脚本里补库路径，不只在外层设 LD_LIBRARY_PATH。
+- **L398**（踩过 9 次，最近 PR 818）本机缺 Playwright WebKit 系统库时，把依赖包解到临时目录，并在复制出的浏览器启动脚本里补库路径，不只在外层设 LD_LIBRARY_PATH。
 - **L135**（踩过 6 次，最近 PR 420）运行派工脚本的测试，按夹具编号生成的固定 /tmp 路径不得与真实条目或其他测试相撞；编号按进程派生或隔离路径，并两份同时跑验证。
 
 改下面这些目录前，先看它们自己的说明文件：`client/`、`client/app-store/`、`client/scripts/`、`client/src/`、`client/src-tauri/`、`client/src-tauri/crates/core/src/`、`client/src-tauri/src/`、`client/src/app/`、`client/src/backend/`、`client/src/data/`、`client/src/i18n/en/`、`client/src/renderer/`、`client/src/shared/`、`client/test/`、`client/test/device/`、`client/test/e2e/`、`client/test/e2e/load-runs/`、`client/test/fake-github/`、`client/test/support/`、`client/test/tauri/`、`client/test/unit/`、`docs/`、`docs/client-screens/`、`prompts/`、`scripts/`、`scripts/drivers/`、`scripts/drivers/token-usage/`、`scripts/public-assets/`、`scripts/remote-access/`、`scripts/weekly-report/`、`tests/`、`tests/fixtures/`、`tests/lib/`
