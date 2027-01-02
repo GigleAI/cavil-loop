@@ -130,3 +130,10 @@
 - 为什么：预览页改为允许一段脚本后，代码块界面用例仍要求不跑脚本，只跑部分用例时没发现。
 - 这样做是对的：把旧断言改成恰好一段预览链接脚本、沙箱等于预览沙箱且仍不同源。
 - Seen 1×: #595 https://github.com/GigleAI/cavil-loop/pull/595#issuecomment-7038047671 [client/src/renderer/ · client/test/e2e/]
+
+### L593
+- 规则：同一工作区里不并发跑两条会重新构建界面产物的界面测试命令；要分组跑就串行，或第二组复用已构建产物且期间不重建。
+- 适用：client/ 下 worker 或复审在本机分组运行界面测试时。
+- 为什么：复审并发启动两条含前端重建的命令，一条用例停在等页面根节点出现，判断为共享构建目录被重建。
+- 这样做是对的：停止重建后用同一提交的现成产物重跑该组全过，并在结论里保留首次失败记录。
+- Seen 2×: #789 https://github.com/GigleAI/cavil-loop/pull/789#issuecomment-7267071725 [client/test/e2e/] · #867 https://github.com/GigleAI/cavil-loop/pull/867#issuecomment-7549559613 [client/]
