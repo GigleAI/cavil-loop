@@ -362,8 +362,15 @@ chk "断网：派工说明用上次拉到的那份" "$(marks "$(compose_prompt_t
 chk "断网、本地没有任务分支：不建目录和分支" "$(unsure 4)" "$WORKTREE_RC_BRANCH_UNKNOWN /"
 git_q "$TMP/project" branch "$task-14" "$PR_HEAD"
 chk "断网、本地已有任务分支：沿用本地的" "$(new_worktree 14)" "$PR_HEAD refs/heads/$task-14"
-git_q "$TMP/project" remote remove origin
 git_q "$TMP/project" update-ref -d refs/remotes/origin/main
+# 以前「有没有配远端」借 grep 判断，它自己出错就成了「没配」，照样从本地主干另起一份
+put "$TMP/bin/grep" "#!/usr/bin/env bash
+case \"\$*\" in '-qx origin'*) exit 2 ;; esac
+exec '$(command -v grep)' \"\$@\""
+prep chmod +x "$TMP/bin/grep"
+chk "断网、本机从没拉过主干、查找命令又出错：还是认得出配了远端，不建" "$(unsure 16)" "$WORKTREE_RC_BRANCH_UNKNOWN /"
+prep rm -f "$TMP/bin/grep"
+git_q "$TMP/project" remote remove origin
 chk "确定没配远端：从本地主干开始" "$(new_worktree 15)" "$NEW refs/heads/$task-15"
 
 # 上面逐个跑的是现有入口；新加的靠这一条：读、拉、推主干都写全名。release.sh 不在派工里（发版检出是专用的）

@@ -167,11 +167,6 @@ remember_trigger_label() {
     mv "$tmp" "$STATE_FILE"
 }
 
-runlog_step dispatch-hold
-# ── 0. 还没交到人手上的暂停（GitHub#938）：接着交；有记录的这一轮自愈和派工都不动 ──
-dispatch_hold_tick || true
-if [ -n "$DISPATCH_HOLD_ROUND" ]; then pace_mark_acted; fi
-
 runlog_step self-heal
 # ── 0. Zombie label self-heal ──
 # label=doing/agent 但对应 tmux session 不存在 = 假阳性 active：worker 进程死掉时
@@ -201,8 +196,6 @@ self_heal_one() {
         SELFHEAL_STUCK+=" ${kind}#${n}"
         return 0
     fi
-    # 还在交人确认的暂停（GitHub#938）：翻回触发标签就是替人确认了
-    if dispatch_held "$n"; then return 0; fi
     # 等外部需求机器人带回答复中（叫醒脚本摘 doing/agent 没摘成，或人手动挂上）：翻回触发标签会立刻
     # 按「有人又打了触发标签」重新派工并摘掉等待标签，等于 daemon 自己替人说了「接着干」。
     # 不动它：等机器人带回答复 / 人来处理。
@@ -617,9 +610,6 @@ dispatch_one_issue() {
         return 0
     fi
 
-    # 还在交人确认的暂停（GitHub#938）：这一轮开头已经接着交过了，不派
-    if dispatch_held "$num"; then return 0; fi
-
     # 已有 session → 用户确认方案后标 pending/agent，走 issue-comment 派工。
     # pending/agent 是用户明确意图信号（包括勾选 checkbox、编辑 comment 等不产生新 comment ID 的操作），
     # 所以不依赖 comment ID 变化，只要 agent 不在忙就派工。
@@ -828,10 +818,13 @@ collect_queue_rows pr "$LABEL_PENDING_AGENT_DEFAULT" "$WORKER_MODEL" "" ""
 # 必须排在 greedy 兜底趟**之前**：greedy 入队时 trigger_label 留空，下游会回落成
 # LABEL_PENDING_AGENT_DEFAULT，于是派工后摘掉的是 pending/agent 而不是 pending/agent/05，
 # 那个 /05 标签就永远留在条目上，下一轮又被捡起来。走这一趟才会带对触发 label。
-for _extra_label in ${TRIGGER_LABELS_EXTRA[@]+"${TRIGGER_LABELS_EXTRA[@]}"}; do
-    collect_queue_rows issue "$_extra_label" "$WORKER_MODEL" "" ""
-    collect_queue_rows pr    "$_extra_label" "$WORKER_MODEL" "" ""
-done
+if [ -n "${LABEL_PENDING_AGENT_EXTRA:-}" ]; then
+    while IFS= read -r _extra_label; do
+        [ -n "$_extra_label" ] || continue
+        collect_queue_rows issue "$_extra_label" "$WORKER_MODEL" "" ""
+        collect_queue_rows pr    "$_extra_label" "$WORKER_MODEL" "" ""
+    done < <(printf '%s\n' "$LABEL_PENDING_AGENT_EXTRA" | tr ',' '\n')
+fi
 # 托管（GitHub#114）：只挂托管标签、没有任何状态 / 触发标签的 issue，当作普通派工标签收进来。
 # 挂着别的标签的托管 issue 已经在某个流程里（上面几趟或复审那趟会收，或在等人 / 等 PR），不在这里收。
 # 授权不成立（标签不是维护者打的）不派：只打托管标签不等于有人说了开工。

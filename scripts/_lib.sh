@@ -342,27 +342,23 @@ SELFHEAL_ONLY_OWN_WORKERS="${SELFHEAL_ONLY_OWN_WORKERS:-false}"
 # 剩下的下一轮又会把同一条活重新捡起来，worker 无限重开。
 # 以前这里是三个变量硬写在五处 --remove 后面，加一个触发 label 就得记得改五个地方；
 # 收进一个函数是为了新增 label 时不会漏。
-#
-# 名单只在这里生成，只用 shell 内建命令，不经管道和外部程序：那样某一步出错时名单会悄悄短一截，短掉的那枚标签
-# 「还挂着」就看不出来，停着等人确认的条目会被当成人已撤回（PR #966 问题 28）。
-# TRIGGER_LABELS_ALL = 去空、去重后的全部；TRIGGER_LABELS_EXTRA = 其中多机分工追加的那几枚（agent-poll.sh 逐枚入队）。
+trigger_labels_all() {
+    printf '%s\n' \
+        "$LABEL_PENDING_AGENT_DEFAULT" \
+        "$LABEL_PENDING_AGENT_FABLE" \
+        "${LABEL_PENDING_REVIEW:-}" \
+        "${LABEL_PENDING_AGENT:-}"
+    if [ -n "${LABEL_PENDING_AGENT_EXTRA:-}" ]; then
+        printf '%s\n' "${LABEL_PENDING_AGENT_EXTRA}" | tr ',' '\n'
+    fi
+    return 0
+}
+
+# 上面那个列表去空 + 去重后的数组形式，直接展开给 `gh_label_flip --remove`。
 # 空串必须滤掉：gh_label_flip 拿到空 label 会去 DELETE 一个空路径。
 trigger_labels_array() {
-    local l x rest="${LABEL_PENDING_AGENT_EXTRA:-}"
-    TRIGGER_LABELS_ALL=(); TRIGGER_LABELS_EXTRA=()
-    rest="${rest//$'\n'/,},"
-    while [ -n "$rest" ]; do
-        l="${rest%%,*}"; rest="${rest#*,}"
-        if [[ "$l" == *[![:space:]]* ]]; then TRIGGER_LABELS_EXTRA+=("$l"); fi
-    done
-    for l in "$LABEL_PENDING_AGENT_DEFAULT" "$LABEL_PENDING_AGENT_FABLE" "${LABEL_PENDING_REVIEW:-}" "${LABEL_PENDING_AGENT:-}" \
-             ${TRIGGER_LABELS_EXTRA[@]+"${TRIGGER_LABELS_EXTRA[@]}"}; do
-        [[ "$l" == *[![:space:]]* ]] || continue
-        for x in ${TRIGGER_LABELS_ALL[@]+"${TRIGGER_LABELS_ALL[@]}"}; do [ "$x" != "$l" ] || continue 2; done
-        TRIGGER_LABELS_ALL+=("$l")
-    done
+    mapfile -t TRIGGER_LABELS_ALL < <(trigger_labels_all | awk 'NF && !seen[$0]++')
 }
-trigger_labels_all() { trigger_labels_array; printf '%s\n' "${TRIGGER_LABELS_ALL[@]}"; }   # 同一份，每行一枚
 
 # ── 外部需求机器人（GitHub#95 / #97 / #100，可选，默认关闭）──
 # 有的项目让另一个 AI 助手（有自己的 GitHub 账号，下称「外部需求机器人」）直接给项目开
@@ -701,7 +697,7 @@ dispatch_write_check() {   # <编号>
 # 第 5 个参数写 strict：留言没发成（失败或结果不明）就停在这一步、返回 77，不翻标签——留言里有人要照做的
 # 步骤时用（GitHub#731：找不到 agent 命令的修法）。不写时照旧：留言失败不拦后面的标签。
 dispatch_human_steps() {   # <编号> <核对过的条目> <原因> <怎么继续> [strict]
-    local num="$1" doc="$2" now
+    local num="$1" doc="$2" now rm
     if ! notify_bounced_to_human "$num" "$3" "$4"; then
         if [ "${5:-}" = strict ]; then
             log "转人工 #${num}：说明留言没发成（失败或结果不明），不翻标签"; return "$DISPATCH_RC_UNKNOWN"
@@ -713,11 +709,6 @@ dispatch_human_steps() {   # <编号> <核对过的条目> <原因> <怎么继�
     if ! dispatch_doc_eq "$now" "$doc"; then
         log "转人工 #${num}：留言后条目被别人改过，不翻标签"; return "$DISPATCH_RC_WITHDRAWN"
     fi
-    dispatch_human_labels "$num" "$now"
-}
-# 换标签这一段（暂停交接 dispatch_hold_step 也用）：加 pending/human，摘触发标签和 doing/agent。返回同 dispatch_label_steps
-dispatch_human_labels() {   # <编号> <刚核对过的条目>
-    local num="$1" now="$2" rm
     [ -n "${TRIGGER_LABELS_ALL+x}" ] || trigger_labels_array
     rm=$({ printf '%s\n' "${TRIGGER_LABELS_ALL[@]}" "$LABEL_AGENT_DOING"; } | jq -R . \
         | jq -cs --argjson d "$now" --arg h "$LABEL_PENDING_HUMAN" '[.[] | select(. != "" and . != $h and (. as $l | $d.labels | index($l)))] | unique') || rm=""
@@ -735,148 +726,6 @@ dispatch_to_human() {   # <编号> <原因> <怎么继续> <日志描述> [stric
     [ "$rc" != 1 ] || rc="$DISPATCH_RC_UNKNOWN"
     [ "$rc" != 0 ] || log "派工 #${1}：$4 → 已转 $LABEL_PENDING_HUMAN"
     return "$rc"
-}
-
-# ── 人确认之后才能继续的暂停（GitHub#938：查不清远端有没有任务分支）；改之前先读 ──
-# 不能直接用上面的 dispatch_to_human：它半途失败时不留记录，下一轮照触发标签再派一次。别的转人工这样没问题
-# （再派一次会再判一次），这里再派一次就是替人确认了。做法：
-#   1. 先记录、再问远端。记录写不进 → 不问、不派。问清了才删记录，删不掉就不开工；问不清、问到一半被杀，记录都
-#      还在。所以「有记录」= 还没有人确认过
-#   2. 轮询开头有记录的条目，这一轮派工和自愈都不动它（dispatch_held），只由 dispatch_hold_tick 接着交人：留言、
-#      加 pending/human、摘派工标签
-#   3. 没交完之前不认任何授权：人这时挂的派工标签（不管哪一枚）照样换掉。交完之后条目排不进派工队列，人再挂
-#      派工标签就是一次普通派工。因此这里不看标签事件、不看是谁挂的
-#   4. 每一步都要拿到**明确的肯定答案**才往「不再暂停」的方向走：命令出错、输出为空、认不出，一律还停着。具体是
-#      · 记录的读、核对、改、写都在 dispatch_hold.py 一个进程里做完，只认它打印的那一行（为什么见该文件开头）
-#      · 删记录只有两处：远端问清了；现读条目、标签取得出来、确认它排不进派工队列（dispatch_hold_look）。标签
-#        「写完了」不算交完，要再现读一次
-#      · DISPATCH_HOLD_ROUND 的初值就是 all，明确读到「一条都没有」才放行
-#     新加一步时照这条写：先想这一步失败会走到哪边
-# 每次写 GitHub 之前现读条目：关了 → 不写，记录留着。留言带记号，发之前先记「结果不明」，下一次先按记号找，读不全
-# 就不重发；文字由 dispatch_hold_body 现生成，不存进记录。次数在写 GitHub 之前先占，试满后放慢、不放弃（放弃了条目
-# 就没人知道它停着）。某一条的记录不成形 → 只有它停着，不写、不删；人在 GitHub 上把派工标签换成 pending/human 就
-# 恢复（先现读条目、后核对记录）。写记录的派工脚本是轮询主程序的子进程，主程序这时在等它，不会抢着改写状态文件。
-# 恢复派工（STUCK_REL_CTX）里不记：那边问不清由卡住检测再次停住。
-DISPATCH_HOLD_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dispatch_hold.py"
-dispatch_hold_rec() { python3 -B -I "$DISPATCH_HOLD_PY" "${STATE_FILE:-$STATE_DIR/state.json}" "$@"; }   # <动作> [参数…]
-# 问远端之前先记下。0 = 记下了；77 = 轮询派工时已经有一份（不该走到这里）；1 = 记不下来。非 0 都不许再往下问。
-# 人在终端直接派（没有来源）就是确认，旧的作废
-dispatch_hold_open() {   # <编号>
-    local mode=replace got
-    [ -z "${DISPATCH_CLAIM_SOURCE:-}" ] || mode=new
-    got=$(dispatch_hold_rec open "$1" "$mode") || got=""
-    case "$got" in ok) return 0 ;; exists) return "$DISPATCH_RC_UNKNOWN" ;; *) return 1 ;; esac
-}
-dispatch_hold_drop() { [ "$(dispatch_hold_rec drop "$1")" = ok ]; }   # <编号> → 非 0 = 没删成，记录还在
-dispatch_hold_body() {   # <编号> <记号>
-    local br label; br=$(branch_name "$1")
-    # 这一条当初是被哪枚派工标签排进来的（多机 / 指定模型的标签各有名字）；没记就写默认的
-    label=$(jq -r --arg n "$1" '.worker_trigger_labels[$n] // ""' "${STATE_FILE:-$STATE_DIR/state.json}" 2>/dev/null) || label=""
-    printf '<!-- dispatch-hold:%s -->\n%s' "$2" "$(bounced_to_human_body \
-        "开工前要先问远端有没有这个 issue 的任务分支 \`$br\`，这次没问清（git 报错，或问到一半进程停了；原文在 daemon 机器的 poll.log 里）。远端可能已有做了一半的工作，所以没有从 \`main\` 另起一份，也没有起会话。这种情况第一次就暂停，不自动重试。" \
-        "
-1. 在 daemon 所在机器的项目目录里执行 \`git ls-remote origin refs/heads/$br\`。还报错就先修好网络、凭据或远端地址；不报错就是能查清了：有一行正好是 \`refs/heads/$br\` 说明远端已有这个分支，没有这一行说明没有。
-2. 等 daemon 把派工标签换成 \`$LABEL_PENDING_HUMAN\`（一般一两分钟）。没换好之前重新挂的派工标签不算，会被换掉。
-3. 摘掉 \`$LABEL_PENDING_HUMAN\`，挂上 \`${label:-$LABEL_PENDING_AGENT_DEFAULT}\`。daemon 会重新问一次：已有就从那份接着做，确定没有才从 \`main\` 开始；还是问不清会再暂停，并再留一条同样的说明。")"
-}
-# 条目（按它现在的标签）还排得进派工队列吗：挂着任何一枚派工标签或 doing/agent；或没有挡工标签、又靠托管标签 /
-# greedy 兜底排得进来。0 = 排得进
-dispatch_hold_queued() {   # <labels_csv>
-    local l
-    [ -n "${TRIGGER_LABELS_ALL+x}" ] || trigger_labels_array
-    for l in "${TRIGGER_LABELS_ALL[@]}" "$LABEL_AGENT_DOING"; do
-        case ",$1," in *",$l,"*) return 0 ;; esac
-    done
-    greedy_skip_reason "$1" >/dev/null && return 1
-    [ "${DISPATCH_MODE:-label}" != greedy ] || return 0
-    [ -n "${LABEL_AUTOPILOT:-}" ] && [[ ",$1," == *",$LABEL_AUTOPILOT,"* ]]
-}
-# 现读条目：0 = 仍该暂停（条目在 DISPATCH_NOW_DOC）；77 = 读不到、判不了，或已经关了（记录留着，重新打开后接着交）；
-# 78 = 确认排不进派工队列，不用再暂停（记录已删；没删成的下一轮再删）
-dispatch_hold_look() {   # <编号>
-    local csv rc=0
-    if ! DISPATCH_NOW_DOC=$(dispatch_item_doc "$1") || [ -z "$DISPATCH_NOW_DOC" ]; then
-        log "暂停 #${1}：读不到条目，不写，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"
-    fi
-    if ! printf '%s' "$DISPATCH_NOW_DOC" | jq -e '.state == "open" and (.pr | not)' >/dev/null; then
-        log "暂停 #${1}：条目已关闭，或状态判不了，不写"; return "$DISPATCH_RC_UNKNOWN"
-    fi
-    # 前面带一个 = ：取标签失败是空串，和「一个标签都没有」（只有 =）分得开
-    csv=$(printf '%s' "$DISPATCH_NOW_DOC" | jq -r '"=" + (.labels | join(","))') || csv=""
-    case "$csv" in =*) dispatch_hold_queued "${csv#=}" || rc=$? ;; *) rc=2 ;; esac
-    case "$rc" in
-        0) return 0 ;;
-        1) ;;
-        *) log "暂停 #${1}：取不出标签，判不了条目还要不要停着，不写，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN" ;;
-    esac
-    log "暂停 #${1}：条目已排不进派工队列（人撤回了，或标签已经换好）→ 不用再交人"
-    dispatch_hold_drop "$1" || log "暂停 #${1}：记录没删成，下一轮再删"
-    return "$DISPATCH_RC_WITHDRAWN"
-}
-# 从记录里停下的那一步往下做。0 = 已交人；77 = 没做完，记录留着；78 = 不用再暂停
-dispatch_hold_step() {   # <编号>
-    local num="$1" got now posted token id me rc=0
-    dispatch_hold_look "$num" || return $?
-    now=$(pace_now)
-    got=$(dispatch_hold_rec next "$num" "$now") || got=""
-    case "$got" in
-        slow) log_debug "暂停 #${num}：试了很多次没做成，隔一小时再试"; return "$DISPATCH_RC_UNKNOWN" ;;
-        "no "?*|"unknown "?*|"yes "?*) posted="${got%% *}"; token="${got#* }" ;;
-        *) log "⚠️ 暂停 #${num}：状态文件里这一条的暂停记录读不出或不成形 → 不派工、不写 GitHub。核对过远端分支后，在 GitHub 上把派工标签换成 ${LABEL_PENDING_HUMAN}，过一轮再换回来"
-           return "$DISPATCH_RC_UNKNOWN" ;;
-    esac
-    if [ "$posted" = unknown ]; then
-        me=$(write_identity_login)
-        if [ -z "$me" ] || ! id=$(daemon_note_find "$num" "$me" "dispatch-hold:$token"); then
-            log "暂停 #${num}：评论读不全，不知道上一次的留言发没发出去 → 不重发，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"
-        fi
-        [ -z "$id" ] || { posted=yes; log "暂停 #${num}：上一次的留言其实发出去了（评论 ${id}）"; }
-    fi
-    # 从这里起要写 GitHub：次数和「留言可能已发」先落盘
-    [ "$posted" = yes ] || posted=unknown
-    if [ "$(dispatch_hold_rec take "$num" "$now" "$posted")" != ok ]; then
-        log "暂停 #${num}：次数记不下来，不写 GitHub，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"
-    fi
-    log "暂停 #${num}：交人（留言，标签换成 ${LABEL_PENDING_HUMAN}）"
-    if [ "$posted" != yes ]; then
-        dispatch_hold_look "$num" || return $?   # 找留言、写记录之后，发送前的最后一次读取
-        run_gh "暂停说明评论 (#$num)" gh_write api -X POST "repos/$REPO/issues/$num/comments" \
-            -f "body=$(dispatch_hold_body "$num" "$token")" || { log "暂停 #${num}：留言失败或结果不明，不换标签，下一轮先找它"; return "$DISPATCH_RC_UNKNOWN"; }
-        [ "$(dispatch_hold_rec posted "$num")" = ok ] || log "暂停 #${num}：留言发出了但没记下来，下一次先找它"
-    fi
-    dispatch_hold_look "$num" || return $?
-    dispatch_human_labels "$num" "$DISPATCH_NOW_DOC" || { log "暂停 #${num}：标签没换完，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"; }
-    dispatch_hold_look "$num" || rc=$?   # 交没交完只认现读的条目；记录也在这里删
-    [ "$rc" = "$DISPATCH_RC_WITHDRAWN" ] || { log "暂停 #${num}：标签写完了，还确认不了条目已经排不进派工队列，下一轮接着做"; return "$DISPATCH_RC_UNKNOWN"; }
-    log "暂停 #${num}：说明已留、标签已换成 ${LABEL_PENDING_HUMAN}，等人确认"
-}
-# 每轮开头调一次，在自愈和派工之前：记下这一轮哪些条目停着，再把还开着的往下做。没有记录时不发请求。
-# DISPATCH_HOLD_ROUND：all = 不知道，全按停着算（初值就是它）；空 = 明确一条都没有；否则是编号
-DISPATCH_HOLD_ROUND=all
-dispatch_hold_tick() {
-    local got n open
-    got=$(dispatch_hold_rec scan) || got=""
-    case "$got" in
-        none) DISPATCH_HOLD_ROUND=""; return 0 ;;
-        "held "*[!0-9\ ]*) ;;
-        "held "[0-9]*) DISPATCH_HOLD_ROUND=" ${got#held }" ;;
-    esac
-    if [ "$DISPATCH_HOLD_ROUND" = all ]; then
-        log "⚠️ 暂停：${STATE_FILE:-$STATE_DIR/state.json} 读不出或不成形，不知道哪些条目停着 → 这一轮不派 issue、不做自愈"
-        return 0
-    fi
-    open=" $(snapshot_rows issue 2>/dev/null | cut -f1 | tr '\n' ' ')" || return 0
-    for n in $DISPATCH_HOLD_ROUND; do
-        # 卡住检测停住的条目不写；照样算停着（stuck_tick 不判停着的条目，所以两边不会同时管一条）
-        if stuck_frozen "$n"; then stuck_skip_note "暂停交人" "$n"; continue; fi
-        case "$open" in *" $n "*) dispatch_hold_step "$n" || true ;; esac
-    done
-}
-# 派工和自愈动一个条目之前问：这一轮开头它停着吗。这一轮里刚交完的也算，手里的快照还是交人之前的
-dispatch_held() {   # <编号>
-    [ "$DISPATCH_HOLD_ROUND" != all ] || return 0
-    case "$DISPATCH_HOLD_ROUND " in *" $1 "*) return 0 ;; esac
-    return 1
 }
 
 # 派工脚本开头装上：认领了、还没交任务就意外退出 → 复原（失败 / 结果不明 / 已撤回）；交任务的动作
@@ -12331,24 +12180,13 @@ stuck_note_body() {   # <工作编号> <kind> <num> <为什么> <记号> <stuck_
     printf '只认**这条说明发出之后**打上的派工标签；条目上同时留着别的流程标签、或关联的 issue / PR 挂着 `%s` 时不会开工。打上后两轮还没开工，就摘掉再打一次。只想留给人处理的话，什么都不用做。\n\n' "$LABEL_PENDING_HUMAN"
     printf '<sub>cavil-loop daemon @ %s 自动留言</sub>' "$(hostname -s 2>/dev/null || hostname)"
 }
-# 评论里找写账号发的、带这个记号的第一条，输出它的编号（没有 = 空）。读不全 → 1，不当成「没发过」：请求失败、
-# 哪条评论缺编号或正文、带记号的那条缺作者都算。正文完整、里面没有记号的，不管作者是谁都不是要找的那条
-daemon_note_find() {   # <编号> <写账号> <记号>
-    local rows
-    rows=$(gh api --paginate "repos/$REPO/issues/$1/comments" --jq '.[]
-        | if (.id | type) != "number" or (.body | type) != "string" then "bad"
-          elif (.body | contains("'"$3"'") | not) then empty
-          elif (.user.login | type) != "string" or .user.login == "" then "bad"
-          else [(.id | tostring), .user.login] | @tsv end' 2>/dev/null) || return 1
-    printf '%s\n' "$rows" | awk -F'\t' -v me="$2" '$1 == "bad" { bad = 1 } $2 == me && hit == "" { hit = $1 } END { if (!bad) print hit; exit bad }'
-}
 # 把停住说明发出去并确认。0 = 已确认发出（记录里 posted = yes）。
 #   · 上一次的发送结果不明：把评论读全，找写账号发的、带这次记号的那条；读不全 = 仍不明，不重发
 #   · 发之前按读到的内容写正文，发送前再读一遍，两次整串相同才发（硬规则 L41）；
 #     条目已关闭 → 不发；两次不一样 / 读不到 → 这一轮不发、不计失败
 #   · 请求失败计一次，满 STUCK_NOTE_MAX_TRIES 不再发
 stuck_frozen_note() {   # <工作编号> <kind> <num> <记录 JSON>
-    local n="$1" kind="$2" num="$3" e="$4" token posted tries me hit a b body cid
+    local n="$1" kind="$2" num="$3" e="$4" token posted tries me rows hit a b body cid
     local -a F
     mapfile -t F < <(stuck_fields "$e" '[.frozen.token, (.frozen.posted // "no"), (.frozen.tries // 0), (.frozen.why // "")]') || return 1
     [ "${#F[@]}" = 4 ] || return 1
@@ -12357,7 +12195,10 @@ stuck_frozen_note() {   # <工作编号> <kind> <num> <记录 JSON>
     case "$posted" in no|unknown) ;; *) return 1 ;; esac
     me=$(write_identity_login); [ -n "$me" ] || return 1
     if [ "$posted" = unknown ]; then
-        hit=$(daemon_note_find "$num" "$me" "stuck-frozen:$token") || return 1
+        rows=$(gh api --paginate "repos/$REPO/issues/$num/comments" \
+            --jq '.[] | [(.id // "" | tostring), (.user.login // ""), ((.body // "") | contains("stuck-frozen:'"$token"'") | tostring)] | @tsv' 2>/dev/null) || return 1
+        printf '%s\n' "$rows" | awk -F'\t' 'NF && $1 !~ /^[0-9]+$/ { bad = 1 } END { exit bad }' || return 1
+        hit=$(printf '%s\n' "$rows" | awk -F'\t' -v me="$me" '$2 == me && $3 == "true" { print $1; exit }')
         if [ -n "$hit" ]; then
             log "卡住检测：$kind #$num 的停住说明上一轮其实发出去了（评论 ${hit}）"
             stuck_entry_set "$n" '.frozen.posted = "yes" | .frozen.comment = $c' --argjson c "$hit" || return 1
@@ -12894,8 +12735,7 @@ stuck_tick() {
     for n in "${!doing[@]}"; do
         [ -z "${handled[$n]:-}" ] || continue
         # 作为关联条目被停住的（它的 PR / issue 那一条停住时核对过它）也不判
-        # 还在交人确认的暂停（GitHub#938）也不判：那边接着交，两边不同时管一条
-        if stuck_frozen "$n" || dispatch_held "$n"; then continue; fi
+        if stuck_frozen "$n"; then continue; fi
         stuck_tick_one "$n" ${doing[$n]} || true
     done
     return 0

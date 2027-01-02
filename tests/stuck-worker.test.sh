@@ -854,12 +854,8 @@ touch "$GD/F_issues_${N}_comments"
 tick 0; tick 0
 chk "9e 结果不明且评论读不全：不重发、不计失败、没有起点" "$(( $(cposts "$N") - c0 ))/$(ff "$N" tries)/$(ff "$N" posted)/$(ff "$N" base)" "0/1/unknown/null"
 # 其实上一次发出去了（响应丢了）：评论在 GitHub 上，带着这次的记号
-# 先读到的那一份缺作者：不知道是不是 daemon 自己的 → 照样不重发
-jset "$GD/comments.json" '.[$n] = ((.[$n] // []) + [{id: 7777, body: ("<!-- stuck-frozen:" + $t + " -->\n说明")}])' --arg n "$N" --arg t "$(ff "$N" token)"
+jset "$GD/comments.json" '.[$n] = ((.[$n] // []) + [{id: 7777, body: ("<!-- stuck-frozen:" + $t + " -->\n说明"), user: {login: "loop-bot"}}])' --arg n "$N" --arg t "$(ff "$N" token)"
 rm -f "$GD/F_issues_${N}_comments"
-tick 0
-chk "9e 带记号的评论缺作者：不重发，仍是结果不明" "$(( $(cposts "$N") - c0 ))/$(ff "$N" tries)/$(ff "$N" posted)" "0/1/unknown"
-jset "$GD/comments.json" '(.[$n][] | select(.id == 7777)).user = {login: "loop-bot"}' --arg n "$N"
 tick 0
 chk "9e 读全后找到带记号的评论：认作已发出，不再发第二条" "$(ff "$N" posted)/$(ff "$N" comment)/$(( $(cposts "$N") - c0 ))" "yes/7777/0"
 # 别人贴了一条带同样记号的评论不算（要写账号发的）

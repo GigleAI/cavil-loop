@@ -5913,47 +5913,6 @@ escalated, so re-labelling by hand always gives it a fresh set of attempts. To c
 
 </details>
 
-### A new issue is paused: the remote could not say whether it has the task branch
-
-Before it starts, the daemon asks the remote whether the issue's task branch is there already. When it gets no clear answer
-(network, credentials or remote address at fault, or the process stopped while asking) it does not start: it comments on
-the issue, replaces the dispatch label with `pending/human` and waits for a person. To continue:
-
-1. Check the remote with the command in the comment.
-2. Wait until the dispatch label has been replaced by `pending/human`, usually a minute or two.
-3. Remove `pending/human` and add the dispatch label. The daemon asks the remote again.
-
-A dispatch label added before step 2 does not count as a confirmation; the daemon replaces it.
-
-<details><summary>When the comment or the label change did not get through</summary>
-
-The daemon goes on with it every round and does not start the work until it is finished; it posts one comment only.
-
-| Situation | What the daemon does |
-|---|---|
-| GitHub cannot be written | tries again every round, and once an hour after 10 tries |
-| The comments cannot be read whole, so it cannot tell whether its own got through | does not post again, waits until they can be read |
-| A step of the daemon itself failed (the record was not saved, the labels could not be taken out) | treats the item as still paused, does not start it, tries again next round |
-| Someone closed the issue | writes nothing more; goes on when it is reopened |
-| Someone removed the dispatch label and nothing else queues the item | writes nothing more and drops the pause; a dispatch label added later counts as a new dispatch |
-
-To follow it: `grep '暂停 #' "$STATE_DIR/poll.log" | tail`.
-
-</details>
-
-<details><summary>When the local state file cannot be read, or this item's record is broken</summary>
-
-Which items are paused is kept in `$STATE_DIR/state.json` under `dispatch_hold`: written before the remote is asked (when it cannot be written, the remote is not asked, the work does not start, and it counts as one failed dispatch), removed once the answer is clear.
-
-| `poll.log` says | Effect | What to do |
-|---|---|---|
-| `不知道哪些条目停着` (cannot tell which items are paused) | The state file cannot be read or is broken, or the program that reads it did not run. The daemon cannot tell which items are paused, so it starts no issue at all and does no self-heal; nothing is shown on GitHub | Seen once: nothing to do, the next round reads it again. Seen every round: fix the file's permissions or put a backup back, and make sure `python3 --version` runs. The next round then goes on by itself |
-| `暂停记录读不出或不成形` (this pause record is broken) | Only this item stays paused; the daemon writes nothing more to it, and nothing new is shown on GitHub | Check the remote as in step 1 above; on GitHub remove the dispatch label and add `pending/human`; wait a minute or two, then put the dispatch label back |
-
-Do not delete `state.json` to get going again: the pause records go with it, and an item that still carries its dispatch label would be started next round without anyone confirming.
-
-</details>
-
 ### An item's event record is too long
 
 GitHub gives only the **first 310 events** of an issue or PR through its event API — the rest is silently cut off.

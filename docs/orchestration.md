@@ -124,7 +124,7 @@ When the issue's task branch already exists, the working directory does not star
 |---|---|
 | it has the branch | work continues from the remote one; when it cannot be fetched, the dispatch stops and is tried again next round |
 | it certainly does not, or the project has no remote | starts from `main` |
-| cannot tell (network, credentials or remote address at fault) | pauses the first time: no branch, no working directory, the item goes to `pending/human` with a comment on how to check. Once that is done and a person puts the dispatch label back, the remote is asked again; [when it stops half-way or cannot keep its record](operations.md#a-new-issue-is-paused-the-remote-could-not-say-whether-it-has-the-task-branch) |
+| cannot tell (network, credentials or remote address at fault) | pauses the first time: no branch, no working directory, the item goes to `pending/human` with a comment on how to check. Once a person puts the dispatch label back, the remote is asked again. When the comment or the label change does not get through (no network at all, say), it does not wait for a person: the item still carries its dispatch label, so the next round asks again and goes on once the answer is clear |
 
 </details>
 
