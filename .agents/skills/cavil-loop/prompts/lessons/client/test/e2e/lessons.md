@@ -30,7 +30,7 @@
 - 适用：client/test/e2e/ 里「改设置 → 重启 → 核对」的用例。
 - 为什么：界面先切换、设置稍后逐条存盘，机器忙时立刻重启会读到旧值；PR #924 复审跑出两条这类旧用例失败。问题不是该 PR 引入的，记的是在该 PR 查明并修复。
 - 这样做是对的：PR #924 把同一文件四处重启一次补齐（含没红过的一条），只改测试并保留重启后的原断言；复审独立复跑 28 项通过。
-- Seen 4×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/] · #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6845007890 [client/test/e2e/] · #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6845173247 [client/test/e2e/]
+- Seen 5×: #924 https://github.com/GigleAI/cavil-loop/pull/924#issuecomment-8030765146 [client/test/e2e/] · #408 https://github.com/GigleAI/cavil-loop/pull/408#issuecomment-6814761774 [client/test/e2e/] · #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6845007890 [client/test/e2e/] · #500 https://github.com/GigleAI/cavil-loop/pull/500#issuecomment-6845173247 [client/test/e2e/] · #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
 
 ### L123
 - 规则：开着详情面板的窗口测试要操作面板外控件、后续步骤又依赖详情时，用键盘激活该控件，保留原断言。
@@ -114,7 +114,7 @@
 - 适用：client/test/e2e/ 里改假服务数据后只触发一次同步、再等界面状态变化的用例。
 - 为什么：同步进行中收到的定时请求会被吞掉且不补跑，测试没有下一次请求，状态一直不变。
 - 这样做是对的：单次请求统一走一个先等空闲再核对仓库列表读取的辅助函数；读取失败退避的用例改用逐轮单项读取次数作证据。
-- Seen 1×: #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6846018945 [client/test/e2e/]
+- Seen 2×: #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6846018945 [client/test/e2e/] · #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
 
 ### L367
 - 规则：合入主干或改了渲染层后跑界面测试，用自带构建的 `npm run test:e2e`；直接跑 `npx playwright test` 前先重新构建测试用窗口产物。
@@ -122,3 +122,24 @@
 - 为什么：沿用合入前的测试构建，与新脚本校验值对不上，查找和标签页用例出现与代码无关的失败。
 - 这样做是对的：发现一批失败来自旧的 `dist/renderer-test` 后重新构建再跑，只剩一条确属主干既有的失败。
 - Seen 1×: #484 https://github.com/GigleAI/cavil-loop/pull/484#issuecomment-6847662522 [client/test/e2e/]
+
+### L392
+- 规则：界面测试用可控时钟断言定时行为（如几秒后自动收起）时，进入计时段前停住时钟、只靠快进推进，该段结束后再恢复走动。
+- 适用：client/test/e2e/ 里安装了 page.clock 又要断言「此时仍在 / 此时已消失」的用例。
+- 为什么：安装后时间仍按真实速度走，负载高时截图和断言耗掉的时间叠加快进量，提示提前收起。
+- 这样做是对的：通知颜色用例在鼠标移开前停住窗口时钟，之后只快进，断言的时长不变。
+- Seen 1×: #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
+
+### L393
+- 规则：核对假服务或脚本的调用记录时，按本次动作定位目标请求及其后续，不假定它是末尾几条或最后一次读取。
+- 适用：client/test/e2e/ 里动作之后还会有状态读取、同步轮等后续请求的用例。
+- 为什么：后续读取紧接着到达后，末尾两条或「最后一次读取」不再是被测请求，条件可能永远等不到。
+- 这样做是对的：撤销失败用例从最后一次撤销起取调用序列；离开再返回用例直接确认刷新发出的那次读取已被扣住。
+- Seen 1×: #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
+
+### L394
+- 规则：界面测试触发重读后，只等旧画面和「读取中」状态都满足不了、只有新结果才满足的条件。
+- 适用：client/test/e2e/ 里点重新读取、刷新后继续断言结果的用例。
+- 为什么：新请求尚未发出时，旧页面或读取中状态就让几个等待提前通过，后续断言读到旧结果。
+- 这样做是对的：重新读取用例改为只等目标组织分组出现且其中没有失败提示。
+- Seen 1×: #531 https://github.com/GigleAI/cavil-loop/pull/531 [client/test/e2e/]
