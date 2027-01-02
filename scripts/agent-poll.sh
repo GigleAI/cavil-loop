@@ -442,10 +442,11 @@ stage_rank() {
 
 # 结果直接追加到全局 QUEUE_ROWS（不走 $(...)——命令替换会开子 shell，queued_keys 去重表就丢了）
 STUCK_HELD=""
+RECOVER_HELD=""
 collect_queue_rows() {
     local kind="$1" trigger_label="$2" model="$3" worker_agent="$4" prompt_kind="$5"
     [ -n "$trigger_label" ] || return 0
-    local raw num branch updated labels_csv title prio stage key
+    local raw num branch updated labels_csv title prio stage key why
     raw=$(snapshot_rows "$kind" "$trigger_label" 2>/dev/null || true)
     [ -n "$raw" ] || return 0
     while IFS=$'\t' read -r num branch updated labels_csv title; do
@@ -475,6 +476,11 @@ collect_queue_rows() {
         # 函数第一行就返回，不读任何东西。
         if stuck_dispatch_hold "$kind" "$num" "$trigger_label"; then
             STUCK_HELD+=" ${kind}#${num}($trigger_label)"
+            continue
+        fi
+        # 正在换新对话的条目（GitHub#969）：条目或关联条目被人暂停着就先不派
+        if why="$(broken_resume_hold "$kind" "$num" "$labels_csv")"; then
+            RECOVER_HELD+=" ${kind}#${num}（${why}）"
             continue
         fi
         # 等外部需求机器人期间有人又打了触发标签（GitHub#95）：按这个标签原流程派，派工翻
@@ -930,6 +936,9 @@ fi
 
 if [ -n "$STUCK_HELD" ]; then
     log "卡住检测已停手、本轮不派工的条目（括号里是没被采用的触发来源；恢复办法见条目上的停住说明）:$STUCK_HELD"
+fi
+if [ -n "$RECOVER_HELD" ]; then
+    log "正在换新对话、有人暂停着，本轮不派工（摘掉括号里的标签就继续）:$RECOVER_HELD"
 fi
 ci_report_hold_flush
 

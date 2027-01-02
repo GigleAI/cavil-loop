@@ -22,7 +22,8 @@
 #   8–12. 报完错停在输入框、不退出的（GitHub#969，codex 复审一条 PR，卡住检测关着）：
 #      8 下一轮就认出来 → 停用旧对话、结束会话、换回触发标签，再一轮开的是新对话
 #      9 结束会话之前条目变了（提交、分支、关闭、标签、关联 issue 被暂停、读不全）→ 什么都不动；之后按新的样子重新判断
-#     10 会话结束后、换标签前或换到一半时条目被暂停 / 读不到 → 不换（换了一半的撤回），之后只补换标签
+#     10 会话结束后，直到新对话派出去之前：换标签前、换到一半、换完还没派、派工认领前，条目被暂停 / 读不到 →
+#        都停在原地不派工；解除后接着做完
 #     11 停用之后被打断 → 下一轮接着做，仍受同一套核对；换回标签后派工一直起不来 → 转人工
 #     12 不该动的：这次是新开的对话、登记已换、停用名单写不进
 set -uo pipefail
@@ -434,9 +435,11 @@ echo "【7】cleanup-issue.sh 删掉记录文件"
 setup cleanup
 resume_and_die boom
 chk "到达性 · 清理前三个记录文件都在" "$(ls "$(xdir)" | grep -cE "^$SESS\.(screen|saved|session)$")" 3
+mkdir -p "$P/state/selfheal"; echo "tok $N codex review x" > "$P/state/selfheal/987413.recover"; echo "tok 1 codex review x" > "$P/state/selfheal/2.recover"
 (cd "$P/project" && tmux_sandbox_env_i HOME="$P/home" LANG=C.UTF-8 CODING_AGENT_CONFIG="$P/config" \
     timeout 60 bash "$REPO_DIR/scripts/cleanup-issue.sh" "$N") > /dev/null 2>&1
 chk "清理后一个都不剩" "$(ls "$(xdir)" 2>/dev/null | grep -c "^$SESS")" 0
+chk "换到一半的记录只删这一条的" "$(ls "$P/state/selfheal" | grep recover)" 2.recover
 fi
 
 # ── 报完错停在输入框、不退出（GitHub#969）──
@@ -570,7 +573,7 @@ chk "人摘掉之后、提交也换过了 → 照常恢复" "$(cxretired)|$(cxno
 fi
 
 if part_on 4; then
-echo "【10】会话结束后、换标签之前关联 issue 挂上 pending/human → 不换标签；摘掉后只补换标签"
+echo "【10】会话结束后、新对话派出去之前条目被暂停或读不到 → 不换标签、不派工；解除后接着做完"
 cx_broken after-kill
 w0="$(cxwrites)"
 on_read 3 "$(hjq labels.json ".[\"$N\"] += [\"pending/human\"]")"
@@ -586,46 +589,59 @@ mv "$P/home/.codex.away" "$P/home/.codex"
 chk "摘掉后只补换标签（一加一摘两次写入）" "$(cxnow)|$(( $(cxwrites) - w0 ))" "gone//pending/review|2"
 comments() { jq -r --arg n "$CXPR" '(.[$n] // []) | length' "$GD/comments.json"; }
 chk "没有留言" "$(comments)" 0
-# 换标签是一加一摘两次写入，中间同样核对（这一轮第 4 次读 PR）：不过就撤回刚加的派工标签，否则下一轮照样会派工
-midswap() {   # <说明> <第 4 次读 PR 之前执行的命令>
+# 从停用旧对话到派工认领，关联条目上的暂停一直有效，不管标签停在哪一步。started = 起过几次会话
+started() { launches | wc -l | tr -d ' '; }
+PAUSE="$(hjq labels.json ".[\"$N\"] += [\"pending/human\"]")"
+w0="$(cxwrites)"; : > "$P/state/poll.log"
+setlab "$N" pending/PR pending/human
+poll_round
+chk "标签换完、还没派工时才暂停 → 不派工" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "gone//pending/review|0|1"
+has "　日志写明在等什么" "$(plog)" "本轮不派工（摘掉括号里的标签就继续）: pr#$CXPR（关联的 #$N 挂着 pending/human）"
+before_claim() {   # <说明> <这一轮第 1 次读 PR 之前执行的命令> <日志里应有的原因>：入队时还没有，认领前才有
+    setlab "$N" pending/PR; w0="$(cxwrites)"; : > "$P/state/poll.log"
+    on_read 1 "$2"
+    poll_round
+    chk "派工到一半、认领之前$1 → 不认领" "$(hook_ran)|$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "yes|gone//pending/review|0|1"
+    has "　日志写明原因" "$(plog)" "认领前核对没过（正在换新对话，$3"
+}
+before_claim "关联 issue 读不到" "touch F_issues_$N" "读不全条目或关联条目"
+rm -f "$GD/F_issues_$N"
+before_claim "关联 issue 被暂停" "$PAUSE" "绑定的 #$N 挂着 pending/human"
+# 换标签是一加一摘两次写入，中间同样核对（这一轮第 4 次读 PR）：不过就停在原地。上面没认领成的派工已经重写了启动
+# 记录，这里能接着换，靠的是「正在换新对话」那份记录
+midswap() {   # <说明> <第 4 次读 PR 之前执行的命令> <日志里应有的原因>
     setlab "$CXPR" doing/agent; setlab "$N" pending/PR
     w0="$(cxwrites)"; : > "$P/state/poll.log"
     on_read 4 "$2"
     poll_round
-    chk "换标签中途$1 → 撤回刚加的标签，回到动手前的样子" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))" "yes|gone//doing/agent|2"
-    has "换标签中途$1 → 日志写了停手" "$(plog)" "这一轮停手：$3"
+    chk "换标签中途$1 → 停在原地" "$(hook_ran)|$(cxnow | sed 's#,pending/human##')|$(( $(cxwrites) - w0 ))|$(started)" \
+        "yes|gone//doing/agent,pending/review|1|1"
+    has "　日志写了停手的原因" "$(plog)" "这一轮停手：$3"
 }
 CHANGED="和刚才认定时不一样了"
 midswap " PR 被暂停" "$(hjq labels.json ".[\"$CXPR\"] += [\"pending/human\"]")" "$CHANGED"
 midswap "关联 issue 读不到" "touch F_issues_$N" "读不全条目或关联条目"
 rm -f "$GD/F_issues_$N"
+midswap "关联 issue 被暂停、摘标签的请求也失败" "$PAUSE; touch F_delete_labels" "$CHANGED"
+rm -f "$GD/F_delete_labels"; w0="$(cxwrites)"
+poll_round; poll_round
+chk "请求恢复、还暂停着 → 再两轮也不派工" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(started)" "gone//doing/agent,pending/review|0|1"
+echo sleep > "$CTL/mode"; setlab "$N" pending/PR
 poll_round
-chk "读得到了 → 接着换完" "$(cxnow)" "gone//pending/review"
-midswap "关联 issue 被暂停" "$(hjq labels.json ".[\"$N\"] += [\"pending/human\"]")" "$CHANGED"
-w0="$(cxwrites)"
-poll_round
-chk "还暂停着 → 再一轮仍不动、没有派工" "$(cxnow)|$(( $(cxwrites) - w0 ))|$(launches | wc -l | tr -d ' ')" "gone//doing/agent|0|1"
-setlab "$N" pending/PR
-poll_round
-chk "摘掉暂停 → 接着换完" "$(cxnow)" "gone//pending/review"
-# 摘 doing/agent 已经生效、只是那一次读不回：不能把派工标签撤掉，否则条目一个流程标签都没有、没人再管
-setlab "$CXPR" doing/agent; : > "$P/state/poll.log"
-on_read 5 "touch F_pulls_$CXPR"
-printf 'rm -f %q\n' "$GD/F_pulls_$CXPR" > "$GD/hook_issues_${CXPR}_$(( $(cat "$GD/count_issues_$CXPR") + 6 ))"
-poll_round
-chk "换完了但最后一次读不回 → 派工标签留着" "$(hook_ran)|$(cxnow)" "yes|gone//pending/review"
-has "　日志写明没做完" "$(plog)" "这一轮停手：换标签没做完"
+L="$(launches | tail -n 1)"
+chk "摘掉暂停 → 派工、开的是新对话" "$(cxnow)|$(started)" "alive/${L#new:}/doing/agent|2"
+chk "「正在换新对话」的记录删了" "$(ls "$P/state/selfheal" | grep -c recover)" 0
 
 echo "【11】停用之后、结束会话之前被打断 → 下一轮接着做完，仍受同一套核对"
 cx_broken interrupted
 echo "$CX_ID" > "$P/state/agent-sessions/$N.codex.review.retired"; rm -f "$P/state/agent-sessions/$N.codex.review"
+mkdir -p "$P/state/selfheal"; echo "$(cat "$(xdir)/$SESS.launch") $N codex review $CX_ID" > "$P/state/selfheal/$CXPR.recover"
 setlab "$N" pending/PR pending/human
 poll_round
 chk "关联 issue 暂停着 → 会话留着、标签不动" "$(cxnow)" "alive//doing/agent"
 setlab "$N" pending/PR
 poll_round
 chk "摘掉后结束会话、换回标签，停用名单不重复记" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/review"
-
 
 # 标签换回之后就是普通派工：这里不计次数，每次都起不来时由原来的次数上限转人工，不会一直循环
 cx_broken never-starts
@@ -647,13 +663,17 @@ echo "$OTHER" > "$P/state/agent-sessions/$N.codex.review"
 poll_round
 chk "登记已换成别的对话 → 不动" "$(cxretired)|$(cxnow)" "|alive/$OTHER/doing/agent"
 echo "$CX_ID" > "$P/state/agent-sessions/$N.codex.review"
+mkdir -p "$P/state/selfheal/$CXPR.recover"   # 「正在换新对话」的位置被目录占着：记不下
+poll_round
+chk "记不下「正在换新对话」→ 不停用、不结束会话" "$(cxretired)|$(cxnow)" "|$CX_KEPT"
+rm -rf "$P/state/selfheal/$CXPR.recover"
 mkdir -p "$P/state/agent-sessions/$N.codex.review.retired"   # 停用名单的位置被目录占着：写不进
 poll_round
 chk "停用名单写不进 → 会话不结束、登记保留" "$(cxnow)" "$CX_KEPT"
 has "日志写明停用不了" "$(plog)" "这一轮停手：停用不了旧对话"
 rmdir "$P/state/agent-sessions/$N.codex.review.retired"
 poll_round
-chk "对照 · 名单能写了 → 同一条会话照常恢复" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/review"
+chk "　对照 · 名单能写了 → 同一条会话照常恢复" "$(cxretired)|$(cxnow)" "$CX_ID|gone//pending/review"
 fi
 
 report_counts "$pass" "$fail"

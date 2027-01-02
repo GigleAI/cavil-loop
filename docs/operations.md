@@ -5443,9 +5443,12 @@ conversation. `poll.log` says `续接的旧对话坏了（…）→ 已停用这
   `⏸ self-heal: … 这一轮停手：<reason>`, and the next round judges again from the new state.
 - While the item or its linked item carries a label such as `pending/human` or `pending/blocked`, nothing is touched; once the
   label is removed it continues on its own, also when the session had already ended and only the label change was left.
-- The dispatch label is added first and `doing/agent` removed second, with the same check in between; if something changed or cannot
-  be read at that point, the label just added is taken back and the next round tries again.
-- To pause it: put `pending/human` on the item or on its linked item.
+- The dispatch label is added first and `doing/agent` removed second, with the same check in between; if the
+  check fails there, it stops at that point.
+- To pause it: while the conversation is being replaced, `pending/human` works on the item and on its linked item alike; remove it to
+  continue. This also holds when the labels are already swapped and nothing has been dispatched yet; `poll.log` then says
+  `正在换新对话、有人暂停着，本轮不派工`. Once the new conversation has been dispatched it is an ordinary task, and a label on the linked
+  item alone no longer holds it.
 
 </details>
 
