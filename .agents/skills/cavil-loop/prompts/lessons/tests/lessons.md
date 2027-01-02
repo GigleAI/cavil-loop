@@ -87,7 +87,7 @@
 - 适用：scripts/ 拼装派工说明时新增追加段，且 tests/ 有新旧逐字对拍时。
 - 为什么：新增共用规则段后有 3 个对拍测试因没排除它而失败，同一提交的快速检查没有报出这三项。
 - 这样做是对的：在各对拍测试里只排除新增的那一段，其余内容仍逐字比较，修正后重跑这些测试通过。
-- Seen 3×: #944 https://github.com/GigleAI/cavil-loop/pull/944 [tests/] · #626 https://github.com/GigleAI/cavil-loop/pull/626 [tests/] · #671 https://github.com/GigleAI/cavil-loop/pull/671#issuecomment-7074620837 [tests/]
+- Seen 4×: #944 https://github.com/GigleAI/cavil-loop/pull/944 [tests/] · #626 https://github.com/GigleAI/cavil-loop/pull/626 [tests/] · #671 https://github.com/GigleAI/cavil-loop/pull/671#issuecomment-7074620837 [tests/] · #672 https://github.com/GigleAI/cavil-loop/pull/672 [tests/]
 
 ### L332
 - 规则：测试要区分进程自行以 128 加信号编号退出和被该信号杀死时，不用 Bash `wait` 的退出码，改读 Python `subprocess` 的返回值等能分开两者的结果。
