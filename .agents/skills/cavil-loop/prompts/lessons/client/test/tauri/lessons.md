@@ -46,3 +46,17 @@
 - 为什么：新安装默认带上排除已结案的搜索词后，查找已结案卡片的两条原有用例一直失败。
 - 这样做是对的：同步后先搜条目编号再找卡片，保留原有写入与隔离断言，不改产品筛选行为。
 - Seen 2×: #334 https://github.com/GigleAI/cavil-loop/pull/334#issuecomment-6757864202 [client/test/tauri/] · #500 https://github.com/GigleAI/cavil-loop/pull/500 [client/test/tauri/]
+
+### L433
+- 规则：凭外壳记录证明测试操作产生了角标清零等效果时，先让别的来源写不出同样记录（如在窗口隐藏时做 activate），并断言操作前还没有该效果
+- 适用：client/test/tauri/ 里测试指令与真实窗口事件会写出同一种记录的用例。
+- 为什么：点通知后的真实焦点事件也写「切到 App」和「角标 0」，晚到时会冒充测试操作，让断言误通过。
+- 这样做是对的：把该步挪到点通知之前、窗口仍隐藏时，先断言角标为 1，再要求没有窗口显示、正好一条切到 App、之后第一条角标为 0。
+- Seen 1×: #579 https://github.com/GigleAI/cavil-loop/pull/579#issuecomment-6952097746 [client/test/tauri/]
+
+### L434
+- 规则：改真实 App 用例的步骤顺序或断言时，同一提交更新 client/README.md 测试表里对应那一行
+- 适用：client/test/tauri/ 下返工或重排用例步骤时。
+- 为什么：用例挪了顺序后测试表仍写旧顺序，还把默认保留通知的步骤写成会收起通知，被复审打回。
+- 这样做是对的：测试表把两项分开写，各自标明 activate 的时点，以及通知是保留还是收起。
+- Seen 1×: #579 https://github.com/GigleAI/cavil-loop/pull/579#issuecomment-6952464290 [client/test/tauri/]
